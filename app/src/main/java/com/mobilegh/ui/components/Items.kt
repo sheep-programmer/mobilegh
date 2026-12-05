@@ -53,23 +53,32 @@ import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trc
 import com.mobilegh.i18n.trf
 
-/** 长按列表行弹出的链接操作：复制、分享、用外部浏览器打开 */
+/** 长按列表行弹出的菜单，包含可选的行操作和链接操作。 */
 @Composable
-fun LinkActionsMenu(expanded: Boolean, onDismiss: () -> Unit, url: String) {
+fun LinkActionsMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    url: String,
+    extraActions: List<MenuAction> = emptyList(),
+) {
     val ctx = LocalContext.current
-    val actions = remember(url) {
-        listOf(
-            MenuAction(tr("复制链接"), icon = R.drawable.oc_copy) { ctx.copy(url, tr("已复制链接")) },
-            MenuAction(tr("分享"), icon = R.drawable.oc_share_android) { ctx.share(url) },
-            MenuAction(tr("在浏览器打开"), icon = R.drawable.oc_globe) { ctx.openBrowser(url) },
-        )
+    val actions = remember(ctx, url, extraActions) {
+        buildList {
+            addAll(extraActions)
+            if (url.isNotBlank()) addLinkActions(ctx, url)
+        }
     }
-    CardDropdownMenu(expanded = expanded, onDismissRequest = onDismiss, actions = actions)
+    CardDropdownMenu(expanded = expanded && actions.isNotEmpty(), onDismissRequest = onDismiss, actions = actions)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun RepoItem(repo: Repo, showOwner: Boolean = true, extra: String? = null) {
+fun RepoItem(
+    repo: Repo,
+    showOwner: Boolean = true,
+    extra: String? = null,
+    longPressActions: List<MenuAction> = emptyList(),
+) {
     val nav = LocalNav.current
     val g = Gh.c
     var menu by remember { mutableStateOf(false) }
@@ -79,11 +88,11 @@ fun RepoItem(repo: Repo, showOwner: Boolean = true, extra: String? = null) {
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = { nav.openRepo(repo) },
-                onLongClick = if (repo.htmlUrl.isBlank()) null else ({ menu = true }),
+                onLongClick = if (repo.htmlUrl.isBlank() && longPressActions.isEmpty()) null else ({ menu = true }),
             )
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
-        LinkActionsMenu(menu, { menu = false }, repo.htmlUrl)
+        LinkActionsMenu(menu, { menu = false }, repo.htmlUrl, longPressActions)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Avatar(repo.owner.avatarUrl, 18.dp, square = repo.owner.type == "Organization")
             Spacer(Modifier.width(8.dp))

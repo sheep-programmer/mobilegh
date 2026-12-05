@@ -1,8 +1,6 @@
 package com.mobilegh.ui.screens
 
 import androidx.annotation.DrawableRes
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,34 +13,32 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Checkbox
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.selection.toggleable
-import com.mobilegh.R
-import com.mobilegh.ui.components.Card
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import com.mobilegh.R
+import com.mobilegh.ui.components.Card
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.i18n.tr
+import com.mobilegh.i18n.trf
 import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.Oc
@@ -162,10 +158,7 @@ internal fun ListDetailHeader(
     }
 }
 
-/**
- * 选择列表用的一整行：徽标 + 名称 + 元信息 + 右侧复选框。
- * 选中时整行有强调色底和边框；整行都可以点，不只是复选框。
- */
+/** GitHub 和本机列表共用的复选行，点击区域覆盖整行。 */
 @Composable
 internal fun ListPickRow(
     name: String,
@@ -173,52 +166,50 @@ internal fun ListPickRow(
     meta: String,
     checked: Boolean,
     enabled: Boolean,
-    horizontalPadding: Dp = 16.dp,
     onToggle: () -> Unit,
 ) {
     val g = Gh.c
     val haptic = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(14.dp)
-    val bgColor by animateColorAsState(
-        targetValue = if (checked) g.accentSubtle else g.canvas,
-        animationSpec = tween(180),
-        label = "listPickBg",
-    )
-    val borderColor by animateColorAsState(
-        targetValue = if (checked) g.accent.copy(alpha = 0.65f) else g.borderMuted,
-        animationSpec = tween(180),
-        label = "listPickBorder",
-    )
     Row(
-        Modifier.fillMaxWidth()
-            .padding(horizontal = horizontalPadding, vertical = 4.dp)
-            .clip(shape)
-            .background(bgColor, shape)
-            .border(1.dp, borderColor, shape)
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onToggle()
             })
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconBadge(
-            if (isPrivate) R.drawable.oc_lock else R.drawable.oc_checklist,
-            if (isPrivate) g.fgMuted else g.accent,
-            if (isPrivate) g.canvasSubtle else g.accentSubtle,
-            40,
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(name, color = if (enabled) g.fg else g.fgMuted, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(meta, color = g.fgMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Oc(if (isPrivate) R.drawable.oc_lock else R.drawable.oc_checklist, g.fgMuted, 16.dp)
+        Column(Modifier.weight(1f)) {
+            Text(
+                name,
+                color = if (enabled) g.fg else g.fgMuted,
+                fontSize = 14.sp,
+                lineHeight = 19.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                compactStarListPickerMeta(meta, isPrivate),
+                color = g.fgMuted,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        // 复选框自身不处理点击，点击交给整行
-        Checkbox(checked, null, enabled = enabled)
+        Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 
-/** 没有列表时的空状态：大图标 + 标题 + 说明 + 主操作；比通用空状态更像一页引导 */
+internal fun compactStarListPickerMeta(meta: String, isPrivate: Boolean): String =
+    if (isPrivate) trf("私有 · {0}", meta) else meta
+
+
 @Composable
 internal fun ListsEmptyHero(
     @DrawableRes icon: Int,

@@ -78,7 +78,7 @@ MobileGH 是一款原生 Android GitHub 客户端，使用 Kotlin 与 Jetpack Co
 
 ## 下载与登录
 
-支持 **Android 8.0（API 26）及以上**。当前版本为 **v0.41.0**，ARM64 主安装包和各架构校验值见最新 Release。 [Release 说明](docs/RELEASE_v0.41.0.md)
+支持 **Android 8.0（API 26）及以上**。当前版本为 **v0.41.1**，ARM64 主安装包和各架构校验值见最新 Release。 [Release 说明](docs/RELEASE_v0.41.1.md)
 
 | 设备 | 安装包 |
 | --- | --- |

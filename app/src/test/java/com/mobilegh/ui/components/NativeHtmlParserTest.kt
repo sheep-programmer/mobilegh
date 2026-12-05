@@ -30,6 +30,19 @@ class NativeHtmlParserTest {
         assertEquals("doc", link.text)
     }
 
+    @Test fun contactLinksKeepTheirDestinationAndOpenSystemApps() {
+        val paragraph = parse(
+            """<p><a href="mailto:help+docs@example.com?subject=README%20feedback&amp;body=Hello%20there">help+docs@example.com</a>
+                <a href="TEL:123">Call</a></p>""".trimIndent(),
+        ).blocks.single() as HtmlBlock.Paragraph
+        val links = paragraph.inlines.filterIsInstance<Inline.Text>().mapNotNull { it.style.link }
+        assertEquals(
+            listOf("mailto:help+docs@example.com?subject=README%20feedback&body=Hello%20there", "TEL:123"),
+            links,
+        )
+        assertEquals(listOf(WebLinkAction.System, WebLinkAction.System), links.map(::webLinkAction))
+    }
+
     @Test fun rootRelativeReadmeImagesKeepRepositoryAndRef() {
         val image = HtmlParser.parse("<p><img src=\"/web/public/logo.png\"></p>",
             "https://github.com/a/b/blob/develop/docs/README.md").blocks.single() as HtmlBlock.Image

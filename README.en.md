@@ -78,7 +78,7 @@ Every screenshot below was recaptured from v0.41.0 on an emulator using fictiona
 
 ## Download and sign in
 
-Requires **Android 8.0 (API 26) or later**. The current version is **v0.41.0**. See the latest Release for the ARM64 APK and per-ABI checksums. [Release notes](docs/RELEASE_v0.41.0.md)
+Requires **Android 8.0 (API 26) or later**. The current version is **v0.41.1**. See the latest Release for the ARM64 APK and per-ABI checksums. [Release notes](docs/RELEASE_v0.41.1.md)
 
 | Device | APK |
 | --- | --- |

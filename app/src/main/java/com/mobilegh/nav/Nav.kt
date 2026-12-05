@@ -1,5 +1,7 @@
 package com.mobilegh.nav
 
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -157,6 +159,15 @@ class Entry(val screen: Screen, internal val repoPreview: Repo? = null) {
     val bag = HashMap<String, Any>()
     fun dispose() = scope.cancel()
 }
+
+internal fun entryScrollState(entry: Entry, key: String, initial: Int = 0): ScrollState =
+    @Suppress("UNCHECKED_CAST")
+    (entry.bag.getOrPut("scroll:$key") { ScrollState(initial) } as ScrollState)
+
+internal fun entryLazyListState(entry: Entry, key: String, initialIndex: Int = 0, initialOffset: Int = 0): LazyListState =
+    @Suppress("UNCHECKED_CAST")
+    (entry.bag.getOrPut("lazy-scroll:$key") { LazyListState(initialIndex, initialOffset) } as LazyListState)
+
 
 class Navigator {
     val clipboardLinks = ClipboardLinkTracker()

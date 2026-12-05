@@ -33,8 +33,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import com.mobilegh.ui.components.groupItem
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -95,6 +93,9 @@ import com.mobilegh.ui.components.openBrowser
 import com.mobilegh.ui.components.downloadFile
 import com.mobilegh.ui.components.relTime
 import com.mobilegh.ui.components.rememberCtx
+import com.mobilegh.ui.screens.readingPositionKey
+import com.mobilegh.ui.screens.rememberEntryLazyListState
+import com.mobilegh.ui.screens.rememberEntryScrollState
 import com.mobilegh.ui.components.share
 import com.mobilegh.ui.components.syntaxColors
 import com.mobilegh.ui.components.MdText
@@ -208,7 +209,7 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
             val upIdx = if (hasLast) 1 else 0
             val base = upIdx + if (hasUp) 1 else 0
             fun box(i: Int) = Modifier.groupItem(i == 0, i == total - 1, g.border, if (i == 0 && hasLast) g.canvasSubtle else g.canvas)
-            val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+            val listState = rememberEntryLazyListState(readingPositionKey("DIRECTORY", owner, name, "${readingPositionRef(ref)}:$path"))
             ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)) {
                 last.data?.let { c ->
                     item {
@@ -559,12 +560,14 @@ fun FileViewScreen(owner: String, name: String, path: String, ref: String?, line
                             else -> com.mobilegh.ui.components.Loading()
                         }
                     } else {
-                        val scrollState = rememberScrollState()
+                        val positionKey = readingPositionKey("FILE", owner, name, "${readingPositionRef(ref)}:$path")
+                        val scrollState = rememberEntryScrollState(positionKey)
                         val scope = androidx.compose.runtime.rememberCoroutineScope()
                         val density = androidx.compose.ui.platform.LocalDensity.current
                         Column(Modifier.fillMaxSize().verticalScrollWithBar(scrollState).padding(top = 12.dp)) {
                             HtmlView(
                                 b.html,
+                                readingPositionKey = positionKey,
                                 baseUrl = "https://github.com/$owner/$name/blob/$downloadRef/${path.split('/').joinToString("/") { android.net.Uri.encode(it) }}",
                                 linkedImagesOpenLink = path.substringAfterLast('/').substringBefore('.').equals("README", ignoreCase = true),
                                 onAnchor = { y ->

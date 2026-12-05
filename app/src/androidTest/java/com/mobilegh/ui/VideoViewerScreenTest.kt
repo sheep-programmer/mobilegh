@@ -1,9 +1,14 @@
 package com.mobilegh.ui
 
+import android.graphics.Rect
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import androidx.media3.ui.R as Media3R
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.mobilegh.ui.components.VideoViewerContent
@@ -18,7 +23,7 @@ import org.junit.runner.RunWith
 class VideoViewerScreenTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun viewerPlaysTheVideoOverHttp() = withVideoFixture { src ->
+    @Test fun viewerPlaysOverHttpAndChangesSpeedFromTheSettingsMenu() = withVideoFixture { src ->
         var player: ExoPlayer? = null
         compose.setContent {
             MobileGhTheme {
@@ -34,9 +39,31 @@ class VideoViewerScreenTest {
         assertNull("player error: ${onMain { p.playerError }}", onMain { p.playerError })
         val start = onMain { p.currentPosition }
         compose.waitUntil(5_000) { onMain { p.currentPosition } > start }
-        // 倍速：切到 2x 后播放参数必须真的生效
-        onMain { p.playbackParameters = androidx.media3.common.PlaybackParameters(2f) }
+        compose.onNodeWithText("2x").assertDoesNotExist()
+        val view = onMain { checkNotNull(findView<PlayerView>(compose.activity.window.decorView)) }
+        val settings = onMain { view.findViewById<View>(Media3R.id.exo_settings) }
+        if (!onMain { view.isControllerFullyVisible }) tap(onMain { view.screenBounds() })
+        var settingsBounds: Rect? = null
+        compose.waitUntil(3_000) {
+            settingsBounds = onMain { settings.visibleScreenBounds() }
+            settingsBounds != null
+        }
+        tap(checkNotNull(settingsBounds))
+        tap(popupItemBounds(compose.activity.getString(Media3R.string.exo_controls_playback_speed)))
+        tap(popupItemBounds("2x"))
         assertEquals(2f, onMain { p.playbackParameters.speed }, 0.001f)
+    }
+
+    private fun popupItemBounds(label: String): Rect {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        var bounds: Rect? = null
+        compose.waitUntil(3_000) {
+            val item = automation.rootInActiveWindow?.findAccessibilityNodeInfosByText(label)
+                ?.firstOrNull { it.isVisibleToUser && it.text?.toString() == label }
+            bounds = item?.let { Rect().also(it::getBoundsInScreen) }
+            bounds != null
+        }
+        return checkNotNull(bounds)
     }
 
     private fun <T> onMain(block: () -> T): T {

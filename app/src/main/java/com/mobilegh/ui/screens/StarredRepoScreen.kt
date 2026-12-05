@@ -3,16 +3,13 @@ package com.mobilegh.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.mobilegh.ui.components.ScrollbarLazyColumn
 import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -74,7 +71,6 @@ import com.mobilegh.nav.act
 import com.mobilegh.nav.rememberPager
 import com.mobilegh.nav.retain
 import com.mobilegh.ui.components.ActiveFilterChips
-import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.ChoicePicker
 import com.mobilegh.ui.components.Dropdown
 import com.mobilegh.ui.components.EmptyState
@@ -165,7 +161,7 @@ internal fun StarredRepoPage(login: String, name: String, isRootTab: Boolean = f
             if (lists != null) {
                 StarListsTab(lists, isMe, login, account, selectedList) { selectedList = it }
             } else {
-                StarFeedTab(login, isMe)
+                StarFeedTab(login, isMe, signedIn)
             }
         }
     }
@@ -184,9 +180,11 @@ private fun starredTitle(listsTab: Boolean, selectedList: String?, lists: List<G
 
 private const val STAR_INITIAL_LOAD_LIMIT = 1000
 
+internal fun canAddStarListFromLongPress(isMe: Boolean, signedIn: Boolean): Boolean = isMe && signedIn
+
 /** 服务端搜索 + 两种服务端排序，每个都能切正序 / 倒序 */
 @Composable
-private fun ColumnScope.StarFeedTab(login: String, isMe: Boolean) {
+private fun ColumnScope.StarFeedTab(login: String, isMe: Boolean, signedIn: Boolean) {
     // 输入框即时筛选已加载内容；同时防抖 300ms 触发服务端全量 Star 搜索，清空时立即恢复
     var input by rememberSaveable { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
@@ -206,6 +204,8 @@ private fun ColumnScope.StarFeedTab(login: String, isMe: Boolean) {
     var hideForks by rememberSaveable { mutableStateOf(false) }
     var selectedLanguage by rememberSaveable { mutableStateOf<String?>(null) }
     var sheet by rememberSaveable { mutableStateOf(false) }
+    val canManageStarLists = canAddStarListFromLongPress(isMe, signedIn)
+    var listsRepo by remember(login, Session.generation, canManageStarLists) { mutableStateOf<Repo?>(null) }
     var truncated by remember(query, index, descending) { mutableStateOf(false) }
     val supported by StarredRepos.searchSupported.collectAsState()
     val sortIndex = restoredStarSortIndex(index)
@@ -289,7 +289,17 @@ private fun ColumnScope.StarFeedTab(login: String, isMe: Boolean) {
                 (!hideForks || !it.fork) &&
                 (safeLang == null || it.language.equals(safeLang, ignoreCase = true))
         },
-    ) { RepoItem(it) }
+    ) { repo ->
+        val actions = if (canManageStarLists) {
+            listOf(MenuAction(tr("加入 Star 列表…"), icon = R.drawable.oc_checklist) { listsRepo = repo })
+        } else {
+            emptyList()
+        }
+        RepoItem(repo, longPressActions = actions)
+    }
+    listsRepo?.let { repo ->
+        AddToStarListsDialog(repo) { listsRepo = null }
+    }
     if (sheet) {
         val sortLabels = STAR_SORTS.map { it.label } + localSortOptions.map { it.label }
         FilterSheet(
@@ -705,49 +715,57 @@ private fun StarListRows(
     }
 }
 
-/** 目录里的一个列表：与 GitHub 一致，名称在上，说明居中，最后一行是灰色的可见性与仓库数 */
+/** 目录中的紧凑行：名称在左，数量 / 私有状态在下方，右侧保留轻量选择指示。 */
 @Composable
 internal fun StarListRow(list: GitHubStarList, enabled: Boolean = true, onClick: () -> Unit) =
     StarListCard(list.name, list.description, list.count, list.isPrivate, list.lastAddedAt, enabled, onClick)
 
-/** GitHub 列表与本机列表共用的目录卡片：左侧徽标，中间名称、说明和一排小标签，右侧箭头 */
+/** GitHub 列表与本机列表共用的紧凑目录行，不再使用大卡片、徽标或多行标签。 */
 @Composable
-internal fun StarListCard(name: String, description: String, count: Int, isPrivate: Boolean, updatedAt: String = "", enabled: Boolean = true, onClick: () -> Unit) {
+internal fun StarListCard(
+    name: String,
+    description: String,
+    count: Int,
+    isPrivate: Boolean,
+    updatedAt: String = "",
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
     val g = Gh.c
-    Card(
+    Row(
         Modifier
-            .padding(horizontal = 16.dp, vertical = 5.dp)
-            .clickable(
-                enabled = enabled,
-                onClick = onClick,
-            )
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconBadge(
-                if (isPrivate) R.drawable.oc_lock else R.drawable.oc_checklist,
-                if (isPrivate) g.fgMuted else g.accent,
-                if (isPrivate) g.canvasSubtle else g.accentSubtle,
-                44,
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                name,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (enabled) g.fg else g.fgMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(name, Modifier.fillMaxWidth(), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = g.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (description.isNotEmpty()) Text(
-                    description, color = g.fgMuted, fontSize = 13.sp, lineHeight = 18.sp,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 2.dp)) {
-                    if (isPrivate) ListPill(tr("私有"), R.drawable.oc_lock)
-                    ListPill(trf("{0} 个仓库", count), R.drawable.oc_repo)
-                    val updated = relTime(updatedAt)
-                    if (updated.isNotEmpty()) ListPill(trf("更新于 {0}", updated), R.drawable.oc_clock)
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            Oc(R.drawable.oc_chevron_right, g.fgMuted, 16.dp)
+            Text(
+                compactStarListMeta(count, isPrivate),
+                fontSize = 12.sp,
+                color = g.fgMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
+        Box(
+            Modifier
+                .size(20.dp)
+                .border(1.dp, if (enabled) g.fgMuted else g.borderMuted, androidx.compose.foundation.shape.CircleShape),
+        )
     }
 }
+
+internal fun compactStarListMeta(count: Int, isPrivate: Boolean): String =
+    if (isPrivate) trf("私有 · {0} 个仓库", count) else trf("{0} 个仓库", count)
 
 /** 仓库内容独占整行，移除按钮放在下方，避免窄屏和大字体挤压仓库名称。 */
 @Composable

@@ -55,4 +55,20 @@ class StarListPickerStateTest {
         assertEquals(5, updated[0].count)
         assertEquals(0, updated[1].count)
     }
+
+    @Test fun compactStarListMetaKeepsRowsSingleLineAndIncludesPrivacy() {
+        assertEquals("12 个仓库", compactStarListMeta(12, isPrivate = false))
+        assertEquals("私有 · 3 个仓库", compactStarListMeta(3, isPrivate = true))
+    }
+
+    @Test fun compactPickerMetaKeepsPrivateListsDistinct() {
+        assertEquals("私有 · 3 个仓库", compactStarListPickerMeta("3 个仓库", isPrivate = true))
+        assertEquals("3 个仓库", compactStarListPickerMeta("3 个仓库", isPrivate = false))
+    }
+
+    @Test fun starFeedLongPressActionRequiresSignedInOwnFeed() {
+        assertTrue(canAddStarListFromLongPress(isMe = true, signedIn = true))
+        assertFalse(canAddStarListFromLongPress(isMe = true, signedIn = false))
+        assertFalse(canAddStarListFromLongPress(isMe = false, signedIn = true))
+    }
 }

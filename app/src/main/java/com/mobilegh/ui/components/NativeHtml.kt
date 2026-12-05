@@ -61,7 +61,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,6 +102,7 @@ import androidx.compose.ui.unit.sp
 import com.mobilegh.i18n.tr
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Navigator
+import com.mobilegh.nav.retain
 import com.mobilegh.ui.theme.Gh
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
@@ -127,10 +127,21 @@ fun HtmlView(
     fullHeight: Boolean = false,
     linkedImagesOpenLink: Boolean = false,
     allowTranslation: Boolean = true,
+    readingPositionKey: String? = null,
 ) {
-    // 解析结果有缓存；首次遇到长正文时也放到 Default，避免 Jsoup 和块模型构建占用 UI 线程。
-    val parsed by produceState<ParsedHtml?>(null, html, baseUrl) {
-        value = withContext(Dispatchers.Default) { HtmlParser.parseCached(html, baseUrl) }
+    // 返回时正文必须在首帧参与布局，否则加载占位会把保留的滚动偏移截短。
+    val retained = readingPositionKey?.let { key ->
+        retain("parsed-html:$key") { mutableStateOf<RenderedDocument?>(null) }
+    }
+    var parsed by remember(html, baseUrl, retained) {
+        mutableStateOf(retained?.value?.takeIf { it.html == html && it.baseUrl == baseUrl }?.parsed)
+    }
+    LaunchedEffect(html, baseUrl, retained) {
+        if (parsed == null) {
+            val result = withContext(Dispatchers.Default) { HtmlParser.parseCached(html, baseUrl) }
+            retained?.value = RenderedDocument(html, baseUrl, result)
+            parsed = result
+        }
     }
     val parsedValue = parsed
     if (parsedValue == null) {
@@ -148,6 +159,8 @@ fun HtmlView(
         }
     }
 }
+
+private class RenderedDocument(val html: String, val baseUrl: String, val parsed: ParsedHtml)
 
 /**
  * 原生渲染时各块共用的锚点信息：标题与根节点在窗口中的位置，以及跳转时交给列表的回调。
@@ -1205,7 +1218,7 @@ internal fun openHtmlLink(ctx: Context, nav: Navigator, url: String, label: Stri
 /** mailto 交给邮件应用（ACTION_SENDTO），tel 交给拨号盘（ACTION_DIAL，不需要通话权限）；没有可处理的应用时提示。 */
 private fun openSystemIntent(ctx: Context, url: String) {
     val action = if (externalLinkKind(url) == ExternalLinkKind.Phone) Intent.ACTION_DIAL else Intent.ACTION_SENDTO
-    val intent = Intent(action, Uri.parse(url))
+    val intent = Intent(action, Uri.parse(url).normalizeScheme())
     if (ctx !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     try {
         ctx.startActivity(intent)

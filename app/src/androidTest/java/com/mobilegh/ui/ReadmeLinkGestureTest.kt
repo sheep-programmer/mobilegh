@@ -1,19 +1,22 @@
 package com.mobilegh.ui
 
+import android.content.ContextWrapper
+import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.unit.dp
+import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Navigator
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.ui.components.ExternalLinkDialog
 import com.mobilegh.ui.components.HtmlView
 import com.mobilegh.ui.components.ImageViewer
@@ -42,6 +45,41 @@ class ReadmeLinkGestureTest {
         composeTestRule.runOnIdle {
             ImageViewer.close()
             ExternalLinkDialog.dismiss()
+        }
+    }
+
+    @Test
+    fun tappingContactLinksOpensTheMailAppAndDialerWithoutNavigating() {
+        val nav = Navigator()
+        val started = mutableListOf<Intent>()
+        val context = object : ContextWrapper(composeTestRule.activity) {
+            override fun startActivity(intent: Intent) {
+                started += intent
+            }
+        }
+        val mailbox = "help+docs@example.com"
+        val mailData = "mailto:$mailbox?subject=README%20feedback"
+        val phone = "123"
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalNav provides nav, LocalContext provides context) {
+                MobileGhTheme {
+                    HtmlView(
+                        html = """<p><a href="$mailData">$mailbox</a></p><p><a href="TEL:$phone">Call</a></p>""",
+                        baseUrl = "https://github.com/example/project/blob/main/README.md",
+                    )
+                }
+            }
+        }
+        for (label in listOf(mailbox, "Call")) {
+            val link = composeTestRule.onNodeWithText(label)
+            composeTestRule.waitUntil(8_000) { link.isDisplayed() }
+            link.performTouchInput { click(Offset(8.dp.toPx(), centerY)) }
+        }
+        composeTestRule.runOnIdle {
+            assertTrue("Contact links should leave the current document open", nav.stack.isEmpty())
+            assertNull(ExternalLinkDialog.current)
+            assertEquals(listOf(Intent.ACTION_SENDTO to mailData, Intent.ACTION_DIAL to "tel:$phone"),
+                started.map { it.action to it.dataString })
         }
     }
 

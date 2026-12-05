@@ -55,8 +55,10 @@ import com.mobilegh.nav.retain
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.friendly
-import com.mobilegh.ui.components.GhButton
+import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.FilterSheet
+import com.mobilegh.ui.components.GhButton
+import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.InlineError
 import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.rememberCtx
@@ -405,39 +407,41 @@ internal fun StarListsPickerDialog(repo: Repo, account: StarListAccount, onDismi
                     tr("还没有 GitHub 列表，新建一个后即可加入。"),
                     Modifier.padding(vertical = 8.dp), fontSize = 13.sp, color = g.fgMuted,
                 )
-                else Column(Modifier.fillMaxWidth().animateContentSize()) {
-                    ordered.forEach { list ->
-                        // 直接在行内读状态：勾选变化一定让这一行自己重组，不依赖外层是否传下新值
-                        val chosen = picked ?: applied
-                        val checked = list.id in chosen
-                        val addable = snapshot?.starred != false || mine
-                        // 未 Star 时只允许移除已有分类；移除后不能绕过数据层校验再次添加。
-                        val enabled = snapshot != null && !saving && (addable || checked)
-                        val pendingDelta = if (writing) {
-                            (if (list.id in chosen && list.id !in applied) 1 else 0) -
-                                (if (list.id !in chosen && list.id in applied) 1 else 0)
-                        } else 0
-                        val displayCount = (list.count + pendingDelta).coerceAtLeast(0)
-                        ListPickRow(
-                            name = list.name,
-                            isPrivate = list.isPrivate,
-                            meta = trf("{0} 个仓库", displayCount),
-                            checked = checked,
-                            enabled = enabled,
-                            horizontalPadding = 0.dp,
-                        ) { toggle(list.id) }
+                else Card(Modifier.animateContentSize()) {
+                    Column {
+                        ordered.forEachIndexed { index, list ->
+                            if (index > 0) HDivider()
+                            // 直接在行内读状态：勾选变化一定让这一行自己重组，不依赖外层是否传下新值
+                            val chosen = picked ?: applied
+                            val checked = list.id in chosen
+                            val addable = snapshot?.starred != false || mine
+                            // 未 Star 时只允许移除已有分类；移除后不能绕过数据层校验再次添加。
+                            val enabled = snapshot != null && !saving && (addable || checked)
+                            val pendingDelta = if (writing) {
+                                (if (list.id in chosen && list.id !in applied) 1 else 0) -
+                                    (if (list.id !in chosen && list.id in applied) 1 else 0)
+                            } else 0
+                            val displayCount = (list.count + pendingDelta).coerceAtLeast(0)
+                            ListPickRow(
+                                name = list.name,
+                                isPrivate = list.isPrivate,
+                                meta = trf("{0} 个仓库", displayCount),
+                                checked = checked,
+                                enabled = enabled,
+                            ) { toggle(list.id) }
+                        }
                     }
                 }
             }
         }
-        val localShape = RoundedCornerShape(12.dp)
+        val localShape = RoundedCornerShape(8.dp)
         Row(
             Modifier.fillMaxWidth()
                 .clip(localShape)
                 .background(g.canvasSubtle, localShape)
                 .border(1.dp, g.borderMuted, localShape)
                 .clickable(enabled = !saving && !writing, onClick = onLocal)
-                .padding(horizontal = 14.dp, vertical = 11.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Oc(R.drawable.oc_bookmark, g.fgMuted, 16.dp)
@@ -588,21 +592,24 @@ private fun LocalOnlyStarListDialogContent(repo: Repo, account: StarListAccount,
             tr("还没有本机列表，新建一个后即可加入。"),
             fontSize = 13.sp, color = g.fgMuted,
         )
-        Column(Modifier.fillMaxWidth()) {
-            lists.orEmpty().forEach { list ->
-                val checked = list.id in selected
-                val enabled = !saving && !loading && (starred == true || checked)
-                val delta = (if (checked && list.id !in original) 1 else 0) -
-                    (if (!checked && list.id in original) 1 else 0)
-                val displayCount = (list.repositories.size + delta).coerceAtLeast(0)
-                ListPickRow(
-                    name = list.name,
-                    isPrivate = false,
-                    meta = trf("{0} 个仓库", displayCount),
-                    checked = checked,
-                    enabled = enabled,
-                    horizontalPadding = 0.dp,
-                ) { selected = if (checked) selected - list.id else selected + list.id }
+        val localLists = lists.orEmpty()
+        if (localLists.isNotEmpty()) Card {
+            Column {
+                localLists.forEachIndexed { index, list ->
+                    if (index > 0) HDivider()
+                    val checked = list.id in selected
+                    val enabled = !saving && !loading && (starred == true || checked)
+                    val delta = (if (checked && list.id !in original) 1 else 0) -
+                        (if (!checked && list.id in original) 1 else 0)
+                    val displayCount = (list.repositories.size + delta).coerceAtLeast(0)
+                    ListPickRow(
+                        name = list.name,
+                        isPrivate = false,
+                        meta = trf("{0} 个仓库", displayCount),
+                        checked = checked,
+                        enabled = enabled,
+                    ) { selected = if (checked) selected - list.id else selected + list.id }
+                }
             }
         }
     }

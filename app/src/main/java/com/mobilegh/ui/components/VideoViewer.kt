@@ -28,7 +28,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -51,13 +50,11 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
-import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.mobilegh.R
 import com.mobilegh.data.VideoRoute
-import com.mobilegh.ui.theme.Gh
 import com.mobilegh.i18n.tr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -89,8 +86,6 @@ private fun VideoDialog(onClose: () -> Unit, content: @Composable () -> Unit) {
         content = content,
     )
 }
-
-private val SPEEDS = listOf(0.5f, 1f, 1.25f, 1.5f, 2f)
 
 /** [onPlayer] 只给测试用：拿到播放器后可以读播放状态，正常使用不传。 */
 @Composable
@@ -129,7 +124,11 @@ private fun rememberVideoPlayer(src: String): ExoPlayer {
 }
 
 @Composable
-private fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier) {
+private fun VideoSurface(
+    player: ExoPlayer,
+    modifier: Modifier = Modifier,
+    onExpand: (() -> Unit)? = null,
+) {
     var failed by remember(player) { mutableStateOf(player.playerError != null) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
@@ -140,8 +139,23 @@ private fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier) {
     }
     Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
         AndroidView(
-            factory = { context -> PlayerView(context).apply { useController = true } },
-            update = { it.player = player },
+            factory = { context ->
+                PlayerView(context).apply {
+                    setControllerAutoShow(onExpand == null)
+                    setShowPreviousButton(false)
+                    setShowNextButton(false)
+                    if (onExpand != null) {
+                        setShowRewindButton(false)
+                        setShowFastForwardButton(false)
+                    }
+                }
+            },
+            update = { view ->
+                view.setFullscreenButtonClickListener(
+                    onExpand?.let { expand -> PlayerView.FullscreenButtonClickListener { expand() } },
+                )
+                view.player = player
+            },
             onRelease = { it.player = null },
             modifier = Modifier.matchParentSize(),
         )
@@ -154,11 +168,9 @@ private fun VideoSurface(player: ExoPlayer, modifier: Modifier = Modifier) {
 
 @Composable
 private fun FullVideo(src: String, player: ExoPlayer, onClose: () -> Unit) {
-    val g = Gh.c
     val ctx = LocalContext.current
     val fileName = remember(src) { src.substringBefore('?').substringAfterLast('/').ifBlank { "video.mp4" } }
-    var speed by remember(player) { mutableFloatStateOf(player.playbackParameters.speed) }
-    Column(Modifier.fillMaxSize().background(Color.Black)) {
+    Column(Modifier.fillMaxSize().background(Color.Black).navigationBarsPadding()) {
         // 全屏对话框不会自动避开系统栏：顶部让出状态栏，底部让出导航栏，否则关闭按钮会被时间和图标挡住
         Row(
             Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
@@ -173,48 +185,16 @@ private fun FullVideo(src: String, player: ExoPlayer, onClose: () -> Unit) {
             OcButton(R.drawable.oc_download, { ctx.downloadFile(src, fileName, isPrivate = false, mimeType = "video/mp4") }, Color.White, description = tr("保存到本机"))
         }
         VideoSurface(player, Modifier.fillMaxWidth().weight(1f))
-        // 倍速：ExoPlayer 的默认控制条没有这个按钮，所以单独放一行
-        Row(
-            Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 10.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SPEEDS.forEach { s ->
-                val selected = s == speed
-                Box(
-                    Modifier.padding(horizontal = 4.dp).size(width = 52.dp, height = 32.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (selected) g.accent else Color.White.copy(alpha = 0.15f))
-                        .clickable(role = Role.Button) {
-                            speed = s
-                            player.playbackParameters = PlaybackParameters(s)
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        speedLabel(s),
-                        color = if (selected) Color.White else Color.White.copy(alpha = 0.85f),
-                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-        }
     }
 }
-
-/** 1x、1.25x 这类写法：整数不带小数点 */
-private fun speedLabel(s: Float): String = (if (s % 1f == 0f) s.toInt().toString() else s.toString()) + "x"
 
 @Composable
 internal fun InlineVideo(src: String, modifier: Modifier, preview: @Composable () -> Unit) = key(src) {
     var started by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
     val player = if (started) rememberVideoPlayer(src) else null
-    InlineMediaFrame(modifier, started, expanded, { started = true }, {
-        started = true
-        expanded = true
-    }, preview) {
-        if (player != null) VideoSurface(player, Modifier.fillMaxSize())
+    InlineMediaFrame(modifier, started, expanded, { started = true }, preview) {
+        if (player != null) VideoSurface(player, Modifier.fillMaxSize(), onExpand = { expanded = true })
     }
     if (expanded && player != null) VideoDialog({ expanded = false }) {
         FullVideo(src, player) { expanded = false }
@@ -227,8 +207,8 @@ private fun InlineMediaFrame(
     started: Boolean,
     expanded: Boolean,
     onPlay: () -> Unit,
-    onExpand: () -> Unit,
     preview: @Composable () -> Unit,
+    onExpand: (() -> Unit)? = null,
     surface: @Composable () -> Unit,
 ) {
     Box(modifier, contentAlignment = Alignment.Center) {
@@ -245,16 +225,18 @@ private fun InlineMediaFrame(
                 Oc(R.drawable.oc_play, Color.White, 24.dp, contentDescription = tr("播放"))
             }
         }
-        Row(
-            Modifier.align(if (started) Alignment.TopEnd else Alignment.BottomEnd).padding(6.dp)
-                .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.64f))
-                .clickable(role = Role.Button, onClick = onExpand)
-                .heightIn(min = 36.dp).padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Oc(R.drawable.oc_screen_full, Color.White, 14.dp)
-            Spacer(Modifier.width(4.dp))
-            Text(tr("放大播放"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        if (onExpand != null) {
+            Row(
+                Modifier.align(if (started) Alignment.TopEnd else Alignment.BottomEnd).padding(6.dp)
+                    .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.64f))
+                    .clickable(role = Role.Button, onClick = onExpand)
+                    .heightIn(min = 36.dp).padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Oc(R.drawable.oc_screen_full, Color.White, 14.dp)
+                Spacer(Modifier.width(4.dp))
+                Text(tr("放大播放"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            }
         }
     }
 }
@@ -311,10 +293,10 @@ internal fun InlineYouTube(id: String, title: String, modifier: Modifier, previe
     val surface: @Composable () -> Unit = {
         if (web != null) YouTubeSurface(web, id, title, failed.value)
     }
-    InlineMediaFrame(modifier, started, expanded, { started = true }, {
+    InlineMediaFrame(modifier, started, expanded, { started = true }, preview, onExpand = {
         started = true
         expanded = true
-    }, preview, surface)
+    }, surface = surface)
     if (expanded && web != null) VideoDialog({ expanded = false }) {
         Column(Modifier.fillMaxSize().background(Color.Black).navigationBarsPadding()) {
             Row(

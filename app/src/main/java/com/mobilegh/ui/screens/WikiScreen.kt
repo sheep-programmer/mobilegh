@@ -5,8 +5,6 @@ import androidx.compose.foundation.layout.Column
 import com.mobilegh.ui.components.verticalScrollWithBar
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -14,6 +12,8 @@ import com.mobilegh.R
 import com.mobilegh.data.GitHub
 import com.mobilegh.data.Wiki
 import com.mobilegh.nav.rememberLoader
+import com.mobilegh.ui.screens.readingPositionKey
+import com.mobilegh.ui.screens.rememberEntryScrollState
 import com.mobilegh.i18n.tr
 import com.mobilegh.ui.components.EmptyState
 import com.mobilegh.ui.components.HtmlView
@@ -52,7 +52,8 @@ fun WikiScreen(owner: String, name: String, page: String?) {
             TranslationMoreMenu(emptyList())
         },
     ) { pad ->
-        val scrollState = rememberScrollState()
+        val positionKey = readingPositionKey("WIKI", owner, name, Wiki.pageName(page))
+        val scrollState = rememberEntryScrollState(positionKey)
         val scope = androidx.compose.runtime.rememberCoroutineScope()
         val density = androidx.compose.ui.platform.LocalDensity.current
         LoadBox(html, Modifier.padding(pad).fillMaxSize()) { body ->
@@ -68,6 +69,7 @@ fun WikiScreen(owner: String, name: String, page: String?) {
                     HtmlView(
                         body,
                         baseUrl = Wiki.baseUrl(owner, name),
+                        readingPositionKey = positionKey,
                         onAnchor = { y ->
                             scope.launch { scrollState.animateScrollTo(with(density) { (y + 12).dp.roundToPx() }) }
                         },

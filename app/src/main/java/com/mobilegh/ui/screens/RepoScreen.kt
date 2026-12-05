@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
@@ -78,6 +77,8 @@ import com.mobilegh.nav.rememberLoader
 import com.mobilegh.nav.retain
 import com.mobilegh.nav.guarded
 import com.mobilegh.nav.sameAccount
+import com.mobilegh.ui.screens.rememberEntryLazyListState
+import com.mobilegh.ui.screens.readingPositionKey
 import com.mobilegh.ui.components.addLinkActions
 import com.mobilegh.ui.components.Avatar
 import com.mobilegh.ui.components.Chips
@@ -146,8 +147,6 @@ import com.mobilegh.nav.friendly
 import com.mobilegh.ui.components.RadioRow
 import com.mobilegh.ui.components.SwitchRow
 import com.mobilegh.ui.theme.Gh
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
@@ -217,7 +216,6 @@ fun RepoScreen(owner: String, name: String) {
     var anchorRequest by remember { mutableStateOf<HtmlAnchorRequest?>(null) }
     val headings = readme.data?.second.orEmpty()
     var zipInfo by remember { mutableStateOf<FileInfo?>(null) }
-    val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
 
@@ -227,6 +225,8 @@ fun RepoScreen(owner: String, name: String) {
     val canPush = r?.let { it.permissions?.push == true && !it.archived } == true
     val branch = ref.value ?: r?.defaultBranch
     val readmeRef = Api.encodePath(requestedRef ?: header?.defaultBranch ?: "HEAD")
+    val positionKey = readingPositionKey("README", owner, name, readingPositionRef(requestedRef))
+    val listState = rememberEntryLazyListState(positionKey)
 
     Page(
         name, subtitle = owner,
@@ -525,6 +525,7 @@ fun RepoScreen(owner: String, name: String) {
                                     ReadmeBody(
                                         html,
                                         baseUrl = readmeBaseUrl(owner, name, readmeRef, html),
+                                        positionKey = positionKey,
                                         onAnchor = { y ->
                                             scope.launch {
                                                 val targetPx = with(density) { (y + 44).dp.roundToPx().coerceAtLeast(0) }
@@ -959,11 +960,13 @@ private fun ReadmeBody(
     baseUrl: String,
     onAnchor: (Int) -> Unit,
     anchorRequest: HtmlAnchorRequest?,
+    positionKey: String,
 ) {
     HtmlView(
         html,
         modifier = Modifier.fillMaxWidth(),
         baseUrl = baseUrl,
+        readingPositionKey = positionKey,
         onAnchor = onAnchor,
         anchorRequest = anchorRequest,
         fullHeight = true,

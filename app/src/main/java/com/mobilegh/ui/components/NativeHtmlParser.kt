@@ -191,6 +191,10 @@ internal object HtmlParser {
         val trimmed = rel.trim()
         if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("data:")) return trimmed
         if (trimmed.contains("://")) return trimmed
+        when (externalLinkKind(trimmed)) {
+            ExternalLinkKind.Mail, ExternalLinkKind.Phone -> return trimmed
+            else -> Unit
+        }
         val baseUri = runCatching { URI(baseUrl) }.getOrNull()
         val beforeAnchor = trimmed.substringBefore('#')
         val queryPart = if ('?' in beforeAnchor) "?" + beforeAnchor.substringAfter('?') else ""

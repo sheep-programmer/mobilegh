@@ -22,6 +22,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,11 +37,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,6 +56,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1096,13 +1102,13 @@ private fun AccelerationSetting(
 @Composable
 private fun NetworkSection(onAdd: () -> Unit, onApi: () -> Unit, onLogin: () -> Unit) {
     val g = Gh.c
+    val enabledNodes = Net.enabledNodes
     LaunchedEffect(Unit) {
-        // 结果超过 30 分钟则重新测速
-        if (System.currentTimeMillis() - Net.lastTest > 30 * 60_000) Net.speedTestAsync()
+        Net.refreshMirrorsAndProbeAsync(fullProbe = true)
     }
     SectionTitle(tr("加速节点")) {
         if (Net.testing) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = g.fgMuted)
-        else com.mobilegh.ui.components.TextLink(tr("立即测速")) { Net.speedTestAsync() }
+        else com.mobilegh.ui.components.TextLink(tr("立即测速")) { Net.refreshMirrorsAndProbeAsync(fullProbe = true, forceRefresh = true) }
     }
     MenuGroup {
         AccelerationSetting(
@@ -1111,7 +1117,7 @@ private fun NetworkSection(onAdd: () -> Unit, onApi: () -> Unit, onLogin: () -> 
             description = tr("源码原文、raw 文件与 README 图片"),
             mode = Net.rawMode,
             selected = Net.rawNode(),
-            options = Net.nodes,
+            options = enabledNodes,
             onMode = Net::changeRawMode,
             onNode = Net::setRawManual,
         )
@@ -1122,7 +1128,7 @@ private fun NetworkSection(onAdd: () -> Unit, onApi: () -> Unit, onLogin: () -> 
             description = tr("Release、源码压缩包、文件下载与 git clone"),
             mode = Net.downloadMode,
             selected = Net.downloadNode(),
-            options = Net.nodes.filter { it.type != NodeType.JsDelivr },
+            options = enabledNodes.filter { it.type != NodeType.JsDelivr },
             onMode = Net::changeDownloadMode,
             onNode = Net::setDownloadManual,
         )
@@ -1132,45 +1138,10 @@ private fun NetworkSection(onAdd: () -> Unit, onApi: () -> Unit, onLogin: () -> 
         Column {
             val raw = Net.rawNode().id
             val dl = Net.downloadNode().id
-            Net.nodes.forEachIndexed { i, n ->
-                if (i > 0) HDivider()
-                val ms = Net.latency[n.id]
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        Modifier.size(8.dp).background(
-                            when {
-                                ms == null -> g.neutralMuted
-                                ms < 0 -> g.danger
-                                ms < 600 -> g.success
-                                ms < 1500 -> g.attention
-                                else -> g.severe
-                            },
-                            CircleShape,
-                        ),
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(n.name, fontSize = 14.sp, color = g.fg, fontWeight = if (n.id == raw || n.id == dl) FontWeight.SemiBold else null)
-                        Text(
-                            when (n.type) {
-                                NodeType.Direct -> tr("官方地址")
-                                NodeType.JsDelivr -> tr("CDN · 图片/文件（分支内容可能有缓存）")
-                                NodeType.Prefix -> if (n.custom) tr("自定义代理 · 文件/下载/克隆") else tr("代理 · 文件/下载/克隆")
-                            },
-                            fontSize = 11.sp, color = g.fgMuted,
-                        )
-                    }
-                    if (n.id == raw) { Pill(tr("文件"), g.accent); Spacer(Modifier.width(4.dp)) }
-                    if (n.id == dl) { Pill(tr("下载"), g.done); Spacer(Modifier.width(4.dp)) }
-                    Text(
-                        when { ms == null -> "—"; ms < 0 -> tr("超时"); else -> "${ms}ms" },
-                        fontSize = 12.sp, fontFamily = FontFamily.Monospace,
-                        color = if (ms != null && ms < 0) g.danger else g.fgMuted,
-                    )
-                    if (n.custom) OcButton(R.drawable.oc_x, { Net.removeCustom(n.id) }, g.fgMuted)
+            Net.nodes.sortedBy { !Net.isNodeEnabled(it.id) }.forEachIndexed { i, node ->
+                key(node.id) {
+                    if (i > 0) HDivider()
+                    AccelerationNodeRow(node, activeForFiles = node.id == raw, activeForDownloads = node.id == dl)
                 }
             }
         }
@@ -1193,6 +1164,75 @@ private fun NetworkSection(onAdd: () -> Unit, onApi: () -> Unit, onLogin: () -> 
         tr("应用网络代理只作用于 App 内的 API、登录与授权请求，不影响加速节点，也不影响系统下载器。"),
         Modifier.padding(horizontal = 20.dp, vertical = 6.dp), fontSize = 12.sp, lineHeight = 18.sp, color = g.fgMuted,
     )
+}
+
+@Composable
+private fun AccelerationNodeRow(node: CdnNode, activeForFiles: Boolean, activeForDownloads: Boolean) {
+    val g = Gh.c
+    val enabled = Net.isNodeEnabled(node.id)
+    val ms = Net.latency[node.id]
+    val latencyColor = when {
+        !enabled || ms == null -> g.neutralMuted
+        ms < 0 -> g.danger
+        ms < 600 -> g.success
+        ms < 1500 -> g.attention
+        else -> g.severe
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(8.dp).background(latencyColor, CircleShape))
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                node.name,
+                fontSize = 14.sp,
+                color = if (enabled) g.fg else g.fgMuted,
+                fontWeight = if (activeForFiles || activeForDownloads) FontWeight.SemiBold else null,
+            )
+            Text(
+                when (node.type) {
+                    NodeType.Direct -> tr("官方地址")
+                    NodeType.JsDelivr -> tr("CDN · 图片/文件（分支内容可能有缓存）")
+                    NodeType.Prefix -> if (node.custom) tr("自定义代理 · 文件/下载/克隆") else tr("代理 · 文件/下载/克隆")
+                },
+                fontSize = 11.sp,
+                color = g.fgMuted,
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (activeForFiles) Pill(tr("文件"), g.accent)
+                if (activeForDownloads) Pill(tr("下载"), g.done)
+                Text(
+                    when {
+                        !enabled -> tr("已禁用")
+                        ms == null -> "—"
+                        ms < 0 -> tr("超时")
+                        else -> "${ms}ms"
+                    },
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = if (enabled && ms != null && ms < 0) g.danger else g.fgMuted,
+                )
+            }
+        }
+        if (node.type != NodeType.Direct) {
+            Spacer(Modifier.width(8.dp))
+            val tick = com.mobilegh.ui.components.rememberTick()
+            Switch(
+                checked = enabled,
+                onCheckedChange = { tick(); Net.setNodeEnabled(node.id, it) },
+                modifier = Modifier.semantics { contentDescription = node.name },
+                colors = SwitchDefaults.colors(
+                    checkedTrackColor = g.btnPrimary,
+                    checkedThumbColor = Color.White,
+                    uncheckedTrackColor = g.neutralMuted,
+                    uncheckedBorderColor = g.border,
+                ),
+            )
+        }
+        if (node.custom) OcButton(R.drawable.oc_x, { Net.removeCustom(node.id) }, g.fgMuted, description = tr("删除"))
+    }
 }
 
 /** 设置备份：导出为 JSON（复制到剪贴板）或粘贴导入；明确列出不包含的内容 */

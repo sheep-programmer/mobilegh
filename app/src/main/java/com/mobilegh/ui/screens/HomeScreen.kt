@@ -66,9 +66,9 @@ fun HomeScreen() {
     val userStatus = rememberLoader("home-status:$login") { runCatching { UserStatusApi.getStatus(login, isViewer = true) }.getOrNull() }
     var showStatusSheet by remember { mutableStateOf(false) }
     var showProfilePopup by remember { mutableStateOf(false) }
-    val invites = rememberLoader("inv") { f ->
-        GitHub.repoInvitations(f).size + runCatching { GitHub.orgInvitations(f).size }.getOrDefault(0)
-    }
+    val repoInvites = rememberLoader("home-repo-invites") { GitHub.repoInvitations(it).size }
+    val orgInvites = rememberLoader("home-org-invites") { GitHub.orgInvitations(it).size }
+    val invitationCount = ((repoInvites.data ?: 0) + (orgInvites.data ?: 0)).takeIf { it > 0 }
     val pinned = rememberLoader("home-pinned:$login") { runCatching { GitHub.pinned(login) }.getOrDefault(emptyList()) }
     val state = rememberLazyListState()
     val layout = HomePrefs.layout()
@@ -101,7 +101,7 @@ fun HomeScreen() {
             onDrafts = { nav.push(Screen.Drafts) },
             onSettings = { nav.push(Screen.Settings) },
             onInvitations = { nav.push(Screen.Invitations) },
-            invitationsCount = invites.data?.takeIf { it > 0 },
+            invitationsCount = invitationCount,
         ),
     ) { nav.push(savedSearchScreen(it.query)) }
     com.mobilegh.nav.OnTabReselect(Tab.Home) { state.animateScrollToItem(0) }
@@ -113,7 +113,8 @@ fun HomeScreen() {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val unread by Badges.unreadFlow.collectAsState()
-    val refreshing = me.refreshing || userStatus.refreshing || lists.refreshing || invites.refreshing || pinned.refreshing
+    val refreshing = me.refreshing || userStatus.refreshing || lists.refreshing || pinned.refreshing ||
+        repoInvites.refreshing || orgInvites.refreshing
 
     Page(
         title = tr("首页"),
@@ -165,7 +166,8 @@ fun HomeScreen() {
             onRefresh = {
                 me.refresh()
                 userStatus.refresh()
-                invites.refresh()
+                repoInvites.refresh()
+                orgInvites.refresh()
                 lists.refresh()
                 pinned.refresh()
             },
@@ -175,7 +177,7 @@ fun HomeScreen() {
                 modifier = Modifier.fillMaxSize(),
                 state = state,
             ) {
-                invites.data?.takeIf { it > 0 }?.let { n ->
+                invitationCount?.let { n ->
                     item { HomeInviteBanner(n) { nav.push(Screen.Invitations) } }
                 }
 

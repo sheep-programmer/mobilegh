@@ -182,12 +182,14 @@ object SettingsBackup {
             if (Net.custom.none { it.base == base }) Net.addCustom(node.name, node.base)
             Net.custom.firstOrNull { it.base == base }?.let { newIdByBackupId[node.id] = it.id }
         }
+        val enabledNodes = Net.enabledNodes
+        val enabledBuiltins = enabledNodes.filterNot { it.custom }
         val raw = resolveImportedNodeSelection(
             p.acceleration.mode,
             p.acceleration.manualId,
             newIdByBackupId[p.acceleration.manualId],
-            Net.nodes,
-            Net.builtins,
+            enabledNodes,
+            enabledBuiltins,
             download = false,
         )
         val legacyDownload = isLegacyJsDelivrDownloadBackup(p.acceleration, Net.builtins)
@@ -195,8 +197,8 @@ object SettingsBackup {
             p.acceleration.downloadMode,
             p.acceleration.downloadManualId,
             newIdByBackupId[p.acceleration.downloadManualId],
-            Net.nodes,
-            Net.builtins,
+            enabledNodes,
+            enabledBuiltins,
             download = true,
             legacyDownloadFallback = legacyDownload,
         )

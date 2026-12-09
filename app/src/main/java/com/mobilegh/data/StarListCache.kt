@@ -74,9 +74,10 @@ object StarListCache {
         claimed: Boolean,
         revision: Long,
         nowMs: Long = System.currentTimeMillis(),
+        loadedRevision: Long = snapshot.loadedRevision,
     ): Boolean {
         if (!hasData) return false
-        if (!claimed && !isStale(snapshot.loadedRevision, revision)) return false
+        if (!claimed && !isStale(loadedRevision, revision)) return false
         if (!canAttemptSilentRefresh(snapshot, nowMs)) return false
         snapshot.silentRetryAfterMs = nowMs + SILENT_RETRY_BACKOFF_MS
         return true

@@ -9,7 +9,8 @@ import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -59,9 +60,13 @@ import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
@@ -162,8 +167,7 @@ fun AppRoot(nav: Navigator) {
     }
 }
 
-/** 页面切换动画时长（毫秒） */
-internal const val NAV_TRANSITION_MS = 260
+private val pageEasing = CubicBezierEasing(0.2f, 0.72f, 0.24f, 1f)
 
 @Composable
 private fun Main(nav: Navigator) {
@@ -236,6 +240,7 @@ private fun Main(nav: Navigator) {
         }
     }
 
+    val slideDirection = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
     // 剪贴板提示与链接菜单叠在最上层，任何页面（包括详情页自己的 Scaffold）都不会把它们挡住
     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)), contentAlignment = Alignment.TopCenter) {
         RootAdaptiveLayout(nav) { useRail ->
@@ -245,26 +250,19 @@ private fun Main(nav: Navigator) {
                 contentWindowInsets = WindowInsets(0),
             ) { pad ->
                 AnimatedContent(
-                    modifier = Modifier.padding(pad),
+                    modifier = Modifier.padding(pad).fillMaxSize().clipToBounds(),
                     targetState = nav.stack.lastOrNull(),
                     contentKey = { it?.id ?: "root" },
                     transitionSpec = {
-                        // 页面本身不透明，只做平移：不用整页透明度动画（会让整页走离屏图层，列表页上很耗）。
-                        // 进入：新页从右滑入并压在旧页上，旧页轻微左移；返回时反过来，离开的页盖在上面滑出。
-                        val move = tween<IntOffset>(NAV_TRANSITION_MS, easing = FastOutSlowInEasing)
-                        if (nav.lastWasPush) {
-                            ContentTransform(
-                                targetContentEnter = slideInHorizontally(move) { it },
-                                initialContentExit = slideOutHorizontally(move) { -it / 5 },
-                                targetContentZIndex = 1f,
-                            )
-                        } else {
-                            ContentTransform(
-                                targetContentEnter = slideInHorizontally(move) { -it / 5 },
-                                initialContentExit = slideOutHorizontally(move) { it },
-                                targetContentZIndex = -1f,
-                            )
-                        }
+                        val forward = nav.lastWasPush
+                        val move = tween<IntOffset>(if (forward) 290 else 250, easing = pageEasing)
+                        // Keep both pages opaque. The detail page travels over the page below it.
+                        ContentTransform(
+                            targetContentEnter = slideInHorizontally(move) { slideDirection * if (forward) it else -it / 7 },
+                            initialContentExit = slideOutHorizontally(move) { slideDirection * if (forward) -it / 7 else it },
+                            targetContentZIndex = if (forward) 1f else -1f,
+                            sizeTransform = null,
+                        )
                     },
                     label = "nav",
                 ) { entry ->
@@ -387,11 +385,12 @@ internal fun RootNavigationBar(nav: Navigator, floating: Boolean = Session.float
 
 @Composable
 private fun RootTabs(nav: Navigator, holder: SaveableStateHolder) {
-    Box(Modifier.fillMaxSize()) {
-        val entry = nav.tabEntries.getValue(nav.tab)
+    val tab = nav.tab
+    TabPageMotion(tab) {
+        val entry = nav.tabEntries.getValue(tab)
         CompositionLocalProvider(LocalEntry provides entry) {
-            holder.SaveableStateProvider("tab-${nav.tab.name}") {
-                when (nav.tab) {
+            holder.SaveableStateProvider("tab-${tab.name}") {
+                when (tab) {
                     Tab.Home -> HomeScreen()
                     Tab.Repos -> ReposTab()
                     Tab.Star -> StarTab()
@@ -401,6 +400,23 @@ private fun RootTabs(nav: Navigator, holder: SaveableStateHolder) {
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun TabPageMotion(tab: Tab, content: @Composable () -> Unit) {
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+    val lastTab = remember { mutableStateOf(tab) }
+    val offset = remember(tab) { Animatable(tab.ordinal.compareTo(lastTab.value.ordinal).toFloat()) }
+    SideEffect { lastTab.value = tab }
+    LaunchedEffect(offset) {
+        if (offset.value != 0f) offset.animateTo(0f, tween(210, easing = pageEasing))
+    }
+    // The previous tab leaves composition immediately, including its tab-specific effects.
+    Box(Modifier.fillMaxSize().clipToBounds()) {
+        Box(Modifier.fillMaxSize().graphicsLayer {
+            translationX = direction * 24.dp.toPx() * offset.value
+        }) { content() }
     }
 }
 

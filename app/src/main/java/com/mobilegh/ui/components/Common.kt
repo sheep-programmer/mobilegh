@@ -38,7 +38,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -284,9 +283,7 @@ fun HDivider(modifier: Modifier = Modifier) = HorizontalDivider(modifier, thickn
 
 @Composable
 fun Loading(modifier: Modifier = Modifier.fillMaxSize()) {
-    Box(modifier, contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(Modifier.size(28.dp), color = Gh.c.fgMuted, strokeWidth = 2.5.dp)
-    }
+    LoadingDots(modifier)
 }
 
 @Composable
@@ -432,11 +429,7 @@ fun <T> PagedList(
     }
     val refresh = { onRefresh(); pager.refresh() }
     PullToRefreshBox(pager.refreshing, onRefresh = refresh, modifier.clipToBounds()) {
-        Column(Modifier.fillMaxSize()) {
-            if (pager.silentRefreshing && pager.items.isNotEmpty()) {
-                SilentRefreshBanner()
-            }
-            ScrollbarLazyColumn(Modifier.fillMaxWidth().weight(1f), state = state, contentPadding = contentPadding) {
+        ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = contentPadding) {
             header()
             val combined = pager.items + extraItems
             val filtered = if (itemFilter == null) combined else combined.filter(itemFilter)
@@ -464,13 +457,16 @@ fun <T> PagedList(
             // 首批数据插到占位项上方时会跟随它滚到列表中部/底部，而不是停在顶部
             val footerKey = if (shown.isEmpty()) EMPTY_KEY else FOOTER_KEY
             item(key = footerKey) {
-                // 列表为空时，加载、错误与空状态都在剩余可见区域居中
+                // 首屏骨架紧跟列表头部，空状态与首屏错误在剩余可见区域居中。
                 val fill = if (shown.isEmpty()) Modifier.fillMaxWidth().heightIn(min = remainingHeight(state, footerKey)) else Modifier.fillMaxWidth()
                 when {
                     pager.error != null && pager.items.isEmpty() -> ErrorState(pager.error!!, fill, retry = pager::retry)
                     pager.error != null -> Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                         TextLink(tr("加载失败，点击重试")) { pager.retry() }
                     }
+                    pager.loading && !pager.refreshing && shown.isEmpty() -> LoadingSkeleton(
+                        Modifier.padding(horizontal = 20.dp, vertical = 8.dp), list = true,
+                    )
                     pager.loading && !pager.refreshing -> Loading(fill.padding(24.dp))
                     !autoLoad && !pager.loading && !pager.end && shown.isEmpty() -> EmptyState(
                         filteredEmpty, emptyIcon, fill, tr("加载更多"), { pager.loadMore() },
@@ -485,6 +481,8 @@ fun <T> PagedList(
                 }
             }
         }
+        if (pager.silentRefreshing && pager.items.isNotEmpty()) {
+            SilentRefreshBanner(Modifier.align(Alignment.TopCenter))
         }
     }
 }

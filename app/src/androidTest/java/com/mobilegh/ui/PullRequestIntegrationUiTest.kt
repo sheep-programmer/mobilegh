@@ -27,6 +27,7 @@ import com.mobilegh.data.Repo
 import com.mobilegh.data.Session
 import com.mobilegh.data.StarListCache
 import com.mobilegh.data.User
+import com.mobilegh.data.UserLists
 import com.mobilegh.nav.Loader
 import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
@@ -70,6 +71,32 @@ class PullRequestIntegrationUiTest {
         return Navigator().also { navigator = it }
     }
 
+    private fun seedStarFeed(
+        nav: Navigator,
+        repos: List<Repo> = emptyList(),
+        query: String = "",
+        revision: Long = StarListCache.starRevision,
+        fetch: suspend (Int, Boolean) -> List<Repo> = { _, _ -> error("Unexpected Star feed request") },
+    ) {
+        val key = "rl-starred:$TEST_LOGIN:$TEST_LOGIN:0:true:$query:true:session:${Session.generation}"
+        nav.root.bag[key] = Pager(nav.root.scope, fetch = fetch).apply {
+            restoreFrom(repos, pages = 1, ended = true)
+        }
+        nav.root.bag["$key:loaded-revision"] = longArrayOf(revision)
+    }
+
+    private fun seedStarLists(nav: Navigator, vararg lists: GitHubStarList) {
+        val catalog = lists.toList()
+        nav.root.bag["star-lists:$TEST_LOGIN:$TEST_LOGIN:${Session.generation}"] =
+            Loader(nav.root.scope) { catalog }.apply { accept(catalog) }
+    }
+
+    private fun seedListDetail(nav: Navigator, listId: String, pager: Pager<Repo>) {
+        val key = "rl-list:$TEST_LOGIN:$listId:true"
+        nav.root.bag[key] = pager
+        nav.root.bag["$key:loaded-revision"] = longArrayOf(UserLists.changes.value)
+    }
+
     @Test fun sharedListBrowserIsClearedWhenTheAccountGenerationChanges() {
         val previousGeneration = Session.generation
         var initial: com.mobilegh.ui.screens.ListBrowserState? = null
@@ -98,20 +125,16 @@ class PullRequestIntegrationUiTest {
         val longName = "A very long Star list name whose metadata must not squeeze or overlap the title"
         val list = GitHubStarList("list-1", longName, "", true, "learning", TEST_LOGIN, 128)
         val repo = Repo(42, "Hello-World", "octocat/Hello-World", User(login = "octocat"))
-        val nav = signInFixture()
-        val catalog = Loader(nav.root.scope) { listOf(list) }.also { it.accept(listOf(list)) }
-        nav.root.bag["star-lists:$TEST_LOGIN:$TEST_LOGIN:${Session.generation}"] = catalog
-        val feed = Pager<Repo>(nav.root.scope, fetch = { _, _ -> emptyList() }).also {
-            it.end = true
-            it.loadedOnce = true
+        val nav = compose.runOnUiThread {
+            signInFixture().also {
+                seedStarFeed(it)
+                seedStarLists(it, list)
+                val detail = Pager<Repo>(it.root.scope).apply {
+                    restoreFrom(listOf(repo), pages = 1, ended = true)
+                }
+                seedListDetail(it, list.id, detail)
+            }
         }
-        nav.root.bag["rl-starred:$TEST_LOGIN:0:true::true"] = feed
-        val detail = Pager<Repo>(nav.root.scope, fetch = { _, _ -> listOf(repo) }).also {
-            it.items += repo
-            it.end = true
-            it.loadedOnce = true
-        }
-        nav.root.bag["rl-list:list-1:true"] = detail
 
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
@@ -123,18 +146,20 @@ class PullRequestIntegrationUiTest {
             }
         }
         compose.onNodeWithText("列表").performClick()
-        val row = compose.onNodeWithText(longName).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText(longName))
+        val row = compose.onNodeWithText(longName).assertIsDisplayed()
         val title = compose.onNodeWithText(longName, useUnmergedTree = true).assertIsDisplayed()
-        val private = compose.onNodeWithText("私有", useUnmergedTree = true).assertIsDisplayed()
+        val metadata = compose.onNodeWithText("私有 · 128 个仓库", useUnmergedTree = true).assertIsDisplayed()
         val titleBounds = title.getUnclippedBoundsInRoot()
-        val metadataBounds = private.getUnclippedBoundsInRoot()
+        val metadataBounds = metadata.getUnclippedBoundsInRoot()
         assertTrue("列表标签不能压住名称：title=$titleBounds, metadata=$metadataBounds", metadataBounds.top >= titleBounds.bottom)
         row.performClick()
-        compose.onNode(hasScrollAction()).performScrollToNode(hasText("Hello-World", substring = true))
-        compose.onNodeWithText("Hello-World", substring = true).assertIsDisplayed()
-        compose.onNodeWithContentDescription("更多操作").performClick()
-        compose.onNodeWithText("移除").assertIsDisplayed()
         compose.onNodeWithText("移除分类不会取消 Star。").assertIsDisplayed()
+        val repoLabel = "${repo.owner.login} / ${repo.name}"
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText(repoLabel))
+        compose.onNodeWithText(repoLabel).assertIsDisplayed()
+        compose.onNodeWithContentDescription("更多").performClick()
+        compose.onNodeWithText("移除").assertIsDisplayed()
     }
 
     @Test fun searchStatusKeepsDirectionVisibleAtLargeFonts() {
@@ -153,20 +178,13 @@ class PullRequestIntegrationUiTest {
     }
 
     @Test fun starFeedRowsStayBelowSearchAndSortWhenSwitchingTabs() {
-        val nav = compose.runOnUiThread { signInFixture() }
-        val repo = Repo(id = 42, name = "layout-fixture", owner = User(login = "octocat"))
-        compose.runOnUiThread {
-            val feedKey = "rl-starred:$TEST_LOGIN:0:true::true"
-            nav.root.bag[feedKey] = Pager<Repo>(nav.root.scope).apply {
-                restoreFrom(listOf(repo), pages = 1, ended = true)
+        val repo = Repo(42, "layout-fixture", "octocat/layout-fixture", User(login = "octocat"))
+        val list = GitHubStarList("reading", "Layout fixture list", "", false, "reading", TEST_LOGIN, 1)
+        val nav = compose.runOnUiThread {
+            signInFixture().also {
+                seedStarFeed(it, repos = listOf(repo))
+                seedStarLists(it, list)
             }
-            StarListCache.snapshot<Repo>(feedKey, Session.generation).apply {
-                loadedAtMs = System.currentTimeMillis()
-                loadedRevision = StarListCache.starRevision
-            }
-            val catalog = listOf(GitHubStarList("reading", "Layout fixture list", "", false, "reading", TEST_LOGIN, 1))
-            nav.root.bag["star-lists:$TEST_LOGIN:$TEST_LOGIN:${Session.generation}"] =
-                Loader(nav.root.scope) { catalog }.apply { accept(catalog) }
         }
         compose.setContent {
             MobileGhTheme {
@@ -179,7 +197,7 @@ class PullRequestIntegrationUiTest {
         fun assertFeedLayout() {
             val search = compose.onNodeWithContentDescription("搜索 Star").assertIsDisplayed().getUnclippedBoundsInRoot()
             val sort = compose.onNodeWithText("倒序", useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
-            val title = compose.onNodeWithText("layout-fixture", substring = true).assertIsDisplayed().getUnclippedBoundsInRoot()
+            val title = compose.onNodeWithText("octocat / layout-fixture").assertIsDisplayed().getUnclippedBoundsInRoot()
             assertTrue("Search must end before the sort row: search=$search, sort=$sort", search.bottom <= sort.top)
             assertTrue("Sort must end before the first repository: sort=$sort, title=$title", sort.bottom <= title.top)
         }
@@ -273,35 +291,25 @@ class PullRequestIntegrationUiTest {
     }
 
     @Test fun localListDetailSearchPagesOnlyAfterAnExplicitRequest() {
-        val nav = signInFixture()
-        val list = GitHubStarList("list-1", "Reading", "", true, "reading", TEST_LOGIN, 1)
-        val repo = Repo(42, "Hello-World", "octocat/Hello-World", User(login = "octocat"))
-        val requests = AtomicInteger()
+        val list = GitHubStarList("list-1", "Reading", "", true, "reading", TEST_LOGIN, 40)
         val requestedPages = CopyOnWriteArrayList<Int>()
-        nav.root.bag["star-lists:$TEST_LOGIN:$TEST_LOGIN:${Session.generation}"] =
-            Loader(nav.root.scope) { listOf(list) }.also { it.accept(listOf(list)) }
-        nav.root.bag["rl-starred:$TEST_LOGIN:0:true::true"] = Pager<Repo>(nav.root.scope, fetch = { _, _ -> emptyList() }).also {
-            it.loadedOnce = true
-            it.end = true
+        val nav = compose.runOnUiThread { signInFixture() }
+        val detail = compose.runOnUiThread {
+            seedStarFeed(nav)
+            seedStarLists(nav, list)
+            Pager(nav.root.scope, pageSize = 20, fetch = { page, _ ->
+                requestedPages += page
+                if (page <= 2) List(20) { index ->
+                    val name = "Hello-$page-$index"
+                    Repo(page * 100L + index, name, "octocat/$name", User(login = "octocat"))
+                } else emptyList()
+            }).apply { loadMore() }
         }
-        val detail = Pager(nav.root.scope, pageSize = 20, fetch = { page, _ ->
-            requestedPages += page
-            requests.incrementAndGet()
-            if (page <= 2) List(20) { index ->
-                repo.copy(
-                    id = page * 100L + index,
-                    name = "Hello-$page-$index",
-                    fullName = "octocat/Hello-$page-$index",
-                )
-            } else emptyList()
-        })
-        detail.loadMore()
-        compose.waitUntil(5000) { requests.get() == 1 && !detail.loading }
+        compose.waitUntil(5000) { requestedPages == listOf(1) && !detail.loading }
         compose.runOnUiThread {
-            // 首屏数据已就绪；等详情完成首次布局后再允许自动分页，隔离搜索行为。
-            detail.loadedOnce = false
+            // Hold pagination until the user enters a query.
             detail.loading = true
-            nav.root.bag["rl-list:list-1:true"] = detail
+            seedListDetail(nav, list.id, detail)
         }
         compose.setContent {
             MobileGhTheme {
@@ -311,19 +319,18 @@ class PullRequestIntegrationUiTest {
             }
         }
         compose.onNodeWithText("列表").performClick()
-        compose.onNodeWithText("Reading").performClick()
-        compose.waitForIdle()
-        val initialRequests = requests.get()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText(list.name))
+        compose.onNodeWithText(list.name).performClick()
+        compose.onNodeWithText("octocat / Hello-1-0").assertIsDisplayed()
         compose.onNodeWithContentDescription("搜索列表内仓库").performTextReplacement("missing")
-        compose.onNodeWithContentDescription("应用搜索").performClick()
-        compose.waitForIdle()
+        compose.onNodeWithText("octocat / Hello-1-0").assertDoesNotExist()
         compose.runOnUiThread { detail.loading = false }
-        compose.waitForIdle()
-        compose.onNodeWithText("加载更多").assertIsDisplayed()
-        assertEquals("列表内本地搜索不能自动请求下一页；实际页码=$requestedPages", initialRequests, requests.get())
-        compose.onNodeWithText("加载更多").performClick()
-        compose.waitForIdle()
-        assertEquals(initialRequests + 1, requests.get())
+        compose.onNodeWithText("列表中没有匹配的仓库").assertIsDisplayed()
+        val loadMore = compose.onNodeWithText("加载更多").assertIsDisplayed()
+        assertEquals("列表内本地搜索不能自动请求下一页", listOf(1), requestedPages.toList())
+        loadMore.performClick()
+        compose.waitUntil(5000) { requestedPages.size >= 2 && !detail.loading }
+        assertEquals(listOf(1, 2), requestedPages.toList())
     }
 
     @Test fun forkShowsPartialOrganizationDiscoveryWarnings() {
@@ -350,21 +357,21 @@ class PullRequestIntegrationUiTest {
     }
 
     @Test fun onlyTheDisplayedRetainedStarFeedRefreshes() {
-        val nav = signInFixture()
-        nav.root.bag["star-lists:$TEST_LOGIN:$TEST_LOGIN:${Session.generation}"] =
-            Loader(nav.root.scope) { emptyList<GitHubStarList>() }.also { it.accept(emptyList()) }
         val visibleRequests = AtomicInteger()
         val abandonedRequests = AtomicInteger()
-        val visible = Pager<Repo>(nav.root.scope, fetch = { _, _ ->
-            visibleRequests.incrementAndGet()
-            emptyList()
-        }).also { it.loadedOnce = true; it.end = true }
-        val abandoned = Pager<Repo>(nav.root.scope, fetch = { _, _ ->
-            abandonedRequests.incrementAndGet()
-            emptyList()
-        }).also { it.loadedOnce = true; it.end = true }
-        nav.root.bag["rl-starred:$TEST_LOGIN:0:true::true"] = visible
-        nav.root.bag["rl-starred:$TEST_LOGIN:0:true:old:true"] = abandoned
+        val nav = compose.runOnUiThread {
+            signInFixture().also {
+                val staleRevision = StarListCache.starRevision - 1
+                seedStarFeed(it, revision = staleRevision) { _, _ ->
+                    visibleRequests.incrementAndGet()
+                    emptyList()
+                }
+                seedStarFeed(it, query = "old", revision = staleRevision) { _, _ ->
+                    abandonedRequests.incrementAndGet()
+                    emptyList()
+                }
+            }
+        }
         compose.setContent {
             MobileGhTheme {
                 CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.root) {

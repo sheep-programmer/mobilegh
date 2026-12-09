@@ -168,11 +168,11 @@ class IssuesComprehensiveVerificationTest {
             Downloads.tasks.add(updateTask)
             Downloads.selectedKey = updateTask.key
         }
-        compose.onNodeWithText("下载完成").assertIsDisplayed()
+        compose.onNodeWithText("更新包已就绪").assertIsDisplayed()
         compose.onNodeWithText("安装更新").assertIsDisplayed()
         saveScreen("verify_issue_29_app_update")
 
-        // Part 3: Active task details dialog title -> "下载详情"
+        // Part 3: Active task details offers a minimize control.
         compose.runOnIdle {
             Downloads.tasks.clear()
             val activeTask = DownloadTask(
@@ -188,7 +188,7 @@ class IssuesComprehensiveVerificationTest {
             Downloads.selectedKey = activeTask.key
         }
         compose.onNodeWithText("下载详情").assertIsDisplayed()
-        compose.onNodeWithText("后台下载").assertIsDisplayed()
+        compose.onNodeWithContentDescription("最小化").assertIsDisplayed()
         saveScreen("verify_issue_29_download_details")
 
         // Clean up

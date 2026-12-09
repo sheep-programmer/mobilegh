@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
@@ -29,6 +30,7 @@ import com.mobilegh.i18n.tr
 import com.mobilegh.ui.theme.Gh
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /**
  * 约束缩放后的偏移量，防止内容被拖拽移出可视区域。
@@ -66,13 +68,18 @@ fun Modifier.readmeInlineZoom(
     offset: Offset,
     contentSize: IntSize,
     onTransform: (newScale: Float, newOffset: Offset) -> Unit,
+    horizontalOnly: Boolean = false,
 ): Modifier {
     val currentScale by rememberUpdatedState(scale)
     val currentOffset by rememberUpdatedState(offset)
     val currentContentSize by rememberUpdatedState(contentSize)
     val currentOnTransform by rememberUpdatedState(onTransform)
 
-    return pointerInput(Unit) {
+    return pointerInput(horizontalOnly) {
+        fun clamp(offset: Offset, scale: Float): Offset {
+            val bounded = clampReadmeOffset(offset, scale, currentContentSize)
+            return if (horizontalOnly) Offset(bounded.x, 0f) else bounded
+        }
         val touchSlop = viewConfiguration.touchSlop
         awaitEachGesture {
             val firstDown = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -107,7 +114,7 @@ fun Modifier.readmeInlineZoom(
                             val oldScale = localScale
                             val targetScale = (oldScale * zoomRatio).coerceIn(1.0f, 4.0f)
                             val anchored = centroid - (centroid - localOffset) * (targetScale / oldScale)
-                            val targetOffset = clampReadmeOffset(anchored + pan, targetScale, currentContentSize)
+                            val targetOffset = clamp(anchored + pan, targetScale)
 
                             if (targetScale <= 1.02f) {
                                 localScale = 1.0f
@@ -140,7 +147,7 @@ fun Modifier.readmeInlineZoom(
                         }
                         if (isPanning) {
                             val pan = p.position - prevCentroid
-                            val targetOffset = clampReadmeOffset(localOffset + pan, localScale, currentContentSize)
+                            val targetOffset = clamp(localOffset + pan, localScale)
                             val dx = targetOffset.x - localOffset.x
                             val dy = targetOffset.y - localOffset.y
                             val horizontalDominant = abs(pan.x) >= abs(pan.y)
@@ -206,6 +213,35 @@ fun ReadmeInlineZoomBox(
         ) {
             content()
         }
+    }
+}
+
+/** Each lazy item takes up its scaled height; vertical gestures still scroll the outer list. */
+@Composable
+internal fun ReadmeChunkZoomBox(
+    scale: Float,
+    offset: Offset,
+    onTransform: (Float, Offset) -> Unit,
+    content: @Composable () -> Unit,
+) {
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    Box(
+        Modifier.fillMaxWidth().clipToBounds().onSizeChanged { size = it }
+            .readmeInlineZoom(scale, offset, size, onTransform, horizontalOnly = true),
+    ) {
+        Box(
+            Modifier.layout { measurable, constraints ->
+                val content = measurable.measure(constraints)
+                layout(content.width, (content.height * scale).roundToInt().coerceIn(constraints.minHeight, constraints.maxHeight)) {
+                    content.place(0, 0)
+                }
+            }.graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                transformOrigin = TransformOrigin(0f, 0f)
+                translationX = offset.x.coerceIn(size.width * (1f - scale), 0f)
+            },
+        ) { content() }
     }
 }
 

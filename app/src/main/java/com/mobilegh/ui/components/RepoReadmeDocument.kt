@@ -1,0 +1,120 @@
+package com.mobilegh.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
+import com.mobilegh.nav.retain
+import com.mobilegh.ui.theme.Gh
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+internal class RepoReadmeDocument(val html: String, val ref: String, val baseUrl: String, val parsed: ParsedHtml) {
+    val chunks: List<List<HtmlBlock>> = splitReadme(parsed.blocks)
+    val isChunked: Boolean get() = chunks.isNotEmpty()
+    private val anchors = buildMap {
+        fun addAnchors(blocks: List<HtmlBlock>, index: Int) {
+            for (block in blocks) when (block) {
+                is HtmlBlock.Heading -> block.anchors.forEach { putIfAbsent(it, index) }
+                is HtmlBlock.ListBlock -> block.items.forEach { addAnchors(it, index) }
+                is HtmlBlock.Aligned -> addAnchors(block.blocks, index)
+                is HtmlBlock.Quote -> addAnchors(block.blocks, index)
+                is HtmlBlock.Details -> if (block.open) addAnchors(block.blocks, index) else Unit
+                else -> Unit
+            }
+        }
+        chunks.forEachIndexed { index, blocks -> addAnchors(blocks, index) }
+    }
+
+    fun chunkFor(anchor: String): Int? = findHtmlAnchor(anchors, anchor)
+}
+
+@Composable
+internal fun rememberRepoReadme(
+    html: String?,
+    ref: String,
+    positionKey: String,
+    resolveBaseUrl: (String) -> String,
+): RepoReadmeDocument? {
+    val retained = retain("repo-rendered:$positionKey") { mutableStateOf<RepoReadmeDocument?>(null) }
+    // Returning to the page needs the real item sizes on the first layout. A refresh also keeps
+    // the previous document laid out until the replacement is ready.
+    var rendered by remember(retained, html, ref) { mutableStateOf(retained.value) }
+    LaunchedEffect(retained, html, ref) {
+        if (html == null) {
+            retained.value = null
+            rendered = null
+        } else if (rendered?.html != html || rendered?.ref != ref) {
+            val result = withContext(Dispatchers.Default) {
+                val baseUrl = resolveBaseUrl(html)
+                RepoReadmeDocument(html, ref, baseUrl, HtmlParser.parseCached(html, baseUrl))
+            }
+            retained.value = result
+            rendered = result
+        }
+    }
+    return rendered.takeIf { html != null }
+}
+
+private const val READ_ME_EAGER_LIMIT = 24
+private const val CHUNK_SIZE = 8
+
+/** Keeps short documents intact; slices common large containers without breaking media or tables. */
+private fun splitReadme(blocks: List<HtmlBlock>): List<List<HtmlBlock>> {
+    fun parts(block: HtmlBlock): List<HtmlBlock> = when (block) {
+        is HtmlBlock.ListBlock -> if (block.items.size <= CHUNK_SIZE) listOf(block) else
+            block.items.chunked(CHUNK_SIZE).mapIndexed { index, items ->
+                block.copy(start = block.start + index * CHUNK_SIZE, items = items)
+            }
+        is HtmlBlock.Aligned -> {
+            val children = block.blocks.flatMap(::parts)
+            if (children.size <= CHUNK_SIZE) listOf(block) else
+                children.chunked(CHUNK_SIZE).map { block.copy(blocks = it) }
+        }
+        else -> listOf(block)
+    }
+    val parts = blocks.flatMap(::parts)
+    if (parts.size == blocks.size && blocks.size <= READ_ME_EAGER_LIMIT) return emptyList()
+    return buildList {
+        var chunk = mutableListOf<HtmlBlock>()
+        for (block in parts) {
+            if (chunk.isNotEmpty() && (chunk.size == CHUNK_SIZE || block is HtmlBlock.Heading)) {
+                add(chunk)
+                chunk = mutableListOf()
+            }
+            chunk.add(block)
+            // A container slice already has its own group of children, so don't accumulate slices.
+            if ((block is HtmlBlock.ListBlock && block.items.size >= CHUNK_SIZE) ||
+                (block is HtmlBlock.Aligned && block.blocks.size >= CHUNK_SIZE)) {
+                add(chunk)
+                chunk = mutableListOf()
+            }
+        }
+        if (chunk.isNotEmpty()) add(chunk)
+    }
+}
+
+/** Card edges continue across lazy items, with rounding only at the top and bottom. */
+@Composable
+internal fun ReadmeCardSection(first: Boolean = false, last: Boolean = false, content: @Composable () -> Unit) {
+    val g = Gh.c
+    val top = if (first) 8.dp else 0.dp
+    val bottom = if (last) 8.dp else 0.dp
+    val shape = RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
+    Box(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = if (first) 16.dp else 0.dp)
+            .clip(shape).background(g.border)
+            .padding(start = 1.dp, end = 1.dp, top = if (first) 1.dp else 0.dp, bottom = if (last) 1.dp else 0.dp)
+            .background(g.canvas),
+    ) { content() }
+}

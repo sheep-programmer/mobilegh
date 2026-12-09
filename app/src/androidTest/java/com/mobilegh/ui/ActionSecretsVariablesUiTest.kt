@@ -29,6 +29,7 @@ import com.mobilegh.data.Api
 import com.mobilegh.data.Net
 import com.mobilegh.data.Session
 import com.mobilegh.data.User
+import com.mobilegh.i18n.tr
 import com.mobilegh.nav.ActionsSettingsSection
 import com.mobilegh.nav.Loader
 import com.mobilegh.nav.LocalEntry
@@ -165,8 +166,10 @@ class ActionSecretsVariablesUiTest {
         }
         val nav = show(ActionsSettingsSection.Secrets)
         try {
-            waitForText("repository secrets unavailable", substring = true)
-            compose.onNodeWithText("repository secrets unavailable", substring = true, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+            val serverError = tr("GitHub 服务器内部异常 (500)，请稍后重试")
+            waitForText(serverError)
+            compose.onNodeWithText(serverError, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+            waitForText("ORG_TOKEN")
             compose.onNodeWithText("ORG_TOKEN").performScrollTo().assertIsDisplayed()
         } finally {
             compose.runOnUiThread { nav.dispose() }

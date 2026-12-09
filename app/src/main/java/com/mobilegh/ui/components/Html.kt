@@ -156,7 +156,7 @@ private val headingAnchor = Regex("""(?<![\w-])id="(?:user-content-)?([^"]+)""""
  * GitHub 现在的标题结构是 `<div class="markdown-heading"><h2>…</h2><a id="user-content-…"></a></div>`：
  * 锚点是 h2 的兄弟节点，不在 h2 内部。所以标题标签之后还要看同一层容器里紧随的 anchor。
  */
-private val headingAnchorAfter = Regex("""(?is)^\s*<a\b[^>]*\bid="(?:user-content-)?([^"]+)"[^>]*>""")
+private val headingAnchorAfter = Regex("""(?is)\s*<a\b[^>]*\bid="(?:user-content-)?([^"]+)"[^>]*>""")
 private val headingWrapper = Regex("""(?is)<div\b[^>]*class="[^"]*markdown-heading[^"]*"[^>]*>.*?</div>\s*""")
 private val htmlTagRegex = Regex("<[^>]+>")
 private val spaceRun = Regex("\\s+")
@@ -167,9 +167,9 @@ private val spaceRun = Regex("\\s+")
  */
 internal fun readmeHeadings(html: String): List<ReadmeHeading> =
     headingTag.findAll(html).mapNotNull { m ->
-        val inside = headingAnchor.find(m.value)?.groupValues?.get(1)
-        val after = headingAnchorAfter.find(html.substring(m.range.last + 1))?.groupValues?.get(1)
-        val anchor = inside ?: after ?: return@mapNotNull null
+        val anchor = headingAnchor.find(m.value)?.groupValues?.get(1)
+            ?: headingAnchorAfter.matchAt(html, m.range.last + 1)?.groupValues?.get(1)
+            ?: return@mapNotNull null
         val text = unescapeBasicEntities(htmlTagRegex.replace(m.groupValues[2], "")).replace(spaceRun, " ").trim()
         if (text.isEmpty()) null else ReadmeHeading(m.groupValues[1].toInt(), text, anchor)
     }.toList()

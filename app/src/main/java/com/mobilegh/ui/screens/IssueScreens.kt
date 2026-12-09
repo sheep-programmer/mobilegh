@@ -265,20 +265,17 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
             checks = checksLoader.data,
         )
     }
-    // 第一页之后的评论：在后台逐页读取并追加，读取期间列表底部显示加载圈
-    // 随第一页一起更新：刷新或重新加载后从第二页重新读起
-    val moreComments = remember(t) { mutableStateListOf<Comment>() }
-    var moreLoading by remember { mutableStateOf(false) }
-    var moreFailed by remember { mutableStateOf(false) }
-    var moreRetry by remember { mutableIntStateOf(0) }
-    LaunchedEffect(t, moreRetry) {
-        val th = t ?: return@LaunchedEffect
+    // 后续页只随评论第一页的成功读取更新，不受编辑框、审查或检查结果的重组影响。
+    val commentsVersion = commentsLoader.successVersion
+    val moreComments = remember(commentsLoader, commentsVersion, commentId) { mutableStateListOf<Comment>() }
+    var moreLoading by remember(commentsLoader, commentsVersion, commentId) { mutableStateOf(false) }
+    var moreFailed by remember(commentsLoader, commentsVersion, commentId) { mutableStateOf(false) }
+    var moreRetry by remember(commentsLoader, commentsVersion, commentId) { mutableIntStateOf(0) }
+    // 第一页不满一页，或已经按链接读完了全部评论：没有后续页。
+    val hasLaterCommentPages = t != null && commentId == null && t.comments.size >= GitHub.COMMENT_PAGE_SIZE
+    LaunchedEffect(commentsLoader, commentsVersion, commentId, hasLaterCommentPages, moreRetry) {
+        if (!hasLaterCommentPages) return@LaunchedEffect
         moreFailed = false
-        // 第一页不满一页，或已经按链接读完了全部评论：没有后续页
-        if (commentId != null || th.comments.size < GitHub.COMMENT_PAGE_SIZE) {
-            moreLoading = false
-            return@LaunchedEffect
-        }
         moreLoading = true
         try {
             var page = 2 + moreComments.size / GitHub.COMMENT_PAGE_SIZE
@@ -578,7 +575,9 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                 checks = checksLoader.data,
             )
             // 第一页与后台追加的后续页合并；按 id 去重（读取期间有评论被删除时，后一页会重复出现前一页的最后一条）
-            val comments = remember(th.comments, moreComments.size) { (th.comments + moreComments).distinctBy { it.id } }
+            val comments = remember(commentsLoader, commentsVersion, commentId, th.comments, moreComments.size) {
+                (th.comments + moreComments).distinctBy { it.id }
+            }
             // 评论与审查按时间排好；只在两者变化时重新排序，不在每次重组时都排一遍
             val timelineEntries = remember(comments, th.reviews) {
                 (comments.map { it.createdAt to it as Any } + th.reviews.filter { it.state != "PENDING" }.map { it.submittedAt to it as Any })

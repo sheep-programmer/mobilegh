@@ -1,0 +1,27 @@
+# MobileGH mirror list v1
+# 每行一个节点，格式为 ID | 类型 | 显示名称 | HTTPS 地址
+# Prefix 用于文件、图片、下载和克隆，地址以 / 结尾。
+# JsDelivr 用于文件和图片，填写站点地址。
+# 改名或换地址可以保留 ID。下线时删掉对应行，官方直连由应用提供。
+
+jsd-mirror | JsDelivr | jsDelivr · jsdmirror.com | https://cdn.jsdmirror.com
+jsd-mirror-cn | JsDelivr | jsDelivr · jsdmirror.cn | https://cdn.jsdmirror.cn
+ghfast | Prefix | ghfast.top | https://ghfast.top/
+gh-ddlc | Prefix | gh.ddlc.top | https://gh.ddlc.top/
+gh-proxy | Prefix | gh-proxy.com | https://gh-proxy.com/
+gh-proxy-cdn | Prefix | gh-proxy.com · CDN | https://cdn.gh-proxy.com/
+gh-proxy-edge | Prefix | gh-proxy.com · EdgeOne | https://edgeone.gh-proxy.com/
+gh-proxy-org | Prefix | gh-proxy.org | https://gh-proxy.org/
+monlor | Prefix | gh.monlor.com | https://gh.monlor.com/
+sixyin | Prefix | gh.sixyin.com | https://gh.sixyin.com/
+chjina | Prefix | gh.chjina.com | https://gh.chjina.com/
+dpik | Prefix | gh.dpik.top | https://gh.dpik.top/
+noki | Prefix | gh.noki.icu | https://gh.noki.icu/
+gh-proxy-hk | Prefix | gh-proxy.com · 香港 | https://hk.gh-proxy.com/
+llkk | Prefix | gh.llkk.cc | https://gh.llkk.cc/
+ghm | Prefix | ghm.078465.xyz | https://ghm.078465.xyz/
+jsd-cf | JsDelivr | jsDelivr · Cloudflare | https://testingcf.jsdelivr.net
+jsd-fastly | JsDelivr | jsDelivr · Fastly | https://fastly.jsdelivr.net
+jsd-gcore | JsDelivr | jsDelivr · Gcore | https://gcore.jsdelivr.net
+jsd | JsDelivr | jsDelivr | https://cdn.jsdelivr.net
+ghproxy-net | Prefix | ghproxy.net | https://ghproxy.net/

@@ -28,6 +28,44 @@ class LoadTest {
         assertNull(loader.error)
     }
 
+    @Test fun foregroundLoadClearsSupersededSilentRefresh() = runBlocking {
+        val refreshStarted = CompletableDeferred<Unit>()
+        val releaseRefresh = CompletableDeferred<Unit>()
+        val loader = Loader(this) { force ->
+            if (force) {
+                refreshStarted.complete(Unit)
+                releaseRefresh.await()
+            }
+            "fresh"
+        }
+
+        loader.refreshSilently()
+        withTimeout(5000) { refreshStarted.await() }
+        loader.load()
+        withTimeout(5000) { while (loader.loading) yield() }
+
+        assertEquals("fresh", loader.data)
+        assertFalse(loader.silentRefreshing)
+    }
+
+    @Test fun localValueClearsSupersededSilentRefresh() = runBlocking {
+        val refreshStarted = CompletableDeferred<Unit>()
+        val releaseRefresh = CompletableDeferred<Unit>()
+        val loader = Loader(this) {
+            refreshStarted.complete(Unit)
+            releaseRefresh.await()
+            "stale"
+        }
+
+        loader.refreshSilently()
+        withTimeout(5000) { refreshStarted.await() }
+        loader.accept("local")
+        releaseRefresh.complete(Unit)
+
+        assertEquals("local", loader.data)
+        assertFalse(loader.silentRefreshing)
+    }
+
     @Test fun cancellingBeforeDispatchClearsPagerSpinner() = runBlocking {
         val owner = Job()
         val pager = Pager(CoroutineScope(coroutineContext + owner)) { _, _ -> listOf("unused") }

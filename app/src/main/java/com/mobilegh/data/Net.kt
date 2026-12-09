@@ -2,6 +2,8 @@ package com.mobilegh.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.Network
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -11,10 +13,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -39,45 +47,12 @@ data class DownloadTarget(val nodeId: String, val nodeName: String, val url: Str
 /**
  * 网络加速：为 raw 文件、README 图片、Release 下载、克隆地址选择最快的 CDN / 代理节点。
  *
- * 安全约束：加速节点只用于公开内容，请求中永远不会携带 Token（见 Api 拦截器的域名白名单）；
- * 私有仓库或加速失败时自动回退为直连 GitHub。
+ * 镜像请求只用于公开内容。私有仓库和需要授权的请求走 GitHub。
  */
 object Net {
     val DIRECT = CdnNode("direct", tr("直连 GitHub"), NodeType.Direct, "")
-    private val JSD = CdnNode("jsd", "jsDelivr", NodeType.JsDelivr, "https://cdn.jsdelivr.net")
-
-    /**
-     * 内置节点。每个都经过实测（原文件、Release 下载的完整性、Range 分段、git clone 入口）后才收录；
-     * 几乎不可用的（下载内容不对、超时）不收录。公共代理的稳定性会随时间变化，
-     * 实际使用哪个由启动时的自动测速和真实下载速度决定，失败的节点会被自动降级、排到后面。
-     */
-    val builtins = listOf(
-        DIRECT,
-        CdnNode("jsd-mirror", "jsDelivr · jsdmirror.com", NodeType.JsDelivr, "https://cdn.jsdmirror.com"),
-        CdnNode("jsd-mirror-cn", "jsDelivr · jsdmirror.cn", NodeType.JsDelivr, "https://cdn.jsdmirror.cn"),
-        CdnNode("ghfast", "ghfast.top", NodeType.Prefix, "https://ghfast.top/"),
-        // 已实测支持 Release 二进制的 Range 请求，不能与只返回网页的 ghproxy.link 混用。
-        CdnNode("gh-ddlc", "gh.ddlc.top", NodeType.Prefix, "https://gh.ddlc.top/"),
-        CdnNode("gh-proxy", "gh-proxy.com", NodeType.Prefix, "https://gh-proxy.com/"),
-        CdnNode("gh-proxy-cdn", "gh-proxy.com · CDN", NodeType.Prefix, "https://cdn.gh-proxy.com/"),
-        CdnNode("gh-proxy-edge", "gh-proxy.com · EdgeOne", NodeType.Prefix, "https://edgeone.gh-proxy.com/"),
-        CdnNode("gh-proxy-org", "gh-proxy.org", NodeType.Prefix, "https://gh-proxy.org/"),
-        CdnNode("monlor", "gh.monlor.com", NodeType.Prefix, "https://gh.monlor.com/"),
-        CdnNode("sixyin", "gh.sixyin.com", NodeType.Prefix, "https://gh.sixyin.com/"),
-        CdnNode("chjina", "gh.chjina.com", NodeType.Prefix, "https://gh.chjina.com/"),
-        CdnNode("dpik", "gh.dpik.top", NodeType.Prefix, "https://gh.dpik.top/"),
-        CdnNode("noki", "gh.noki.icu", NodeType.Prefix, "https://gh.noki.icu/"),
-        CdnNode("gh-proxy-hk", "gh-proxy.com · 香港", NodeType.Prefix, "https://hk.gh-proxy.com/"),
-        CdnNode("llkk", "gh.llkk.cc", NodeType.Prefix, "https://gh.llkk.cc/"),
-        CdnNode("ghm", "ghm.078465.xyz", NodeType.Prefix, "https://ghm.078465.xyz/"),
-        CdnNode("imciel", "ghproxy.imciel.com", NodeType.Prefix, "https://ghproxy.imciel.com/"),
-        CdnNode("jsd-cf", "jsDelivr · Cloudflare", NodeType.JsDelivr, "https://testingcf.jsdelivr.net"),
-        CdnNode("jsd-fastly", "jsDelivr · Fastly", NodeType.JsDelivr, "https://fastly.jsdelivr.net"),
-        CdnNode("jsd-gcore", "jsDelivr · Gcore", NodeType.JsDelivr, "https://gcore.jsdelivr.net"),
-        JSD,
-        // ghproxy.net 可用但速度波动大：放在最后，只在前面的节点失败时作为后备，选优会按实测速度把它排后
-        CdnNode("ghproxy-net", "ghproxy.net", NodeType.Prefix, "https://ghproxy.net/"),
-    )
+    var builtins by mutableStateOf(listOf(DIRECT) + MirrorCatalog.bundled)
+        private set
 
     /** 下载最多依次尝试的代理个数（之后回退直连）：节点多了也不会让失败的下载等太久 */
     const val MAX_DOWNLOAD_PROXIES = 8
@@ -88,9 +63,25 @@ object Net {
 
     private const val TEST_PATH = "github/gitignore/main/Global/macOS.gitignore"
     private const val TEST_MARK = "DS_Store"
+    private const val LAUNCH_TEST_TTL_MS = 30 * 60_000L
+    private const val STARTUP_PROBE_CONCURRENCY = 4
+    private const val MIRROR_RETRY_MS = 2 * 60_000L
+    private const val MIRROR_REFRESH_MS = 30 * 60_000L
+    private const val MIRROR_TEXT_KEY = "mirrorCatalog"
+    private const val MIRROR_TIME_KEY = "mirrorCheckedAt"
+    private const val DISABLED_NODES_KEY = "disabledNodes"
 
     private lateinit var prefs: SharedPreferences
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var appContext: Context
+    private val connectivity by lazy {
+        appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var startupTest: Job? = null
+    private val mirrorRefresh = Mutex()
+    private var mirrorLastAttempt = 0L
+    @Volatile internal var mirrorGeneration = 0L
+        private set
 
     var rawMode by mutableIntStateOf(0) // 0 自动 1 手动 2 关闭
     var downloadMode by mutableIntStateOf(0)
@@ -110,42 +101,118 @@ object Net {
     private val unverifiedImageRepos = Collections.synchronizedSet(HashSet<String>())
 
     val nodes: List<CdnNode> get() = builtins + custom
+    private var disabledNodeIds by mutableStateOf(emptySet<String>())
+    internal val enabledNodes: List<CdnNode> get() = nodes.filter { isNodeEnabled(it.id) }
 
-    /** 保存的节点 id 已从内置列表下线时回退到默认值，避免一直用一个连不上的地址 */
-    private fun validOr(id: String?, fallback: String): String =
-        id?.takeIf { saved -> nodes.any { it.id == saved } } ?: fallback
+    internal fun isNodeEnabled(id: String): Boolean = id !in disabledNodeIds
+
+    private fun validOr(id: String?, fallback: String, download: Boolean = false): String {
+        for (candidate in listOfNotNull(id, fallback)) {
+            val node = byId(candidate)
+            if (node != null && (!download || node.type != NodeType.JsDelivr)) return node.id
+        }
+        return DIRECT.id
+    }
 
     fun init(ctx: Context) {
+        appContext = ctx.applicationContext
         prefs = ctx.getSharedPreferences("net", Context.MODE_PRIVATE)
+        disabledNodeIds = prefs.getStringSet(DISABLED_NODES_KEY, emptySet()).orEmpty() - DIRECT.id
+        builtins = listOf(DIRECT) + (prefs.getString(MIRROR_TEXT_KEY, null)?.let(MirrorCatalog::parse) ?: MirrorCatalog.bundled)
         val legacyMode = prefs.getInt("mode", 0)
         val legacyManual = prefs.getString("manual", DEFAULT_RAW) ?: DEFAULT_RAW
         // 旧版本可能保存过 http:// 地址：Token 不能再发往明文地址，校验不过就回退官方 API
         apiProxy = prefs.getString("api", "")?.takeIf { apiProxyError(it) == null } ?: ""
         lastTest = prefs.getLong("lastTest", 0)
         // 先恢复自定义节点，否则下面校验 id 时会把自定义节点误判成已下线
+        custom.clear()
         prefs.getString("custom", null)?.let {
             runCatching { custom.addAll(Api.plain.decodeFromString(ListSerializer(CdnNode.serializer()), it)) }
         }
-        manualRawId = validOr(prefs.getString("manualRaw", legacyManual), DEFAULT_RAW)
         rawMode = prefs.getInt("rawMode", legacyMode)
+        val savedRaw = prefs.getString("manualRaw", legacyManual)
+        if (rawMode == 1 && byId(savedRaw.orEmpty()) == null) rawMode = 0
+        manualRawId = validOr(savedRaw, DEFAULT_RAW)
         val legacyDownloadId = legacyManual.takeIf { id ->
             nodes.any { it.id == id && it.type != NodeType.JsDelivr }
         } ?: DEFAULT_DL
         // 旧版文件选择为 jsDelivr 时，下载实际上偷偷使用自动节点；迁移后明确显示为自动。
         val legacyDownloadMode = if (legacyMode == 1 && legacyDownloadId != legacyManual) 0 else legacyMode
         downloadMode = prefs.getInt("downloadMode", legacyDownloadMode)
-        manualDownloadId = validOr(
-            prefs.getString("manualDownload", legacyDownloadId),
-            DEFAULT_DL,
-        ).takeIf { id -> byId(id)?.type != NodeType.JsDelivr } ?: DEFAULT_DL
+        val savedDownload = prefs.getString("manualDownload", legacyDownloadId)
+        if (downloadMode == 1 && byId(savedDownload.orEmpty())?.type.let { it == null || it == NodeType.JsDelivr }) {
+            downloadMode = 0
+        }
+        manualDownloadId = validOr(savedDownload, DEFAULT_DL, download = true)
         bestRawId = validOr(prefs.getString("bestRaw", DEFAULT_RAW), DEFAULT_RAW)
-        bestDlId = validOr(prefs.getString("bestDl", DEFAULT_DL), DEFAULT_DL)
-        prefs.getString("latency", null)?.let {
-            runCatching { latency.putAll(Api.plain.decodeFromString(MapSerializer(String.serializer(), Long.serializer()), it)) }
+        bestDlId = validOr(prefs.getString("bestDl", DEFAULT_DL), DEFAULT_DL, download = true)
+        val ids = nodes.mapTo(HashSet()) { it.id }
+        restoreMeasurements("latency", latency, ids)
+        restoreMeasurements("speeds", speeds, ids)
+    }
+
+    private val measurements get() = MapSerializer(String.serializer(), Long.serializer())
+
+    private fun restoreMeasurements(key: String, target: MutableMap<String, Long>, ids: Set<String>) {
+        target.clear()
+        prefs.getString(key, null)?.let { text ->
+            runCatching { Api.plain.decodeFromString(measurements, text) }.getOrNull()?.let { saved ->
+                target.putAll(saved.filterKeys { it in ids })
+            }
         }
-        prefs.getString("speeds", null)?.let {
-            runCatching { speeds.putAll(Api.plain.decodeFromString(MapSerializer(String.serializer(), Long.serializer()), it)) }
+    }
+
+    fun refreshMirrorsAndProbeAsync(fullProbe: Boolean = false, forceRefresh: Boolean = false) {
+        scope.launch {
+            refreshMirrorCatalog(forceRefresh)
+            if (fullProbe && (forceRefresh || System.currentTimeMillis() - lastTest > LAUNCH_TEST_TTL_MS)) speedTest()
+            else startupSpeedTestAsync()
         }
+    }
+
+    internal suspend fun refreshMirrorCatalog(force: Boolean = false, url: String = MirrorCatalog.url) =
+        withContext(Dispatchers.Main.immediate) {
+            mirrorRefresh.withLock {
+                val now = System.currentTimeMillis()
+                val checked = prefs.getLong(MIRROR_TIME_KEY, 0L)
+                if (!force && (now - checked in 0 until MIRROR_REFRESH_MS ||
+                        now - mirrorLastAttempt in 0 until MIRROR_RETRY_MS)) return@withLock
+                mirrorLastAttempt = now
+                val catalog = withContext(Dispatchers.IO) { MirrorCatalog.fetch(mirrorClient, url) } ?: return@withLock
+                applyMirrorCatalog(catalog, now)
+            }
+        }
+
+    @Synchronized
+    private fun applyMirrorCatalog(catalog: MirrorCatalog.Download, checkedAt: Long) {
+        val next = listOf(DIRECT) + catalog.nodes
+        val editor = prefs.edit().putString(MIRROR_TEXT_KEY, catalog.text).putLong(MIRROR_TIME_KEY, checkedAt)
+        if (next != builtins) {
+            val previous = builtins.associateBy { it.id }
+            val updated = next.associateBy { it.id }
+            val changed = (previous.keys + updated.keys).filterTo(HashSet()) { id ->
+                val old = previous[id]
+                val new = updated[id]
+                old?.base != new?.base || old?.type != new?.type
+            }
+            if (changed.isNotEmpty()) {
+                latency.keys.removeAll(changed)
+                speeds.keys.removeAll(changed)
+                downloadFailed.removeAll(changed)
+                if (downloadOkId in changed) downloadOkId = null
+                imageOk.values.removeAll(changed)
+                imageFailedByClass.values.forEach { it.keys.removeAll(changed) }
+                imageTransientFailures.values.forEach { it.keys.removeAll(changed) }
+                lastTest = 0L
+                editor.putLong("lastTest", 0L)
+                    .putString("latency", Api.plain.encodeToString(measurements, latency.toMap()))
+                    .putString("speeds", Api.plain.encodeToString(measurements, speeds.toMap()))
+            }
+            builtins = next
+            reconcileNodeSelection(editor, changed)
+            if (changed.isNotEmpty()) mirrorGeneration++
+        }
+        editor.apply()
     }
 
     // ---------------- API 地址 ----------------
@@ -237,12 +304,12 @@ object Net {
 
     // ---------------- 节点选择 ----------------
 
-    private fun byId(id: String) = nodes.firstOrNull { it.id == id }
+    private fun byId(id: String) = nodes.firstOrNull { it.id == id && isNodeEnabled(id) }
 
     fun rawNode(): CdnNode = when (rawMode) {
         2 -> DIRECT
         1 -> byId(manualRawId) ?: DIRECT
-        else -> byId(bestRawId) ?: JSD
+        else -> byId(bestRawId) ?: DIRECT
     }
 
     fun dlNode(): CdnNode = when (downloadMode) {
@@ -259,8 +326,28 @@ object Net {
     @Volatile private var downloadOkId: String? = null
     private val downloadFailed = Collections.synchronizedSet(HashSet<String>())
 
-    fun markDownloadOk(id: String) { downloadOkId = id; downloadFailed.remove(id) }
-    fun markDownloadFail(id: String) { downloadFailed.add(id); if (downloadOkId == id) downloadOkId = null }
+    internal fun isCurrentDownloadTarget(target: DownloadTarget, source: String): Boolean {
+        val node = byId(target.nodeId) ?: return false
+        return when (node.type) {
+            NodeType.Direct -> target.url == source
+            NodeType.Prefix -> target.url == node.base + source
+            NodeType.JsDelivr -> false
+        }
+    }
+
+    @Synchronized
+    fun markDownloadOk(target: DownloadTarget, source: String) {
+        if (!isCurrentDownloadTarget(target, source)) return
+        downloadOkId = target.nodeId
+        downloadFailed.remove(target.nodeId)
+    }
+
+    @Synchronized
+    fun markDownloadFail(target: DownloadTarget, source: String) {
+        if (!isCurrentDownloadTarget(target, source)) return
+        downloadFailed.add(target.nodeId)
+        if (downloadOkId == target.nodeId) downloadOkId = null
+    }
 
     /** 节点的实测下载速度（字节/秒），来自完成的下载；排序时比延迟更能反映真实可用的带宽 */
     private val speeds = mutableStateMapOf<String, Long>()
@@ -283,7 +370,7 @@ object Net {
         if (downloadMode == 2 || !isProxyable(url)) return listOf(DownloadTarget(DIRECT.id, DIRECT.name, url))
         val preferred = dlNode()
         val ordered = orderDownloadTargets(
-            if (downloadMode == 1) listOf(preferred) else nodes,
+            if (downloadMode == 1) listOf(preferred) else enabledNodes,
             url,
             latency,
             downloadFailed,
@@ -386,21 +473,24 @@ object Net {
     }
 
     @Synchronized
-    fun markImageOk(url: String, id: String) {
+    fun markImageOk(url: String, id: String, generation: Long = mirrorGeneration) {
+        if (generation != mirrorGeneration) return
         val cls = imageClass(url)
         imageOk[cls] = id
         imageFailedByClass[cls]?.remove(id)
     }
 
     @Synchronized
-    fun markImageFail(url: String, id: String) {
+    fun markImageFail(url: String, id: String, generation: Long = mirrorGeneration) {
+        if (generation != mirrorGeneration) return
         val cls = imageClass(url)
         imageFailedByClass.getOrPut(cls) { HashMap() }[id] = System.currentTimeMillis()
         if (imageOk[cls] == id) imageOk.remove(cls)
     }
 
     @Synchronized
-    fun markImageTransientFail(url: String, id: String) {
+    fun markImageTransientFail(url: String, id: String, generation: Long = mirrorGeneration) {
+        if (generation != mirrorGeneration) return
         if (id == DIRECT.id || id == GITHUB_API_ID) return
         val cls = imageClass(url)
         imageTransientFailures.getOrPut(cls) { HashMap() }[id] = System.currentTimeMillis()
@@ -489,7 +579,7 @@ object Net {
         okId: String?,
     ): List<Pair<String, String>> {
         val selectedRawId = rawNode().id
-        val ordered = nodes.filter {
+        val ordered = enabledNodes.filter {
             it.type != NodeType.Direct && it.id !in failed && (rawMode != 1 || it.id == selectedRawId)
         }.sortedWith(
             compareBy<CdnNode>(
@@ -521,7 +611,7 @@ object Net {
         val selected = rawNode()
         val node = when {
             selected.type == NodeType.Prefix -> selected
-            rawMode == 0 -> nodes.filter { node ->
+            rawMode == 0 -> enabledNodes.filter { node ->
                 node.type == NodeType.Prefix && (latency[node.id] ?: -1) >= 0
             }.minByOrNull { latency.getValue(it.id) } ?: byId(DEFAULT_DL)
             else -> null
@@ -545,6 +635,29 @@ object Net {
 
     // ---------------- 设置 ----------------
 
+    @Synchronized
+    internal fun setNodeEnabled(id: String, enabled: Boolean) {
+        if (id == DIRECT.id || nodes.none { it.id == id } || isNodeEnabled(id) == enabled) return
+        disabledNodeIds = if (enabled) disabledNodeIds - id else disabledNodeIds + id
+        mirrorGeneration++
+        val editor = prefs.edit().putStringSet(DISABLED_NODES_KEY, disabledNodeIds)
+        reconcileNodeSelection(editor)
+        editor.apply()
+    }
+
+    private fun reconcileNodeSelection(editor: SharedPreferences.Editor, changed: Set<String> = emptySet()) {
+        if (rawMode == 1 && byId(manualRawId) == null) rawMode = 0
+        val selectedDownload = byId(manualDownloadId)
+        if (downloadMode == 1 && (selectedDownload == null || selectedDownload.type == NodeType.JsDelivr)) downloadMode = 0
+        manualRawId = validOr(manualRawId, DEFAULT_RAW)
+        manualDownloadId = validOr(manualDownloadId, DEFAULT_DL, download = true)
+        bestRawId = validOr(bestRawId.takeUnless { it in changed }, DEFAULT_RAW)
+        bestDlId = validOr(bestDlId.takeUnless { it in changed }, DEFAULT_DL, download = true)
+        editor.putInt("rawMode", rawMode).putInt("downloadMode", downloadMode)
+            .putString("manualRaw", manualRawId).putString("manualDownload", manualDownloadId)
+            .putString("bestRaw", bestRawId).putString("bestDl", bestDlId)
+    }
+
     fun changeRawMode(value: Int) {
         require(value in 0..2)
         rawMode = value
@@ -558,14 +671,14 @@ object Net {
     }
 
     fun setRawManual(id: String) {
-        require(byId(id) != null)
+        if (byId(id) == null) return
         manualRawId = id
         rawMode = 1
         prefs.edit().putString("manualRaw", id).putInt("rawMode", 1).apply()
     }
 
     fun setDownloadManual(id: String) {
-        require(byId(id)?.let { it.type != NodeType.JsDelivr } == true)
+        if (byId(id)?.let { it.type != NodeType.JsDelivr } != true) return
         manualDownloadId = id
         downloadMode = 1
         prefs.edit().putString("manualDownload", id).putInt("downloadMode", 1).apply()
@@ -596,13 +709,17 @@ object Net {
     }
 
     fun removeCustom(id: String) {
-        custom.removeAll { it.id == id }
+        if (!custom.removeAll { it.id == id }) return
+        disabledNodeIds = disabledNodeIds - id
         saveCustom()
         if (manualRawId == id) changeRawMode(0)
         if (manualDownloadId == id) changeDownloadMode(0)
     }
 
-    private fun saveCustom() = prefs.edit().putString("custom", Api.plain.encodeToString(ListSerializer(CdnNode.serializer()), custom.toList())).apply()
+    private fun saveCustom() = prefs.edit()
+        .putString("custom", Api.plain.encodeToString(ListSerializer(CdnNode.serializer()), custom.toList()))
+        .putStringSet(DISABLED_NODES_KEY, disabledNodeIds)
+        .apply()
 
     // ---------------- 测速 ----------------
 
@@ -614,6 +731,22 @@ object Net {
             .retryOnConnectionFailure(false)
             .build()
             .routed()
+    }
+
+    private val mirrorClient by lazy { testClient.newBuilder().followRedirects(false).build() }
+
+    internal suspend fun readPublicRawMirror(url: String, allowHtml: Boolean): String? {
+        val request = Request.Builder().url(url).build()
+        return try {
+            withContext(Dispatchers.IO) {
+                testClient.routed().newCall(request).await().use { response ->
+                    val html = response.header("Content-Type")?.startsWith("text/html", ignoreCase = true) == true
+                    if (response.code == 200 && (!html || allowHtml)) response.body.string() else null
+                }
+            }
+        } catch (_: java.io.IOException) {
+            null
+        }
     }
 
     private fun testUrl(n: CdnNode): String = when (n.type) {
@@ -635,9 +768,13 @@ object Net {
     }
 
     /** 每个节点测两次：两次都成功取平均；只成功一次视为不稳定并加罚时 */
-    private fun score(n: CdnNode): Long {
-        val a = probe(testUrl(n))
-        val b = probe(testUrl(n))
+    private suspend fun score(n: CdnNode): Long {
+        if (!isNodeEnabled(n.id)) return -1
+        val url = testUrl(n)
+        val a = probe(url)
+        currentCoroutineContext().ensureActive()
+        if (!isNodeEnabled(n.id)) return -1
+        val b = probe(url)
         return when {
             a >= 0 && b >= 0 -> (a + b) / 2
             a >= 0 || b >= 0 -> maxOf(a, b) + 1500
@@ -645,48 +782,110 @@ object Net {
         }
     }
 
-    fun speedTestAsync() {
-        if (testing) return
-        scope.launch { speedTest() }
+    /** 仅限制启动时的测速；测速页、添加节点和下载失败重试不受影响。 */
+    internal fun shouldSpeedTestOnLaunch(now: Long = System.currentTimeMillis()): Boolean {
+        if (testing || startupTest != null) return false
+        // 与 rawNode()/dlNode() 一致，旧设置中的未知模式也回退为自动。
+        val autoRaw = rawMode != 1 && rawMode != 2
+        val autoDownload = downloadMode != 1 && downloadMode != 2
+        if (!autoRaw && !autoDownload) return false
+
+        val testedAt = lastTest
+        if (testedAt <= 0L || testedAt > now || now - testedAt > LAUNCH_TEST_TTL_MS) return true
+
+        // -1 是已测结果；只有尚未测速的相关节点才需要提前刷新。
+        return enabledNodes.any { (autoRaw || it.type != NodeType.JsDelivr) && it.id !in latency }
     }
 
-    suspend fun speedTest() {
-        if (testing) return
-        withContext(Dispatchers.Main) { testing = true }
-        try {
-            val list = nodes
-            val results = coroutineScopeAll(list)
-            withContext(Dispatchers.Main) {
-                latency.clear()
-                latency.putAll(results)
-                fun pick(cands: List<CdnNode>, fallback: String): String {
-                    val ok = cands.filter { (results[it.id] ?: -1) >= 0 }
-                    val best = ok.minByOrNull { results[it.id]!! } ?: return fallback
-                    // 直连足够快（差距 < 80ms）时优先直连：内容最新、少一跳
-                    val direct = results[DIRECT.id] ?: -1
-                    return if (direct >= 0 && direct - results[best.id]!! < 80) DIRECT.id else best.id
-                }
-                bestRawId = pick(list, DEFAULT_RAW)
-                // 下载只允许 Prefix 与直连；直连足够快时也必须成为真实首选。
-                bestDlId = selectAutoDownloadNode(list, results)
-                lastTest = System.currentTimeMillis()
-                prefs.edit()
-                    .putString("bestRaw", bestRawId)
-                    .putString("bestDl", bestDlId)
-                    .putLong("lastTest", lastTest)
-                    .putString("latency", Api.plain.encodeToString(MapSerializer(String.serializer(), Long.serializer()), results))
-                    .apply()
+    private data class ProbeRoute(val network: Network?, val proxy: NetworkProxy)
+
+    private fun probeRoute() = ProbeRoute(
+        runCatching { connectivity?.activeNetwork }.getOrNull(),
+        AppNetwork.externalProxy(),
+    )
+
+    fun startupSpeedTestAsync() {
+        scope.launch {
+            if (!shouldSpeedTestOnLaunch()) return@launch
+            val route = probeRoute()
+            if (route.network == null) return@launch
+            val candidates = enabledNodes
+            val generation = mirrorGeneration
+            startupTest = currentCoroutineContext()[Job]
+            try {
+                val results = probeForStartup(candidates, isCurrent = {
+                    mirrorGeneration == generation && probeRoute() == route && enabledNodes == candidates
+                }) { probeBatch(it) }
+                if (results != null) saveProbeResults(candidates, results, automatic = true)
+            } finally {
+                startupTest = null
             }
-        } finally {
-            withContext(Dispatchers.Main) { testing = false }
         }
     }
 
-    private suspend fun coroutineScopeAll(list: List<CdnNode>): Map<String, Long> = kotlinx.coroutines.coroutineScope {
+    internal suspend fun probeForStartup(
+        candidates: List<CdnNode>,
+        isCurrent: () -> Boolean,
+        probe: suspend (List<CdnNode>) -> Map<String, Long>,
+    ): Map<String, Long>? {
+        val results = mutableMapOf<String, Long>()
+        for (batch in candidates.chunked(STARTUP_PROBE_CONCURRENCY)) {
+            if (!isCurrent()) return null
+            results.putAll(probe(batch))
+        }
+        return results.takeIf { isCurrent() && it.values.any { score -> score >= 0 } }
+    }
+
+    fun speedTestAsync() {
+        scope.launch { speedTest() }
+    }
+
+    suspend fun speedTest() = withContext(Dispatchers.Main.immediate) {
+        if (testing) return@withContext
+        testing = true
+        try {
+            // Wait for the active startup requests to leave IO before starting the full test.
+            startupTest?.cancelAndJoin()
+            val route = probeRoute()
+            val candidates = enabledNodes
+            val generation = mirrorGeneration
+            val results = probeBatch(candidates)
+            if (mirrorGeneration == generation && probeRoute() == route && enabledNodes == candidates) {
+                saveProbeResults(candidates, results, automatic = false)
+            }
+        } finally {
+            testing = false
+        }
+    }
+
+    private fun saveProbeResults(candidates: List<CdnNode>, results: Map<String, Long>, automatic: Boolean) {
+        val bestRaw = candidates.filter { (results[it.id] ?: -1) >= 0 }.minByOrNull { results.getValue(it.id) }
+        val direct = results[DIRECT.id] ?: -1
+        bestRawId = when {
+            bestRaw == null -> validOr(null, DEFAULT_RAW)
+            direct >= 0 && direct - results.getValue(bestRaw.id) < 80 -> DIRECT.id
+            else -> bestRaw.id
+        }
+        // Startup may find working jsDelivr nodes while all download routes fail. Keep the saved download choice then.
+        if (!automatic || candidates.any { it.type != NodeType.JsDelivr && (results[it.id] ?: -1) >= 0 }) {
+            bestDlId = selectAutoDownloadNode(candidates, results)
+        }
+        latency.clear()
+        latency.putAll(results)
+        lastTest = System.currentTimeMillis()
+        prefs.edit()
+            .putString("bestRaw", bestRawId)
+            .putString("bestDl", bestDlId)
+            .putLong("lastTest", lastTest)
+            .putString("latency", Api.plain.encodeToString(MapSerializer(String.serializer(), Long.serializer()), results))
+            .apply()
+    }
+
+    private suspend fun probeBatch(list: List<CdnNode>): Map<String, Long> = kotlinx.coroutines.coroutineScope {
         list.map { n -> async(Dispatchers.IO) { n.id to score(n) } }.awaitAll().toMap()
     }
 
-    fun nodeName(id: String) = byId(id)?.name ?: id
+    fun nodeName(id: String) = nodes.firstOrNull { it.id == id }?.name ?: id
 }
 
 /** 自动下载选优只看 Prefix 代理和直连；直连与最快代理相差不足 80ms 时优先直连。 */

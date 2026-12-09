@@ -827,10 +827,12 @@ private fun contributionCount(value: Long) = NumberFormat.getIntegerInstance().f
 
 /** Small repository-homepage section; /contributors provides cumulative counts only. */
 @Composable
-fun ContributorPreview(owner: String, name: String) {
+internal fun ContributorPreview(owner: String, name: String, loader: com.mobilegh.nav.Loader<ContributionSnapshot>) {
     val g = Gh.c
     val nav = LocalNav.current
-    val loader = rememberLoader("contributionPreview:$owner/$name") { ContributionStats.preview(owner, name, it) }
+    LaunchedEffect(loader) {
+        if (loader.data == null && loader.error == null && !loader.loading) loader.load()
+    }
     val snapshot = loader.data
     Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // Keep title and action on separate lines so large fonts never squeeze the link out.

@@ -9,8 +9,12 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.data.Api
 import com.mobilegh.data.Net
@@ -31,6 +35,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -69,7 +74,7 @@ class StarredRepoCacheDeviceTest {
         I18n.select(previousLanguage)
     }
 
-    private fun starFeedGraphqlResponse(repoName: String, id: Long): String = """
+    private fun starFeedGraphqlResponse(repoName: String, id: Long, next: Boolean = false): String = """
         {
           "data": {
             "viewer": { "login": "$fixtureLogin" },
@@ -78,7 +83,7 @@ class StarredRepoCacheDeviceTest {
               "login": "$fixtureLogin",
               "starredRepositories": {
                 "isOverLimit": false,
-                "pageInfo": { "hasNextPage": false, "endCursor": null },
+                "pageInfo": { "hasNextPage": $next, "endCursor": ${if (next) "\"second-page\"" else "null"} },
                 "edges": [
                   {
                     "starredAt": "2026-11-26T00:00:00Z",
@@ -101,6 +106,122 @@ class StarredRepoCacheDeviceTest {
           }
         }
     """.trimIndent()
+
+    @Test fun localSearchReusesLoadedStarPagesAfterServerRejectsSearch() {
+        val browseCalls = AtomicInteger()
+        val searchCalls = AtomicInteger()
+        LoopbackApi { _, path, body ->
+            when {
+                path != "/graphql" -> 200 to "{}"
+                "MobileGHStarredRepositories" in body -> {
+                    searchCalls.incrementAndGet()
+                    200 to """{"errors":[{"message":"Field 'starredRepositories' doesn't accept argument 'query'"}]}"""
+                }
+                else -> {
+                    browseCalls.incrementAndGet()
+                    if ("second-page" in body) 200 to starFeedGraphqlResponse("second-star", 202L)
+                    else 200 to starFeedGraphqlResponse("first-star", 101L, next = true)
+                }
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("token-star-cache", User(login = fixtureLogin))
+            }
+            compose.setContent {
+                MobileGhTheme {
+                    CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.top) { StarTab() }
+                }
+            }
+
+            fun awaitRow(name: String) {
+                compose.waitUntil(8_000) { compose.onAllNodesWithText(name).fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText(name).assertIsDisplayed()
+            }
+            val search = compose.onNodeWithContentDescription("搜索 Star")
+            fun filter(keyword: String) {
+                search.performTextReplacement(keyword)
+                search.performImeAction()
+            }
+
+            awaitRow("octo / second-star")
+            assertEquals(2, browseCalls.get())
+
+            filter("second-star")
+            compose.waitUntil(8_000) {
+                compose.onAllNodesWithText("仅过滤已加载的 2 个").fetchSemanticsNodes().isNotEmpty()
+            }
+            awaitRow("octo / second-star")
+            compose.onNodeWithText("octo / first-star").assertDoesNotExist()
+            filter("first-star")
+            awaitRow("octo / first-star")
+            compose.onNodeWithText("octo / second-star").assertDoesNotExist()
+            // Wait for the second keyword's fallback feed to settle, not just its first row.
+            compose.waitUntil(8_000) {
+                compose.onAllNodesWithText("仅过滤已加载的 2 个").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithContentDescription("清空搜索").performClick()
+            awaitRow("octo / second-star")
+
+            assertEquals(1, searchCalls.get())
+            assertEquals("Changing local filters should not refetch either Star page", 2, browseCalls.get())
+        }
+    }
+
+    @Test fun returningToStarAfterAnOffscreenRefreshFinishesReloadsAfterAStarChange() {
+        val refreshStarted = CountDownLatch(1)
+        val releaseRefresh = CountDownLatch(1)
+        val calls = AtomicInteger()
+        LoopbackApi { _, path, _ ->
+            if (path != "/graphql") 200 to "{}"
+            else when (calls.incrementAndGet()) {
+                1 -> 200 to starFeedGraphqlResponse("first-star", 101L)
+                2 -> {
+                    refreshStarted.countDown()
+                    releaseRefresh.await(12, TimeUnit.SECONDS)
+                    200 to starFeedGraphqlResponse("old-star", 202L)
+                }
+                else -> 200 to starFeedGraphqlResponse("updated-star", 303L)
+            }
+        }.use { server ->
+            var visible by androidx.compose.runtime.mutableStateOf(true)
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("token-star-cache", User(login = fixtureLogin))
+            }
+            compose.setContent {
+                MobileGhTheme {
+                    if (visible) {
+                        CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.top) { StarTab() }
+                    }
+                }
+            }
+            try {
+                compose.waitUntil(8_000) {
+                    compose.onAllNodesWithText("octo / first-star").fetchSemanticsNodes().isNotEmpty()
+                }
+                val pager = compose.runOnIdle {
+                    nav.top.bag.values.filterIsInstance<com.mobilegh.nav.Pager<*>>().single().also { it.refresh() }
+                }
+                assertTrue("Expected refresh to start", refreshStarted.await(8, TimeUnit.SECONDS))
+                compose.runOnIdle { visible = false }
+                compose.waitForIdle()
+                releaseRefresh.countDown()
+                compose.waitUntil(5_000) { !pager.loading }
+                compose.runOnIdle {
+                    assertEquals(2, pager.successVersion)
+                    StarListCache.onStarChanged()
+                    visible = true
+                }
+                compose.waitUntil(5_000) {
+                    compose.onAllNodesWithText("octo / updated-star").fetchSemanticsNodes().isNotEmpty()
+                }
+                assertEquals(3, calls.get())
+            } finally {
+                releaseRefresh.countDown()
+            }
+        }
+    }
 
     @Test fun coldStartShowsDiskCachedStarListImmediatelyWithSilentRefreshStatus() {
         val calls = AtomicInteger(0)
@@ -140,7 +261,8 @@ class StarredRepoCacheDeviceTest {
             compose.waitUntil(8_000) {
                 compose.onAllNodesWithText("first-star", substring = true).fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithText("first-star", substring = true).assertIsDisplayed()
+            val initialRow = compose.onNodeWithText("first-star", substring = true).assertIsDisplayed()
+                .fetchSemanticsNode().boundsInRoot
 
             // 等待磁盘写入落盘
             val feedDir = File(Api.cacheDir, "repo-feeds")
@@ -167,8 +289,12 @@ class StarredRepoCacheDeviceTest {
                 compose.onAllNodesWithTag("paged-list-silent-refresh").fetchSemanticsNodes().isNotEmpty()
             }
 
-            // 3. 放行静默刷新：列表更新为最新数据，静默刷新状态条消失
+            val refreshingRow = compose.onNodeWithText("first-star", substring = true)
+                .fetchSemanticsNode().boundsInRoot
             releaseSecondLaunch.countDown()
+            assertEquals("Background refresh must not move the visible row", initialRow, refreshingRow)
+
+            // 3. 列表更新为最新数据，静默刷新状态条消失
             compose.waitUntil(8_000) {
                 compose.onAllNodesWithText("updated-star", substring = true).fetchSemanticsNodes().isNotEmpty()
             }

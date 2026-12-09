@@ -1,6 +1,7 @@
 package com.mobilegh.ui.components
 
 import android.net.Uri
+import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -52,6 +53,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerControlView
 import androidx.media3.ui.PlayerView
 import com.mobilegh.R
 import com.mobilegh.data.VideoRoute
@@ -140,13 +142,12 @@ private fun VideoSurface(
     Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
         AndroidView(
             factory = { context ->
-                PlayerView(context).apply {
-                    setControllerAutoShow(onExpand == null)
-                    setShowPreviousButton(false)
-                    setShowNextButton(false)
-                    if (onExpand != null) {
-                        setShowRewindButton(false)
-                        setShowFastForwardButton(false)
+                if (onExpand != null) {
+                    LayoutInflater.from(context).inflate(R.layout.inline_video_player, null) as PlayerView
+                } else {
+                    PlayerView(context).apply {
+                        setShowPreviousButton(false)
+                        setShowNextButton(false)
                     }
                 }
             },
@@ -155,8 +156,12 @@ private fun VideoSurface(
                     onExpand?.let { expand -> PlayerView.FullscreenButtonClickListener { expand() } },
                 )
                 view.player = player
+                view.findViewById<PlayerControlView>(R.id.inline_video_timeline)?.player = player
             },
-            onRelease = { it.player = null },
+            onRelease = { view ->
+                view.findViewById<PlayerControlView>(R.id.inline_video_timeline)?.player = null
+                view.player = null
+            },
             modifier = Modifier.matchParentSize(),
         )
         if (failed) GhButton(tr("重试"), icon = R.drawable.oc_sync) {

@@ -65,6 +65,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Color
@@ -153,10 +154,9 @@ fun HtmlView(
         }
         return
     }
-    CompositionLocalProvider(LocalLinkedImagesOpenLink provides linkedImagesOpenLink) {
-        DocumentTranslationContent(parsedValue, allowTranslation) { header, translate ->
-            NativeHtml(parsedValue.blocks, modifier, onAnchor, anchorRequest, baseUrl, header, translate)
-        }
+    DocumentTranslationContent(parsedValue, allowTranslation) { header, translate ->
+        NativeHtml(parsedValue.blocks, modifier, onAnchor, anchorRequest, baseUrl, header,
+            linkedImagesOpenLink = linkedImagesOpenLink, translate = translate)
     }
 }
 
@@ -179,42 +179,14 @@ internal class HtmlScroll(private val density: Float) {
      * 链接里的锚点可能被百分号编码（中文标题写作 `#%E7%89%B9%E6%80%A7`），先解码再匹配。
      */
     fun jumpTo(anchor: String): Boolean {
-        val decoded = percentDecode(anchor)
-        val normalized = anchor.trim().removePrefix("#")
-        val decodedNorm = decoded.trim().removePrefix("#")
-        val clean = normalized.removePrefix("user-content-")
-        val decodedClean = decodedNorm.removePrefix("user-content-")
-        val slug = headingSlug(decodedClean)
-        com.mobilegh.data.AppLog.info("anchor", "jumpTo anchor=$anchor decoded=$decoded norm=$normalized slug=$slug known=${headingY.keys.take(12)}")
-
-        val candidates = listOf(
-            normalized,
-            decodedNorm,
-            clean,
-            decodedClean,
-            slug,
-            headingSlug(clean),
-            "user-content-$clean",
-            "user-content-$slug",
-        ).filter { it.isNotBlank() }.distinct()
-
-        val targetCoords = candidates.firstNotNullOfOrNull { headingCoordinates[it] }
-            ?: headingCoordinates.entries.firstOrNull { entry ->
-                val k = entry.key.removePrefix("user-content-")
-                candidates.any { c -> entry.key.equals(c, ignoreCase = true) || k.equals(c, ignoreCase = true) }
-            }?.value
+        val targetCoords = findHtmlAnchor(headingCoordinates, anchor)
 
         val root = rootCoordinates
         val dpOffset = if (targetCoords != null && targetCoords.isAttached && root != null && root.isAttached) {
             val localY = root.localPositionOf(targetCoords, Offset.Zero).y
             (localY / density).roundToInt()
         } else {
-            val y = candidates.firstNotNullOfOrNull { headingY[it] }
-                ?: headingY.entries.firstOrNull { entry ->
-                    val k = entry.key.removePrefix("user-content-")
-                    candidates.any { c -> entry.key.equals(c, ignoreCase = true) || k.equals(c, ignoreCase = true) }
-                }?.value
-                ?: return false
+            val y = findHtmlAnchor(headingY, anchor) ?: return false
             ((y - rootY) / density).roundToInt()
         }
         com.mobilegh.data.AppLog.info("anchor", "jumpTo hit dpOffset=$dpOffset callback=${onAnchor != null}")
@@ -244,9 +216,24 @@ internal fun percentDecode(s: String): String {
     return runCatching { String(bytes.toByteArray(), Charsets.UTF_8) }.getOrDefault(s)
 }
 
+internal fun <T : Any> findHtmlAnchor(anchors: Map<String, T>, anchor: String): T? {
+    val raw = anchor.trim().removePrefix("#")
+    val decoded = percentDecode(raw)
+    val clean = raw.removePrefix("user-content-")
+    val decodedClean = decoded.removePrefix("user-content-")
+    val slug = headingSlug(decodedClean)
+    val candidates = listOf(raw, decoded, clean, decodedClean, slug, headingSlug(clean),
+        "user-content-$clean", "user-content-$slug").filter { it.isNotBlank() }.distinct()
+    return candidates.firstNotNullOfOrNull(anchors::get) ?: anchors.entries.firstOrNull { (key) ->
+        val cleanKey = key.removePrefix("user-content-")
+        candidates.any { key.equals(it, ignoreCase = true) || cleanKey.equals(it, ignoreCase = true) }
+    }?.value
+}
+
 private val LocalHtmlScroll = staticCompositionLocalOf<HtmlScroll?> { null }
 private val LocalBaseUrl = staticCompositionLocalOf<String?> { null }
 private val LocalLinkedImagesOpenLink = staticCompositionLocalOf { false }
+private val LocalHtmlAnchorNavigation = staticCompositionLocalOf<((String) -> Boolean)?> { null }
 
 @Composable
 internal fun NativeHtml(
@@ -256,17 +243,34 @@ internal fun NativeHtml(
     anchorRequest: HtmlAnchorRequest?,
     baseUrl: String? = null,
     header: (@Composable () -> Unit)? = null,
+    anchorNavigation: ((String) -> Boolean)? = null,
+    imageRefresh: ReadmeImageRefresh? = null,
+    linkedImagesOpenLink: Boolean = false,
+    chunked: Boolean = false,
     translate: @Composable (HtmlBlock, @Composable (HtmlBlock) -> Unit) -> Unit,
 ) {
     val density = LocalDensity.current.density
-    val scroll = remember(density) { HtmlScroll(density) }
+    val scroll = remember(density, blocks) { HtmlScroll(density) }
     scroll.onAnchor = onAnchor
-    LaunchedEffect(anchorRequest) { anchorRequest?.let { scroll.jumpTo(it.anchor) } }
-    CompositionLocalProvider(LocalHtmlScroll provides scroll, LocalBaseUrl provides baseUrl) {
+    LaunchedEffect(anchorRequest, scroll) {
+        if (anchorRequest != null && !scroll.jumpTo(anchorRequest.anchor)) {
+            // A just-composed lazy item may not have reported its heading coordinates yet.
+            androidx.compose.runtime.withFrameNanos { }
+            scroll.jumpTo(anchorRequest.anchor)
+        }
+    }
+    CompositionLocalProvider(
+        LocalHtmlScroll provides scroll,
+        LocalBaseUrl provides baseUrl,
+        LocalHtmlAnchorNavigation provides anchorNavigation,
+        LocalReadmeImageRefresh provides imageRefresh,
+        LocalLinkedImagesOpenLink provides linkedImagesOpenLink,
+    ) {
         SelectionContainer {
             Column(
-                // 与网页版评论正文的内边距一致：左右 16dp，上下留出空隙，不和头部、表情栏挤在一起
-                modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
+                // Each chunk includes the gap after its last block, not another full set of padding.
+                modifier.fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = if (chunked) 0.dp else 10.dp, bottom = 10.dp)
                     .onGloballyPositioned {
                         scroll.rootCoordinates = it
                         scroll.rootY = it.positionInRoot().y
@@ -573,9 +577,9 @@ private fun Modifier.onImageVisibilityChanged(onChanged: (Boolean) -> Unit): Mod
     }
 
 @Composable
-private fun rememberImageShimmerAlpha(): Float {
+private fun Modifier.imageLoadingBackground(color: Color): Modifier {
     val transition = rememberInfiniteTransition(label = "image-loading")
-    val alpha by transition.animateFloat(
+    val alpha = transition.animateFloat(
         initialValue = 0.45f,
         targetValue = 0.95f,
         animationSpec = infiniteRepeatable(
@@ -584,7 +588,7 @@ private fun rememberImageShimmerAlpha(): Float {
         ),
         label = "image-shimmer-alpha",
     )
-    return alpha
+    return drawBehind { drawRect(color.copy(alpha = alpha.value)) }
 }
 
 /** 块级图片：缓存里有就直接显示；否则先占位（按宽高属性保留比例），加载完成后替换。 */
@@ -600,11 +604,15 @@ private fun BlockImage(block: HtmlBlock.Image) {
     // 加载失败：显示提示，点按重试（以前失败后一直是灰块，不知道发生了什么）
     var failed by remember(requestKey) { mutableStateOf(false) }
     var missing by remember(requestKey) { mutableStateOf(false) }
-    var attempt by remember(requestKey) { mutableIntStateOf(0) }
-    LaunchedEffect(requestKey, attempt, everVisible) {
-        if (everVisible && bmp == null && !missing) {
+    val refresh = LocalReadmeImageRefresh.current
+    var attempt by remember(requestKey, refresh) { mutableIntStateOf(0) }
+    LaunchedEffect(requestKey, attempt, everVisible, refresh) {
+        val revalidate = refresh != null && attempt == 0
+        if (everVisible && (revalidate || (bmp == null && !missing))) {
             failed = false
-            bmp = Images.loadWithRecovery(src, 1024, force = attempt > 0)
+            val loaded = if (revalidate && refresh != null) Images.refreshReadme(src, 1024, refresh)
+            else Images.loadWithRecovery(src, 1024, force = attempt > 0)
+            if (loaded != null) bmp = loaded
             missing = bmp == null && ImageFetch.isMissing(src)
             failed = bmp == null
         }
@@ -677,13 +685,12 @@ private fun BlockImage(block: HtmlBlock.Image) {
                 }
             }
         } else {
-            val shimmer = rememberImageShimmerAlpha()
             val retrying = attempt > 0
             val sized = if (ratio != null) base.aspectRatio(ratio) else if (w != null && w > 0) base.aspectRatio(1f) else base.height(120.dp)
             Box(
                 sized
                     .clip(shape)
-                    .background(g.canvasSubtle.copy(alpha = shimmer))
+                    .imageLoadingBackground(g.canvasSubtle)
                     .border(1.dp, if (retrying) g.accent.copy(alpha = 0.55f) else g.borderMuted, shape),
                 contentAlignment = Alignment.Center,
             ) {
@@ -740,20 +747,20 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp = Dp.Unspecified) {
     var everVisible by remember(requestKey) { mutableStateOf(false) }
     if (visible) everVisible = true
     val viewport = Modifier.widthIn(max = maxWidth).onImageVisibilityChanged { visible = it }
-    var retry by remember(requestKey) { mutableIntStateOf(0) }
+    val refresh = LocalReadmeImageRefresh.current
+    var retry by remember(requestKey, refresh) { mutableIntStateOf(0) }
     var bmp by remember(requestKey) { mutableStateOf(Images.cached(img.src, 1024)) }
     var failed by remember(requestKey) { mutableStateOf(false) }
     var missing by remember(requestKey) { mutableStateOf(false) }
-    LaunchedEffect(requestKey, retry, everVisible) {
-        if (everVisible && bmp == null && !missing) {
+    LaunchedEffect(requestKey, retry, everVisible, refresh) {
+        val revalidate = refresh != null && retry == 0
+        if (everVisible && (revalidate || (bmp == null && !missing))) {
             failed = false
-            val loaded = Images.loadWithRecovery(img.src, 1024, force = retry > 0)
-            if (loaded != null) {
-                bmp = loaded
-            } else {
-                missing = ImageFetch.isMissing(img.src)
-                failed = true
-            }
+            val loaded = if (revalidate && refresh != null) Images.refreshReadme(img.src, 1024, refresh)
+            else Images.loadWithRecovery(img.src, 1024, force = retry > 0)
+            if (loaded != null) bmp = loaded
+            missing = bmp == null && ImageFetch.isMissing(img.src)
+            failed = bmp == null
         }
     }
     val link = img.link
@@ -806,13 +813,12 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp = Dp.Unspecified) {
                     }
                 }
             } else {
-                val shimmer = rememberImageShimmerAlpha()
                 val retrying = retry > 0
                 Box(
                     Modifier
                         .size((img.width ?: 72).dp, placeholderH)
                         .clip(shape)
-                        .background(g.canvasSubtle.copy(alpha = shimmer))
+                        .imageLoadingBackground(g.canvasSubtle)
                         .border(1.dp, if (retrying) g.accent.copy(alpha = 0.55f) else g.borderMuted, shape),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1179,12 +1185,14 @@ private fun htmlLinkOpener(): (String, String?) -> Unit {
     val nav = LocalNav.current
     val scroll = LocalHtmlScroll.current
     val baseUrl = LocalBaseUrl.current
+    val navigateAnchor = LocalHtmlAnchorNavigation.current
     return { url, label ->
         val cleanUrl = url.trim()
         val currentBase = baseUrl?.trim()?.removeSuffix("/").orEmpty()
         val before = cleanUrl.substringBefore('#').trim().removeSuffix("/")
         val localAnchor = '#' in cleanUrl && (before.isEmpty() || before == currentBase)
-        if (!localAnchor || scroll?.jumpTo(cleanUrl.substringAfter('#').trim()) != true) {
+        val anchor = cleanUrl.substringAfter('#').trim()
+        if (!localAnchor || (navigateAnchor?.invoke(anchor) ?: scroll?.jumpTo(anchor)) != true) {
             openHtmlLink(ctx, nav, cleanUrl, label)
         }
     }

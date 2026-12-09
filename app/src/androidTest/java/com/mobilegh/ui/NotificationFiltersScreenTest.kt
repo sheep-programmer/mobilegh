@@ -3,10 +3,16 @@ package com.mobilegh.ui
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.data.Invitation
 import com.mobilegh.data.Notification
@@ -52,13 +58,19 @@ class NotificationFiltersScreenTest {
         val personal = thread(3, "Personal thread", "alice", "User", "manual")
         val later = thread(4, "Later matching thread", "ACME", "Organization", "manual")
         val entry = nav.top
-        val pager = Pager<Notification>(entry.scope, fetchPage = { page, _ ->
-            if (page == 1) PagerPage(listOf(orgSubscribed, personal), hasMore = true)
-            else PagerPage(listOf(later), hasMore = false)
-        })
-        pager.restoreFrom(listOf(orgManual, orgSubscribed, personal), pages = 1, ended = false)
-        entry.bag["notif:0"] = pager
-        entry.bag["notif:1"] = Pager<Notification>(entry.scope).apply { restoreFrom(emptyList(), pages = 1, ended = true) }
+        entry.bag["notif:0"] = Pager<Notification>(entry.scope).apply {
+            restoreFrom(listOf(orgManual, orgSubscribed, personal), pages = 1, ended = true)
+        }
+        // Open All after applying both filters so the first page can be checked before loading page two.
+        entry.bag["notif:1"] = Pager<Notification>(entry.scope, fetchPage = { page, _ ->
+            check(page == 2) { "Expected to load page 2, requested page $page" }
+            PagerPage(listOf(later), hasMore = false)
+        }).apply {
+            restoreFrom(listOf(orgSubscribed, personal), pages = 1, ended = false)
+        }
+        entry.bag["notif:2"] = Pager<Notification>(entry.scope).apply {
+            restoreFrom(emptyList(), pages = 1, ended = true)
+        }
         entry.bag["rinv"] = Loader<List<Invitation>>(entry.scope) { emptyList() }.apply { accept(emptyList()) }
         entry.bag["oinv"] = Loader<List<OrgMembership>>(entry.scope) { emptyList() }.apply { accept(emptyList()) }
 
@@ -68,31 +80,36 @@ class NotificationFiltersScreenTest {
             }
         }
 
-        compose.waitForIdle()
-        compose.onNodeWithText("组织").performClick()
-        compose.onNodeWithText("Acme").performClick()
-        compose.onNodeWithText("完成").performClick()
-        compose.onNodeWithText("Organization manual thread").assertIsDisplayed()
-        compose.onNodeWithText("Personal thread").assertDoesNotExist()
+        compose.onNodeWithText("组织").performScrollTo().performClick()
+        val inDialog = hasAnyAncestor(isDialog()) and hasClickAction()
+        compose.onNode(inDialog and hasText("Acme")).performClick()
+        compose.onNode(inDialog and hasText("完成")).performClick()
+        compose.onNodeWithText("已筛选：显示 2 条（已加载 3 条）").assertIsDisplayed()
 
         compose.onNodeWithText("原因").performClick()
-        compose.onNodeWithText("手动订阅").performClick()
-        compose.onNodeWithText("完成").performClick()
-        compose.onNodeWithText("Organization subscribed thread").assertDoesNotExist()
+        val inPopup = hasAnyAncestor(isPopup()) and hasClickAction()
+        compose.onNode(inPopup and hasText("手动订阅")).performScrollTo().performClick()
+        compose.onNode(inPopup and hasText("完成")).performScrollTo().performClick()
+        compose.onNodeWithText("Organization manual thread").assertIsDisplayed()
+        compose.onNodeWithText("已筛选：显示 1 条（已加载 3 条）").assertIsDisplayed()
 
-        compose.runOnIdle { pager.refresh() }
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithText("已加载的通知中没有匹配项").fetchSemanticsNodes().isNotEmpty()
-        }
+        compose.onNodeWithText("全部").performClick()
+        compose.onNodeWithText("已加载的通知中没有匹配项").assertIsDisplayed()
+        compose.onNodeWithText("Later matching thread").assertDoesNotExist()
         compose.onNodeWithText("加载更多").performClick()
         compose.waitUntil(5_000) {
             compose.onAllNodesWithText("Later matching thread").fetchSemanticsNodes().isNotEmpty()
         }
+        compose.onNodeWithText("Later matching thread").assertIsDisplayed()
+        compose.onNodeWithText("已筛选：显示 1 条（已加载 3 条）").assertIsDisplayed()
+        compose.onNodeWithText("加载更多").assertDoesNotExist()
 
-        compose.onNodeWithText("全部").performClick()
+        compose.onNodeWithText("参与的").performScrollTo().performClick()
         compose.onNodeWithText("没有匹配的通知").assertIsDisplayed()
         compose.onNodeWithText("清除筛选").performClick()
         compose.onNodeWithText("暂无通知").assertIsDisplayed()
+        compose.onNodeWithText("未读").performClick()
+        compose.onNodeWithText("3 条未读").assertIsDisplayed()
     }
 
     private fun thread(id: Long, title: String, login: String, ownerType: String, reason: String) = Notification(

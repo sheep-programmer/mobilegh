@@ -7,7 +7,9 @@ import okhttp3.Dispatcher
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
+import java.lang.ref.WeakReference
 import java.security.MessageDigest
+import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -67,9 +69,17 @@ object ImageFetch {
         return md.digest(url.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
     }
 
-    private fun readDiskCache(target: String): Result? {
+    private fun diskTarget(target: String, account: String?): String {
+        val host = ImageContent.parseUrl(target)?.first
+        return if (account != null && (host == Net.apiHost || host == "api.github.com" ||
+                host == "raw.githubusercontent.com" || host == "uploads.github.com")) {
+            "${account.lowercase()}:$target"
+        } else target
+    }
+
+    private fun readDiskCache(entry: Entry): Result? {
         val dir = resolveDiskDir() ?: return null
-        val file = File(dir, diskKey(target))
+        val file = File(dir, diskKey(entry.diskTarget))
         if (!file.exists() || !file.isFile) return null
         return try {
             val bytes = file.readBytes()
@@ -84,7 +94,7 @@ object ImageFetch {
             }
             val mime = if (mimeLen > 0) String(bytes, 1, mimeLen, Charsets.UTF_8) else null
             val imgBytes = bytes.copyOfRange(1 + mimeLen, bytes.size)
-            if (imgBytes.isEmpty() || mimeOf(target, imgBytes) == null) {
+            if (imgBytes.isEmpty() || mimeOf(entry.target, imgBytes) == null) {
                 file.delete()
                 return null
             }
@@ -96,7 +106,7 @@ object ImageFetch {
         }
     }
 
-    private fun writeDiskCache(target: String, result: Result) {
+    private fun writeDiskCache(version: Version, result: Result) {
         val dir = resolveDiskDir() ?: return
         try {
             val mimeBytes = (result.mime ?: "").toByteArray(Charsets.UTF_8)
@@ -107,11 +117,11 @@ object ImageFetch {
             buf[0] = mimeBytes.size.toByte()
             System.arraycopy(mimeBytes, 0, buf, 1, mimeBytes.size)
             System.arraycopy(result.bytes, 0, buf, 1 + mimeBytes.size, result.bytes.size)
-            val file = File(dir, diskKey(target))
+            val file = File(dir, diskKey(version.entry.diskTarget))
             val tmp = File(dir, "${file.name}.${System.nanoTime()}.tmp")
             try {
                 tmp.writeBytes(buf)
-                check(tmp.renameTo(file)) { "image cache rename failed" }
+                version.ifCurrent { check(tmp.renameTo(file)) { "image cache rename failed" } }
             } finally {
                 if (tmp.exists()) tmp.delete()
             }
@@ -144,11 +154,22 @@ object ImageFetch {
      */
     private val http by lazy {
         Api.http.newBuilder()
+            // Keep disk publication in the versioned image cache, not in a second, unversioned HTTP cache.
+            .cache(null)
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .callTimeout(10, TimeUnit.SECONDS)
             // 列表页会同时出现十几张头像；默认「每主机 5 个并发」会把它们排成一条长队。
             .dispatcher(Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 16 })
+            .build()
+    }
+
+    private val mirrorHttp by lazy {
+        okhttp3.OkHttpClient.Builder().proxySelector(AppNetwork.proxySelector())
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(10, TimeUnit.SECONDS)
+            .dispatcher(http.dispatcher)
             .build()
     }
 
@@ -166,42 +187,89 @@ object ImageFetch {
     private val failed = LruCache<String, Failure>(256)
 
     /** 这张图上次是从哪个节点拿到的。字节缓存被淘汰后重下时直接命中正确的节点 */
-    private val nodeMemo = object : LruCache<String, String>(MAX_NODE_MEMO) {}
+    private val nodeMemo = object : LruCache<String, Pair<Long, String>>(MAX_NODE_MEMO) {}
 
-    private class InFlight(val background: Boolean) {
+    internal class InFlight(val background: Boolean) {
         private val latch = CountDownLatch(1)
-        @Volatile var result: Result? = null
-        fun await(): Result? {
-            latch.await()
-            return result
-        }
+        var result: Result? = null
+        var interrupted = false
+        fun await() = latch.await()
         fun done() = latch.countDown()
     }
 
-    private val inFlight = HashMap<String, InFlight>()
+    internal class Entry(
+        val target: String,
+        val key: String,
+        val generation: Int,
+        val account: String?,
+        val diskTarget: String,
+    ) {
+        var current = Version(this)
+    }
+
+    /** Held across both the network request and bitmap decoding so neither can publish an older revision. */
+    internal class Version internal constructor(internal val entry: Entry, val refreshId: Long = 0) {
+        val key: String get() = entry.key
+        internal var flight: InFlight? = null
+        internal var refreshPending = refreshId != 0L
+        internal var refreshFailed = false
+        internal var replaceDecoded = refreshPending
+
+        inline fun <T> ifCurrent(block: () -> T): T? = synchronized(entry) {
+            if (entry.current === this && sessionMatches(entry.generation, entry.account)) block() else null
+        }
+    }
+
+    // Active requests and README refresh scopes retain their entries; ordinary, inactive URLs do not.
+    private val entries = WeakHashMap<String, WeakReference<Entry>>()
+
+    private fun sessionMatches(generation: Int, account: String?) =
+        generation == Session.generation && account == Session.login
+
+    private fun accountKey(target: String, generation: Int, account: String?) =
+        "$generation:${account.orEmpty()}:$target"
+
+    private fun entry(url: String, generation: Int, account: String?): Entry {
+        val target = normalize(url)
+        val key = accountKey(target, generation, account)
+        return synchronized(entries) {
+            entries[key]?.get() ?: Entry(target, key, generation, account, diskTarget(target, account)).also {
+                // WeakHashMap keeps the original key object on replacement; retain the new entry's key instead.
+                entries.remove(key)
+                entries[key] = WeakReference(it)
+            }
+        }
+    }
+
+    internal fun version(url: String, generation: Int = Session.generation, account: String? = Session.login): Version {
+        val entry = entry(url, generation, account)
+        return synchronized(entry) { entry.current }
+    }
+
+    internal fun beginReadmeRefresh(url: String, generation: Int, account: String?, refreshId: Long): Version? {
+        if (!sessionMatches(generation, account)) return null
+        val entry = entry(url, generation, account)
+        return synchronized(entry) {
+            if (!sessionMatches(generation, account) || entry.current.refreshId > refreshId) null
+            else Version(entry, refreshId).also { entry.current = it }
+        }
+    }
 
     /** 仓库内的图片链接（github.com/o/r/blob|raw/ref/path）统一转成 raw 地址，便于走加速节点 */
     fun normalize(url: String): String = ImageContent.normalize(url)
 
-    fun cacheKey(url: String): String = "${Session.generation}:${normalize(url)}"
+    fun cacheKey(url: String): String = accountKey(normalize(url), Session.generation, Session.login)
 
-    fun cached(url: String): Result? {
-        val target = normalize(url)
-        val key = cacheKey(target)
+    fun cached(url: String): Result? = cached(version(url))
+
+    private fun cached(version: Version): Result? = version.ifCurrent {
+        val key = version.key
         val result = cache.get(key)
-        if (result != null) {
-            if (SystemClock.elapsedRealtime() - result.fetchedAt > CACHE_TTL_MS) {
-                cache.remove(key)
-            } else {
-                return result
-            }
+        if (result != null && SystemClock.elapsedRealtime() - result.fetchedAt <= CACHE_TTL_MS) {
+            return@ifCurrent result
         }
-        val diskRes = readDiskCache(target)
-        if (diskRes != null) {
-            cache.put(key, diskRes)
-            return diskRes
-        }
-        return null
+        if (result != null) cache.remove(key)
+        readDiskCache(version.entry)?.also { cache.put(key, it) }
     }
 
     /**
@@ -209,47 +277,71 @@ object ImageFetch {
      *
      * 同一个地址的调用者共享整次下载和重试。预取失败不写入负缓存，前台可接手重试。
      */
-    fun fetchResilient(url: String, force: Boolean = false): Result? = fetch(url, force, background = false)
+    fun fetchResilient(url: String, force: Boolean = false): Result? = fetchResilient(version(url), force)
 
-    private fun fetch(url: String, force: Boolean, background: Boolean): Result? {
-        val target = normalize(url)
-        val key = cacheKey(target)
+    internal fun fetchResilient(version: Version, force: Boolean = false, readme: Boolean = false): Result? =
+        fetch(version, force, background = false, readme = readme)
+
+    private fun fetch(version: Version, force: Boolean, background: Boolean, readme: Boolean = false): Result? {
+        val target = version.entry.target
+        val key = version.key
         if (Thread.currentThread().isInterrupted) return null
         val own = InFlight(background)
-        val running = synchronized(inFlight) { inFlight.getOrPut(key) { own } }
+        val running = version.ifCurrent {
+            if (readme && version.refreshFailed) null else version.flight ?: own.also { version.flight = it }
+        } ?: return null
         if (running !== own) {
-            val sharedResult = running.await()
-            if (key != cacheKey(target)) return null
-            return if (!background && running.background && sharedResult == null) {
-                fetch(target, force = false, background = false)
-            } else sharedResult
+            running.await()
+            if (version.ifCurrent { true } != true) return null
+            return if (running.interrupted || (!background && running.background && running.result == null)) {
+                fetch(version, force = false, background = background, readme = readme)
+            } else running.result
         }
         try {
-            if (force) {
-                failed.remove(key)
-                cache.remove(key)
+            val refresh = version.ifCurrent { version.refreshPending } ?: return null
+            if (force || refresh) {
+                version.ifCurrent {
+                    failed.remove(key)
+                    if (!refresh) cache.remove(key)
+                }
                 Net.clearImageTransientFailures(target)
             } else {
-                cached(target)?.let { own.result = it; return it }
+                cached(version)?.let { own.result = it; return it }
                 if (recentFailure(key) != null) return null
             }
-            val network = fetchNetwork(target, force, key, background)
+            val network = fetchNetwork(version, force || refresh, background && !refresh)
             val r = network.result
-            if (key != cacheKey(target) || Thread.currentThread().isInterrupted) return null
-            own.result = r
+            val accepted = version.ifCurrent {
+                if (Thread.currentThread().isInterrupted) return@ifCurrent false
+                if (refresh) {
+                    version.refreshPending = false
+                    version.refreshFailed = r == null
+                    if (r == null) version.replaceDecoded = false
+                }
+                own.result = r
+                if (r != null) {
+                    failed.remove(key)
+                    cache.put(key, r)
+                } else if (!background || refresh) {
+                    failed.put(key, Failure(SystemClock.elapsedRealtime(), network.missing))
+                }
+                true
+            }
+            if (accepted != true) return null
             if (r != null) {
-                failed.remove(key)
-                cache.put(key, r)
-                writeDiskCache(target, r)
-            } else if (!background) {
-                failed.put(key, Failure(SystemClock.elapsedRealtime(), network.missing))
+                writeDiskCache(version, r)
+            } else if (!background || refresh) {
                 val status = if (network.missing) "missing" else "unavailable"
                 AppLog.warn("image", "[$status] " + tr("图片加载失败：") + target.substringBefore('?').take(200),
                     context = network.failure)
             }
-            return r
+            return version.ifCurrent { r }
+        } catch (e: InterruptedException) {
+            own.interrupted = true
+            throw e
         } finally {
-            synchronized(inFlight) { inFlight.remove(key) }
+            if (Thread.currentThread().isInterrupted) own.interrupted = true
+            synchronized(version.entry) { version.flight = null }
             own.done()
         }
     }
@@ -272,7 +364,7 @@ object ImageFetch {
     }
 
     internal fun raceCandidatesForTarget(target: String, key: String = cacheKey(target)): List<Pair<String, String>> {
-        val preferred = nodeMemo.get(key)
+        val preferred = nodeMemo.get(key)?.takeIf { it.first == Net.mirrorGeneration }?.second
         val base = prioritizeRaceCandidates(Net.imageCandidates(target), preferred)
         val canonical = ImageContent.decodeCamoCanonicalUrl(target)
         return if (canonical != null && base.none { it.second == canonical }) {
@@ -282,8 +374,12 @@ object ImageFetch {
         }
     }
 
-    private fun fetchNetwork(target: String, force: Boolean, key: String, background: Boolean): Outcome {
+    private fun fetchNetwork(version: Version, force: Boolean, background: Boolean): Outcome {
+        val target = version.entry.target
+        val key = version.key
         val token = Session.token
+        if (version.ifCurrent { true } != true) return Outcome(null, false)
+        val mirrorGeneration = Net.mirrorGeneration
         val candidates = raceCandidatesForTarget(target, key)
         val outcomes = ConcurrentHashMap<String, Outcome>()
         val official = candidates.filter { isOfficialCandidate(it.first) }
@@ -291,12 +387,12 @@ object ImageFetch {
         val winner = retryImageLoad(
             maxAttempts = if (background || candidates.size <= 1) 1 else 2,
             retryDelayMs = 300,
-            isMissing = { sourceMissing() || key != cacheKey(target) },
+            isMissing = { sourceMissing() || version.ifCurrent { true } != true },
         ) { attempt ->
-            if (attempt == 0) race(target, candidates, force, outcomes)
-            else race(target, candidates.filter { outcomes[it.first]?.missing != true }, force = true, outcomes)
+            if (attempt == 0) race(target, candidates, force, outcomes, mirrorGeneration)
+            else race(target, candidates.filter { outcomes[it.first]?.missing != true }, force = true, outcomes, mirrorGeneration)
         }
-        if (key != cacheKey(target) || token != Session.token) return Outcome(null, false)
+        if (token != Session.token || version.ifCurrent { true } != true) return Outcome(null, false)
         if (winner == null) {
             val detail = (official + candidates.filterNot { isOfficialCandidate(it.first) })
                 .take(6).joinToString(", ") { (node, _) ->
@@ -307,8 +403,8 @@ object ImageFetch {
         }
         val (winningNode, outcome) = winner
         if (winningNode != "canonical") {
-            Net.markImageOk(target, winningNode)
-            if (winningNode != Net.DIRECT.id) nodeMemo.put(key, winningNode)
+            Net.markImageOk(target, winningNode, mirrorGeneration)
+            if (winningNode != Net.DIRECT.id) nodeMemo.put(key, mirrorGeneration to winningNode)
         }
         return outcome
     }
@@ -344,10 +440,12 @@ object ImageFetch {
     /** 后台静默预加载图片到磁盘与内存缓存 */
     fun prefetch(url: String) {
         if (url.isBlank()) return
-        val target = normalize(url)
-        val key = cacheKey(target)
+        val generation = Session.generation
+        val account = Session.login
         scope.launch {
-            if (key == cacheKey(target)) runCatching { fetch(target, force = false, background = true) }
+            if (sessionMatches(generation, account)) {
+                runCatching { fetch(version(url, generation, account), force = false, background = true) }
+            }
         }
     }
 
@@ -401,9 +499,9 @@ object ImageFetch {
         candidates: List<Pair<String, String>>,
         force: Boolean,
         outcomes: ConcurrentHashMap<String, Outcome>,
+        mirrorGeneration: Long,
     ): Pair<String, Outcome>? {
         if (candidates.isEmpty()) return null
-        val client = if (candidates.size == 1) directHttp else http
         val winner = java.util.concurrent.atomic.AtomicReference<Pair<String, Outcome>?>(null)
         var next = 0
         val remaining = java.util.concurrent.atomic.AtomicInteger(candidates.size)
@@ -416,9 +514,19 @@ object ImageFetch {
             override fun run() {
                 val (node, url) = synchronized(calls) {
                     if (stopped || winner.get() != null) return
-                    candidates.getOrNull(next++) ?: return
+                    var candidate = candidates.getOrNull(next++) ?: return
+                    while (!Net.isNodeEnabled(candidate.first)) {
+                        if (remaining.decrementAndGet() == 0) done.countDown()
+                        candidate = candidates.getOrNull(next++) ?: return
+                    }
+                    candidate
                 }
                 val call = try {
+                    val client = when {
+                        !isOfficialCandidate(node) -> mirrorHttp
+                        candidates.size == 1 -> directHttp
+                        else -> http
+                    }
                     newCall(url, force, client)
                 } catch (_: IllegalArgumentException) {
                     settle(node, Outcome(null, false, failure = "invalid image URL"))
@@ -453,9 +561,9 @@ object ImageFetch {
             }
             if (outcome.skipNode && outcome.quarantineNode && node != Net.DIRECT.id) {
                 // 临时 408/429/5xx 或连接中断只影响本次请求，不能把节点冷却两分钟。
-                Net.markImageFail(target, node)
+                Net.markImageFail(target, node, mirrorGeneration)
             } else if (outcome.skipNode && node != Net.DIRECT.id && node != Net.GITHUB_API_ID) {
-                Net.markImageTransientFail(target, node)
+                Net.markImageTransientFail(target, node, mirrorGeneration)
             }
             // 这个节点没成，立刻补上下一个候选
             if (remaining.decrementAndGet() == 0) done.countDown() else launch.run()

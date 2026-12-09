@@ -8,14 +8,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -28,6 +34,7 @@ import com.mobilegh.data.Session
 import com.mobilegh.data.Subject
 import com.mobilegh.data.User
 import com.mobilegh.data.WorkflowPresetStore
+import com.mobilegh.i18n.tr
 import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Navigator
@@ -52,6 +59,10 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @RunWith(AndroidJUnit4::class)
 class NewFeaturesLiveTest {
@@ -206,28 +217,81 @@ class NewFeaturesLiveTest {
     }
 
     @Test fun issueDetailRendersTitleAndBodyBeforeSlowCommentsFinish() {
+        val commentsRequested = CountDownLatch(1)
+        val releaseComments = CountDownLatch(1)
         server = LoopbackApi { _, path, _ ->
             when {
                 path.contains("/issues/7/comments") -> {
-                    Thread.sleep(3_000)
+                    commentsRequested.countDown()
+                    check(releaseComments.await(10, TimeUnit.SECONDS)) { "Test did not release comments" }
                     200 to """[{"id":501,"user":{"login":"bob"},"body":"Slow comment","body_html":"<p>Slow comment</p>","created_at":"2026-11-27T00:01:00Z"}]"""
                 }
                 path.endsWith("/repos/mona/repo") -> 200 to """{"name":"repo","full_name":"mona/repo","owner":{"login":"mona"},"default_branch":"main"}"""
-                path.contains("/issues/7") -> 200 to """{"id":7,"number":7,"title":"Instant Issue Title","state":"open","user":{"login":"mona"},"body":"Instant body","body_html":"<p>Instant body</p>","created_at":"2026-11-27T00:00:00Z"}"""
+                path.contains("/issues/7") -> 200 to """{"id":7,"number":7,"title":"Instant Issue Title","state":"open","user":{"login":"mona"},"body":"Instant body","body_html":"<p>Instant body</p>","comments":1,"created_at":"2026-11-27T00:00:00Z"}"""
                 else -> 200 to "{}"
             }
         }.also { Net.apiProxy = it.base }
 
-        compose.runOnUiThread { nav.push(Screen.IssueDetail("mona", "repo", 7, isPull = false)) }
+        try {
+            compose.runOnUiThread { nav.push(Screen.IssueDetail("mona", "repo", 7, isPull = false)) }
+            compose.setContent {
+                MobileGhTheme { CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.top) { IssueDetailScreen("mona", "repo", 7, isPull = false) } }
+            }
+            // The request is in flight, and the fixture cannot return comments until we release it.
+            compose.waitUntil(5_000) {
+                commentsRequested.count == 0L &&
+                    compose.onAllNodesWithText("Instant Issue Title").fetchSemanticsNodes().isNotEmpty() &&
+                    compose.onAllNodesWithText("Instant body").fetchSemanticsNodes().isNotEmpty()
+            }
+        } finally {
+            releaseComments.countDown()
+        }
+
+        // The lazy list may not compose the new comment while it is below the viewport.
+        val timeline = compose.onNode(hasScrollAction())
+        compose.waitUntil(5_000) {
+            timeline.fetchSemanticsNode().config[SemanticsProperties.IndexForKey]("c501") >= 0
+        }
+        timeline.performScrollToKey("c501")
+        compose.onNodeWithText("Slow comment").assertIsDisplayed()
+    }
+
+    @Test fun openingAndCancelingTitleEditorDoesNotReloadLaterCommentPages() {
+        fun comment(id: Int, body: String, date: String) =
+            """{"id":$id,"user":{"login":"bob"},"body":"$body","body_html":"<p>$body</p>","created_at":"$date"}"""
+        val firstPage = (1..100).joinToString(",", "[", "]") {
+            comment(it, "Comment $it", "2026-11-27T00:01:00Z")
+        }
+        val secondPageText = "Comment from page two"
+        val pageTwoPath = "/repos/mona/repo/issues/73/comments?per_page=100&page=2"
+        val fixture = LoopbackApi { _, path, _ ->
+            when {
+                path == pageTwoPath -> 200 to "[${comment(101, secondPageText, "2026-11-27T00:02:00Z")}]"
+                path == "/repos/mona/repo/issues/73/comments?per_page=100&page=1" -> 200 to firstPage
+                path == "/repos/mona/repo" -> 200 to """{"name":"repo","full_name":"mona/repo","owner":{"login":"mona"},"default_branch":"main","permissions":{"pull":true}}"""
+                path.substringBefore('?') == "/repos/mona/repo/issues/73" -> 200 to """{"id":73,"number":73,"title":"Editable Issue","state":"open","user":{"login":"mona"},"body":"Issue body","created_at":"2026-11-27T00:00:00Z"}"""
+                else -> 404 to "{}"
+            }
+        }.also { server = it; Net.apiProxy = it.base }
+
+        compose.runOnUiThread { nav.push(Screen.IssueDetail("mona", "repo", 73, isPull = false)) }
         compose.setContent {
-            MobileGhTheme { CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.top) { IssueDetailScreen("mona", "repo", 7, isPull = false) } }
+            MobileGhTheme { CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.top) { IssueDetailScreen("mona", "repo", 73, isPull = false) } }
         }
-        // Title and body must appear well before the 3000ms comments endpoint finishes.
-        compose.waitUntil(1_500) {
-            compose.onAllNodesWithText("Instant Issue Title").fetchSemanticsNodes().isNotEmpty() &&
-                compose.onAllNodesWithText("Instant body").fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("Slow comment").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { fixture.requests.contains("GET $pageTwoPath") }
+        val timeline = compose.onNode(hasScrollAction())
+        timeline.performScrollToNode(hasText(secondPageText))
+        compose.onNodeWithText(secondPageText).assertIsDisplayed()
+        timeline.performScrollToIndex(0)
+        val requestsBeforeEditing = fixture.requests.count { it == "GET $pageTwoPath" }
+
+        compose.onNodeWithContentDescription(tr("编辑标题和正文")).performClick()
+        compose.onNodeWithText(tr("编辑标题")).assertIsDisplayed()
+        compose.onNodeWithText(tr("取消")).performClick()
+
+        timeline.performScrollToNode(hasText(secondPageText))
+        compose.onNodeWithText(secondPageText).assertIsDisplayed()
+        assertEquals("Opening and canceling the editor must not reload page two", requestsBeforeEditing, fixture.requests.count { it == "GET $pageTwoPath" })
     }
 
     @Test fun shareCardRendererWorkflowPresetAndMuteRulesPersistOnDevice() {
@@ -296,26 +360,31 @@ class NewFeaturesLiveTest {
         compose.runOnUiThread { ImageViewer.open(svgUrl, "分层架构") }
         try {
             compose.waitUntil(5_000) {
-                compose.onAllNodesWithText("分层架构").fetchSemanticsNodes().isNotEmpty() &&
-                    server!!.requests.isNotEmpty() &&
-                    compose.onAllNodes(androidx.compose.ui.test.hasProgressBarRangeInfo(androidx.compose.ui.semantics.ProgressBarRangeInfo.Indeterminate)).fetchSemanticsNodes().isEmpty()
+                compose.onAllNodesWithText(tr("保存到相册")).fetchSemanticsNodes().isNotEmpty()
             }
             compose.waitForIdle()
-            Thread.sleep(400)
-            assertTrue(compose.onAllNodesWithText("图片加载失败").fetchSemanticsNodes().isEmpty())
-            val shot = inst.uiAutomation.takeScreenshot()
-            var nonBlack = 0
-            val yStart = shot.height / 3
-            val yEnd = (shot.height * 2) / 3
-            for (y in yStart until yEnd step 16) {
-                for (x in 100 until shot.width - 100 step 16) {
-                    val c = shot.getPixel(x, y)
-                    if (android.graphics.Color.red(c) > 30 || android.graphics.Color.green(c) > 30 || android.graphics.Color.blue(c) > 30) {
-                        nonBlack++
+            compose.onNodeWithText("分层架构").assertIsDisplayed()
+            // Wait for the actual window to finish fading in, not just for Compose to settle.
+            compose.waitUntil(5_000) {
+                val shot = inst.uiAutomation.takeScreenshot() ?: return@waitUntil false
+                try {
+                    // Check unlabelled points in the centered 900×400 SVG's flat panel fills.
+                    // Black letterboxes and a white backplate both fail this check.
+                    val scale = minOf(shot.width / 900f, shot.height / 400f)
+                    val left = (shot.width - 900 * scale) / 2
+                    val top = (shot.height - 400 * scale) / 2
+                    fun matchesPanel(x: Int, y: Int, red: Int, green: Int, blue: Int): Boolean {
+                        val pixel = shot.getPixel((left + x * scale).roundToInt(), (top + y * scale).roundToInt())
+                        return abs(android.graphics.Color.red(pixel) - red) <= 4 &&
+                            abs(android.graphics.Color.green(pixel) - green) <= 4 &&
+                            abs(android.graphics.Color.blue(pixel) - blue) <= 4
                     }
+                    matchesPanel(650, 195, 0x14, 0x1d, 0x38) && // Design System
+                        matchesPanel(530, 300, 0x1c, 0x1a, 0x2e) // UI Kit
+                } finally {
+                    shot.recycle()
                 }
             }
-            assertTrue("Fullscreen SVG viewer must render visible non-black content (nonBlack=$nonBlack)", nonBlack > 50)
         } finally {
             compose.runOnUiThread { ImageViewer.close() }
         }

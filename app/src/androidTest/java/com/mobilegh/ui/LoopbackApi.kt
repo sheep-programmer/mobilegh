@@ -27,6 +27,9 @@ internal class LoopbackApi private constructor(
     private val errors = ConcurrentLinkedQueue<Throwable>()
     private val requestLog = mutableListOf<String>()
     private val requestBodyLog = mutableListOf<String>()
+    private val requestHeaderLog = mutableListOf<Set<String>>()
+    val requestHeaderNames: List<Set<String>>
+        get() = synchronized(requestHeaderLog) { requestHeaderLog.toList() }
     val requests: List<String>
         get() = synchronized(requestLog) { requestLog.toList() }
     val requestBodies: List<String>
@@ -43,6 +46,7 @@ internal class LoopbackApi private constructor(
                         val parts = first.split(' ')
                         val headers = generateSequence { input.readLine().takeUnless(String?::isNullOrEmpty) }
                             .map { line -> line.substringBefore(':').lowercase() to line.substringAfter(':').trim() }.toMap()
+                        synchronized(requestHeaderLog) { requestHeaderLog += headers.keys.toSet() }
                         val length = headers["content-length"]?.toInt() ?: 0
                         val chars = CharArray(length)
                         var offset = 0

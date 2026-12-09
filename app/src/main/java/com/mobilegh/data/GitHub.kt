@@ -241,12 +241,8 @@ object GitHub {
      */
     suspend fun fileRaw(o: String, n: String, path: String, ref: String?, force: Boolean = false): String {
         if (!force) Net.freshRawUrl(o, n, ref ?: "HEAD", Api.encodePath(path))?.let { url ->
-            runCatching {
-                val resp = Api.call("GET", url)
-                // 个别代理被拦截时会返回 200 的 HTML 页面，需排除
-                val html = resp.headers["content-type"]?.startsWith("text/html") == true
-                if (resp.code == 200 && (!html || path.endsWith(".html") || path.endsWith(".htm"))) return resp.body
-            }
+            val allowHtml = path.endsWith(".html") || path.endsWith(".htm")
+            Net.readPublicRawMirror(url, allowHtml)?.let { return it }
         }
         return Api.text("${r(o, n)}/contents/${Api.encodePath(path)}" + (ref?.let { "?ref=${Api.q(it)}" } ?: ""), Api.RAW, force)
     }
@@ -1216,7 +1212,8 @@ object GitHub {
         "/search/repositories?q=${Api.q(q)}&per_page=$PER&page=$page" + (sort?.let { "&sort=$it" } ?: ""),
         force,
     )
-    suspend fun searchUsers(q: String, page: Int) = Api.get<SearchResult<User>>("/search/users?q=${Api.q(q)}&per_page=$PER&page=$page")
+    suspend fun searchUsers(q: String, page: Int, force: Boolean = false) =
+        Api.get<SearchResult<User>>("/search/users?q=${Api.q(q)}&per_page=$PER&page=$page", force)
     suspend fun searchIssues(q: String, page: Int, sort: String? = null, order: String? = null, force: Boolean = false) =
         Api.get<SearchResult<Issue>>(
             "/search/issues?q=${Api.q(q)}&per_page=$PER&page=$page&advanced_search=true" +

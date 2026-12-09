@@ -138,28 +138,69 @@ class WidgetStoreTest {
         assertTrue(WidgetStore::class.java.declaredMethods.none { it.name == "savePullRequests" })
     }
 
-    @Test fun unchangedContributionSnapshotSkipsPreferenceWriteAndRefresh() {
+    @Test fun freshUnchangedContributionSnapshotSkipsPreferenceWriteAndRefresh() = withPreferences { preferences, refreshes ->
+        val calendar = ContribCalendar(weeks = listOf(week(1)))
+
+        WidgetStore.saveContributions("octo", calendar)
+        assertEquals(1, preferences.putStringCount)
+        assertEquals(listOf(WidgetStore.Kind.Contributions), refreshes)
+
+        WidgetStore.saveContributions("octo", calendar)
+        assertEquals("a fresh unchanged snapshot must not rewrite preferences", 1, preferences.putStringCount)
+        assertEquals(listOf(WidgetStore.Kind.Contributions), refreshes)
+
+        WidgetStore.saveContributions("octo", ContribCalendar(weeks = listOf(week(2))))
+        assertEquals(2, preferences.putStringCount)
+        assertEquals(listOf(WidgetStore.Kind.Contributions, WidgetStore.Kind.Contributions), refreshes)
+    }
+
+    @Test fun unchangedContributionRefreshRenewsExpiredTimestampWithoutNotifyingWidgets() = withPreferences { preferences, refreshes ->
+        val weeks = listOf(week(1))
+        val expired = ContribSnapshot("octo", total = 1, weeks = weeks, at = 42L)
+        preferences.seed("contrib", Api.plain.encodeToString(ContribSnapshot.serializer(), expired))
+        val started = System.currentTimeMillis()
+
+        WidgetStore.saveContributions("octo", ContribCalendar(weeks = weeks))
+
+        assertTrue("the successful refresh must persist a new timestamp", WidgetStore.cachedContributions("octo")!!.at >= started)
+        assertEquals(1, preferences.putStringCount)
+        assertTrue(refreshes.isEmpty())
+    }
+
+    @Test fun unchangedInboxSourceDoesNotRewritePreferencesOrExtendFreshness() = withPreferences { preferences, refreshes ->
+        val expired = InboxSnapshot("octo", at = 42L)
+        preferences.seed("inbox", Api.plain.encodeToString(InboxSnapshot.serializer(), expired))
+        preferences.seed("inbox_source", """{"login":"octo","items":[],"more":false,"at":42}""")
+
+        WidgetStore.saveInbox("octo", emptyList(), false)
+
+        assertEquals(expired, WidgetStore.cachedInbox("octo"))
+        assertEquals(0, preferences.putStringCount)
+        assertTrue(refreshes.isEmpty())
+    }
+
+    @Test fun inboxContentPublishedByAppDoesNotBecomeFresh() = withPreferences { _, refreshes ->
+        val notification = Notification("1", true, subject = Subject("New notification"), repository = Repo(fullName = "o/r"))
+
+        WidgetStore.saveInbox("octo", listOf(notification), false)
+
+        val cached = WidgetStore.cachedInbox("octo")!!
+        assertEquals(listOf("New notification"), cached.items.map { it.title })
+        assertEquals(0L, cached.at)
+        assertEquals(listOf(WidgetStore.Kind.Inbox), refreshes)
+        assertEquals(null, WidgetStore.cachedInbox("other"))
+    }
+
+    private fun withPreferences(test: (RecordingPreferences, List<WidgetStore.Kind>) -> Unit) {
         val field = WidgetStore::class.java.getDeclaredField("prefs").apply { isAccessible = true }
         val previousPrefs = field.get(WidgetStore)
         val previousListener = WidgetStore.listener
         val preferences = RecordingPreferences()
-        var refreshes = 0
+        val refreshes = mutableListOf<WidgetStore.Kind>()
         try {
             field.set(WidgetStore, preferences.delegate)
-            WidgetStore.listener = { if (it == WidgetStore.Kind.Contributions) refreshes++ }
-            val calendar = ContribCalendar(weeks = listOf(week(1)))
-
-            WidgetStore.saveContributions("octo", calendar)
-            assertEquals(1, preferences.putStringCount)
-            assertEquals(1, refreshes)
-
-            WidgetStore.saveContributions("octo", calendar)
-            assertEquals("an unchanged snapshot must not rewrite preferences", 1, preferences.putStringCount)
-            assertEquals("an unchanged snapshot must not refresh widgets", 1, refreshes)
-
-            WidgetStore.saveContributions("octo", ContribCalendar(weeks = listOf(week(2))))
-            assertEquals(2, preferences.putStringCount)
-            assertEquals(2, refreshes)
+            WidgetStore.listener = { refreshes += it }
+            test(preferences, refreshes)
         } finally {
             WidgetStore.listener = previousListener
             field.set(WidgetStore, previousPrefs)
@@ -174,6 +215,7 @@ class WidgetStoreTest {
 private class RecordingPreferences {
     var putStringCount = 0
     private val values = mutableMapOf<String, String?>()
+    fun seed(key: String, value: String) { values[key] = value }
     private lateinit var editor: SharedPreferences.Editor
 
     val delegate: SharedPreferences

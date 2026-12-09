@@ -206,13 +206,14 @@ private fun ColumnScope.StarFeedTab(login: String, isMe: Boolean, signedIn: Bool
     var sheet by rememberSaveable { mutableStateOf(false) }
     val canManageStarLists = canAddStarListFromLongPress(isMe, signedIn)
     var listsRepo by remember(login, Session.generation, canManageStarLists) { mutableStateOf<Repo?>(null) }
-    var truncated by remember(query, index, descending) { mutableStateOf(false) }
     val supported by StarredRepos.searchSupported.collectAsState()
     val sortIndex = restoredStarSortIndex(index)
     val liveQuery = input.trim()
-    val searching = query.isNotEmpty() && Session.token != null && supported
+    val serverQuery = query.takeIf { it.isNotEmpty() && signedIn && supported }
+    val searching = serverQuery != null
     // 重新进入页面时的刷新策略在 rememberStarFeedPager 里统一处理：未过期则保留已加载的页
-    val pager = rememberStarFeedPager(login, isMe, query, sortIndex, descending, supported) { truncated = true }
+    val feed = rememberStarFeedPager(login, isMe, serverQuery, sortIndex, descending)
+    val pager = feed.pager
     // 初次进入或本地过滤时边获取边分块加载：第一页先展示，后续页在后台逐页追加显示
     DisposableEffect(pager) { onDispose { pager.cancelLoadAll() } }
     LaunchedEffect(pager, searching) {
@@ -247,7 +248,7 @@ private fun ColumnScope.StarFeedTab(login: String, isMe: Boolean, signedIn: Bool
     }
     StarSearchControls(
         input = input, query = query, index = sortIndex, descending = descending,
-        searching = searching, status = starStatus(query, searching, truncated, pager.items.size),
+        searching = searching, status = starStatus(query, searching, feed.truncated.value, pager.items.size),
         filterCount = active.size,
         onFilter = { sheet = true },
         onInput = { input = it },
@@ -425,95 +426,128 @@ private fun starStatus(query: String, searching: Boolean, truncated: Boolean, lo
 private fun rememberStarFeedPager(
     login: String,
     isMe: Boolean,
-    query: String,
+    serverQuery: String?,
     index: Int,
     descending: Boolean,
-    searchSupported: Boolean,
-    onTruncated: () -> Unit,
-): Pager<Repo> {
-    val searching = query.isNotEmpty() && Session.token != null && searchSupported
-    // Star 时间用官方星标连接的游标分页（方向由服务端排好），逐页懒加载
+): StarFeedView {
+    // 本地筛选不改变请求：回退、换词和清空都复用浏览的分页与游标。
+    // 保留旧的空查询及服务端查询磁盘键（旧后缀 true 表示允许服务端搜索）。
+    val cacheKey = "rl-starred:${Session.login.orEmpty()}:$login:$index:$descending:${serverQuery.orEmpty()}:true"
+    val generation = Session.generation
+    val pagerKey = "$cacheKey:session:$generation"
     val timeFeeds = Session.token != null && index == 0
-    // 游标必须与 retained Pager 使用同一个 key：切走再切回时，页码和游标要一起恢复。
-    val pagerKey = "rl-starred:${Session.login.orEmpty()}:$login:$index:$descending:$query:$searchSupported"
-    // 快照放在进程内：离开页面再回来时仍能拿到上次的页、游标和条目
-    val snapshot = StarListCache.snapshot<Repo>(pagerKey, Session.generation)
-    val diskSnapshot = remember(pagerKey) { RepoFeedCache(File(Api.cacheDir, "repo-feeds")).read(pagerKey) }
-    val cursors = snapshot.cursors
+    // 快照和截断状态跟随同一个 Pager，而不是跟随当前输入框的词。
+    val truncated = retain("$pagerKey:truncated") { mutableStateOf(false) }
+    val onTruncated = { truncated.value = true }
     val pageSize = when {
-        searching -> StarredReposClient.PAGE_SIZE
+        serverQuery != null -> StarredReposClient.PAGE_SIZE
         timeFeeds -> StarFeedClient.PAGE_SIZE
         else -> GitHub.STARRED_PER
     }
-    val pager = rememberPager(pagerKey, pageSize, fetchPage = { page, force ->
+    val pager = rememberCachedStarPager(pagerKey, cacheKey, pageSize, generation) { cursors, page, force ->
         when {
-            searching -> searchStarPage(login, query, descending, page, cursors, onTruncated)
+            serverQuery != null -> searchStarPage(login, serverQuery, descending, page, cursors, onTruncated)
             timeFeeds -> starTimePage(login, descending, page, cursors, onTruncated)
             else -> PagerPage(GitHub.starred(
                 if (isMe) null else login, page, force,
                 STAR_SORTS[index].value, if (descending) "desc" else "asc",
             ))
         }
-    }, restore = { p ->
-        if (snapshot.pages > 0 && p.restoreFrom(snapshot.items, snapshot.pages, snapshot.ended)) true
-        else diskSnapshot?.let {
-            if (p.restoreFrom(it.items, it.pages, it.ended)) {
-                snapshot.cursors.putAll(it.cursors)
-                true
-            } else false
-        } == true
-    })
-    rememberStarPagerFreshness(pager, snapshot, pagerKey)
-    return pager
+    }
+    return StarFeedView(pager, truncated)
 }
 
-/**
- * 星标类分页的新鲜度与磁盘缓存。
- * - 成功加载（或静默刷新成功）后写入进程快照与磁盘；从磁盘恢复出来的数据不会因此被盖上新的时间戳。
- * - 进入页面：只要有数据（内存或磁盘恢复），且本次启动第一次进入或版本已变，才静默刷新第一页；旧条目保持可见。
- * 下拉刷新仍由 PagedList 直接调用 refresh。
- */
+private class StarFeedView(
+    val pager: Pager<Repo>,
+    val truncated: androidx.compose.runtime.State<Boolean>,
+)
+
+/** 星标分页的内存快照、磁盘恢复和后台更新。 */
 @Composable
-private fun rememberStarPagerFreshness(
-    pager: Pager<Repo>,
-    snapshot: StarSnapshot<Repo>,
-    key: String,
+private fun rememberCachedStarPager(
+    pagerKey: String,
+    cacheKey: String,
+    pageSize: Int,
+    generation: Int,
     revision: () -> Long = { StarListCache.starRevision },
-) {
-    val claimed = remember(key) { ProcessRefreshClaims.claim(key) }
-    var sawLoading by remember(pager) { mutableStateOf(false) }
-    LaunchedEffect(pager, pager.loading) {
-        if (pager.loading) {
-            sawLoading = true
-        } else if (sawLoading) {
-            sawLoading = false
-            if (pager.loadedOnce && pager.error == null) saveStarPager(snapshot, pager, key, revision())
-        }
-    }
-    LaunchedEffect(pager, pager.silentRefreshVersion) {
-        if (pager.silentRefreshVersion < 1) return@LaunchedEffect
-        if (pager.silentRefreshSucceeded) {
-            saveStarPager(snapshot, pager, key, revision())
-            snapshot.silentRetryAfterMs = 0L
-        } else {
-            snapshot.silentRetryAfterMs = System.currentTimeMillis() + StarListCache.SILENT_RETRY_BACKOFF_MS
-        }
-    }
-    LaunchedEffect(pager) {
-        if (StarListCache.takeEntryRefresh(snapshot, hasData = pager.loadedOnce, claimed = claimed, revision = revision())) {
+    fetchPage: suspend (MutableMap<Int, String?>, Int, Boolean) -> PagerPage<Repo>,
+): Pager<Repo> {
+    val snapshot = retain("$pagerKey:snapshot") { StarListCache.snapshot<Repo>(cacheKey, generation) }
+    // 每个 Pager 持有自己的游标。另一页刷新时不能改掉这里正在续读的游标。
+    val cursors = retain("$pagerKey:cursors") { mutableMapOf<Int, String?>() }
+    val loadedRevision = retain("$pagerKey:loaded-revision") { longArrayOf(-1L) }
+    val claimed = retain("$pagerKey:refresh-claim") { ProcessRefreshClaims.claim(cacheKey) }
+    fun refreshCached(pager: Pager<Repo>, firstEntry: Boolean = false) {
+        if (pager.loading || pager.silentRefreshing) return
+        if (StarListCache.takeEntryRefresh(
+                snapshot, pager.loadedOnce, firstEntry && claimed, revision(), loadedRevision = loadedRevision[0],
+            )) {
             pager.refreshSilently()
         }
     }
+    val pager = rememberPager(
+        pagerKey,
+        pageSize,
+        restore = { p ->
+            p.restoreFrom(snapshot.items, snapshot.pages, snapshot.ended).also {
+                if (it) {
+                    cursors.putAll(snapshot.cursors)
+                    loadedRevision[0] = snapshot.loadedRevision
+                }
+            }
+        },
+        readCache = { readRepoFeed(cacheKey) { cursors.putAll(it) } },
+        onRestored = { refreshCached(it, firstEntry = true) },
+        fetchPage = { page, force ->
+            val requestRevision = revision()
+            val result = fetchPage(cursors, page, force)
+            PagerPage(result.items, result.hasMore, result.totalPages) {
+                if (page == 1) {
+                    cursors.clear()
+                    // Later pages extend this snapshot and cannot make its first page current.
+                    loadedRevision[0] = requestRevision
+                }
+                result.onCommit()
+            }
+        },
+    )
+    val saved = retain("$pagerKey:saved-version") { IntArray(2) }
+    LaunchedEffect(pager) {
+        snapshotFlow { pager.successVersion.takeUnless { pager.loading } }.collect { version ->
+            if (version != null && version > saved[0]) {
+                saveStarPager(snapshot, pager, cacheKey, loadedRevision[0], cursors.toMap())
+                saved[0] = version
+            }
+        }
+    }
+    val silentVersion = pager.silentRefreshVersion
+    LaunchedEffect(pager, silentVersion) {
+        if (silentVersion > saved[1]) {
+            snapshot.silentRetryAfterMs = if (pager.silentRefreshSucceeded) 0L
+                else System.currentTimeMillis() + StarListCache.SILENT_RETRY_BACKOFF_MS
+            saved[1] = silentVersion
+        }
+    }
+    LaunchedEffect(pager) {
+        if (pager.loadedOnce) {
+            snapshotFlow { !pager.loading && !pager.silentRefreshing }.first { it }
+            refreshCached(pager)
+        }
+    }
+    return pager
 }
 
-private suspend fun saveStarPager(snapshot: StarSnapshot<Repo>, pager: Pager<Repo>, key: String, revision: Long) {
+private suspend fun saveStarPager(
+    snapshot: StarSnapshot<Repo>, pager: Pager<Repo>, key: String, revision: Long, cursors: Map<Int, String?>,
+) {
     val items = pager.items.toList()
     val pages = pager.committedPages
     val ended = pager.end
-    val cursors = snapshot.cursors.toMap()
     snapshot.items = items
     snapshot.pages = pages
     snapshot.ended = ended
+    snapshot.cursors.clear()
+    snapshot.cursors.putAll(cursors)
     snapshot.loadedAtMs = System.currentTimeMillis()
     snapshot.loadedRevision = revision
     kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
@@ -534,7 +568,7 @@ private suspend fun searchStarPage(
     val result = try {
         StarredRepos.page(login, query, cursors[page], if (descending) "DESC" else "ASC")
     } catch (unavailable: StarSearchUnavailable) {
-        // searchSupported 已置 false，页面会用新 key 重建为本地过滤
+        // searchSupported 已置 false，页面会切回原有浏览分页并在本地过滤。
         return PagerPage(emptyList(), hasMore = false)
     }
     return PagerPage(result.repos, hasMore = result.nextCursor != null) {
@@ -705,12 +739,12 @@ private fun StarListRows(
                 tr("没有匹配的列表"), R.drawable.oc_checklist, Modifier.fillMaxSize(), tr("清除搜索"), onClearSearch,
             )
         }
-        else -> Column(Modifier.fillMaxSize()) {
-            if (silentRefreshing) com.mobilegh.ui.components.SilentRefreshBanner()
-            ScrollbarLazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(vertical = 6.dp)) {
+        else -> Box(Modifier.fillMaxSize()) {
+            ScrollbarLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 6.dp)) {
                 item(contentType = "controls") { header() }
                 items(shown, key = { it.id }) { list -> StarListRow(list) { onOpen(list.id) } }
             }
+            if (silentRefreshing) com.mobilegh.ui.components.SilentRefreshBanner(Modifier.align(Alignment.TopCenter))
         }
     }
 }
@@ -777,10 +811,14 @@ internal fun RemovableRepoItem(repo: Repo, enabled: Boolean, onRemove: (() -> Un
     }
 }
 
+private fun starListDetailKey(accountLogin: String, listId: String, descending: Boolean): String =
+    "rl-list:$accountLogin:$listId:$descending"
+
 @Suppress("UNCHECKED_CAST")
-internal fun removeRetainedListRepository(bag: MutableMap<String, Any>, listId: String, fullName: String) {
+internal fun removeRetainedListRepository(bag: MutableMap<String, Any>, accountLogin: String, listId: String, fullName: String) {
     listOf(false, true).forEach { descending ->
-        (bag["rl-list:$listId:$descending"] as? Pager<Repo>)?.update { items ->
+        val key = starListDetailKey(accountLogin, listId, descending)
+        (bag[key] as? Pager<Repo>)?.update { items ->
             items.removeAll { it.fullName.equals(fullName, true) }
         }
     }
@@ -852,7 +890,7 @@ private fun ColumnScope.StarListDetail(
                 entry.act({ mutationError = it; removing = false }) {
                     // 只提交“从这个列表移除”的增量，不取消 Star，也不覆盖其它列表归属。
                     UserLists.setRepositoryLists(account, repo.owner.login, repo.name, emptySet(), setOf(listId))
-                    removeRetainedListRepository(entry.bag, listId, repo.fullName)
+                    removeRetainedListRepository(entry.bag, account.login, listId, repo.fullName)
                     removing = false
                 }
             }) else null,
@@ -869,32 +907,17 @@ private fun rememberListDetailPager(
     account: StarListAccount,
 ): Pager<Repo> {
     // 列表详情：进程快照 + 磁盘缓存，冷启动后直接显示上次的条目；只在列表内容变更或每次启动首次进入时静默刷新
-    val pagerKey = "rl-list:${account.login}:$selectedList:$descending"
-    val snapshot = StarListCache.snapshot<Repo>(pagerKey, account.generation)
-    val diskSnapshot = remember(pagerKey) { RepoFeedCache(File(Api.cacheDir, "repo-feeds")).read(pagerKey) }
-    val cursors = snapshot.cursors
-    val pager = rememberPager(
-        pagerKey,
-        pageSize = UserListsClient.DETAIL_PAGE_SIZE,
-        restore = { p ->
-            if (snapshot.pages > 0 && p.restoreFrom(snapshot.items, snapshot.pages, snapshot.ended)) true
-            else diskSnapshot?.let {
-                if (p.restoreFrom(it.items, it.pages, it.ended)) {
-                    snapshot.cursors.putAll(it.cursors)
-                    true
-                } else false
-            } == true
-        },
-        fetchPage = { page, _ ->
-            val list = lists.data?.firstOrNull { it.id == selectedList }
-                ?: return@rememberPager PagerPage(emptyList(), hasMore = false)
-            if (page > 1 && cursors[page] == null) return@rememberPager PagerPage(emptyList(), hasMore = false)
-            val result = UserLists.items(account, list, cursors[page], descending = descending)
-            PagerPage(result.items.map { it.repo }, hasMore = result.nextCursor != null) {
-                cursors[page + 1] = result.nextCursor
-            }
-        },
-    )
-    rememberStarPagerFreshness(pager, snapshot, pagerKey) { UserLists.changes.value }
-    return pager
+    val pagerKey = starListDetailKey(account.login, selectedList, descending)
+    return rememberCachedStarPager(
+        pagerKey, pagerKey, UserListsClient.DETAIL_PAGE_SIZE, account.generation,
+        revision = { UserLists.changes.value },
+    ) { cursors, page, _ ->
+        val list = lists.data?.firstOrNull { it.id == selectedList }
+            ?: return@rememberCachedStarPager PagerPage(emptyList(), hasMore = false)
+        if (page > 1 && cursors[page] == null) return@rememberCachedStarPager PagerPage(emptyList(), hasMore = false)
+        val result = UserLists.items(account, list, cursors[page], descending = descending)
+        PagerPage(result.items.map { it.repo }, hasMore = result.nextCursor != null) {
+            cursors[page + 1] = result.nextCursor
+        }
+    }
 }

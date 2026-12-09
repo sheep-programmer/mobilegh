@@ -1,13 +1,18 @@
 package com.mobilegh.nav
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import com.mobilegh.data.ApiException
 import com.mobilegh.data.AppLog
+import com.mobilegh.data.RepoChanges
+import com.mobilegh.data.RepoWrite
 import com.mobilegh.data.Session
 import com.mobilegh.data.networkHint
 import kotlinx.coroutines.CancellationException
@@ -15,6 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -51,6 +57,7 @@ class Loader<T>(private val scope: CoroutineScope, private val block: suspend (f
         job?.cancel()
         loading = true
         refreshing = force
+        silentRefreshing = false
         error = null
         httpErrorCode = null
         // Enter try/finally even when the owner cancels before the first dispatch.
@@ -82,6 +89,7 @@ class Loader<T>(private val scope: CoroutineScope, private val block: suspend (f
         httpErrorCode = null
         loading = false
         refreshing = false
+        silentRefreshing = false
     }
 
     fun refresh() = load(true)
@@ -169,6 +177,13 @@ fun searchTotalPages(perPage: Int, totalCount: Int, cap: Int = GITHUB_SEARCH_RES
     return (readable + perPage - 1) / perPage
 }
 
+internal data class PagerRestore<T>(
+    val items: List<T>,
+    val pages: Int,
+    val ended: Boolean,
+    val onRestore: () -> Unit = {},
+)
+
 /** 分页列表 */
 class Pager<T>(
     private val scope: CoroutineScope,
@@ -193,6 +208,9 @@ class Pager<T>(
     private var job: Job? = null
     private var operation = 0
     var silentRefreshing by mutableStateOf(false)
+        private set
+    /** Advances when a network page commits, even if a later page in the scan fails. */
+    internal var successVersion by mutableIntStateOf(0)
         private set
     private enum class Request { More, Refresh, SilentRefresh, All, Chunked }
     private var failed: Request? = null
@@ -226,6 +244,35 @@ class Pager<T>(
         end = ended
         loadedOnce = true
         return true
+    }
+
+    internal fun loadInitial(
+        readCache: () -> PagerRestore<T>?,
+        restoreMemory: (() -> Boolean)? = null,
+        onRestored: () -> Unit = {},
+    ) {
+        val id = ++operation
+        loading = true
+        job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val restored = try {
+                val cached = withContext(Dispatchers.IO) {
+                    try {
+                        readCache()
+                    } catch (_: SecurityException) {
+                        null
+                    }
+                }
+                if (id != operation || Session.generation != generation) return@launch
+                restoreMemory?.invoke() == true || (cached != null &&
+                    restoreFrom(cached.items, cached.pages, cached.ended).also {
+                        if (it) cached.onRestore()
+                    })
+            } finally {
+                if (id == operation) loading = false
+            }
+            job = null
+            if (restored) onRestored() else loadMore()
+        }
     }
 
     fun loadMore() {
@@ -393,6 +440,7 @@ class Pager<T>(
         knownTotalPages = result.totalPages
         end = result.hasMore?.not() ?: hasMore?.invoke(next)?.not() ?: (result.items.size < pageSize)
         if (kind == Request.SilentRefresh) silentRefreshSucceeded = true
+        successVersion++
         return true
     }
 
@@ -412,17 +460,22 @@ fun <T> rememberLoader(key: String, block: suspend (force: Boolean) -> T): Loade
     retain(key) { e -> Loader(e.scope, block).also { it.load() } }
 
 @Composable
-fun <T> rememberPager(
+internal fun <T> rememberPager(
     key: String,
     pageSize: Int = 30,
     hasMore: ((page: Int) -> Boolean)? = null,
-    /** 返回 true 表示已用缓存恢复，首次不再自动请求第一页 */
     restore: ((Pager<T>) -> Boolean)? = null,
+    readCache: (() -> PagerRestore<T>?)? = null,
+    onRestored: (Pager<T>) -> Unit = {},
     fetchPage: (suspend (page: Int, force: Boolean) -> PagerPage<T>)? = null,
     fetch: suspend (page: Int, force: Boolean) -> List<T> = { _, _ -> error(tr("Pager 缺少数据源")) },
 ): Pager<T> = retain(key) { e ->
     Pager(e.scope, pageSize, hasMore, fetchPage, fetch).also { pager ->
-        if (restore?.invoke(pager) != true) pager.loadMore()
+        when {
+            restore?.invoke(pager) == true -> onRestored(pager)
+            readCache == null -> pager.loadMore()
+            else -> pager.loadInitial(readCache, restore?.let { { it(pager) } }) { onRestored(pager) }
+        }
     }
 }
 
@@ -457,19 +510,32 @@ private fun logActionFailure(label: String?, e: Throwable) {
 }
 
 /**
- * 该仓库发生写入（提交文件、分支、Release、触发工作流）后刷新本页数据。
- * 记下页面创建时的版本，页面重新显示时版本变了才刷新，首次打开不会重复加载。
+ * 该仓库发生写入后刷新本页数据。首次打开以当前版本为基准。
+ * [canRefresh] 可以读取加载状态，直到能够发起刷新才记下已处理的版本。
  */
 @Composable
-fun OnRepoChanged(owner: String, name: String, kind: String = com.mobilegh.data.RepoWrite.CODE, refresh: () -> Unit) {
-    val v = com.mobilegh.data.RepoChanges.version(owner, name, kind)
-    // 按调用位置区分：同一页面里多处监听同一种变化时，各自记录已处理的版本，不会一处刷新后另一处就跳过
+fun OnRepoChanged(
+    owner: String,
+    name: String,
+    kind: String = RepoWrite.CODE,
+    canRefresh: () -> Boolean = { true },
+    refresh: () -> Unit,
+) {
+    val entry = LocalEntry.current
+    val version = RepoChanges.version(owner, name, kind)
+    // 同一页面可在多个位置各自监听同一种写入。
     val site = androidx.compose.runtime.currentCompositeKeyHashCode
-    val seen = retain("repo-change:$kind:$site") { intArrayOf(v) }
-    androidx.compose.runtime.LaunchedEffect(v) {
-        if (v != seen[0]) {
-            seen[0] = v
-            refresh()
+    val seen = retain("repo-change:${owner.lowercase()}/${name.lowercase()}:$kind:$site") { intArrayOf(version) }
+    val currentCanRefresh by rememberUpdatedState(canRefresh)
+    val currentRefresh by rememberUpdatedState(refresh)
+    LaunchedEffect(seen, version) {
+        if (version != seen[0]) {
+            snapshotFlow { currentCanRefresh() }.first { it }
+            val latestVersion = RepoChanges.version(owner, name, kind)
+            if (entry.sameAccount() && latestVersion != seen[0]) {
+                currentRefresh()
+                seen[0] = latestVersion
+            }
         }
     }
 }

@@ -27,4 +27,19 @@ class ExplorePageCacheTest {
         assertTrue(checkNotNull(ExplorePageCache(file).read("scope", now = 1_000 + week)).stale)
         assertNull(ExplorePageCache(file).read("scope", now = 1_000 + week + 1))
     }
+
+    @Test fun invalidatedWriteLeavesThePreviousPageIntact() {
+        val file = folder.newFile("explore.json")
+        val cache = ExplorePageCache(file)
+        val previous = SearchResult(totalCount = 1, items = listOf(Repo(fullName = "org/previous")))
+        val replacement = SearchResult(totalCount = 1, items = listOf(Repo(fullName = "org/replacement")))
+        cache.write("scope", previous, now = 1_000)
+
+        var checks = 0
+        cache.write("scope", replacement, now = 2_000, isCurrent = { ++checks == 1 })
+
+        assertEquals(2, checks)
+        assertEquals(previous, cache.read("scope", now = 2_000)?.result)
+        assertEquals(listOf(file.name), folder.root.list()?.toList())
+    }
 }

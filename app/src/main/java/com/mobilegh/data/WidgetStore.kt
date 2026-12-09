@@ -18,7 +18,7 @@ data class InboxItem(val repo: String = "", val title: String = "", val url: Str
 data class InboxSnapshot(val login: String = "", val unread: Int = 0, val more: Boolean = false, val items: List<InboxItem> = emptyList(), val at: Long = 0)
 
 @Serializable
-private data class InboxSource(val login: String, val items: List<Notification>, val more: Boolean, val at: Long)
+private data class InboxSource(val login: String, val items: List<Notification>, val more: Boolean)
 
 @Serializable
 data class PullRequestWidgetItem(val repo: String, val number: Int, val title: String, val updatedAt: String, val url: String)
@@ -51,6 +51,7 @@ object WidgetStore {
     const val SHORTCUT_ITEMS = 8
     private const val INBOX_PAGE = 50
     private const val FRESH_MS = 15 * 60 * 1000L
+    private const val TIMESTAMP_FIELD = ",\"at\":"
 
     enum class Kind { Contributions, Inbox, PullRequests, Shortcuts }
 
@@ -66,7 +67,7 @@ object WidgetStore {
 
     fun invalidateInbox(login: String) {
         if (!login.equals(Session.login, true)) return
-        source(login)?.let { updateInbox(it) }
+        reprojectInbox(login)
         listener?.invoke(Kind.Inbox)
     }
 
@@ -96,14 +97,17 @@ object WidgetStore {
     fun saveContributions(login: String, cal: ContribCalendar) {
         val recent = recentWeeks(cal)
         val snap = ContribSnapshot(login, recent.totalContributions, recent.weeks, System.currentTimeMillis())
-        if (write("contrib", Api.plain.encodeToString(ContribSnapshot.serializer(), snap))) listener?.invoke(Kind.Contributions)
+        if (write("contrib", Api.plain.encodeToString(ContribSnapshot.serializer(), snap), refreshedAt = snap.at)) listener?.invoke(Kind.Contributions)
     }
 
+    // App callers can republish retained pager data; only the widget fetch can verify freshness here.
+    fun saveInbox(login: String, unread: List<Notification>, more: Boolean) = saveInbox(login, unread, more, refreshedAt = null)
+
     @Synchronized
-    fun saveInbox(login: String, unread: List<Notification>, more: Boolean) {
-        val source = InboxSource(login, unread, more, System.currentTimeMillis())
-        prefs?.edit()?.putString("inbox_source", Api.plain.encodeToString(InboxSource.serializer(), source))?.apply()
-        if (updateInbox(source)) listener?.invoke(Kind.Inbox)
+    private fun saveInbox(login: String, unread: List<Notification>, more: Boolean, refreshedAt: Long?) {
+        val source = InboxSource(login, unread, more)
+        write("inbox_source", Api.plain.encodeToString(InboxSource.serializer(), source))
+        if (updateInbox(source, refreshedAt)) listener?.invoke(Kind.Inbox)
     }
 
     private fun source(login: String): InboxSource? = read("inbox_source")
@@ -111,9 +115,14 @@ object WidgetStore {
         ?.takeIf { it.login.equals(login, true) }
 
     @Synchronized
-    private fun updateInbox(source: InboxSource): Boolean {
-        val snap = inboxOf(source.login, NotificationStore.unread(source.login, source.items), source.more, source.at)
-        return write("inbox", Api.plain.encodeToString(InboxSnapshot.serializer(), snap))
+    private fun reprojectInbox(login: String) {
+        source(login)?.let { updateInbox(it) }
+    }
+
+    private fun updateInbox(source: InboxSource, refreshedAt: Long? = null): Boolean {
+        val at = refreshedAt ?: cachedInbox(source.login)?.at ?: 0L
+        val snap = inboxOf(source.login, NotificationStore.unread(source.login, source.items), source.more, at)
+        return write("inbox", Api.plain.encodeToString(InboxSnapshot.serializer(), snap), refreshedAt)
     }
 
     fun cachedContributions(login: String): ContribSnapshot? = read("contrib")
@@ -176,12 +185,12 @@ object WidgetStore {
         if (Session.token == null) return null
         val generation = Session.generation
         val cached = cachedPullRequests(login, generation)
-        if (cached != null && System.currentTimeMillis() - cached.at < FRESH_MS) return cached
+        if (cached != null && isFresh(cached.at)) return cached
         return try {
             val result = GitHub.searchIssues("is:pr is:open assignee:$login archived:false", 1, sort = "updated", order = "desc", force = true)
             if (Session.generation != generation || !login.equals(Session.login, true)) return null
             pullRequestsOf(login, result.items, generation).also {
-                write("pull_requests", Api.plain.encodeToString(PullRequestSnapshot.serializer(), it))
+                write("pull_requests", Api.plain.encodeToString(PullRequestSnapshot.serializer(), it), refreshedAt = it.at)
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -210,13 +219,13 @@ object WidgetStore {
         if (Session.token == null) return null
         val generation = Session.generation
         val cached = cachedContributions(login)
-        if (cached != null && System.currentTimeMillis() - cached.at < FRESH_MS) return cached
+        if (cached != null && isFresh(cached.at)) return cached
         return try {
             val cal = GitHub.contributions(login, null).contributionCalendar
             if (Session.generation != generation || Session.login != login) return null
             val recent = recentWeeks(cal)
             ContribSnapshot(login, recent.totalContributions, recent.weeks, System.currentTimeMillis()).also {
-                write("contrib", Api.plain.encodeToString(ContribSnapshot.serializer(), it))
+                write("contrib", Api.plain.encodeToString(ContribSnapshot.serializer(), it), refreshedAt = it.at)
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -229,13 +238,13 @@ object WidgetStore {
         val login = Session.login ?: return null
         if (Session.token == null) return null
         val generation = Session.generation
-        source(login)?.let { updateInbox(it) }
+        reprojectInbox(login)
         val cached = cachedInbox(login)
-        if (cached != null && System.currentTimeMillis() - cached.at < FRESH_MS) return cached
+        if (cached != null && isFresh(cached.at)) return cached
         return try {
             val list = Api.get<List<Notification>>("/notifications?all=false&participating=false&per_page=$INBOX_PAGE&page=1", force = true)
             if (Session.generation != generation || Session.login != login) return null
-            saveInbox(login, list, list.size >= INBOX_PAGE)
+            saveInbox(login, list, list.size >= INBOX_PAGE, refreshedAt = System.currentTimeMillis())
             cachedInbox(login)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -246,12 +255,23 @@ object WidgetStore {
 
     private fun read(key: String): String? = prefs?.getString(key, null)
 
-    /** 内容没变时不写入，也不触发刷新（只更新时间戳没有意义）。 */
-    private fun write(key: String, value: String): Boolean {
+    private fun isFresh(at: Long, now: Long = System.currentTimeMillis()): Boolean = at > 0 && now - at < FRESH_MS
+
+    /** Return whether content changed; only a verified refresh can renew an expired timestamp. */
+    @Synchronized
+    private fun write(key: String, value: String, refreshedAt: Long? = null): Boolean {
         val p = prefs ?: return false
         val old = p.getString(key, null)
-        if (old != null && old.substringBefore(",\"at\":") == value.substringBefore(",\"at\":")) return false
+        if (old == value) return false
+        // Api.plain encodes at last, and omits it when the timestamp is the default (zero).
+        val changed = old == null || old.removeSuffix("}").substringBeforeLast(TIMESTAMP_FIELD) !=
+            value.removeSuffix("}").substringBeforeLast(TIMESTAMP_FIELD)
+        if (!changed) {
+            if (refreshedAt == null) return false
+            val oldAt = old.substringAfterLast(TIMESTAMP_FIELD, "").removeSuffix("}").toLongOrNull() ?: 0L
+            if (isFresh(oldAt, refreshedAt)) return false
+        }
         p.edit().putString(key, value).apply()
-        return true
+        return changed
     }
 }

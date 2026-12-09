@@ -6,6 +6,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
+import android.widget.TextView
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -45,7 +46,20 @@ class HtmlVideoTapTest {
         val player = compose.runOnIdle { view.player!! }
         compose.waitUntil(10_000) { compose.runOnIdle { player.playbackState == Player.STATE_READY && player.currentPosition > 0 } }
         compose.onNodeWithText(tr("放大播放")).assertDoesNotExist()
-        compose.runOnIdle { assertFalse(view.isControllerFullyVisible) }
+        compose.runOnIdle {
+            assertFalse(view.isControllerFullyVisible)
+            assertTrue("The inline timeline should be visible before tapping the video",
+                view.findViewById<View>(Media3R.id.exo_progress)?.visibleScreenBounds() != null)
+            val duration = checkNotNull(view.findViewById<TextView>(Media3R.id.exo_duration))
+            duration.screenBounds()
+            assertEquals("00:08", duration.text.toString())
+            checkNotNull(view.findViewById<TextView>(Media3R.id.exo_position)).screenBounds()
+        }
+        compose.waitUntil(5_000) {
+            compose.runOnIdle {
+                view.findViewById<TextView>(Media3R.id.exo_position).text.toString() != "00:00"
+            }
+        }
         val videoBounds = compose.runOnIdle { view.screenBounds() }
         tap(videoBounds)
         compose.waitUntil(3_000) { compose.runOnIdle { view.isControllerFullyVisible } }
@@ -54,22 +68,34 @@ class HtmlVideoTapTest {
         compose.runOnIdle { assertFalse(player.playWhenReady) }
 
         val progress = compose.runOnIdle { view.findViewById<View>(Media3R.id.exo_progress).screenBounds() }
-        touch(progress, listOf(
-            MotionEvent.ACTION_DOWN to 0.2f,
-            MotionEvent.ACTION_MOVE to 0.45f,
-            MotionEvent.ACTION_MOVE to 0.75f,
-            MotionEvent.ACTION_UP to 0.75f,
-        ))
-        compose.waitUntil(5_000) {
-            compose.runOnIdle { player.playbackState == Player.STATE_READY && player.currentPosition in 5_000L..7_000L }
-        }
-        val pausedPosition = compose.runOnIdle { player.currentPosition }
         val fullscreen = compose.runOnIdle {
             listOf(Media3R.id.exo_fullscreen, Media3R.id.exo_minimal_fullscreen)
                 .firstNotNullOfOrNull { view.findViewById<View>(it).visibleScreenBounds() }
         } ?: error("No visible fullscreen button")
         assertTrue("Fullscreen should be in the lower right: $fullscreen inside $videoBounds",
             fullscreen.centerX() > videoBounds.centerX() && fullscreen.centerY() > videoBounds.centerY())
+        assertTrue("Timeline $progress should not overlap the fullscreen button $fullscreen",
+            !Rect.intersects(progress, fullscreen))
+        touch(progress, listOf(
+            MotionEvent.ACTION_DOWN to 0.2f,
+            MotionEvent.ACTION_MOVE to 0.45f,
+            MotionEvent.ACTION_MOVE to 0.75f,
+            // Hold the final point before releasing so input resampling cannot extrapolate past it.
+            MotionEvent.ACTION_MOVE to 0.75f,
+            MotionEvent.ACTION_UP to 0.75f,
+        ), sampleIntervalMs = 32L)
+        try {
+            compose.waitUntil(5_000) {
+                compose.runOnIdle { player.playbackState == Player.STATE_READY && player.currentPosition in 5_000L..7_000L }
+            }
+        } catch (timeout: androidx.compose.ui.test.ComposeTimeoutException) {
+            val state = compose.runOnIdle {
+                "position=${player.currentPosition}, duration=${player.duration}, state=${player.playbackState}, error=${player.playerError}"
+            }
+            throw AssertionError("Dragging the inline timeline at $progress did not seek ($state; frame=$videoBounds)", timeout)
+        }
+        val pausedPosition = compose.runOnIdle { player.currentPosition }
+        val pausedTime = compose.runOnIdle { view.findViewById<TextView>(Media3R.id.exo_position).text.toString() }
         tap(fullscreen)
         close.assertIsDisplayed().performClick()
         close.assertDoesNotExist()
@@ -79,7 +105,14 @@ class HtmlVideoTapTest {
             assertFalse(player.playWhenReady)
             assertEquals(pausedPosition, player.currentPosition)
             assertFalse(returned.isControllerFullyVisible)
+            val time = returned.findViewById<TextView>(Media3R.id.exo_position)
+            time.screenBounds()
+            assertEquals(pausedTime, time.text.toString())
         }
+        val returnedProgress = compose.runOnIdle { returned.findViewById<View>(Media3R.id.exo_progress).screenBounds() }
+        touch(returnedProgress, listOf(MotionEvent.ACTION_DOWN to 0.25f, MotionEvent.ACTION_UP to 0.25f))
+        compose.waitUntil(5_000) { compose.runOnIdle { player.currentPosition in 1_000L..3_000L } }
+        compose.runOnIdle { assertFalse(returned.isControllerFullyVisible) }
     }
 
     @Test fun youtubePlayStaysInlineAndClosingFullscreenReturnsTheSameEmbed() {
@@ -136,11 +169,13 @@ internal fun tap(bounds: Rect) = touch(bounds, listOf(
     MotionEvent.ACTION_UP to 0.5f,
 ))
 
-private fun touch(bounds: Rect, steps: List<Pair<Int, Float>>) {
+private fun touch(bounds: Rect, steps: List<Pair<Int, Float>>, sampleIntervalMs: Long = 0L) {
     val instrumentation = InstrumentationRegistry.getInstrumentation()
     val time = SystemClock.uptimeMillis()
     val y = bounds.exactCenterY()
-    for ((action, xFraction) in steps) {
+    for ((index, step) in steps.withIndex()) {
+        if (index > 0 && sampleIntervalMs > 0) SystemClock.sleep(sampleIntervalMs)
+        val (action, xFraction) = step
         val x = bounds.left + bounds.width() * xFraction
         val event = MotionEvent.obtain(time, SystemClock.uptimeMillis(), action, x, y, 0)
         try {

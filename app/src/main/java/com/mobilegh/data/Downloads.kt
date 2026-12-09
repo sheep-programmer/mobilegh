@@ -225,7 +225,7 @@ object Downloads {
     /** 正在等待旧传输收尾的暂停请求，绑定到对应的传输协程。 */
     private val pausing = HashMap<String, Job>()
     private val privateHttp by lazy { OkHttpClient.Builder().proxySelector(AppNetwork.proxySelector()).followRedirects(false).followSslRedirects(false).build() }
-    private val transferHttp by lazy {
+    private val defaultTransferHttp by lazy {
         OkHttpClient.Builder().proxySelector(AppNetwork.proxySelector())
             // 读超时 20 秒：网络切换后旧连接会静默失效，太长的超时会让每次重试都卡住很久
             .connectTimeout(20, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)
@@ -240,7 +240,8 @@ object Downloads {
             .connectionPool(ConnectionPool(SegmentPlan.MAX_SEGMENTS * 2, 5, TimeUnit.MINUTES))
             .build()
     }
-    private val engine by lazy { ResumableTransfer(transferHttp) }
+    internal var transferHttpOverride: OkHttpClient? = null
+    internal val transferHttp: OkHttpClient get() = transferHttpOverride ?: defaultTransferHttp
     /** 没有进度的任务从什么时候开始卡住的（只记内存，用于判断该换节点了） */
     private val stalledSince = HashMap<String, Long>()
     private const val STALL_MS = 8_000L
@@ -656,9 +657,10 @@ object Downloads {
         }
         AppLog.info("download", started.filename + tr(" 使用节点：") + source.nodeName + tr("；地址主机：") + (Uri.parse(source.url).host ?: "unknown"))
         val partial = partialFile(started)
+        val transferHttp = this.transferHttp
         val result = try {
             // 大文件先探测 Range 支持：支持就并行分段，更快；否则退回单连接续传
-            engine.runParallel(
+            ResumableTransfer(transferHttp).runParallel(
                 source.url, source.headers, partial,
                 onProgress = { done, total -> scope.launch { progress(key, done, total) } },
                 segments = SegmentedTransfer(transferHttp, maxSegments = threads),
@@ -778,10 +780,10 @@ object Downloads {
 
     /** 换用下一个候选节点继续（保留已下的部分）。返回 false 表示没有可换的节点。 */
     private fun rotate(task: DownloadTask, reason: String?): Boolean {
-        val next = task.attempt + 1
-        // 私有下载、手动节点和已是最后一个候选时不换
-        if (task.isPrivate || next >= task.targets.size) return false
-        val failed = task.targets[task.attempt]
+        if (task.isPrivate) return false
+        val failed = task.targets.getOrNull(task.attempt) ?: return false
+        val next = (task.attempt + 1 until task.targets.size)
+            .firstOrNull { Net.isCurrentDownloadTarget(task.targets[it], task.url) } ?: return false
         val target = task.targets[next]
         stalledSince.remove(task.key)
         paces.remove(task.key)
@@ -789,7 +791,7 @@ object Downloads {
             "download",
             task.filename + tr(" 节点 ") + failed.nodeName + tr(" 失败") + (reason?.let { "（$it）" } ?: "") + tr("，改用 ") + target.nodeName + tr("，从断点续传"),
         )
-        Net.markDownloadFail(failed.nodeId)
+        Net.markDownloadFail(failed, task.url)
         transfers.remove(task.key)?.cancel()
         val rotating = tasks.firstOrNull { it.key == task.key } ?: return false
         if (rotating.state == DownloadState.Cancelled) return false
@@ -809,7 +811,7 @@ object Downloads {
     /** 所有候选都试过之后的收尾：记下失败节点并重新测速，供下次选择参考 */
     private fun reportAllFailed(task: DownloadTask) {
         if (task.targets.size <= 1) return
-        task.targets.getOrNull(task.attempt)?.let { Net.markDownloadFail(it.nodeId) }
+        task.targets.getOrNull(task.attempt)?.let { Net.markDownloadFail(it, task.url) }
         AppLog.warn("download", task.filename + tr(" 所有下载节点都失败了"))
         Net.speedTestAsync()
     }
@@ -829,8 +831,11 @@ object Downloads {
             return Source(url, headers, null, tr("直连 GitHub"))
         }
         val target = task.targets.getOrNull(task.attempt)
-        val url = target?.url ?: Net.download(task.url)
-        return Source(url, headers, target?.nodeId, target?.nodeName ?: Net.downloadNode().name)
+        if (target == null) return Source(Net.download(task.url), headers, null, Net.downloadNode().name)
+        if (!Net.isCurrentDownloadTarget(target, task.url)) {
+            return Source(task.url, headers, Net.DIRECT.id, Net.DIRECT.name)
+        }
+        return Source(target.url, headers, target.nodeId, target.nodeName)
     }
 
     /** 部分下载文件放在应用自己的目录，不需要存储权限；完成后再复制到「下载」文件夹 */
@@ -988,6 +993,7 @@ object Downloads {
     private fun pauseTransfer(key: String) {
         val transfer = transfers[key] ?: return
         if (pausing.putIfAbsent(key, transfer) != null) return
+        val transferHttp = this.transferHttp
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -1289,7 +1295,9 @@ object Downloads {
                 }
                 // 记下哪个节点真的下成了：下次优先用它，失败过的节点排到最后
                 if (old.state != task.state && task.state == DownloadState.Complete) {
-                    task.nodeId?.let(Net::markDownloadOk)
+                    task.targets.getOrNull(task.attempt)?.takeIf { it.nodeId == task.nodeId }?.let {
+                        Net.markDownloadOk(it, task.url)
+                    }
                     if ((task.isAppUpdate || Update.isPendingUpdate(task.filename)) && autoInstalledKeys.add(task.key)) {
                         pendingAutoInstallKey = task.key
                     }

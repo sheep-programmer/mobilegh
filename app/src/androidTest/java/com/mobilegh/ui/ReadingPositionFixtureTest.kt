@@ -10,6 +10,7 @@ import com.mobilegh.data.Session
 import com.mobilegh.data.User
 import com.mobilegh.i18n.AppLanguage
 import com.mobilegh.i18n.I18n
+import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -32,8 +33,28 @@ class ReadingPositionFixtureTest {
         assumeTrue(InstrumentationRegistry.getArguments().getString("manualReading") == "true")
         check(android.os.Build.FINGERPRINT.contains("generic") || android.os.Build.HARDWARE.startsWith("ranchu"))
         check(Session.accounts.all { it.login == LOGIN }) { "Use a dedicated emulator with no real accounts" }
-        val fixture = ReadingFixture()
-        val client = OkHttpClient.Builder().addInterceptor { chain -> fixture.respond(chain.request()) }.build()
+        val media = if (InstrumentationRegistry.getArguments().getString("manualMedia") == "true") {
+            val svg = registry.context.assets.open("stellar-architecture.svg").use { it.readBytes() }
+            LoopbackApi.media { path ->
+                if (path == "/architecture.svg") LoopbackApi.Response(200, "image/svg+xml", svg)
+                else LoopbackApi.Response(404, "text/plain")
+            }
+        } else null
+        val svgUrl = media?.let { "${it.base}/architecture.svg" }
+        val fixture = ReadingFixture(svgUrl)
+        val measureRefresh = InstrumentationRegistry.getArguments().getString("measureRefresh") == "true"
+        val slowLoading = InstrumentationRegistry.getArguments().getString("slowLoading") == "true"
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val path = request.url.encodedPath
+            if (measureRefresh && path == "/repos/$LOGIN/reading-lab/readme") {
+                android.util.Log.i("ReadingFixture", "README request")
+            }
+            if (slowLoading && (path.endsWith("/readme") || path == "/search/repositories")) {
+                Thread.sleep(4_000)
+            }
+            if (request.url.toString() == svgUrl) chain.proceed(request) else fixture.respond(request)
+        }.build()
         val delegate = Api::class.java.getDeclaredField("http\$delegate")
         delegate.isAccessible = true
         delegate.set(null, lazyOf(client))
@@ -45,13 +66,20 @@ class ReadingPositionFixtureTest {
             I18n.select(AppLanguage.Chinese)
             Session.signIn("offline-reading-fixture", User(login = LOGIN, name = "离线验收账号"))
         }
+        if (InstrumentationRegistry.getArguments().getString("manualTranslation") == "true") {
+            runBlocking { Session.enableDocumentTranslation() }
+        }
         val url = InstrumentationRegistry.getArguments().getString("fixtureUrl") ?: "$WEB/$LOGIN/reading-lab"
         registry.startActivitySync(
             Intent(Intent.ACTION_VIEW, Uri.parse(url), registry.targetContext, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
         // Keep the fake client and activity in the instrumentation process until force-stop.
-        CountDownLatch(1).await()
+        try {
+            CountDownLatch(1).await()
+        } finally {
+            media?.close()
+        }
     }
 }
 
@@ -61,7 +89,7 @@ private const val WEB = "https://github.com"
 private const val SHA = "0123456789abcdef0123456789abcdef01234567"
 private const val DATE = "2026-12-01T09:00:00Z"
 
-private class ReadingFixture {
+private class ReadingFixture(private val svgUrl: String?) {
     private val repositories = listOf("reading-lab", "reading-companion")
     private val listNames = linkedMapOf("guides" to "阅读指南", "private" to "私有待读", "tools" to "开发工具")
     private val memberships = mutableMapOf("R_reading-lab" to setOf("guides"))
@@ -112,10 +140,20 @@ private class ReadingFixture {
         return when {
             path.isEmpty() -> repo(name)
             path == "/readme" -> document(name, "README", ref)
-            path == "/languages" -> JSONObject().put("Kotlin", 1000)
+            path == "/languages" -> if (name == "reading-lab") JSONObject().put("Kotlin", 1000) else JSONObject()
             path == "/branches" -> array(listOf("main", "dev").map { JSONObject().put("name", it).put("commit", JSONObject().put("sha", SHA)) })
             path == "/tags" -> array(listOf(JSONObject().put("name", "v1").put("commit", JSONObject().put("sha", SHA))))
             path == "/commits" -> JSONArray()
+            svgUrl != null && path == "/issues/7" -> JSONObject()
+                .put("id", 7).put("number", 7).put("state", "open").put("user", user(LOGIN))
+                .put("title", "Instant Issue Title").put("body", "Instant body")
+                .put("body_html", "<p>Instant body</p>").put("created_at", DATE)
+            svgUrl != null && path == "/issues/7/comments" -> {
+                Thread.sleep(12_000) // Leave time to inspect the issue while comments are in flight.
+                array(listOf(JSONObject().put("id", 501).put("user", user(OTHER))
+                    .put("body", "Slow comment").put("body_html", "<p>Slow comment</p>")
+                    .put("created_at", DATE)))
+            }
             path.startsWith("/contents/") -> contents(name, path.removePrefix("/contents/"), ref, accept)
             path in listOf("/pulls", "/topics", "/contributors", "/releases") -> JSONArray()
             else -> null
@@ -153,9 +191,16 @@ private class ReadingFixture {
     private fun document(repository: String, title: String, ref: String) = buildString {
         val base = "$WEB/$LOGIN/$repository"
         append("<h1>$repository · $ref · $title</h1>")
+        if (title == "README" && svgUrl != null) {
+            append(link("$base/issues/7", "打开慢评论 Issue"))
+            append("<p><img src=\"$svgUrl\" alt=\"分层架构\" /></p>")
+        }
         for (number in 1..38) {
-            append("<h2>$title · 第 ${number.toString().padStart(2, '0')} 段</h2>")
+            val section = number.toString().padStart(2, '0')
+            append("<div class=\"markdown-heading\"><h2>$title · 第 $section 段</h2>")
+            append("<a id=\"user-content-section-$section\" class=\"anchor\" href=\"#section-$section\"></a></div>")
             append("<p>阅读位置验收正文。返回时检查这段标题与屏幕顶部的距离。</p>")
+            if (title == "README") append("<p>Read the installation guide before configuring the application.</p>")
             if (number != 12) continue
             when {
                 title == "README" -> {

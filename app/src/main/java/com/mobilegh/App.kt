@@ -64,11 +64,15 @@ class App : Application() {
                 com.mobilegh.service.NotificationPollingWorker.sync(this)
                 Update.removeInstalledPackage(this)
                 Update.checkQuietly()
-                Net.speedTestAsync()
                 com.mobilegh.data.Web.warmUp()
                 com.mobilegh.data.WebAttachmentUploader.renewSessionAsync()
                 com.mobilegh.data.HomePrefs.warmFavoritesAsync()
             }
+            main.postDelayed({ Net.refreshMirrorsAndProbeAsync() }, STARTUP_CDN_PROBE_DELAY_MS)
         }
+    }
+
+    private companion object {
+        const val STARTUP_CDN_PROBE_DELAY_MS = 3_000L
     }
 }

@@ -19,6 +19,7 @@ import com.mobilegh.data.Net
 import com.mobilegh.data.Repo
 import com.mobilegh.data.Session
 import com.mobilegh.data.User
+import com.mobilegh.i18n.tr
 import com.mobilegh.nav.ActionsSettingsSection
 import com.mobilegh.nav.Loader
 import com.mobilegh.nav.LocalEntry
@@ -192,11 +193,12 @@ class ActionSettingsUiTest {
             awaitLoader(nav, "actions-settings-repo")
             awaitLoader(nav, "actions-retention")
             awaitLoader(nav, "actions-workflow")
-            awaitText("fork policy unavailable", substring = true)
+            val serverError = tr("GitHub 服务器内部异常 (500)，请稍后重试")
+            awaitText(serverError)
             compose.onNodeWithText("Actions 设置").assertIsDisplayed()
             compose.onNodeWithText("通用权限").assertIsDisplayed()
-            compose.onNodeWithText("90", substring = true).assertIsDisplayed()
-            compose.onNodeWithText("fork policy unavailable", substring = true).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("90", substring = true).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(serverError).performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("读取", substring = true).performScrollTo().assertIsDisplayed()
         } finally {
             compose.runOnUiThread { nav.dispose() }

@@ -14,7 +14,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -28,6 +27,7 @@ import com.mobilegh.data.RepoFeedCache
 import com.mobilegh.data.Session
 import com.mobilegh.nav.Pager
 import com.mobilegh.nav.PagerPage
+import com.mobilegh.nav.PagerRestore
 import com.mobilegh.nav.RepoKind
 import com.mobilegh.nav.rememberPager
 import com.mobilegh.nav.retain
@@ -51,12 +51,10 @@ internal fun RepoFeedScreen(kind: RepoKind, login: String, name: String) {
     val sortOption = SORTS[sort.coerceIn(0, SORTS.lastIndex)]
     val apiSort = if (sortOption.localOnly) "pushed" else sortOption.apiSort
     val pagerKey = "rl:$kind:${Session.login.orEmpty()}:$login:$name:$apiSort"
-    val diskSnapshot = remember(pagerKey) { RepoFeedCache(File(Api.cacheDir, "repo-feeds")).read(pagerKey) }
-    val pager = rememberPager(pagerKey, restore = { p -> diskSnapshot?.let { p.restoreFrom(it.items, it.pages, it.ended) } == true }) { page, force ->
+    val pager = rememberCachedRepoPager(pagerKey) { page, force ->
         if (kind == RepoKind.Org) GitHub.orgRepos(login, apiSort, page, force)
         else GitHub.userRepos(login, apiSort, page, force)
     }
-    rememberRepoFeedPersistence(pager, pagerKey)
     val state = rememberLazyListState()
     Page(repoFeedTitle(kind), subtitle = repoPageSubtitle(login, name)) { pad ->
         Column(Modifier.padding(pad)) {
@@ -88,30 +86,32 @@ internal fun RepoFeedScreen(kind: RepoKind, login: String, name: String) {
     }
 }
 
-/**
- * 仓库列表（非星标）的磁盘缓存与进入刷新。
- * 真实请求成功后写入磁盘；从磁盘恢复的数据不写回，避免被盖上新的时间戳。
- * 进入页面时只在本次启动第一次进入时静默刷新一次，之后直接显示缓存，直到下拉刷新或重新启动应用。
- */
+/** 读取旧列表时不阻塞首帧，也不更新磁盘时间戳。 */
 @Composable
-internal fun rememberRepoFeedPersistence(pager: Pager<Repo>, key: String) {
-    val claimed = remember(pager, key) { ProcessRefreshClaims.claim(key) }
-    val wasLoading = remember(pager) { BooleanArray(1) }
-    LaunchedEffect(pager, pager.loading) {
-        if (pager.loading) {
-            wasLoading[0] = true
-        } else if (wasLoading[0]) {
-            wasLoading[0] = false
-            if (pager.loadedOnce && pager.error == null) saveRepoFeed(key, pager)
+internal fun rememberCachedRepoPager(key: String, fetch: suspend (Int, Boolean) -> List<Repo>): Pager<Repo> {
+    val claimed = retain("$key:refresh-claim") { ProcessRefreshClaims.claim(key) }
+    val pager = rememberPager(
+        key,
+        readCache = { readRepoFeed(key) },
+        onRestored = { if (claimed) it.refreshSilently() },
+        fetch = fetch,
+    )
+    val saved = retain("$key:saved-version") { IntArray(1) }
+    LaunchedEffect(pager) {
+        androidx.compose.runtime.snapshotFlow { pager.successVersion.takeUnless { pager.loading } }.collect { version ->
+            if (version != null && version > saved[0]) {
+                saveRepoFeed(key, pager)
+                saved[0] = version
+            }
         }
     }
-    LaunchedEffect(pager, pager.silentRefreshVersion) {
-        if (pager.silentRefreshSucceeded) saveRepoFeed(key, pager)
-    }
-    LaunchedEffect(pager) {
-        if (claimed && pager.loadedOnce) pager.refreshSilently()
-    }
+    return pager
 }
+
+internal fun readRepoFeed(key: String, restoreCursors: (Map<Int, String?>) -> Unit = {}): PagerRestore<Repo>? =
+    RepoFeedCache(File(Api.cacheDir, "repo-feeds")).read(key)?.let { cached ->
+        PagerRestore(cached.items, cached.pages, cached.ended) { restoreCursors(cached.cursors) }
+    }
 
 private suspend fun saveRepoFeed(key: String, pager: Pager<Repo>) {
     val items = pager.items.toList()

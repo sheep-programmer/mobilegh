@@ -1,5 +1,7 @@
 package com.mobilegh.ui.screens
 
+import android.os.SystemClock
+import android.util.LruCache
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -40,6 +42,7 @@ import com.mobilegh.data.*
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import com.mobilegh.nav.LocalNav
+import com.mobilegh.nav.Pager
 import com.mobilegh.nav.PagerPage
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.Tab
@@ -61,6 +64,8 @@ import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
 import kotlin.random.Random
+
+private data class RecommendationSearch(val query: String, val seed: Int)
 
 /**
  * 探索主页：对标官方 GitHub App 设计。
@@ -121,26 +126,35 @@ fun ExploreScreen() {
             val tab = selectedTab
             if (tab == 0) {
                 val apiBase = Net.apiBase
-                var refreshCached by retain("explore-cache-refresh:$apiBase") { mutableStateOf(false) }
-                val hotPager = rememberPager("explore-activity-stream:$apiBase", GitHub.PER, fetchPage = { page, force ->
-                    val seed = refreshSeed
-                    // 按周取整：同一周内查询文本不变，磁盘缓存才能跨天命中
-                    val monday = LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-                    val q = "is:public created:>${monday.minusDays(45)} stars:>30"
+                val generation = Session.generation
+                val refreshClaim = "explore-activity-stream:$apiBase"
+                val pagerKey = "$refreshClaim:$generation"
+                var refreshCached by retain("$pagerKey:refresh-cache") { mutableStateOf(false) }
+                var committedSearch by retain("$pagerKey:search") { mutableStateOf<RecommendationSearch?>(null) }
+                val isCurrent = { Net.apiBase == apiBase && Session.generation == generation }
+                val hotPager = rememberPager(pagerKey, GitHub.PER, fetchPage = { page, force ->
+                    val search = if (page == 1) {
+                        // 按周取整，同一周内可复用磁盘缓存。
+                        val monday = LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+                        RecommendationSearch("is:public created:>${monday.minusDays(45)} stars:>30", refreshSeed)
+                    } else checkNotNull(committedSearch)
+                    val q = search.query
                     val cache = if (page == 1 && apiBase == "https://api.github.com") {
                         ExplorePageCache(File(Api.cacheDir, "explore-recommendations.json"))
                     } else null
                     val cached = if (force || cache == null) null else withContext(Dispatchers.IO) { cache.read(q) }
-                    val result = cached?.result ?: GitHub.searchRepos(q, "stars", page, force).also {
-                        if (cache != null && Net.apiBase == apiBase) withContext(Dispatchers.IO) { cache.write(q, it) }
-                    }
+                    if (!isCurrent()) throw CancellationException("Explore source changed")
+                    val result = cached?.result ?: GitHub.searchRepos(q, "stars", page, force)
+                    if (!isCurrent()) throw CancellationException("Explore source changed")
                     PagerPage(
-                        result.items.shuffled(Random(seed + page * 41L)),
+                        result.items.shuffled(Random(search.seed + page * 41L)),
                         hasMore = result.items.isNotEmpty() && searchHasNextPage(page, GitHub.PER, result.totalCount),
-                        // 缓存结果立即显示；每次启动只在第一次展示缓存时静默刷新一次，之后不再自动请求，
-                        // 直到用户下拉刷新或重新启动应用。
                         onCommit = {
-                            if (page == 1) refreshCached = cached != null && ProcessRefreshClaims.claim("explore-activity-stream:$apiBase")
+                            if (page == 1) {
+                                committedSearch = search
+                                refreshCached = cached?.stale == true && ProcessRefreshClaims.claim(refreshClaim)
+                                if (cached == null) cache?.writeAfterCommit(q, result, isCurrent)
+                            }
                         },
                     )
                 })
@@ -157,6 +171,7 @@ fun ExploreScreen() {
                     boxed = false,
                     divider = false,
                     onRefresh = {
+                        refreshCached = false
                         refreshSeed = Random.nextInt()
                     },
                     header = {
@@ -219,6 +234,7 @@ fun ExploreScreen() {
                                         .border(1.dp, g.accent.copy(alpha = 0.2f), RoundedCornerShape(50))
                                         .clickable(enabled = !isRefreshingBatch) {
                                             isRefreshingBatch = true
+                                            refreshCached = false
                                             refreshSeed = Random.nextInt()
                                             hotPager.refresh()
                                             scope.launch {
@@ -437,9 +453,8 @@ private fun BottomScrollGlow(listState: LazyListState, minContentIndex: Int, mod
 private object RepoPreviewCache {
     data class Preview(val text: String?, val retryAfter: Long = 0)
 
-    val snippets = android.util.LruCache<String, Preview>(128)
-    val descriptions = android.util.LruCache<String, String>(128)
-    val avatars = android.util.LruCache<String, String>(128)
+    val snippets = LruCache<String, Preview>(128)
+    val metadata = LruCache<String, Pair<String?, String?>>(128)
 }
 
 internal object ExplorePreviewGate {
@@ -511,36 +526,27 @@ internal fun rememberRepoDesc(o: String, r: String): String? {
 @Composable
 private fun rememberRepoMeta(o: String, r: String): Pair<String?, String?> {
     val generation = Session.generation
-    val key = "${Net.apiBase}:$generation:$o/$r"
-    var desc by remember(key) { mutableStateOf(RepoPreviewCache.descriptions.get(key)) }
-    var avatar by remember(key) { mutableStateOf(RepoPreviewCache.avatars.get(key)) }
+    val apiBase = Net.apiBase
+    val key = "$apiBase:$generation:$o/$r"
+    var metadata by remember(key) { mutableStateOf<Pair<String?, String?>?>(RepoPreviewCache.metadata.get(key)) }
     LaunchedEffect(key) {
-        if ((desc != null && avatar != null) || o.isBlank() || r.isBlank()) return@LaunchedEffect
-        val loaded = ExplorePreviewGate.withPermit {
-            val cachedDesc = RepoPreviewCache.descriptions.get(key)
-            val cachedAvatar = RepoPreviewCache.avatars.get(key)
-            if (cachedDesc != null && cachedAvatar != null) return@withPermit cachedDesc to cachedAvatar
-            try {
-                val repo = GitHub.repo(o, r)
-                repo.description to repo.owner.avatarUrl
+        if (metadata != null || o.isBlank() || r.isBlank()) return@LaunchedEffect
+        metadata = ExplorePreviewGate.withPermit {
+            RepoPreviewCache.metadata.get(key)?.let { return@withPermit it }
+            val repo = try {
+                GitHub.repo(o, r)
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                null
+                return@withPermit null
             }
-        }
-        if (loaded != null && Session.generation == generation) {
-            loaded.first?.takeIf { it.isNotBlank() }?.let {
-                RepoPreviewCache.descriptions.put(key, it)
-                desc = it
-            }
-            loaded.second.takeIf { it.isNotBlank() }?.let {
-                RepoPreviewCache.avatars.put(key, it)
-                avatar = it
-            }
+            if (Session.generation != generation || Net.apiBase != apiBase) return@withPermit null
+            val loaded = repo.description?.takeIf { it.isNotBlank() } to repo.owner.avatarUrl.takeIf { it.isNotBlank() }
+            RepoPreviewCache.metadata.put(key, loaded)
+            loaded
         }
     }
-    return desc to avatar
+    return metadata ?: (null to null)
 }
 
 /** 推荐仓库精美卡片（保证简介展示，限制一半内容预览，点击进入仓库详情） */
@@ -688,25 +694,10 @@ private fun RecommendedRepoCard(repo: Repo, visible: Boolean) {
                         }
                     }
 
-                    // 未加载完成时居中转圈占位；加载完成后再显示 README 或紧凑兜底信息，避免大面积悬空留白
                     if (!snippetState.resolved) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(220.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                androidx.compose.material3.CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = g.fgMuted,
-                                )
-                                Text(tr("正在加载 README…"), fontSize = 12.sp, color = g.fgMuted)
-                            }
+                        // 保留预览区高度，让等待中的卡片仍可滚动到既有的加载触发位置。
+                        Box(Modifier.fillMaxWidth().height(220.dp)) {
+                            LoadingSkeleton(Modifier.padding(horizontal = 4.dp))
                         }
                     } else {
                         val content = snippet ?: fallbackContent
@@ -1101,6 +1092,55 @@ internal fun ExploreActivityCard(e: Event) {
     }
 }
 
+private class ExploreFirstPages<T> {
+    private data class Entry<T>(val result: SearchResult<T>, val at: Long)
+
+    private val pages = LruCache<String, Entry<T>>(24)
+
+    fun read(key: String): SearchResult<T>? {
+        val entry = pages.get(key) ?: return null
+        return entry.result.takeIf { SystemClock.elapsedRealtime() - entry.at <= 2 * 60_000L }
+    }
+
+    fun write(key: String, result: SearchResult<T>) {
+        if (!result.incompleteResults) pages.put(key, Entry(result, SystemClock.elapsedRealtime()))
+    }
+}
+
+private val exploreRepoFirstPages by lazy { ExploreFirstPages<Repo>() }
+private val exploreUserFirstPages by lazy { ExploreFirstPages<User>() }
+
+@Composable
+private fun <T> rememberExploreSearchPager(
+    key: String,
+    firstPages: ExploreFirstPages<T>,
+    queryForFirstPage: () -> String,
+    fetch: suspend (query: String, page: Int, force: Boolean) -> SearchResult<T>,
+): Pager<T> {
+    val apiBase = Net.apiBase
+    val generation = Session.generation
+    val pagerKey = "$key:$apiBase:$generation"
+    var committedQuery by retain("$pagerKey:query") { mutableStateOf<String?>(null) }
+    return rememberPager(pagerKey, GitHub.PER, fetchPage = { page, force ->
+        val query = if (page == 1) queryForFirstPage() else checkNotNull(committedQuery)
+        val cacheKey = "$pagerKey:$query"
+        val cached = if (page == 1 && !force) firstPages.read(cacheKey) else null
+        if (Net.apiBase != apiBase) throw CancellationException("Explore source changed")
+        val result = cached ?: fetch(query, page, force)
+        if (Net.apiBase != apiBase) throw CancellationException("Explore source changed")
+        PagerPage(
+            result.items,
+            hasMore = result.items.isNotEmpty() && searchHasNextPage(page, GitHub.PER, result.totalCount),
+            onCommit = {
+                if (page == 1) {
+                    committedQuery = query
+                    if (cached == null) firstPages.write(cacheKey, result)
+                }
+            },
+        )
+    })
+}
+
 /** 热门趋势页面：热门仓库 + 热门开发者，支持按周期和语言筛选 */
 @Composable
 fun TrendingScreen() {
@@ -1140,8 +1180,12 @@ fun TrendingScreen() {
 
             if (tab == 0) {
                 val days = trendRanges[trend].first
-                val trending = rememberPager("trend-repo:$trend:$langIndex") { p, force ->
-                    GitHub.searchRepos("created:>${LocalDate.now().minusDays(days)}$langPart", "stars", p, force).items
+                val trending = rememberExploreSearchPager(
+                    "trend-repo:$trend:$langIndex",
+                    exploreRepoFirstPages,
+                    queryForFirstPage = { "created:>${LocalDate.now().minusDays(days)}$langPart" },
+                ) { query, page, force ->
+                    GitHub.searchRepos(query, "stars", page, force)
                 }
                 PagedList(trending, state = repoState, itemKey = { it.id }, header = {
                     item {
@@ -1163,9 +1207,12 @@ fun TrendingScreen() {
                     }
                 }) { RepoItem(it, extra = it.createdAt?.take(10)?.let { d -> trf("创建于 {0}", d) }) }
             } else {
-                val trendingUsers = rememberPager("trend-user:$langIndex") { p, _ ->
-                    val q = "type:user followers:>30$langPart"
-                    GitHub.searchUsers(q, p).items
+                val trendingUsers = rememberExploreSearchPager(
+                    "trend-user:$langIndex",
+                    exploreUserFirstPages,
+                    queryForFirstPage = { "type:user followers:>30$langPart" },
+                ) { query, page, force ->
+                    GitHub.searchUsers(query, page, force = force)
                 }
                 PagedList(trendingUsers, state = userState, itemKey = { it.id }, header = {
                     item {
@@ -1204,8 +1251,12 @@ fun CuratedListsScreen() {
         )
     }
     val query = categories[catIndex].second
-    val pager = rememberPager("curated:$query") { p, force ->
-        GitHub.searchRepos(query, "stars", p, force).items
+    val pager = rememberExploreSearchPager(
+        "curated:$catIndex",
+        exploreRepoFirstPages,
+        queryForFirstPage = { query },
+    ) { q, page, force ->
+        GitHub.searchRepos(q, "stars", page, force)
     }
     val state = rememberLazyListState()
     LaunchedEffect(catIndex) {

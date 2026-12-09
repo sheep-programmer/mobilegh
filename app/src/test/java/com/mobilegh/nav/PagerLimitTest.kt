@@ -77,6 +77,7 @@ class PagerLimitTest {
         pager.cancelLoadAll()
         assertFalse(pager.loading)
         assertEquals(listOf("p1-a", "p1-b"), pager.items.toList())
+        assertTrue("The cache must see page one even when the whole scan is cancelled", pager.successVersion > 0)
         // 被取消的第 2 页没有提交，再次全量加载从第 2 页继续
         pager.loadAll()
         awaitIdle(pager)

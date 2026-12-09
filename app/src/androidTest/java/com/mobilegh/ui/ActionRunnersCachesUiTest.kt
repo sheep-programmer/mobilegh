@@ -343,25 +343,28 @@ class ActionRunnersCachesUiTest {
         try {
             waitForText("活跃缓存：2 · 2.0 KB")
             compose.onNodeWithText("活跃缓存：2 · 2.0 KB").assertIsDisplayed()
-            compose.onNodeWithText("npm-cache").assertIsDisplayed()
-            compose.onNodeWithText("refs/heads/main", substring = true).assertIsDisplayed()
-            compose.onNodeWithText("cache-version", substring = true).assertIsDisplayed()
-            compose.onNodeWithText("1.0 KB", substring = true).assertIsDisplayed()
-            compose.onNodeWithText("14 天", substring = true).assertIsDisplayed()
-            compose.onNodeWithText("120 GB", substring = true).assertIsDisplayed()
+            waitForText("npm-cache")
+            compose.onNodeWithText("npm-cache").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("refs/heads/main", substring = true).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("cache-version", substring = true).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("1.0 KB", substring = true).performScrollTo().assertIsDisplayed()
+            waitForText("14 天", substring = true)
+            compose.onNodeWithText("14 天", substring = true).performScrollTo().assertIsDisplayed()
+            waitForText("120 GB", substring = true)
+            compose.onNodeWithText("120 GB", substring = true).performScrollTo().assertIsDisplayed()
 
-            compose.onAllNodes(hasSetTextAction())[0].performTextReplacement("npm cache")
-            compose.onAllNodes(hasSetTextAction())[1].performTextReplacement("refs/heads/main")
-            compose.onNodeWithText("筛选").performClick()
+            compose.onAllNodes(hasSetTextAction())[0].performScrollTo().performTextReplacement("npm cache")
+            compose.onAllNodes(hasSetTextAction())[1].performScrollTo().performTextReplacement("refs/heads/main")
+            compose.onNodeWithText("筛选").performScrollTo().performClick()
             compose.waitUntil(timeoutMillis = 5_000) {
                 server.requests.any {
                     it.contains("key=npm+cache") && it.contains("ref=refs%2Fheads%2Fmain")
                 }
             }
             waitForText("暂无 Caches")
-            compose.onNodeWithText("暂无 Caches").assertIsDisplayed()
-            compose.onNodeWithText("活跃缓存：2 · 2.0 KB").assertIsDisplayed()
-            compose.onNodeWithText("14 天", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("暂无 Caches").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("活跃缓存：2 · 2.0 KB").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("14 天", substring = true).performScrollTo().assertIsDisplayed()
         } finally {
             compose.runOnUiThread { nav.dispose() }
         }

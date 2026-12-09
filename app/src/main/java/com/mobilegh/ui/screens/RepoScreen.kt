@@ -1,5 +1,6 @@
 package com.mobilegh.ui.screens
 
+import com.mobilegh.data.RepoChanges
 import com.mobilegh.data.RepoWrite
 import com.mobilegh.ui.components.verticalScrollWithBar
 import com.mobilegh.ui.components.ScrollbarLazyColumn
@@ -26,6 +27,8 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
@@ -33,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -108,7 +112,16 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.Surface
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.mobilegh.ui.components.HtmlView
+import com.mobilegh.data.ContributionStats
+import com.mobilegh.nav.Loader
+import com.mobilegh.ui.components.DocumentTranslationContent
+import com.mobilegh.ui.components.HtmlBlock
+import com.mobilegh.ui.components.NativeHtml
+import com.mobilegh.ui.components.ReadmeCardSection
+import com.mobilegh.ui.components.ReadmeChunkZoomBox
+import com.mobilegh.ui.components.ReadmeImageRefresh
+import com.mobilegh.ui.components.RepoReadmeDocument
+import com.mobilegh.ui.components.rememberRepoReadme
 import com.mobilegh.ui.components.HtmlAnchorRequest
 import com.mobilegh.ui.components.ReadmeHeading
 import com.mobilegh.ui.components.readmeHeadings
@@ -117,6 +130,7 @@ import com.mobilegh.ui.components.ReadmeZoomResetPill
 import com.mobilegh.ui.components.IconText
 import com.mobilegh.ui.components.LanguageBar
 import com.mobilegh.ui.components.Loading
+import com.mobilegh.ui.components.LoadingSkeleton
 import com.mobilegh.ui.components.MenuAction
 import com.mobilegh.ui.components.MenuRow
 import com.mobilegh.ui.components.MenuGroup
@@ -156,6 +170,10 @@ import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trc
 import com.mobilegh.i18n.trf
 
+private const val REPO_STAR_CHANGE = "repo-star"
+
+private data class LoadedReadme(val html: String, val headings: List<ReadmeHeading>, val imageRefresh: ReadmeImageRefresh?)
+
 @Composable
 fun RepoScreen(owner: String, name: String) {
     val nav = LocalNav.current
@@ -174,7 +192,7 @@ fun RepoScreen(owner: String, name: String) {
         } else {
             html
         }
-        finalHtml?.let { it to readmeHeadings(it) }
+        finalHtml?.let { LoadedReadme(it, readmeHeadings(it), if (force) ReadmeImageRefresh() else null) }
     }
     val detailsReady = retain("repo-details-ready") { CompletableDeferred<Unit>() }
     val repoAvailable = repo.data != null
@@ -192,17 +210,70 @@ fun RepoScreen(owner: String, name: String) {
     val releaseCount = rememberLoader("release-count") { detailsReady.await(); GitHub.releaseCount(owner, name, it) }
     val discussionInfo = rememberLoader("discussion-info") { detailsReady.await(); GitHub.discussionInfo(owner, name, it) }
     val contributorCount = rememberLoader("contributor-count") { detailsReady.await(); GitHub.contributorCount(owner, name, it) }
-    // 新建、关闭 Issue / PR 后回到仓库页，Issue 与 PR 数随之更新
-    OnRepoChanged(owner, name, RepoWrite.ISSUES) { repo.refreshSilently(); openPulls.refresh() }
+    val contributorPreview = retain("contributor-preview") { e ->
+        Loader(e.scope) { force -> ContributionStats.preview(owner, name, force) }
+    }
     val starStatus = rememberLoader("star-status") { detailsReady.await(); entry.guarded { GitHub.isStarred(owner, name) } }
     val starBusyState = retain("star-busy") { mutableStateOf(false) }
     var starBusy by starBusyState
     val watching = rememberLoader("watch-status") { detailsReady.await(); entry.guarded { SubscriptionSettings.current(owner, name) } }
-    // 从子页面（Star 列表、分支、设置等）返回时页面会重新组合：静默同步一次仓库数据与星标状态，不出现加载态。
-    // 首次进入时数据还没有，由初始加载负责。
-    LaunchedEffect(Unit) {
-        if (repo.data != null) repo.refreshSilently()
-        if (starStatus.data != null) starStatus.refreshSilently()
+    fun canRefreshRepo() = nav.top === entry && !starBusy && !repo.loading && !repo.silentRefreshing
+
+    OnRepoChanged(owner, name, RepoWrite.ISSUES, canRefresh = ::canRefreshRepo) {
+        repo.refreshSilently()
+        openPulls.refresh()
+    }
+    OnRepoChanged(owner, name, canRefresh = {
+        canRefreshRepo() && requestedRef == ref.value && !readme.loading && !readme.silentRefreshing
+    }) {
+        repo.refreshSilently()
+        readme.refreshSilently()
+    }
+    val ownStarWrite = retain("repo-own-star-write") { intArrayOf(0) }
+    OnRepoChanged(owner, name, REPO_STAR_CHANGE, canRefresh = {
+        canRefreshRepo() && !starStatus.loading && !starStatus.silentRefreshing
+    }) {
+        if (RepoChanges.version(owner, name, REPO_STAR_CHANGE) != ownStarWrite[0]) {
+            repo.refreshSilently()
+            starStatus.refreshSilently()
+        }
+    }
+
+    // Settings writes do not all publish a repository change.
+    val settingsScreen = Screen.RepoSettings(owner, name)
+    val settingsVisited = retain("repo-settings-visited") { booleanArrayOf(false) }
+    fun openSettings() {
+        settingsVisited[0] = true
+        nav.push(settingsScreen)
+    }
+    val top = nav.top
+    LaunchedEffect(top) {
+        val settings = top.screen as? Screen.RepoSettings
+        when {
+            settings != null && owner.equals(settings.owner, ignoreCase = true) &&
+                name.equals(settings.name, ignoreCase = true) -> settingsVisited[0] = true
+            top === entry && settingsVisited[0] -> {
+                snapshotFlow { canRefreshRepo() }.first { it }
+                if (entry.sameAccount()) {
+                    repo.refreshSilently()
+                    settingsVisited[0] = false
+                }
+            }
+        }
+    }
+    // Refresh the retained default README when metadata reports a new default branch.
+    val defaultBranch = repo.data?.defaultBranch
+    val readmeDefaultBranch = retain("readme-default-branch") { arrayOfNulls<String>(1) }
+    LaunchedEffect(defaultBranch, requestedRef, top) {
+        if (requestedRef == null && defaultBranch != null && top === entry) {
+            if (readmeDefaultBranch[0] != null && readmeDefaultBranch[0] != defaultBranch) {
+                snapshotFlow { nav.top === entry && ref.value == null && !readme.loading && !readme.silentRefreshing }
+                    .first { it }
+                if (!entry.sameAccount()) return@LaunchedEffect
+                readme.refreshSilently()
+            }
+            readmeDefaultBranch[0] = defaultBranch
+        }
     }
     var showBranches by remember { mutableStateOf(false) }
     var showClone by remember { mutableStateOf(false) }
@@ -213,8 +284,9 @@ fun RepoScreen(owner: String, name: String) {
     var tocOpen by remember { mutableStateOf(false) }
     var readmeScale by rememberSaveable { mutableFloatStateOf(1.0f) }
     var readmeOffset by remember { mutableStateOf(Offset.Zero) }
-    var anchorRequest by remember { mutableStateOf<HtmlAnchorRequest?>(null) }
-    val headings = readme.data?.second.orEmpty()
+    var anchorRequest by remember(requestedRef) { mutableStateOf<HtmlAnchorRequest?>(null) }
+    val loadedReadme = readme.data
+    val headings = loadedReadme?.headings.orEmpty()
     var zipInfo by remember { mutableStateOf<FileInfo?>(null) }
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -227,10 +299,14 @@ fun RepoScreen(owner: String, name: String) {
     val readmeRef = Api.encodePath(requestedRef ?: header?.defaultBranch ?: "HEAD")
     val positionKey = readingPositionKey("README", owner, name, readingPositionRef(requestedRef))
     val listState = rememberEntryLazyListState(positionKey)
+    val html = loadedReadme?.html
+    val document = rememberRepoReadme(html, readmeRef, positionKey) {
+        readmeBaseUrl(owner, name, readmeRef, it)
+    }
 
     Page(
         name, subtitle = owner,
-        translationInMenu = !readme.data?.first.isNullOrBlank(),
+        translationInMenu = !html.isNullOrBlank(),
         floating = {
             ReadmeZoomResetPill(
                 scale = readmeScale,
@@ -295,24 +371,54 @@ fun RepoScreen(owner: String, name: String) {
                     com.mobilegh.ui.components.ShareCardRenderer.shareBitmap(ctx, bmp, "repo-${r.owner.login}-${r.name}", tr("分享仓库名片"))
                 })
                 addLinkActions(ctx, "https://github.com/$owner/$name")
-                if (admin) add(MenuAction(tr("仓库设置")) { nav.push(Screen.RepoSettings(owner, name)) })
+                if (admin) add(MenuAction(tr("仓库设置")) { openSettings() })
             })
         },
     ) { pad ->
         RegisterScrollTop(listState)
-        PullToRefreshBox(repo.refreshing, {
+        PullToRefreshBox(repo.refreshing || readme.refreshing, {
             if (!starBusy) {
                 // Star / 订阅状态静默刷新：按钮保持原样，不在刷新期间变灰再恢复（看起来就是闪一下）
                 repo.refresh(); readme.refresh(); langs.refresh(); starStatus.refreshSilently(); watching.refreshSilently()
-                // 下拉刷新时各入口的数量也一起重新读取
+                // 入口人数与页脚累计提交数来自两个不同的请求。
                 openPulls.refresh(); releaseCount.refresh(); discussionInfo.refresh(); contributorCount.refresh()
+                contributorPreview.refresh()
             }
         }, Modifier.padding(pad)) {
-            // README 的下标由「是否有语言条」决定，和下方 LazyColumn 里的 item 顺序保持一致
             val readmeIndex = repoReadmeIndex(langs.data?.isNotEmpty() == true)
-            ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState) {
+            val request = anchorRequest
+            val targetChunk = remember(document, request) { request?.let { document?.chunkFor(it.anchor) } }
+            var positionedAnchor by remember(document, request, readmeIndex) { mutableStateOf<HtmlAnchorRequest?>(null) }
+            LaunchedEffect(request, targetChunk, readmeIndex) {
+                if (request != null && targetChunk != null) {
+                    // The destination may not exist in composition yet. Lay it out before using its anchor coordinates.
+                    listState.scrollToItem(readmeIndex + 1 + targetChunk)
+                    positionedAnchor = request
+                }
+            }
+            val scaleForAnchor by rememberUpdatedState(readmeScale)
+            val onTransform: (Float, Offset) -> Unit = { scale, offset ->
+                readmeScale = scale
+                readmeOffset = offset
+            }
+            val jumpTo: ((String) -> Boolean)? = if (document?.isChunked == true) { anchor ->
+                if (document.chunkFor(anchor) == null) false else {
+                    anchorRequest = HtmlAnchorRequest(anchor)
+                    true
+                }
+            } else null
+            val imageRefresh = loadedReadme?.imageRefresh?.takeIf { html == document?.html }
+            val onAnchor: (Int, Int) -> Unit = { index, px ->
+                scope.launch {
+                    if (anchorRequest === request) {
+                        listState.scrollToItem(index, px.coerceAtLeast(0))
+                        if (anchorRequest === request) anchorRequest = null
+                    }
+                }
+            }
+            RepoReadmeLazyColumn(listState, document) { translationHeader, translate ->
                 item(key = "repo-header") {
-                    header?.let { RepoHeader(it, onEdited = { repo.refresh() }) }
+                    header?.let { RepoHeader(it) }
                     if (r == null) {
                         val error = repo.error
                         if (error != null) {
@@ -355,6 +461,8 @@ fun RepoScreen(owner: String, name: String) {
                                 }) {
                                     try {
                                         entry.guarded { GitHub.star(owner, name, on) }
+                                        RepoChanges.bump(owner, name, REPO_STAR_CHANGE)
+                                        ownStarWrite[0] = RepoChanges.version(owner, name, REPO_STAR_CHANGE)
                                         // 写入已成功：用服务器的最新数据替换。强制联网，不走 HTTP 缓存；
                                         // 不依赖 refreshSilently（它在加载中会直接跳过）。刷新失败时保留乐观更新，不回滚。
                                         try {
@@ -443,7 +551,7 @@ fun RepoScreen(owner: String, name: String) {
                         if (admin) add(HomeShortcut(R.drawable.oc_git_branch, tr("分支规则"), g.success, { nav.push(Screen.BranchRules(owner, name)) }))
                         if (admin) {
                             add(HomeShortcut(R.drawable.oc_person, tr("协作者"), g.sponsors, { nav.push(Screen.Collaborators(owner, name)) }))
-                            add(HomeShortcut(R.drawable.oc_gear, tr("设置"), g.fgMuted, { nav.push(Screen.RepoSettings(owner, name)) }))
+                            add(HomeShortcut(R.drawable.oc_gear, tr("设置"), g.fgMuted, ::openSettings))
                         }
                     })
                 }
@@ -458,13 +566,9 @@ fun RepoScreen(owner: String, name: String) {
                         }
                     }
                 }
-                item(key = "repo-readme") {
-                    if (r == null && repo.error != null && readme.data == null && !readme.loading && readme.error == null) return@item
-                    Card(
-                        Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp),
-                    ) {
-                        Column {
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                val readmeHeader: @Composable () -> Unit = {
+                    Column {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Oc(R.drawable.oc_book, g.fgMuted)
                                 Spacer(Modifier.width(8.dp))
                                 Text("README", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = g.fg)
@@ -509,40 +613,54 @@ fun RepoScreen(owner: String, name: String) {
                                     }
                                 }
                             }
-                            HDivider()
-                            Spacer(Modifier.height(12.dp))
-                            val html = readme.data?.first
-                            when {
-                                html != null -> ReadmeInlineZoomBox(
-                                    scale = readmeScale,
-                                    offset = readmeOffset,
-                                    onTransform = { newScale, newOffset ->
-                                        readmeScale = newScale
-                                        readmeOffset = newOffset
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    ReadmeBody(
-                                        html,
-                                        baseUrl = readmeBaseUrl(owner, name, readmeRef, html),
-                                        positionKey = positionKey,
-                                        onAnchor = { y ->
-                                            scope.launch {
-                                                val targetPx = with(density) { (y + 44).dp.roundToPx().coerceAtLeast(0) }
-                                                listState.animateScrollToItem(readmeIndex, targetPx)
-                                            }
-                                        },
-                                        anchorRequest = anchorRequest,
-                                    )
+                        HDivider()
+                        Spacer(Modifier.height(12.dp))
+                    }
+                }
+                item(key = "repo-readme") {
+                    if (r == null && repo.error != null && html == null && !readme.loading && readme.error == null) return@item
+                    if (document?.isChunked == true) {
+                        ReadmeCardSection(first = true, content = readmeHeader)
+                    } else {
+                        Card(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp)) {
+                            Column {
+                                readmeHeader()
+                                when {
+                                    document != null -> ReadmeInlineZoomBox(readmeScale, readmeOffset, onTransform) {
+                                        NativeHtml(
+                                            document.parsed.blocks, Modifier.fillMaxWidth(),
+                                            onAnchor = { y -> onAnchor(readmeIndex, with(density) { (y + 44).dp.roundToPx() }) },
+                                            anchorRequest = request, baseUrl = document.baseUrl,
+                                            header = translationHeader, imageRefresh = imageRefresh,
+                                            linkedImagesOpenLink = true, translate = translate,
+                                        )
+                                    }
+                                    html != null || readme.loading -> LoadingSkeleton(Modifier.padding(horizontal = 16.dp))
+                                    readme.error != null -> ErrorState(readme.error!!, Modifier.fillMaxWidth()) { readme.load(true) }
+                                    else -> Text(tr("该仓库没有 README"), Modifier.padding(16.dp), color = g.fgMuted)
                                 }
-                                readme.loading -> Loading(Modifier.fillMaxWidth().heightIn(min = 120.dp))
-                                readme.error != null -> ErrorState(readme.error!!, Modifier.fillMaxWidth()) { readme.load(true) }
-                                else -> Text(tr("该仓库没有 README"), Modifier.padding(16.dp), color = g.fgMuted)
                             }
                         }
                     }
                 }
-                item(key = "repo-contributors") { if (r != null) ContributorPreview(owner, name) }
+                if (document?.isChunked == true) {
+                    itemsIndexed(document.chunks, key = { index, _ -> "repo-readme-chunk:$positionKey:$index" }) { index, blocks ->
+                        val refine = positionedAnchor?.takeIf { index == targetChunk }
+                        ReadmeCardSection(last = index == document.chunks.lastIndex) {
+                            ReadmeChunkZoomBox(readmeScale, readmeOffset, onTransform) {
+                                NativeHtml(
+                                    blocks, Modifier.fillMaxWidth(),
+                                    onAnchor = { y -> onAnchor(readmeIndex + 1 + index, with(density) { (y.dp * scaleForAnchor).roundToPx() }) },
+                                    anchorRequest = refine, baseUrl = document.baseUrl,
+                                    header = translationHeader.takeIf { index == 0 },
+                                    anchorNavigation = jumpTo, imageRefresh = imageRefresh,
+                                    linkedImagesOpenLink = true, chunked = true, translate = translate,
+                                )
+                            }
+                        }
+                    }
+                }
+                item(key = "repo-contributors") { if (r != null) ContributorPreview(owner, name, contributorPreview) }
                 item(key = "repo-footer") { Spacer(Modifier.height(32.dp)) }
             }
         }
@@ -763,7 +881,7 @@ internal fun repoWithStar(repo: Repo, on: Boolean): Repo =
 internal fun effectiveStarState(value: Boolean?): Boolean = value == true
 
 @Composable
-private fun RepoHeader(r: Repo, onEdited: () -> Unit = {}) {
+private fun RepoHeader(r: Repo) {
     val g = Gh.c
     val nav = LocalNav.current
     val ctx = rememberCtx()
@@ -771,7 +889,7 @@ private fun RepoHeader(r: Repo, onEdited: () -> Unit = {}) {
     // 管理员和维护者可以直接在这里改描述、网址和主题，不用进「设置」
     val canEdit = (r.permissions?.admin == true || r.permissions?.maintain == true) && !r.archived
     var editing by remember { mutableStateOf(false) }
-    if (editing) EditRepoDetailsDialog(r, onDismiss = { editing = false }, onSaved = { editing = false; onEdited() })
+    if (editing) EditRepoDetailsDialog(r, onDismiss = { editing = false }, onSaved = { editing = false })
 
     val inlineContent = remember(canEdit, g.fgMuted) {
         if (!canEdit) emptyMap()
@@ -953,25 +1071,19 @@ internal fun readmeBaseUrl(owner: String, name: String, ref: String, html: Strin
     return "https://github.com/$owner/$name/blob/$encodedRef/$encodedPath"
 }
 
-/** README 正文：完整展示。WebView 按完整内容高度布局，页面整体滚动。 */
 @Composable
-private fun ReadmeBody(
-    html: String,
-    baseUrl: String,
-    onAnchor: (Int) -> Unit,
-    anchorRequest: HtmlAnchorRequest?,
-    positionKey: String,
+private fun RepoReadmeLazyColumn(
+    state: LazyListState,
+    document: RepoReadmeDocument?,
+    content: LazyListScope.((@Composable () -> Unit)?, @Composable (HtmlBlock, @Composable (HtmlBlock) -> Unit) -> Unit) -> Unit,
 ) {
-    HtmlView(
-        html,
-        modifier = Modifier.fillMaxWidth(),
-        baseUrl = baseUrl,
-        readingPositionKey = positionKey,
-        onAnchor = onAnchor,
-        anchorRequest = anchorRequest,
-        fullHeight = true,
-        linkedImagesOpenLink = true,
-    )
+    if (document == null) {
+        ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state) { content(null) { block, render -> render(block) } }
+    } else {
+        DocumentTranslationContent(document.parsed, allowed = true) { header, translate ->
+            ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state) { content(header, translate) }
+        }
+    }
 }
 
 /** README 目录：平稳的底部弹层，点一项滚动到对应位置。绝无多余回弹或弹簧乱跳，滑动极为平稳。 */

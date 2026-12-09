@@ -114,8 +114,8 @@ class HomePartsTest {
             }
         }
         compose.onNodeWithText("我的工作（工作区）").assertIsDisplayed()
-        compose.onNodeWithText("未添加功能").assertIsDisplayed()
-        compose.onNodeWithText("新建快捷键").assertIsDisplayed()
+        compose.onNodeWithText("未添加功能").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("新建快捷键").performScrollTo().assertIsDisplayed()
     }
 
     @Test fun newShortcutScreenRendersCleanly() {
@@ -131,7 +131,7 @@ class HomePartsTest {
         }
         compose.onNodeWithText("新建快捷键").assertIsDisplayed()
         compose.onNodeWithText("基本信息").assertIsDisplayed()
-        compose.onNodeWithText("类型与范围").assertIsDisplayed()
+        compose.onNodeWithText("类型与范围").performScrollTo().assertIsDisplayed()
     }
 
     @Test fun exploreScreenHasNoSearchEntryAndShowsChips() {
@@ -326,7 +326,7 @@ class HomePartsTest {
         compose.onNodeWithText("外观与语言").assertIsDisplayed()
         compose.onNodeWithText("安全与隐私").assertIsDisplayed()
         compose.onNodeWithText("网络与加速").assertIsDisplayed()
-        compose.onNodeWithText("退出当前账号").assertIsDisplayed()
+        compose.onNodeWithText("退出当前账号").performScrollTo().assertIsDisplayed()
     }
 
     @Test fun barChartBubbleRendersSubtleWithoutBlackBlock() {

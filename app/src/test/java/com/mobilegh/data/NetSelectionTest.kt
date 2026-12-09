@@ -1,5 +1,6 @@
 package com.mobilegh.data
 
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,6 +20,7 @@ class NetSelectionTest {
             Net.manualDownloadId,
             Net.bestRawId,
             Net.bestDlId,
+            Net.lastTest,
             Net.latency.toMap(),
         )
     }
@@ -30,8 +32,112 @@ class NetSelectionTest {
         Net.manualDownloadId = previous.manualDownloadId
         Net.bestRawId = previous.bestRawId
         Net.bestDlId = previous.bestDlId
+        Net.lastTest = previous.lastTest
         Net.latency.clear()
         Net.latency.putAll(previous.latency)
+    }
+
+    @Test fun launchSkipsProbesWhenNeitherSelectionIsAutomatic() {
+        Net.lastTest = 0L
+        for (rawMode in listOf(1, 2)) {
+            Net.rawMode = rawMode
+            for (downloadMode in listOf(1, 2)) {
+                Net.downloadMode = downloadMode
+                assertFalse(Net.shouldSpeedTestOnLaunch(NOW))
+            }
+        }
+    }
+
+    @Test fun launchReusesRecentProbeResultsIncludingMeasuredFailures() {
+        Net.rawMode = 0
+        Net.downloadMode = 0
+        saveRecentProbe()
+
+        assertFalse(Net.shouldSpeedTestOnLaunch(NOW))
+    }
+
+    @Test fun eitherAutomaticSelectionRefreshesStaleOrMissingTimestamps() {
+        for ((rawMode, downloadMode) in listOf(0 to 1, 2 to 0)) {
+            Net.rawMode = rawMode
+            Net.downloadMode = downloadMode
+            saveRecentProbe()
+            for (timestamp in listOf(0L, NOW - 31 * 60_000L, NOW + 1L)) {
+                Net.lastTest = timestamp
+                assertTrue(Net.shouldSpeedTestOnLaunch(NOW))
+            }
+        }
+    }
+
+    @Test fun launchRechecksMissingResultsOnlyWhenAnAutomaticSelectorUsesThem() {
+        saveRecentProbe()
+        val cdn = Net.nodes.first { it.type == NodeType.JsDelivr }
+        Net.latency.remove(cdn.id)
+        Net.rawMode = 1
+        Net.downloadMode = 0
+        assertFalse(Net.shouldSpeedTestOnLaunch(NOW))
+
+        Net.rawMode = 0
+        Net.downloadMode = 2
+        assertTrue(Net.shouldSpeedTestOnLaunch(NOW))
+
+        Net.rawMode = 2
+        Net.downloadMode = 0
+        Net.latency.clear()
+        assertTrue(Net.shouldSpeedTestOnLaunch(NOW))
+    }
+
+    @Test fun launchProbeBatchesCoverEveryNodeWithoutUnboundedFanout() = runBlocking {
+        val candidates = Net.builtins.take(10)
+        val batches = mutableListOf<List<CdnNode>>()
+
+        val results = Net.probeForStartup(candidates, isCurrent = { true }) { batch ->
+            batches.add(batch)
+            batch.associate { it.id to 100L }
+        }
+
+        assertEquals(listOf(4, 4, 2), batches.map { it.size })
+        assertEquals(candidates, batches.flatten())
+        assertEquals(candidates.map { it.id }.toSet(), results?.keys)
+    }
+
+    @Test fun launchProbeDiscardsResultsAndStopsProbingWhenRouteChanges() = runBlocking {
+        var current = true
+        var attempted = 0
+
+        val results = Net.probeForStartup(Net.builtins, isCurrent = { current }) { batch ->
+            attempted += batch.size
+            current = false
+            batch.associate { it.id to 100L }
+        }
+
+        assertEquals(4, attempted)
+        assertNull(results)
+    }
+
+    @Test fun launchProbeDiscardsResultsWhenRouteChangesDuringFinalBatch() = runBlocking {
+        var current = true
+
+        val results = Net.probeForStartup(listOf(Net.DIRECT), isCurrent = { current }) { batch ->
+            current = false
+            batch.associate { it.id to 100L }
+        }
+
+        assertNull(results)
+    }
+
+    @Test fun launchProbeKeepsSavedRankingsWhenEveryCandidateFails() = runBlocking {
+        val results = Net.probeForStartup(Net.builtins, isCurrent = { true }) { batch ->
+            batch.associate { it.id to -1L }
+        }
+
+        assertNull(results)
+    }
+
+    private fun saveRecentProbe() {
+        Net.lastTest = NOW - 60_000L
+        Net.latency.clear()
+        Net.nodes.forEach { Net.latency[it.id] = -1L }
+        Net.latency[Net.DIRECT.id] = 100L
     }
 
     @Test fun manualFileAndDownloadSelectionsAreIndependent() {
@@ -157,18 +263,20 @@ class NetSelectionTest {
         Net.downloadMode = 0
         Net.bestDlId = Net.DEFAULT_DL
         val url = "https://github.com/public-fixture/repository/releases/download/v1/app.apk"
+        val candidates = Net.downloadTargets(url)
+        val ghfast = candidates.first { it.nodeId == "ghfast" }
         try {
-            Net.markDownloadFail("ghfast")
+            Net.markDownloadFail(ghfast, url)
             val afterFailure = Net.downloadTargets(url).map { it.nodeId }
             // 失败节点排到所有未失败节点之后；候选链只保留前 8 个代理，所以它这次不会被尝试。
             assertFalse("a marked-failed node must not be tried in this download", "ghfast" in afterFailure)
             assertEquals(Net.DIRECT.id, afterFailure.last())
 
-            Net.markDownloadOk("ghfast")
+            Net.markDownloadOk(ghfast, url)
             assertEquals("ghfast", Net.downloadTargets(url).first().nodeId)
         } finally {
             // 恢复默认偏好，避免成功标记泄漏到其他测试的顺序断言。
-            Net.markDownloadOk(Net.DEFAULT_DL)
+            Net.markDownloadOk(candidates.first { it.nodeId == Net.DEFAULT_DL }, url)
         }
     }
 
@@ -195,6 +303,11 @@ class NetSelectionTest {
         val manualDownloadId: String,
         val bestRawId: String,
         val bestDlId: String,
+        val lastTest: Long,
         val latency: Map<String, Long>,
     )
+
+    private companion object {
+        const val NOW = 1_700_000_000_000L
+    }
 }

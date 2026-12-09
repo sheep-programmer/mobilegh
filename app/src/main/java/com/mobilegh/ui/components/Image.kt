@@ -22,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -40,7 +41,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.mobilegh.data.ImageFetch
 import com.mobilegh.data.ImageContent
+import com.mobilegh.data.Session
 import com.mobilegh.ui.theme.Gh
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -50,7 +53,29 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.xmlpull.v1.XmlPullParser
 
-/** 极简图片加载器：内存 LRU + OkHttp 磁盘缓存 + 按显示尺寸采样解码。替代 Coil/Glide 以保持轻量。 */
+/** One successful, explicit README refresh. Images are refreshed only as they become visible. */
+internal class ReadmeImageRefresh {
+    private val generation = Session.generation
+    private val account = Session.login
+    private val id = nextId.incrementAndGet()
+    private val versions = HashMap<String, ImageFetch.Version>()
+
+    fun version(url: String): ImageFetch.Version? {
+        if (generation != Session.generation || account != Session.login) return null
+        val target = ImageFetch.normalize(url)
+        return synchronized(versions) {
+            versions[target] ?: ImageFetch.beginReadmeRefresh(target, generation, account, id)?.also { versions[target] = it }
+        }
+    }
+
+    private companion object {
+        val nextId = AtomicLong()
+    }
+}
+
+internal val LocalReadmeImageRefresh = staticCompositionLocalOf<ReadmeImageRefresh?> { null }
+
+/** 极简图片加载器：内存 LRU + 磁盘缓存 + 按显示尺寸采样解码。替代 Coil/Glide 以保持轻量。 */
 object Images {
     private val mem = object : LruCache<String, ImageBitmap>((Runtime.getRuntime().maxMemory() / 1024 / 8).toInt()) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4 / 1024
@@ -61,15 +86,20 @@ object Images {
 
     private val ladder = intArrayOf(64, 128, 256, 512, 1024, 2048)
 
-    private fun key(url: String, maxDim: Int) = MEM_KEY.format(ImageFetch.cacheKey(url), maxDim)
+    private data class DecodeKey(val version: ImageFetch.Version, val maxDim: Int)
+    private data class Decoded(val bitmap: ImageBitmap?)
 
-    /** 解码中的地址：同一张图被多个列表项引用时只解码一次 */
-    private val decoding = HashMap<String, CompletableDeferred<ImageBitmap?>>()
+    /** Different refreshes must never wait for an older decode at the same URL and size. */
+    private val decoding = HashMap<DecodeKey, CompletableDeferred<Decoded?>>()
     private val visibleLoads = Semaphore(6)
 
-    /** 已经解码好的最大尺寸；只要不小于需要的尺寸就能直接复用，避免重复解码 */
+    /** Includes the last good bitmap while a same-URL refresh is still being downloaded or decoded. */
     fun cached(url: String, maxDim: Int = 2048): ImageBitmap? {
-        val raw = ImageFetch.cacheKey(url)
+        val version = ImageFetch.version(url)
+        return version.ifCurrent { cachedByKey(version.key, maxDim) }
+    }
+
+    private fun cachedByKey(raw: String, maxDim: Int): ImageBitmap? {
         // 精确尺寸的条目直接可用，即使原图本身就比 maxDim 小
         mem.get(MEM_KEY.format(raw, maxDim))?.let { return it }
         for (dim in ladder) {
@@ -80,62 +110,90 @@ object Images {
         return null
     }
 
-    suspend fun load(url: String, maxDim: Int = 2048, force: Boolean = false): ImageBitmap? {
-        if (!force) {
-            cached(url, maxDim)?.let { return it }
-        } else {
-            val raw = ImageFetch.cacheKey(url)
-            ladder.forEach { dim -> mem.remove(MEM_KEY.format(raw, dim)) }
-            mem.remove(key(url, maxDim))
-        }
-        val memKey = key(url, maxDim)
-        val mine = CompletableDeferred<ImageBitmap?>()
-        val running = if (!force) {
-            synchronized(decoding) { decoding.getOrPut(memKey) { mine } }
-        } else {
-            mine
-        }
-        if (running !== mine) return running.await()
-        return try {
-            val bmp = visibleLoads.withPermit {
-                runInterruptible(Dispatchers.IO) {
-                    val first = ImageFetch.fetchResilient(url, force) ?: return@runInterruptible null
-                    val decoded = decode(first.bytes, maxDim) ?: run {
-                        // A valid image signature does not guarantee that the whole response can be decoded.
-                        if (memKey != key(url, maxDim)) return@runInterruptible null
-                        val fresh = ImageFetch.fetchResilient(url, force = true)
-                        fresh?.let { decode(it.bytes, maxDim) }.also {
-                            if (it == null && fresh != null) {
-                                com.mobilegh.data.AppLog.warn("image", "Image decode failed (${fresh.mime ?: "unknown"})")
+    suspend fun load(url: String, maxDim: Int = 2048, force: Boolean = false): ImageBitmap? =
+        load(ImageFetch.version(url), maxDim, force)
+
+    internal suspend fun refreshReadme(url: String, maxDim: Int, refresh: ReadmeImageRefresh): ImageBitmap? {
+        val version = refresh.version(url) ?: return null
+        return load(version, maxDim, readme = true)
+    }
+
+    private suspend fun load(
+        version: ImageFetch.Version,
+        maxDim: Int,
+        force: Boolean = false,
+        readme: Boolean = false,
+    ): ImageBitmap? {
+        val memKey = MEM_KEY.format(version.key, maxDim)
+        val decodeKey = DecodeKey(version, maxDim)
+        while (true) {
+            val mine = CompletableDeferred<Decoded?>()
+            val running = version.ifCurrent {
+                if (readme && version.refreshFailed) return null
+                if (!force && !version.replaceDecoded) cachedByKey(version.key, maxDim)?.let { return it }
+                if (force && !version.replaceDecoded) {
+                    ladder.forEach { dim -> mem.remove(MEM_KEY.format(version.key, dim)) }
+                    mem.remove(memKey)
+                }
+                if (force) mine else synchronized(decoding) { decoding.getOrPut(decodeKey) { mine } }
+            } ?: return null
+            if (running !== mine) {
+                val shared = running.await() ?: continue // The loader left composition; another occurrence can take over.
+                return version.ifCurrent { shared.bitmap }
+            }
+            var result: Decoded? = null
+            try {
+                val bmp = visibleLoads.withPermit {
+                    runInterruptible(Dispatchers.IO) {
+                        val first = ImageFetch.fetchResilient(version, force, readme) ?: return@runInterruptible null
+                        val decoded = decode(first.bytes, maxDim) ?: run {
+                            // A valid image signature does not guarantee the whole response can be decoded.
+                            if (version.ifCurrent { !version.replaceDecoded } != true) return@runInterruptible null
+                            val fresh = ImageFetch.fetchResilient(version, force = true)
+                            fresh?.let { decode(it.bytes, maxDim) }.also {
+                                if (it == null && fresh != null) {
+                                    com.mobilegh.data.AppLog.warn("image", "Image decode failed (${fresh.mime ?: "unknown"})")
+                                }
+                            }
+                        }
+                        decoded?.let { bitmap ->
+                            version.ifCurrent {
+                                if (version.replaceDecoded) {
+                                    // Replace all old sizes only after the new bytes have produced a bitmap.
+                                    mem.snapshot().keys.filter { it.substringBeforeLast('#') == version.key }
+                                        .forEach { mem.remove(it) }
+                                    version.replaceDecoded = false
+                                }
+                                mem.put(memKey, bitmap)
+                                bitmap
                             }
                         }
                     }
-                    decoded?.takeIf { memKey == key(url, maxDim) }?.also { mem.put(memKey, it) }
                 }
+                result = Decoded(bmp)
+                return version.ifCurrent { bmp }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+                result = Decoded(null)
+                return null
+            } finally {
+                if (!force) synchronized(decoding) { decoding.remove(decodeKey) }
+                mine.complete(result)
             }
-            mine.complete(bmp)
-            bmp
-        } catch (error: CancellationException) {
-            mine.complete(null)
-            throw error
-        } catch (t: Throwable) {
-            mine.complete(null)
-            null
-        } finally {
-            if (!force) synchronized(decoding) { decoding.remove(memKey) }
         }
     }
 
     /** The caller owns the lifetime, so leaving the viewport cancels any scheduled retry. */
     internal suspend fun loadWithRecovery(url: String, maxDim: Int, force: Boolean = false): ImageBitmap? {
-        val requestKey = ImageFetch.cacheKey(url)
-        load(url, maxDim, force)?.let { return it }
+        val version = ImageFetch.version(url)
+        load(version, maxDim, force)?.let { return it }
         for (backoff in listOf(900L, 3_200L)) {
-            if (ImageFetch.isMissing(url) || requestKey != ImageFetch.cacheKey(url)) return null
+            if (ImageFetch.isMissing(url) || version.ifCurrent { true } != true) return null
             delay(backoff + url.hashCode().mod(250))
-            if (requestKey != ImageFetch.cacheKey(url)) return null
-            cached(url, maxDim)?.let { return it }
-            load(url, maxDim, force = true)?.let { return it }
+            version.ifCurrent { if (version.replaceDecoded) null else cachedByKey(version.key, maxDim) }?.let { return it }
+            if (version.ifCurrent { true } != true) return null
+            load(version, maxDim, force = true)?.let { return it }
         }
         return null
     }
@@ -309,12 +367,18 @@ fun NetImage(
     val maxDim = initialDim ?: maxOf(size.width, size.height).takeIf { it > 0 }?.coerceIn(64, 2048)
     val requestUrl = url?.takeIf { it.isNotBlank() }
     val requestKey = requestUrl?.let { ImageFetch.cacheKey(it) }
-    // produceState 的 key 只重启协程，不会重置已记住的 value；换 URL 时必须另建状态。
+    val refresh = LocalReadmeImageRefresh.current
+    // produceState keeps the last value across same-URL refreshes; an account/URL change starts new state.
     val bmp by key(requestKey, maxDim) {
-        produceState<ImageBitmap?>(if (requestUrl != null && maxDim != null) Images.cached(requestUrl, maxDim) else null, startLoading) {
-            if (startLoading && value == null && requestUrl != null && maxDim != null) {
-                val loaded = Images.loadWithRecovery(requestUrl, maxDim)
-                if (requestKey == ImageFetch.cacheKey(requestUrl)) value = loaded
+        produceState<ImageBitmap?>(
+            if (requestUrl != null && maxDim != null) Images.cached(requestUrl, maxDim) else null,
+            startLoading,
+            refresh,
+        ) {
+            if (startLoading && requestUrl != null && maxDim != null) {
+                val loaded = if (refresh != null) Images.refreshReadme(requestUrl, maxDim, refresh)
+                else if (value == null) Images.loadWithRecovery(requestUrl, maxDim) else null
+                if (loaded != null && requestKey == ImageFetch.cacheKey(requestUrl)) value = loaded
             }
         }
     }

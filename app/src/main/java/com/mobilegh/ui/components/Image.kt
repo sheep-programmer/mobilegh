@@ -91,7 +91,17 @@ object Images {
 
     /** Different refreshes must never wait for an older decode at the same URL and size. */
     private val decoding = HashMap<DecodeKey, CompletableDeferred<Decoded?>>()
-    private val visibleLoads = Semaphore(6)
+    /** 按目标源主机限流（每主机最多 6 并发，防止打爆 shields.io/单一源站），同时不让大图阻塞其他主机的徽章加载。 */
+    private val globalLoads = Semaphore(24)
+    private val hostLoads = java.util.concurrent.ConcurrentHashMap<String, Semaphore>()
+
+    private fun hostPermit(target: String): Semaphore {
+        val host = com.mobilegh.data.ImageContent.decodeCamoCanonicalUrl(target)
+            ?.let { com.mobilegh.data.ImageContent.parseUrl(it)?.first }
+            ?: com.mobilegh.data.ImageContent.parseUrl(target)?.first
+            ?: "default"
+        return hostLoads.computeIfAbsent(host) { Semaphore(6) }
+    }
 
     /** Includes the last good bitmap while a same-URL refresh is still being downloaded or decoded. */
     fun cached(url: String, maxDim: Int = 2048): ImageBitmap? {
@@ -143,30 +153,40 @@ object Images {
             }
             var result: Decoded? = null
             try {
-                val bmp = visibleLoads.withPermit {
-                    runInterruptible(Dispatchers.IO) {
-                        val first = ImageFetch.fetchResilient(version, force, readme) ?: return@runInterruptible null
-                        val decoded = decode(first.bytes, maxDim) ?: run {
-                            // A valid image signature does not guarantee the whole response can be decoded.
-                            if (version.ifCurrent { !version.replaceDecoded } != true) return@runInterruptible null
-                            val fresh = ImageFetch.fetchResilient(version, force = true)
-                            fresh?.let { decode(it.bytes, maxDim) }.also {
-                                if (it == null && fresh != null) {
-                                    com.mobilegh.data.AppLog.warn("image", "Image decode failed (${fresh.mime ?: "unknown"})")
-                                }
+                fun publishDecoded(bitmap: ImageBitmap): ImageBitmap? = version.ifCurrent {
+                    if (version.replaceDecoded) {
+                        // Replace all old sizes only after the new bytes have produced a bitmap.
+                        mem.snapshot().keys.filter { it.substringBeforeLast('#') == version.key }
+                            .forEach { mem.remove(it) }
+                        version.replaceDecoded = false
+                    }
+                    mem.put(memKey, bitmap)
+                    bitmap
+                }
+                // 已命中内存/磁盘字节缓存的图片（含预取完成的徽章）直接本地解码，不与慢速网络大图抢信号量
+                val fastCached = if (!force && version.ifCurrent { !version.refreshPending } == true) {
+                    runInterruptible(Dispatchers.IO) { ImageFetch.cached(version) }
+                        ?.let { cached ->
+                            kotlinx.coroutines.withContext(Dispatchers.Default) {
+                                decode(cached.bytes, maxDim)?.let(::publishDecoded)
                             }
                         }
-                        decoded?.let { bitmap ->
-                            version.ifCurrent {
-                                if (version.replaceDecoded) {
-                                    // Replace all old sizes only after the new bytes have produced a bitmap.
-                                    mem.snapshot().keys.filter { it.substringBeforeLast('#') == version.key }
-                                        .forEach { mem.remove(it) }
-                                    version.replaceDecoded = false
+                } else null
+                val bmp = fastCached ?: globalLoads.withPermit {
+                    hostPermit(version.entry.target).withPermit {
+                        runInterruptible(Dispatchers.IO) {
+                            val first = ImageFetch.fetchResilient(version, force, readme) ?: return@runInterruptible null
+                            val decoded = decode(first.bytes, maxDim) ?: run {
+                                // A valid image signature does not guarantee the whole response can be decoded.
+                                if (version.ifCurrent { !version.replaceDecoded } != true) return@runInterruptible null
+                                val fresh = ImageFetch.fetchResilient(version, force = true)
+                                fresh?.let { decode(it.bytes, maxDim) }.also {
+                                    if (it == null && fresh != null) {
+                                        com.mobilegh.data.AppLog.warn("image", "Image decode failed (${fresh.mime ?: "unknown"})")
+                                    }
                                 }
-                                mem.put(memKey, bitmap)
-                                bitmap
                             }
+                            decoded?.let(::publishDecoded)
                         }
                     }
                 }
@@ -327,6 +347,61 @@ object Images {
         return decodeRaster(bytes, maxDim)
     }
 
+    /**
+     * 在 Android 9+（API 28+）原生解码动图（GIF / 动图 WebP）为 AnimatedImageDrawable；
+     * 静态图（含单帧 GIF）返回 null，继续走轻量 ImageBitmap 路径。
+     */
+    suspend fun loadAnimatedDrawable(
+        url: String,
+        maxDim: Int = 1024,
+    ): android.graphics.drawable.AnimatedImageDrawable? {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) return null
+        val version = ImageFetch.version(url)
+        val bytes = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            ImageFetch.cached(url)?.bytes ?: ImageFetch.fetchResilient(url)?.bytes
+        } ?: return null
+        if (!ImageContent.isAnimatedImage(bytes)) return null
+        return kotlinx.coroutines.withContext(Dispatchers.Default) {
+            version.ifCurrent { decodeAnimatedDrawable(bytes, maxDim) }
+        }
+    }
+
+    @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.P)
+    private fun decodeAnimatedDrawable(bytes: ByteArray, maxDim: Int): android.graphics.drawable.AnimatedImageDrawable? = try {
+        val source = android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))
+        val drawable = android.graphics.ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
+            val w = info.size.width
+            val h = info.size.height
+            if (w > maxDim || h > maxDim) {
+                val ratio = maxDim.toFloat() / maxOf(w, h)
+                decoder.setTargetSize((w * ratio).toInt().coerceAtLeast(1), (h * ratio).toInt().coerceAtLeast(1))
+            }
+            decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+        drawable as? android.graphics.drawable.AnimatedImageDrawable
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** 动图 SVG（SMIL `<animate>` / CSS `@keyframes` / `var(--...)`）数据。 */
+    data class AnimatedSvgData(val svgMarkup: String, val aspectRatio: Float)
+
+    /** 若该图片字节是动图/现代 CSS 变量 SVG，直接复用已缓存字节返回供沙盒 WebView 流畅播放。 */
+    suspend fun loadAnimatedSvg(url: String): AnimatedSvgData? {
+        val version = ImageFetch.version(url)
+        val bytes = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            ImageFetch.cached(version)?.bytes ?: ImageFetch.fetchResilient(version)?.bytes
+        } ?: return null
+        if (!ImageContent.isAnimatedSvg(bytes)) return null
+        return kotlinx.coroutines.withContext(Dispatchers.Default) {
+            version.ifCurrent {
+                val markup = String(bytes, Charsets.UTF_8)
+                val ratio = ImageContent.svgAspectRatio(bytes) ?: 2.4f
+                AnimatedSvgData(markup, ratio)
+            }
+        }
+    }
+
     private fun decodeRaster(bytes: ByteArray, maxDim: Int): ImageBitmap? = try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -339,6 +414,98 @@ object Images {
         mem.evictAll()
         null
     }
+}
+
+@Composable
+internal fun AnimatedSvgBox(
+    data: Images.AnimatedSvgData,
+    playing: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val html = remember(data.svgMarkup) {
+        """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;display:flex;align-items:center;justify-content:center}svg{width:100%!important;height:100%!important;max-width:100%!important;display:block}</style></head><body>${data.svgMarkup}</body></html>"""
+    }
+    var viewRef by remember { mutableStateOf<android.webkit.WebView?>(null) }
+    androidx.compose.runtime.DisposableEffect(data.svgMarkup) {
+        onDispose {
+            viewRef?.let { wv ->
+                runCatching {
+                    wv.stopLoading()
+                    wv.loadUrl("about:blank")
+                    wv.destroy()
+                }
+            }
+            viewRef = null
+        }
+    }
+    androidx.compose.ui.viewinterop.AndroidView(
+        modifier = modifier,
+        factory = { context ->
+            android.webkit.WebView(context).apply {
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                isVerticalScrollBarEnabled = false
+                isHorizontalScrollBarEnabled = false
+                overScrollMode = android.view.View.OVER_SCROLL_NEVER
+                setOnTouchListener { _, _ -> false }
+                settings.apply {
+                    javaScriptEnabled = false
+                    allowFileAccess = false
+                    allowContentAccess = false
+                    displayZoomControls = false
+                    builtInZoomControls = false
+                    loadWithOverviewMode = true
+                    useWideViewPort = false
+                    cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
+                }
+                tag = data.svgMarkup
+                loadDataWithBaseURL("https://github.com/", html, "text/html", "utf-8", null)
+                viewRef = this
+            }
+        },
+        update = { wv ->
+            if (wv.tag !== data.svgMarkup) {
+                wv.tag = data.svgMarkup
+                wv.loadDataWithBaseURL("https://github.com/", html, "text/html", "utf-8", null)
+            }
+            if (playing) wv.onResume() else wv.onPause()
+        },
+    )
+}
+
+@Composable
+internal fun AnimatedImageBox(
+    drawable: android.graphics.drawable.AnimatedImageDrawable,
+    playing: Boolean,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+) {
+    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) return
+    androidx.compose.ui.viewinterop.AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            android.widget.ImageView(ctx).apply {
+                scaleType = android.widget.ImageView.ScaleType.FIT_XY
+                isClickable = false
+                isFocusable = false
+                this.contentDescription = contentDescription
+                setImageDrawable(drawable)
+                if (playing) drawable.start()
+            }
+        },
+        update = { view ->
+            view.contentDescription = contentDescription
+            if (view.drawable !== drawable) view.setImageDrawable(drawable)
+            if (playing) {
+                if (!drawable.isRunning) drawable.start()
+            } else if (drawable.isRunning) {
+                drawable.stop()
+            }
+        },
+        onRelease = { view ->
+            drawable.stop()
+            view.setImageDrawable(null)
+        },
+    )
 }
 
 fun sizedAvatar(url: String, px: Int): String =

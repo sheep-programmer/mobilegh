@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -266,30 +267,7 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
     val login = Session.login.orEmpty()
     var organizing by rememberSaveable(initialOrganize) { mutableStateOf(initialOrganize) }
     var syncingPinned by remember { mutableStateOf(false) }
-    var draggedFavoriteId by remember { mutableStateOf<String?>(null) }
-    var favoriteDragOffset by remember { mutableFloatStateOf(0f) }
-    val favoriteRowHeights = remember { mutableStateMapOf<String, Float>() }
-
-    fun updateFavoriteDrag(itemId: String, deltaY: Float) {
-        var nextOffset = favoriteDragOffset + deltaY
-        val rowHeight = favoriteRowHeights[itemId]?.takeIf { it > 0f } ?: run {
-            favoriteDragOffset = nextOffset
-            return
-        }
-        val favorites = HomePrefs.layout().favorites
-        val index = favorites.indexOfFirst { it.fullName.equals(itemId, ignoreCase = true) }
-        if (index < 0) return
-        if (nextOffset > rowHeight / 2f && index < favorites.lastIndex) {
-            HomePrefs.moveFavoriteTo(index, index + 1)
-            nextOffset -= rowHeight
-            tick()
-        } else if (nextOffset < -rowHeight / 2f && index > 0) {
-            HomePrefs.moveFavoriteTo(index, index - 1)
-            nextOffset += rowHeight
-            tick()
-        }
-        favoriteDragOffset = nextOffset
-    }
+    var draggingFavorite by remember { mutableStateOf(false) }
 
     fun syncPinned() {
         if (syncingPinned || login.isBlank()) return
@@ -355,40 +333,25 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
                     }
                 }
             } else {
-                ScrollbarLazyColumn(Modifier.fillMaxSize()) {
+                ScrollbarLazyColumn(Modifier.fillMaxSize(), userScrollEnabled = !draggingFavorite) {
                     item {
-                        Column(
-                            Modifier
-                                .padding(horizontal = 16.dp)
-                                .background(g.canvas, RoundedCornerShape(10.dp))
-                                .border(1.dp, g.border, RoundedCornerShape(10.dp)),
-                        ) {
-                            layout.favorites.forEachIndexed { i, f ->
-                                if (i > 0) HDivider()
-                                if (organizing) {
-                                    key(f.fullName.lowercase()) {
-                                        OrganizeFavoriteRow(
-                                            favorite = f,
-                                            canUp = i > 0,
-                                            canDown = i < layout.favorites.lastIndex,
-                                            isDragging = draggedFavoriteId.equals(f.fullName, ignoreCase = true),
-                                            dragOffsetY = if (draggedFavoriteId.equals(f.fullName, ignoreCase = true)) favoriteDragOffset else 0f,
-                                            onHeight = { favoriteRowHeights[f.fullName] = it },
-                                            onDragStart = {
-                                                draggedFavoriteId = f.fullName
-                                                favoriteDragOffset = 0f
-                                                tick()
-                                            },
-                                            onDrag = { updateFavoriteDrag(f.fullName, it) },
-                                            onDragEnd = {
-                                                draggedFavoriteId = null
-                                                favoriteDragOffset = 0f
-                                            },
-                                            onMove = { delta -> HomePrefs.moveFavorite(i, delta) },
-                                            onRemove = { removeFavoriteWithUndo(scope, snackbar, i, f) },
-                                        )
-                                    }
-                                } else {
+                        if (organizing) {
+                            FreeDraggableFavoritesList(
+                                favorites = layout.favorites,
+                                onDragActiveChange = { draggingFavorite = it },
+                                onMove = { from, to -> HomePrefs.moveFavoriteTo(from, to) },
+                                onRemove = { index, repo -> removeFavoriteWithUndo(scope, snackbar, index, repo) },
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                        } else {
+                            Column(
+                                Modifier
+                                    .padding(horizontal = 16.dp)
+                                    .background(g.canvas, RoundedCornerShape(10.dp))
+                                    .border(1.dp, g.border, RoundedCornerShape(10.dp)),
+                            ) {
+                                layout.favorites.forEachIndexed { i, f ->
+                                    if (i > 0) HDivider()
                                     HomeFavoriteRow(
                                         f, canUp = i > 0, canDown = i < layout.favorites.lastIndex,
                                         onOpen = { nav.push(Screen.Repo(f.owner, f.name)) },
@@ -415,94 +378,211 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
     }
 }
 
+/** 计算自由垂直拖拽时的目标槽位：按被拖行中心点落入的区间定位，可跨任意多格连续拖动。 */
+internal fun freeDragTargetIndex(fromIndex: Int, offsetY: Float, heights: List<Float>): Int {
+    if (heights.isEmpty() || fromIndex !in heights.indices) return fromIndex.coerceAtLeast(0)
+    var fromTop = 0f
+    for (i in 0 until fromIndex) fromTop += heights[i]
+    val draggedCenter = fromTop + heights[fromIndex] / 2f + offsetY
+    var cursor = 0f
+    for (i in heights.indices) {
+        val edge = cursor + heights[i]
+        if (draggedCenter < edge) return i
+        cursor = edge
+    }
+    return heights.lastIndex
+}
+
+/**
+ * 自由拖拽排序的收藏仓库列表：
+ * 拖拽期间不中途改写底层列表，避免条目移出组合槽导致手势中断（拖一格就停）；
+ * 其余条目按弹簧平滑让位，松手后一次性提交到目标位置，全程跟手丝滑。
+ */
 @Composable
-private fun OrganizeFavoriteRow(
-    favorite: FavoriteRepo,
-    canUp: Boolean,
-    canDown: Boolean,
-    isDragging: Boolean,
-    dragOffsetY: Float,
-    onHeight: (Float) -> Unit,
-    onDragStart: () -> Unit,
-    onDrag: (Float) -> Unit,
-    onDragEnd: () -> Unit,
-    onMove: (Int) -> Unit,
-    onRemove: () -> Unit,
+internal fun FreeDraggableFavoritesList(
+    favorites: List<FavoriteRepo>,
+    onDragActiveChange: (Boolean) -> Unit,
+    onMove: (fromIndex: Int, toIndex: Int) -> Unit,
+    onRemove: (index: Int, repo: FavoriteRepo) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val g = Gh.c
+    val tick = rememberTick()
+    var dragFromIndex by remember { mutableIntStateOf(-1) }
+    var dragTargetIndex by remember { mutableIntStateOf(-1) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val rowHeights = remember { mutableStateMapOf<Int, Float>() }
+
+    // 列表数量变化（删除/同步）时重置拖拽状态
+    LaunchedEffect(favorites.size) {
+        if (dragFromIndex !in favorites.indices) {
+            dragFromIndex = -1
+            dragTargetIndex = -1
+            dragOffsetY = 0f
+            onDragActiveChange(false)
+        }
+    }
+
+    fun measuredHeights(): List<Float> = List(favorites.size) { idx -> rowHeights[idx]?.takeIf { it > 0f } ?: 64f }
+
+    fun clampOffset(from: Int, rawOffset: Float): Float {
+        val heights = measuredHeights()
+        if (from !in heights.indices) return 0f
+        var topBefore = 0f
+        for (i in 0 until from) topBefore += heights[i]
+        var below = 0f
+        for (i in (from + 1) until heights.size) below += heights[i]
+        return rawOffset.coerceIn(-topBefore, below)
+    }
+
+    fun startDrag(index: Int) {
+        if (index !in favorites.indices) return
+        dragFromIndex = index
+        dragTargetIndex = index
+        dragOffsetY = 0f
+        onDragActiveChange(true)
+        tick()
+    }
+
+    fun stepDrag(deltaY: Float) {
+        val from = dragFromIndex
+        if (from !in favorites.indices) return
+        val nextOffset = clampOffset(from, dragOffsetY + deltaY)
+        dragOffsetY = nextOffset
+        val nextTarget = freeDragTargetIndex(from, nextOffset, measuredHeights())
+        if (nextTarget != dragTargetIndex) {
+            dragTargetIndex = nextTarget
+            tick()
+        }
+    }
+
+    fun finishDrag(commit: Boolean) {
+        val from = dragFromIndex
+        val to = dragTargetIndex
+        dragFromIndex = -1
+        dragTargetIndex = -1
+        dragOffsetY = 0f
+        onDragActiveChange(false)
+        if (commit && from in favorites.indices && to in favorites.indices && from != to) {
+            onMove(from, to)
+        }
+    }
+
     val shape = RoundedCornerShape(10.dp)
-    val liftScale by animateFloatAsState(
-        targetValue = if (isDragging) 1.015f else 1f,
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium),
-        label = "organize_favorite_lift",
-    )
-    Row(
-        Modifier
+    Column(
+        modifier
             .fillMaxWidth()
-            .zIndex(if (isDragging) 10f else 0f)
-            .graphicsLayer {
-                translationY = dragOffsetY
-                scaleX = liftScale
-                scaleY = liftScale
-            }
-            .shadow(if (isDragging) 10.dp else 0.dp, shape)
-            .background(if (isDragging) g.canvas else Color.Transparent, shape)
-            .then(if (isDragging) Modifier.border(1.5.dp, g.accent, shape) else Modifier)
-            .onGloballyPositioned { onHeight(it.size.height.toFloat()) }
-            .padding(start = 6.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .background(g.canvas, shape)
+            .border(1.dp, g.border, shape),
     ) {
-        androidx.compose.foundation.layout.Box(
-            Modifier
-                .width(32.dp)
-                .height(40.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .pointerInput(favorite.fullName) {
-                    detectDragGestures(
-                        onDragStart = { onDragStart() },
-                        onDrag = { change, amount ->
-                            change.consume()
-                            onDrag(amount.y)
-                        },
-                        onDragEnd = onDragEnd,
-                        onDragCancel = onDragEnd,
-                    )
-                }
-                .semantics { contentDescription = tr("调整收藏") + " " + favorite.fullName },
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                repeat(3) {
+        val draggedHeight = rowHeights[dragFromIndex]?.takeIf { it > 0f } ?: 64f
+        favorites.forEachIndexed { i, f ->
+            val isDragging = dragFromIndex == i
+            val targetShift = when {
+                dragFromIndex < 0 || isDragging -> 0f
+                dragFromIndex < dragTargetIndex && i in (dragFromIndex + 1)..dragTargetIndex -> -draggedHeight
+                dragFromIndex > dragTargetIndex && i in dragTargetIndex until dragFromIndex -> draggedHeight
+                else -> 0f
+            }
+            val animatedShift by animateFloatAsState(
+                targetValue = targetShift,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium,
+                ),
+                label = "fav_sibling_shift_$i",
+            )
+            val liftScale by animateFloatAsState(
+                targetValue = if (isDragging) 1.02f else 1f,
+                animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium),
+                label = "fav_lift_$i",
+            )
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .zIndex(if (isDragging) 10f else 0f)
+                    .graphicsLayer {
+                        translationY = if (isDragging) dragOffsetY else animatedShift
+                        scaleX = liftScale
+                        scaleY = liftScale
+                    }
+                    .onGloballyPositioned { rowHeights[i] = it.size.height.toFloat() },
+            ) {
+                if (i > 0 && !isDragging) HDivider()
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .shadow(if (isDragging) 10.dp else 0.dp, shape)
+                        .background(if (isDragging) g.canvas else Color.Transparent, shape)
+                        .then(if (isDragging) Modifier.border(1.5.dp, g.accent, shape) else Modifier)
+                        .pointerInput(favorites.size, i) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { startDrag(i) },
+                                onDrag = { change, amount ->
+                                    change.consume()
+                                    stepDrag(amount.y)
+                                },
+                                onDragEnd = { finishDrag(commit = true) },
+                                onDragCancel = { finishDrag(commit = false) },
+                            )
+                        }
+                        .padding(start = 6.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     androidx.compose.foundation.layout.Box(
                         Modifier
-                            .width(14.dp)
-                            .height(2.dp)
-                            .background(if (isDragging) g.accent else g.fgMuted.copy(alpha = 0.7f), RoundedCornerShape(2.dp)),
-                    )
+                            .width(36.dp)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .pointerInput(favorites.size, i) {
+                                detectDragGestures(
+                                    onDragStart = { startDrag(i) },
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        stepDrag(amount.y)
+                                    },
+                                    onDragEnd = { finishDrag(commit = true) },
+                                    onDragCancel = { finishDrag(commit = false) },
+                                )
+                            }
+                            .semantics { contentDescription = tr("调整收藏") + " " + f.fullName },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            repeat(3) {
+                                androidx.compose.foundation.layout.Box(
+                                    Modifier
+                                        .width(15.dp)
+                                        .height(2.dp)
+                                        .background(if (isDragging) g.accent else g.fgMuted.copy(alpha = 0.7f), RoundedCornerShape(2.dp)),
+                                )
+                            }
+                        }
+                    }
+                    Avatar("https://avatars.githubusercontent.com/${f.owner}", 26.dp, square = true)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            f.name,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = g.fg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            f.owner,
+                            fontSize = 12.sp,
+                            color = g.fgMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    OcButton(R.drawable.oc_arrow_up, { onMove(i, i - 1) }, g.fgMuted, i > 0, description = trf("上移{0}", f.name))
+                    OcButton(R.drawable.oc_arrow_down, { onMove(i, i + 1) }, g.fgMuted, i < favorites.lastIndex, description = trf("下移{0}", f.name))
+                    OcButton(R.drawable.oc_trash, { onRemove(i, f) }, g.fgMuted, description = trf("移出收藏 {0}", "${f.owner} / ${f.name}"))
                 }
             }
         }
-        Avatar("https://avatars.githubusercontent.com/${favorite.owner}", 26.dp, square = true)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                favorite.name,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                color = g.fg,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                favorite.owner,
-                fontSize = 12.sp,
-                color = g.fgMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        OcButton(R.drawable.oc_arrow_up, { onMove(-1) }, g.fgMuted, canUp, description = trf("上移{0}", favorite.name))
-        OcButton(R.drawable.oc_arrow_down, { onMove(1) }, g.fgMuted, canDown, description = trf("下移{0}", favorite.name))
-        OcButton(R.drawable.oc_trash, onRemove, g.fgMuted, description = trf("移出收藏 {0}", "${favorite.owner} / ${favorite.name}"))
     }
 }

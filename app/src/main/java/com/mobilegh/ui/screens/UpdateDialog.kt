@@ -107,6 +107,7 @@ fun UpdateDialog(onDismiss: () -> Unit, onSkip: (() -> Unit)? = null) {
                 Modifier.fillMaxWidth().padding(top = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 if (onSkip != null && info != null) GhButton(tr("跳过此版本"), onClick = onSkip)
                 GhButton(if (onSkip != null) tr("稍后") else tr("关闭"), onClick = onDismiss)

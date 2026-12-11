@@ -259,9 +259,15 @@ fun Page(
                             Column {
                                 Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
                                 if (subtitle != null) Text(
-                                subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = Gh.c.fgMuted,
-                                modifier = if (onSubtitleClick != null) Modifier.clickable(onClick = onSubtitleClick) else Modifier,
-                            )
+                                    subtitle,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontSize = 12.sp,
+                                    color = if (onSubtitleClick != null) Gh.c.accent else Gh.c.fgMuted,
+                                    modifier = if (onSubtitleClick != null) {
+                                        Modifier.clip(RoundedCornerShape(4.dp)).clickable(onClick = onSubtitleClick).padding(vertical = 1.dp)
+                                    } else Modifier,
+                                )
                             }
                         },
                         navigationIcon = {
@@ -1016,6 +1022,26 @@ private val DATETIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 
 fun fmtDate(iso: String?): String = parseInstant(iso)?.atZone(ZoneId.systemDefault())?.format(DATE) ?: ""
 fun fmtDateTime(iso: String?): String = parseInstant(iso)?.atZone(ZoneId.systemDefault())?.format(DATETIME) ?: ""
+
+/** 计算账号自注册至今的累计天数（向上最小为 1 天，避免刚注册显示 0 天）。 */
+fun registrationDays(createdAt: String?, now: Instant = Instant.now()): Long? {
+    val start = parseInstant(createdAt) ?: return null
+    val days = Duration.between(start, now).toDays().coerceAtLeast(0L)
+    return days + 1L
+}
+
+/** 将累计注册天数格式化为易读跨度（如「5 年 3 个月」或「128 天」）。 */
+fun fmtRegistrationSpan(days: Long): String {
+    val safe = days.coerceAtLeast(1L)
+    val years = safe / 365L
+    val remDays = safe % 365L
+    val months = remDays / 30L
+    return when {
+        years > 0L && months > 0L -> trf("{0} 年 {1} 个月", years, months)
+        years > 0L -> trf("{0} 年", years)
+        else -> trf("{0} 天", safe)
+    }
+}
 
 fun fmtDuration(from: String?, to: String?): String {
     val a = parseInstant(from) ?: return ""

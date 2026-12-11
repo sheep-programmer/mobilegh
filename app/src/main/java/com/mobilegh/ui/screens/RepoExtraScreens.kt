@@ -779,6 +779,7 @@ fun TopicsEditor(
                     .padding(8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 topics.forEach { topic ->
                     Row(
@@ -813,45 +814,66 @@ fun TopicsEditor(
             }
         }
 
-        // 添加标签输入框与加号按钮
+        // 紧凑一体式标签输入栏（内置右侧小型 + 按钮，不再并排放置笨重的大输入框与大加号方块）
+        val canAdd = input.isNotBlank() && enabled
+        val inputShape = RoundedCornerShape(10.dp)
         Row(
-            Modifier.fillMaxWidth(),
+            Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .clip(inputShape)
+                .background(if (enabled) g.canvas else g.canvasSubtle)
+                .border(1.dp, if (canAdd) g.accent.copy(alpha = 0.6f) else g.border, inputShape)
+                .padding(start = 12.dp, end = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            GhField(
-                value = input,
-                onValueChange = {
-                    if (',' in it || '，' in it || ' ' in it || '\n' in it) {
-                        addTag(it)
-                    } else {
-                        input = it.lowercase()
-                    }
-                },
-                label = tr("新标签名称"),
-                placeholder = tr("输入标签名称"),
-                modifier = Modifier.weight(1f),
-                enabled = enabled,
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.None,
-                    imeAction = ImeAction.Done,
-                ),
-                keyboardActions = KeyboardActions(onDone = {
-                    if (input.isNotBlank()) addTag(input)
-                }),
-            )
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (input.isEmpty()) {
+                    Text(
+                        tr("新标签名称"),
+                        fontSize = 13.sp,
+                        color = g.fgMuted,
+                        maxLines = 1,
+                    )
+                }
+                androidx.compose.foundation.text.BasicTextField(
+                    value = input,
+                    onValueChange = {
+                        if (',' in it || '，' in it || ' ' in it || '\n' in it) {
+                            addTag(it)
+                        } else {
+                            input = it.lowercase()
+                        }
+                    },
+                    enabled = enabled,
+                    singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(
+                        color = g.fg,
+                        fontSize = 13.5.sp,
+                    ),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(g.accent),
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = {
+                        if (input.isNotBlank()) addTag(input)
+                    }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             Box(
                 Modifier
-                    .height(56.dp)
-                    .width(52.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (input.isNotBlank() && enabled) g.accent else g.canvasSubtle)
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(if (canAdd) g.accent else g.canvasSubtle)
                     .border(
                         1.dp,
-                        if (input.isNotBlank() && enabled) g.accent else g.border,
-                        RoundedCornerShape(10.dp),
+                        if (canAdd) g.accent else g.borderMuted,
+                        RoundedCornerShape(7.dp),
                     )
-                    .clickable(enabled = input.isNotBlank() && enabled) {
+                    .clickable(enabled = canAdd) {
                         addTag(input)
                     }
                     .semantics { contentDescription = tr("添加标签") },
@@ -859,8 +881,8 @@ fun TopicsEditor(
             ) {
                 Oc(
                     R.drawable.oc_plus,
-                    if (input.isNotBlank() && enabled) androidx.compose.ui.graphics.Color.White else g.fgMuted,
-                    20.dp,
+                    if (canAdd) androidx.compose.ui.graphics.Color.White else g.fgMuted,
+                    14.dp,
                 )
             }
         }

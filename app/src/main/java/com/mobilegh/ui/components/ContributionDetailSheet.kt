@@ -141,9 +141,9 @@ fun DayContributionSheet(
                 Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
+                    .verticalScrollWithBar(compact = true)
                     .padding(horizontal = 16.dp)
-                    .padding(bottom = 28.dp)
-                    .verticalScrollWithBar(),
+                    .padding(bottom = 28.dp),
             ) {
             // 模式切换条：[ 当天贡献 ] [ 所在周贡献 ]
             Row(
@@ -452,9 +452,9 @@ fun WeekdayContributionSheet(
                 Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
+                    .verticalScrollWithBar(compact = true)
                     .padding(horizontal = 16.dp)
-                    .padding(bottom = 28.dp)
-                    .verticalScrollWithBar(),
+                    .padding(bottom = 28.dp),
             ) {
             Text(
                 trf("{0}活跃分布与构成", title),
@@ -610,9 +610,9 @@ fun ContributionPieSheet(
                 Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
+                    .verticalScrollWithBar(compact = true)
                     .padding(horizontal = 16.dp)
-                    .padding(bottom = 28.dp)
-                    .verticalScrollWithBar(),
+                    .padding(bottom = 28.dp),
             ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(

@@ -105,6 +105,41 @@ class ImageNodeSelectionTest {
         assertTrue(url.contains("%E5%85%A8%E9%94%AE%E7%9B%98_%E4%B8%8B%E6%BB%91_light.jpg"))
         assertTrue(url.endsWith("?ref=main"))
     }
+
+    @Test fun publicGitHubWorkflowBadgeUsesMirrorCandidatesWhilePrivateStaysDirect() {
+        val prevMode = Net.rawMode
+        try {
+            Net.rawMode = 0
+            val pubUrl = "https://github.com/public-owner/public-repo/actions/workflows/ci.yml/badge.svg"
+            val pubCandidates = Net.imageCandidates(pubUrl)
+            assertTrue("public workflow badge should include prefix mirrors", pubCandidates.size > 1)
+            assertTrue(pubCandidates.any { it.first == Net.DIRECT.id && it.second == pubUrl })
+            assertEquals("badge", Net.imageClass(pubUrl))
+
+            Net.markPrivate("priv-owner/priv-repo")
+            val privUrl = "https://github.com/priv-owner/priv-repo/actions/workflows/ci.yml/badge.svg"
+            val privCandidates = Net.imageCandidates(privUrl)
+            assertEquals(listOf(Net.DIRECT.id to privUrl), privCandidates)
+        } finally {
+            Net.rawMode = prevMode
+        }
+    }
+
+    @Test fun camoWrappedGitHubBadgeExpandsCanonicalMirrorCandidates() {
+        val prevMode = Net.rawMode
+        try {
+            Net.rawMode = 0
+            val canonical = "https://github.com/public-owner/public-repo/actions/workflows/ci.yml/badge.svg"
+            val hex = canonical.toByteArray(Charsets.UTF_8).joinToString("") { "%02x".format(it) }
+            val camoUrl = "https://camo.githubusercontent.com/0123456789abcdef/$hex"
+            val candidates = ImageFetch.raceCandidatesForTarget(camoUrl)
+            assertTrue(candidates.any { it.second == camoUrl })
+            assertTrue(candidates.any { it.second == canonical })
+            assertTrue("camo-wrapped GitHub badge should expand mirror candidates", candidates.size > 2)
+        } finally {
+            Net.rawMode = prevMode
+        }
+    }
 }
 
 /** 内置节点列表要保持可用：下线节点留在列表里会让测速和图片回退白等一轮超时 */

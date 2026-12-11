@@ -96,13 +96,20 @@ fun CompareScreen(owner: String, name: String, initialBase: String = "HEAD~1", i
     val canDeleteHead = r != null && r.permissions?.push == true && !r.archived &&
         head != r.defaultBranch && head != base && !isShaRef(head)
 
-    Page(tr("比较版本"), subtitle = "$owner/$name", actions = {
-        MoreMenu(buildList {
-            add(MenuAction(tr("输入提交 SHA")) { dialog = 3 })
-            addLinkActions(ctx, "https://github.com/$owner/$name/compare/${com.mobilegh.data.Api.q(base)}...${com.mobilegh.data.Api.q(head)}")
-            if (canDeleteHead) add(MenuAction(tr("删除分支"), danger = true) { deleting = Branch(name = head) })
-        })
-    }) { pad ->
+    Page(
+        tr("比较版本"),
+        subtitle = "$owner/$name",
+        onSubtitleClick = { nav.push(Screen.Repo(owner, name)) },
+        actions = {
+            com.mobilegh.ui.components.OcButton(R.drawable.oc_repo, { nav.push(Screen.Repo(owner, name)) }, description = tr("打开仓库"))
+            MoreMenu(buildList {
+                add(MenuAction(tr("打开仓库"), icon = R.drawable.oc_repo) { nav.push(Screen.Repo(owner, name)) })
+                add(MenuAction(tr("输入提交 SHA")) { dialog = 3 })
+                addLinkActions(ctx, "https://github.com/$owner/$name/compare/${com.mobilegh.data.Api.q(base)}...${com.mobilegh.data.Api.q(head)}")
+                if (canDeleteHead) add(MenuAction(tr("删除分支"), danger = true) { deleting = Branch(name = head) })
+            })
+        },
+    ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             RefPickerCard(
                 base = base, head = head,
@@ -115,6 +122,14 @@ fun CompareScreen(owner: String, name: String, initialBase: String = "HEAD~1", i
                     value = withContext(Dispatchers.Default) { rawFiles.map { f -> ParsedFile(f) } }
                 }
                 if (tab == 0) {
+                    val commits = rememberPager("compare-commits:$base:$head", pageSize = 100) { page, force ->
+                        if (page == 1 && !force) c.commits else Compare.load(owner, name, base, head, page, force).commits
+                    }
+                    PagedList(
+                        commits, itemKey = { it.sha }, empty = tr("两个版本之间没有提交"),
+                        header = { item { CompareHeader(c, rawFiles.size, tab) { tab = it } } },
+                    ) { CommitRow(owner, name, it) }
+                } else {
                     val listState = rememberLazyListState()
                     ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState) {
                         item { CompareHeader(c, rawFiles.size, tab) { tab = it } }
@@ -128,14 +143,6 @@ fun CompareScreen(owner: String, name: String, initialBase: String = "HEAD~1", i
                         }
                         item { Spacer(Modifier.height(24.dp)) }
                     }
-                } else {
-                    val commits = rememberPager("compare-commits:$base:$head", pageSize = 100) { page, force ->
-                        if (page == 1 && !force) c.commits else Compare.load(owner, name, base, head, page, force).commits
-                    }
-                    PagedList(
-                        commits, itemKey = { it.sha }, empty = tr("两个版本之间没有提交"),
-                        header = { item { CompareHeader(c, rawFiles.size, tab) { tab = it } } },
-                    ) { CommitRow(owner, name, it) }
                 }
             }
         }
@@ -209,15 +216,15 @@ private fun RefLine(label: String, ref: String, onClick: () -> Unit) {
     }
 }
 
-/** 列表头部：结果摘要 + 文件 / 提交 切换，文件页和提交页共用 */
+/** 列表头部：结果摘要 + 提交 / 文件 切换（默认优先展示提交列表） */
 @Composable
 private fun CompareHeader(c: Comparison, fileCount: Int, tab: Int, onTab: (Int) -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         CompareSummary(c, fileCount)
         // 数量已在摘要卡里，标签只写名称；文件页的统一 / 分栏切换和标签同一行，省一行高度
         Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Chips(listOf(tr("文件"), tr("提交")), tab, Modifier.weight(1f)) { onTab(it) }
-            if (tab == 0 && fileCount > 0) DiffModeToggle(Modifier.padding(start = 8.dp))
+            Chips(listOf(tr("提交"), tr("文件")), tab, Modifier.weight(1f)) { onTab(it) }
+            if (tab == 1 && fileCount > 0) DiffModeToggle(Modifier.padding(start = 8.dp))
         }
         HDivider()
     }

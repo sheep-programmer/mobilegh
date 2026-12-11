@@ -1215,7 +1215,10 @@ private fun AccelerationNodeRow(node: CdnNode, activeForFiles: Boolean, activeFo
                 fontSize = 11.sp,
                 color = g.fgMuted,
             )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
                 if (activeForFiles) Pill(tr("文件"), g.accent)
                 if (activeForDownloads) Pill(tr("下载"), g.done)
                 Text(

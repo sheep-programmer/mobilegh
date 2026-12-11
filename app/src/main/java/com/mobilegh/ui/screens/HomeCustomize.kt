@@ -112,9 +112,7 @@ fun HomeCustomizeScreen() {
     var containerPosInRoot by remember { mutableStateOf(Offset.Zero) }
     var activeMenuTarget by remember { mutableStateOf<ShortcutItem?>(null) }
     var lastShortcutTargetId by remember { mutableStateOf<String?>(null) }
-    var draggedFavoriteId by remember { mutableStateOf<String?>(null) }
-    var favoriteDragOffset by remember { mutableFloatStateOf(0f) }
-    val favoriteRowHeights = remember { mutableStateMapOf<String, Float>() }
+    var draggingFavorite by remember { mutableStateOf(false) }
 
     // 区域坐标范围
     var activeZoneBounds by remember { mutableStateOf(Rect.Zero) }
@@ -132,47 +130,20 @@ fun HomeCustomizeScreen() {
         val nextDelta = dragDelta + delta
         dragDelta = nextDelta
         val pointer = dragItemStartInRoot + nextDelta
-        if (!activeZoneBounds.contains(pointer) && (pointer.y < activeZoneBounds.top - 80f || pointer.y > activeZoneBounds.bottom + 80f)) return
+        if (!activeZoneBounds.contains(pointer) && (pointer.y < activeZoneBounds.top - 80f || pointer.y > activeZoneBounds.bottom + 80f)) {
+            if (lastShortcutTargetId != null) lastShortcutTargetId = null
+            return
+        }
         val targetId = activeItems
             .minByOrNull { candidate ->
                 val bounds = slotBounds[candidate.id] ?: Rect.Zero
                 (bounds.center - pointer).getDistance()
             }
             ?.id
-        if (targetId == item.id) {
-            lastShortcutTargetId = item.id
-            return
+        if (targetId != lastShortcutTargetId) {
+            lastShortcutTargetId = targetId
+            if (targetId != null && targetId != item.id) tick()
         }
-        if (targetId == null || targetId == lastShortcutTargetId) return
-        lastShortcutTargetId = targetId
-        tick()
-        if (draggedFromActive) {
-            val current = HomePrefs.layout().slots()
-            val fromIndex = current.indexOfFirst { it.id == item.id }
-            val toIndex = current.indexOfFirst { it.id == targetId }
-            HomePrefs.moveShortcutTo(fromIndex, toIndex)
-        }
-    }
-
-    fun updateFavoriteDrag(itemId: String, deltaY: Float) {
-        var nextOffset = favoriteDragOffset + deltaY
-        val rowHeight = favoriteRowHeights[itemId]?.takeIf { it > 0f } ?: run {
-            favoriteDragOffset = nextOffset
-            return
-        }
-        val favorites = HomePrefs.layout().favorites
-        val index = favorites.indexOfFirst { it.fullName.equals(itemId, ignoreCase = true) }
-        if (index < 0) return
-        if (nextOffset > rowHeight / 2f && index < favorites.lastIndex) {
-            HomePrefs.moveFavoriteTo(index, index + 1)
-            nextOffset -= rowHeight
-            tick()
-        } else if (nextOffset < -rowHeight / 2f && index > 0) {
-            HomePrefs.moveFavoriteTo(index, index - 1)
-            nextOffset += rowHeight
-            tick()
-        }
-        favoriteDragOffset = nextOffset
     }
 
     fun addInactiveItemToActive(itemId: String, targetIndex: Int = activeItems.size) {
@@ -214,7 +185,7 @@ fun HomeCustomizeScreen() {
                 Modifier
                     .padding(pad)
                     .fillMaxSize()
-                    .verticalScrollWithBar(enabled = draggedItem == null && draggedFavoriteId == null)
+                    .verticalScrollWithBar(enabled = draggedItem == null && !draggingFavorite)
                     .padding(vertical = 12.dp),
             ) {
                 // 1. 工作区（首页展示的入口）
@@ -279,6 +250,14 @@ fun HomeCustomizeScreen() {
                                                         if (inactiveZoneBounds.contains(endPos)) {
                                                             // 拖出工作区或拖入未添加区：移出
                                                             HomePrefs.setShortcutVisible(item.id, false)
+                                                        } else {
+                                                            val targetId = lastShortcutTargetId
+                                                            if (targetId != null && targetId != item.id) {
+                                                                val current = HomePrefs.layout().slots()
+                                                                val fromIndex = current.indexOfFirst { it.id == item.id }
+                                                                val toIndex = current.indexOfFirst { it.id == targetId }
+                                                                HomePrefs.moveShortcutTo(fromIndex, toIndex)
+                                                            }
                                                         }
                                                         draggedItem = null
                                                         dragDelta = Offset.Zero
@@ -459,47 +438,13 @@ fun HomeCustomizeScreen() {
                 } else {
                     Hint(tr("在仓库列表中长按或使用下移/移出进行管理。"))
                     Spacer(Modifier.height(8.dp))
-                    Column(
-                        Modifier
-                            .padding(horizontal = 16.dp)
-                            .background(g.canvas, RoundedCornerShape(10.dp))
-                            .border(1.dp, g.border, RoundedCornerShape(10.dp)),
-                    ) {
-                        layout.favorites.forEachIndexed { i, f ->
-                            key(f.fullName.lowercase()) {
-                                if (i > 0 && draggedFavoriteId != f.fullName) HDivider()
-                                EditRow(
-                                    icon = R.drawable.oc_repo,
-                                    iconTint = g.fgMuted,
-                                    title = "${f.owner} / ${f.name}",
-                                    desc = null,
-                                    canUp = i > 0,
-                                    canDown = i < layout.favorites.lastIndex,
-                                    isDragging = draggedFavoriteId.equals(f.fullName, ignoreCase = true),
-                                    dragOffsetY = if (draggedFavoriteId.equals(f.fullName, ignoreCase = true)) favoriteDragOffset else 0f,
-                                    onHeight = { favoriteRowHeights[f.fullName] = it },
-                                    onDragStart = {
-                                        draggedFavoriteId = f.fullName
-                                        favoriteDragOffset = 0f
-                                        tick()
-                                    },
-                                    onDrag = { updateFavoriteDrag(f.fullName, it) },
-                                    onDragEnd = {
-                                        draggedFavoriteId = null
-                                        favoriteDragOffset = 0f
-                                    },
-                                    onMove = { d -> HomePrefs.moveFavorite(i, d) },
-                                ) {
-                                    OcButton(
-                                        R.drawable.oc_trash,
-                                        { removeFavoriteWithUndo(scope, snackbar, i, f) },
-                                        g.fgMuted,
-                                        description = trf("移出收藏 {0}", "${f.owner} / ${f.name}"),
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    FreeDraggableFavoritesList(
+                        favorites = layout.favorites,
+                        onDragActiveChange = { draggingFavorite = it },
+                        onMove = { from, to -> HomePrefs.moveFavoriteTo(from, to) },
+                        onRemove = { index, repo -> removeFavoriteWithUndo(scope, snackbar, index, repo) },
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
                 }
 
                 Spacer(Modifier.height(36.dp))

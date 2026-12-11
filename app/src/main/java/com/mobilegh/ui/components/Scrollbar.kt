@@ -5,40 +5,69 @@ import androidx.compose.animation.core.DecayAnimationSpec
 import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.exponentialDecay
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.FlingBehavior
 import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.mobilegh.R
+import com.mobilegh.i18n.tr
 import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -123,6 +152,130 @@ internal fun estimateScrollTarget(total: Int, knownSizes: Map<Int, Int>, viewpor
     return (total - 1) to 0
 }
 
+/** 滚动条上的章节节点（例如 README 大纲标题），仅在直接拖拽滚动条且处于对应区间时展开圆点与大纲。 */
+@Immutable
+data class ScrollbarSectionNode(
+    val id: String,
+    val title: String,
+    val level: Int,
+    val fraction: Float,
+    val itemIndex: Int,
+)
+
+/** 滚动条直接拖拽状态快照：只有用户按住右侧滑块拖拽时 [dragging] 才为 true；普通滑动列表始终为 false。 */
+@Immutable
+data class ScrollbarDragState(
+    val dragging: Boolean = false,
+    val fraction: Float = 0f,
+)
+
+/** 将 README 标题映射为滚动条上的单调进度节点（0f..1f）。 */
+internal fun buildReadmeScrollbarNodes(
+    headings: List<ReadmeHeading>,
+    readmeIndex: Int,
+    totalItems: Int,
+    chunkFor: (String) -> Int?,
+): List<ScrollbarSectionNode> {
+    if (headings.isEmpty() || totalItems <= 0) return emptyList()
+    val denom = (totalItems - 1).coerceAtLeast(1).toFloat()
+    val readmeStart = (readmeIndex.toFloat() / denom).coerceIn(0f, 0.92f)
+    val rawItems = headings.map { h ->
+        val chunk = chunkFor(h.anchor)
+        if (chunk != null) (readmeIndex + 1 + chunk).coerceIn(readmeIndex, totalItems - 1) else readmeIndex
+    }
+    val allInSingleItem = rawItems.all { it == readmeIndex }
+    if (allInSingleItem) {
+        val span = (0.98f - readmeStart).coerceAtLeast(0.08f)
+        return headings.mapIndexed { i, h ->
+            val t = if (headings.size == 1) 0f else i.toFloat() / (headings.size - 1)
+            ScrollbarSectionNode(
+                id = h.anchor,
+                title = h.text,
+                level = h.level,
+                fraction = (readmeStart + span * t).coerceIn(0f, 1f),
+                itemIndex = readmeIndex,
+            )
+        }
+    }
+    val out = ArrayList<ScrollbarSectionNode>(headings.size)
+    var i = 0
+    while (i < headings.size) {
+        val itemIdx = rawItems[i]
+        var j = i + 1
+        while (j < headings.size && rawItems[j] == itemIdx) j++
+        val startFrac = (itemIdx.toFloat() / denom).coerceIn(0f, 1f)
+        val endFrac = ((itemIdx + 1).coerceAtMost(totalItems - 1).toFloat() / denom).coerceIn(startFrac, 1f)
+        val groupCount = j - i
+        for (k in 0 until groupCount) {
+            val h = headings[i + k]
+            val sub = if (groupCount == 1) 0f else k.toFloat() / groupCount
+            val frac = (startFrac + (endFrac - startFrac) * sub).coerceIn(0f, 1f)
+            out += ScrollbarSectionNode(
+                id = h.anchor,
+                title = h.text,
+                level = h.level,
+                fraction = frac,
+                itemIndex = itemIdx,
+            )
+        }
+        i = j
+    }
+    return out
+}
+
+/** 计算当前拖拽位置对应的 README 大纲节点下标；未进入 README 区域时返回 -1。 */
+internal fun activeScrollbarNodeIndex(
+    nodes: List<ScrollbarSectionNode>,
+    dragFraction: Float,
+    firstVisibleIndex: Int,
+    readmeIndex: Int,
+): Int {
+    if (nodes.isEmpty()) return -1
+    val firstFrac = nodes.first().fraction
+    if (firstVisibleIndex < readmeIndex && dragFraction < firstFrac - 0.02f) return -1
+    var active = 0
+    for (idx in nodes.indices) {
+        if (nodes[idx].fraction <= dragFraction + 0.015f) active = idx else break
+    }
+    return active
+}
+
+/** 轨道上最多展示 [maxMarkers] 个圆点，避免长文档节点过密堆叠，但始终保留当前激活节点。 */
+internal fun sampleTrackMarkerIndices(total: Int, activeIndex: Int, maxMarkers: Int = 12): List<Int> {
+    if (total <= 0) return emptyList()
+    if (total <= maxMarkers) return (0 until total).toList()
+    val picked = LinkedHashSet<Int>(maxMarkers + 1)
+    for (k in 0 until maxMarkers) {
+        val idx = ((k.toFloat() / (maxMarkers - 1)) * (total - 1)).roundToInt().coerceIn(0, total - 1)
+        picked.add(idx)
+    }
+    if (activeIndex in 0 until total) picked.add(activeIndex)
+    return picked.sorted()
+}
+
+/** 左侧悬浮大纲卡的滑动窗口：长 README 有几十个标题时始终把当前定位标题居中展示。 */
+internal fun visibleOutlineWindow(total: Int, activeIndex: Int, maxVisible: Int = 9): IntRange {
+    if (total <= 0) return IntRange.EMPTY
+    if (total <= maxVisible) return 0 until total
+    val center = activeIndex.coerceIn(0, total - 1)
+    val half = maxVisible / 2
+    val start = (center - half).coerceIn(0, total - maxVisible)
+    return start until (start + maxVisible)
+}
+
+/** 计算滑块显示高度：在常规页与卡片弹窗内分别限制最大长度，避免内容仅略微超出时滑块拉成一整条粗长灰杠。 */
+internal fun computeScrollbarThumbLength(
+    trackPx: Float,
+    viewportFraction: Float,
+    minThumbPx: Float,
+    maxThumbPx: Float,
+): Float {
+    if (trackPx <= 0f) return 0f
+    val minClamped = minThumbPx.coerceAtMost(trackPx)
+    val maxClamped = maxThumbPx.coerceIn(minClamped, trackPx)
+    return (trackPx * viewportFraction).coerceIn(minClamped, maxClamped)
+}
+
 /**
  * 公共部分：显示 / 淡出、绘制滑块、拖动。[progress] 在绘制阶段调用，返回 null 表示内容不足一屏（不显示）；
  * [onDrag] 收到 0..1 的目标进度。
@@ -134,6 +287,11 @@ private fun Modifier.scrollbar(
     onDrag: (Float) -> Unit,
     onDragStart: (() -> Unit)? = null,
     onDragEnd: (() -> Unit)? = null,
+    compact: Boolean = false,
+    sectionNodes: List<ScrollbarSectionNode> = emptyList(),
+    showSectionNodes: () -> Boolean = { false },
+    activeSectionIndex: () -> Int = { -1 },
+    onDragStateChange: ((ScrollbarDragState) -> Unit)? = null,
 ): Modifier {
     val g = Gh.c
     val density = LocalDensity.current
@@ -151,13 +309,40 @@ private fun Modifier.scrollbar(
         }
     }
     val alpha by animateFloatAsState(if (shown) 1f else 0f, label = "scrollbar")
+    val latestNodes by rememberUpdatedState(sectionNodes)
+    val latestShowNodes by rememberUpdatedState(showSectionNodes)
+    val latestActiveIndex by rememberUpdatedState(activeSectionIndex)
+    val latestOnDragState by rememberUpdatedState(onDragStateChange)
+    var lastActiveSection by remember { mutableIntStateOf(-1) }
+    val currentActive = latestActiveIndex()
+    if (currentActive >= 0) lastActiveSection = currentActive
+    val showExpandedTrack = dragging && latestNodes.isNotEmpty() && latestShowNodes()
+    val expandAlpha by animateFloatAsState(
+        targetValue = if (showExpandedTrack) 1f else 0f,
+        animationSpec = tween(durationMillis = if (showExpandedTrack) 160 else 280),
+        label = "scrollbarExpand",
+    )
     val geo = remember { ScrollbarGeometry() }
     val color = g.fgMuted
-    val margin = with(density) { 2.dp.toPx() }
-    val inset = with(density) { 4.dp.toPx() }
-    val thin = with(density) { 4.dp.toPx() }
-    val thick = with(density) { 8.dp.toPx() }
-    val minThumb = with(density) { 36.dp.toPx() }
+    val railFill = g.canvas
+    val railBorder = g.border
+    val accent = g.accent
+    val margin = with(density) { 1.5.dp.toPx() }
+    val inset = with(density) { 8.dp.toPx() }
+    val thinNormal = with(density) { 2.5.dp.toPx() }
+    val thickNormal = with(density) { 5.dp.toPx() }
+    val thinCompact = with(density) { 2.dp.toPx() }
+    val thickCompact = with(density) { 4.dp.toPx() }
+    val compactHeightThreshold = with(density) { 560.dp.toPx() }
+    val maxThumbNormal = with(density) { 88.dp.toPx() }
+    val maxThumbCompact = with(density) { 52.dp.toPx() }
+    val expandedRailW = with(density) { 16.dp.toPx() }
+    val expandedMargin = with(density) { 4.dp.toPx() }
+    val dotRadius = with(density) { 3.dp.toPx() }
+    val activeDotRadius = with(density) { 4.5.dp.toPx() }
+    val activeHaloRadius = with(density) { 7.5.dp.toPx() }
+    val strokeW = with(density) { 1.25.dp.toPx() }
+    val minThumb = with(density) { 26.dp.toPx() }
     val touchWidth = with(density) { 32.dp.toPx() }
     val touchSlack = with(density) { 24.dp.toPx() }
     return this
@@ -175,7 +360,10 @@ private fun Modifier.scrollbar(
                 val frozenTrackHeight = geo.trackHeight
                 val frozenThumbHeight = geo.thumbHeight
                 dragThumbHeight = frozenThumbHeight
+                val startFraction = scrollbarFraction(geo.thumbTop + frozenThumbHeight / 2f, frozenTrackTop, frozenTrackHeight, frozenThumbHeight)
+                dragFraction = startFraction
                 onDragStart?.invoke()
+                latestOnDragState?.invoke(ScrollbarDragState(dragging = true, fraction = startFraction))
                 try {
                     // 按下的位置相对滑块中心的偏差；在拖拽过程中冻结滑块与轨道几何属性，避免异步布局重排改变映射比例导致滑块跳动或向下滑动
                     val grab = down.position.y - (geo.thumbTop + frozenThumbHeight / 2f)
@@ -189,12 +377,15 @@ private fun Modifier.scrollbar(
                         change.consume()
                         val fraction = scrollbarFraction(change.position.y - grab, frozenTrackTop, frozenTrackHeight, frozenThumbHeight)
                         dragFraction = fraction
+                        latestOnDragState?.invoke(ScrollbarDragState(dragging = true, fraction = fraction))
                         onDrag(fraction)
                     }
                 } finally {
+                    val endFraction = dragFraction ?: 0f
                     dragging = false
                     dragFraction = null
                     dragThumbHeight = 0f
+                    latestOnDragState?.invoke(ScrollbarDragState(dragging = false, fraction = endFraction))
                     onDragEnd?.invoke()
                 }
             }
@@ -204,27 +395,100 @@ private fun Modifier.scrollbar(
             if (alpha <= 0f) return@drawWithContent
             val p = progress() ?: run { geo.thumbHeight = 0f; return@drawWithContent }
             val track = size.height - inset * 2
-            val thumb = if (dragging && dragThumbHeight > 0f) dragThumbHeight else (track * p.size).coerceIn(minThumb.coerceAtMost(track), track)
+            if (track <= 0f) return@drawWithContent
+            val isCompact = compact || size.height < compactHeightThreshold
+            val maxThumb = if (isCompact) minOf(track * 0.20f, maxThumbCompact) else minOf(track * 0.26f, maxThumbNormal)
+            val thumb = if (dragging && dragThumbHeight > 0f) dragThumbHeight else computeScrollbarThumbLength(track, p.size, minThumb, maxThumb)
             val offset = if (dragging && dragFraction != null) dragFraction!! else p.offset
             val top = inset + (track - thumb) * offset
-            val w = if (dragging) thick else thin
+            val w = if (isCompact) {
+                if (dragging) thickCompact else thinCompact
+            } else {
+                if (dragging) thickNormal else thinNormal
+            }
             geo.trackTop = inset
             geo.trackHeight = track
             geo.thumbTop = top
             geo.thumbHeight = thumb
             geo.width = w
-            drawRoundRect(
-                color = color.copy(alpha = (if (dragging) 0.85f else 0.5f) * alpha),
-                topLeft = Offset(size.width - w - margin, top),
-                size = Size(w, thumb),
-                cornerRadius = CornerRadius(w / 2f, w / 2f),
-            )
+            val nodes = latestNodes
+            if (expandAlpha > 0.01f && nodes.isNotEmpty() && track > thumb) {
+                val railLeft = size.width - expandedRailW - expandedMargin
+                val railCenterX = railLeft + expandedRailW / 2f
+                val railCorner = CornerRadius(expandedRailW / 2f, expandedRailW / 2f)
+                // 展开的节点轨道底条
+                drawRoundRect(
+                    color = railFill.copy(alpha = 0.92f * expandAlpha),
+                    topLeft = Offset(railLeft, inset),
+                    size = Size(expandedRailW, track),
+                    cornerRadius = railCorner,
+                )
+                drawRoundRect(
+                    color = railBorder.copy(alpha = 0.85f * expandAlpha),
+                    topLeft = Offset(railLeft, inset),
+                    size = Size(expandedRailW, track),
+                    cornerRadius = railCorner,
+                    style = Stroke(width = strokeW),
+                )
+                // 轨道内当前滑块区段高亮
+                drawRoundRect(
+                    color = accent.copy(alpha = 0.22f * expandAlpha),
+                    topLeft = Offset(railLeft + strokeW, top),
+                    size = Size((expandedRailW - strokeW * 2f).coerceAtLeast(2f), thumb),
+                    cornerRadius = CornerRadius(expandedRailW / 2f, expandedRailW / 2f),
+                )
+                // 绘制 README 章节圆点节点
+                val activeIdx = latestActiveIndex().let { if (it >= 0) it else lastActiveSection }
+                val usableRange = track - thumb
+                val markers = sampleTrackMarkerIndices(nodes.size, activeIdx)
+                for (mIdx in markers) {
+                    val node = nodes[mIdx]
+                    val cy = inset + thumb / 2f + usableRange * node.fraction.coerceIn(0f, 1f)
+                    if (mIdx == activeIdx) {
+                        drawCircle(
+                            color = accent.copy(alpha = 0.24f * expandAlpha),
+                            radius = activeHaloRadius * expandAlpha,
+                            center = Offset(railCenterX, cy),
+                        )
+                        drawCircle(
+                            color = accent.copy(alpha = expandAlpha),
+                            radius = activeDotRadius * expandAlpha,
+                            center = Offset(railCenterX, cy),
+                        )
+                    } else {
+                        drawCircle(
+                            color = railFill.copy(alpha = expandAlpha),
+                            radius = dotRadius * expandAlpha,
+                            center = Offset(railCenterX, cy),
+                        )
+                        drawCircle(
+                            color = color.copy(alpha = 0.85f * expandAlpha),
+                            radius = dotRadius * expandAlpha,
+                            center = Offset(railCenterX, cy),
+                            style = Stroke(width = strokeW),
+                        )
+                    }
+                }
+            } else {
+                drawRoundRect(
+                    color = color.copy(alpha = (if (dragging) 0.78f else 0.36f) * alpha),
+                    topLeft = Offset(size.width - w - margin, top),
+                    size = Size(w, thumb),
+                    cornerRadius = CornerRadius(w / 2f, w / 2f),
+                )
+            }
         }
 }
 
 /** LazyColumn 的滚动条：加在列表自身（或列表所在的可视区域）的 Modifier 上 */
 @Composable
-fun Modifier.lazyScrollbar(state: LazyListState): Modifier {
+fun Modifier.lazyScrollbar(
+    state: LazyListState,
+    sectionNodes: List<ScrollbarSectionNode> = emptyList(),
+    showSectionNodes: () -> Boolean = { false },
+    activeSectionIndex: () -> Int = { -1 },
+    onDragStateChange: ((ScrollbarDragState) -> Unit)? = null,
+): Modifier {
     // 见过的项高度按下标记下来（滚出屏幕的项也保留），供估算使用
     val known = remember(state) { HashMap<Int, Int>() }
     var dragKnown by remember(state) { mutableStateOf<Map<Int, Int>?>(null) }
@@ -241,6 +505,10 @@ fun Modifier.lazyScrollbar(state: LazyListState): Modifier {
         onDragEnd = {
             dragKnown = null
         },
+        sectionNodes = sectionNodes,
+        showSectionNodes = showSectionNodes,
+        activeSectionIndex = activeSectionIndex,
+        onDragStateChange = onDragStateChange,
         progress = {
             val info = state.layoutInfo
             info.visibleItemsInfo.forEach { known[it.index] = it.size }
@@ -268,8 +536,9 @@ fun Modifier.lazyScrollbar(state: LazyListState): Modifier {
 
 /** verticalScroll 页面的滚动条：放在 verticalScroll 之前，画在可视区域上 */
 @Composable
-fun Modifier.columnScrollbar(state: ScrollState): Modifier = scrollbar(
+fun Modifier.columnScrollbar(state: ScrollState, compact: Boolean = false): Modifier = scrollbar(
     scrolling = state.isScrollInProgress,
+    compact = compact,
     progress = {
         val max = state.maxValue
         val viewport = state.viewportSize
@@ -290,8 +559,11 @@ fun Modifier.columnScrollbar(state: ScrollState): Modifier = scrollbar(
 
 /** 带滚动条的 verticalScroll（使用指数阻尼惯性渐停） */
 @Composable
-fun Modifier.verticalScrollWithBar(state: ScrollState = rememberScrollState(), enabled: Boolean = true): Modifier =
-    columnScrollbar(state).verticalScroll(state, enabled = enabled, flingBehavior = rememberDampedFlingBehavior())
+fun Modifier.verticalScrollWithBar(
+    state: ScrollState = rememberScrollState(),
+    enabled: Boolean = true,
+    compact: Boolean = false,
+): Modifier = columnScrollbar(state, compact = compact).verticalScroll(state, enabled = enabled, flingBehavior = rememberDampedFlingBehavior())
 
 private class HScrollbarGeometry {
     var trackLeft = 0f
@@ -345,11 +617,11 @@ fun Modifier.horizontalScrollbar(
     val geo = remember { HScrollbarGeometry() }
     val color = g.fgMuted
     val trackBg = g.borderMuted
-    val margin = with(density) { 2.dp.toPx() }
-    val inset = with(density) { 4.dp.toPx() }
-    val thin = with(density) { 3.dp.toPx() }
-    val thick = with(density) { 6.dp.toPx() }
-    val minThumb = with(density) { 28.dp.toPx() }
+    val margin = with(density) { 1.5.dp.toPx() }
+    val inset = with(density) { 6.dp.toPx() }
+    val thin = with(density) { 2.dp.toPx() }
+    val thick = with(density) { 4.dp.toPx() }
+    val minThumb = with(density) { 24.dp.toPx() }
     val touchHeight = with(density) { 30.dp.toPx() }
     val touchSlack = with(density) { 20.dp.toPx() }
 
@@ -449,16 +721,147 @@ fun ScrollbarLazyColumn(
     verticalArrangement: Arrangement.Vertical = if (!reverseLayout) Arrangement.Top else Arrangement.Bottom,
     horizontalAlignment: Alignment.Horizontal = Alignment.Start,
     flingBehavior: FlingBehavior = rememberDampedFlingBehavior(),
+    userScrollEnabled: Boolean = true,
+    sectionNodes: List<ScrollbarSectionNode> = emptyList(),
+    showSectionNodes: () -> Boolean = { false },
+    activeSectionIndex: () -> Int = { -1 },
+    onDragStateChange: ((ScrollbarDragState) -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     LazyColumn(
-        modifier = modifier.lazyScrollbar(state),
+        modifier = modifier.lazyScrollbar(
+            state = state,
+            sectionNodes = sectionNodes,
+            showSectionNodes = showSectionNodes,
+            activeSectionIndex = activeSectionIndex,
+            onDragStateChange = onDragStateChange,
+        ),
         state = state,
         contentPadding = contentPadding,
         reverseLayout = reverseLayout,
         verticalArrangement = verticalArrangement,
         horizontalAlignment = horizontalAlignment,
         flingBehavior = flingBehavior,
+        userScrollEnabled = userScrollEnabled,
         content = content,
     )
+}
+
+/**
+ * 拖拽右侧滚动条时在滚动条左侧淡入显示的 README 大纲悬浮卡：
+ * - 仅在直接拖拽滚动条且位于 README 区间时淡入，松手后自然淡出；普通滑动屏幕绝不出现。
+ * - 高亮当前所在章节，与右侧展开轨道上的圆点节点同步联动。
+ */
+@Composable
+fun ScrollbarOutlineOverlay(
+    visible: Boolean,
+    nodes: List<ScrollbarSectionNode>,
+    activeIndex: Int,
+    modifier: Modifier = Modifier,
+) {
+    val g = Gh.c
+    var lastActive by remember { mutableIntStateOf(0) }
+    if (activeIndex in nodes.indices) lastActive = activeIndex
+    val alpha by animateFloatAsState(
+        targetValue = if (visible && nodes.isNotEmpty() && activeIndex in nodes.indices) 1f else 0f,
+        animationSpec = tween(durationMillis = if (visible) 160 else 280),
+        label = "scrollbarOutlineAlpha",
+    )
+    if (alpha <= 0.01f || nodes.isEmpty()) return
+    val safeActive = lastActive.coerceIn(0, nodes.lastIndex)
+    val window = visibleOutlineWindow(nodes.size, safeActive, maxVisible = 9)
+    val minLevel = remember(nodes) { nodes.minOfOrNull { it.level } ?: 1 }
+    Surface(
+        modifier = modifier
+            .widthIn(min = 176.dp, max = 232.dp)
+            .graphicsLayer {
+                this.alpha = alpha
+                translationX = (1f - alpha) * 14.dp.toPx()
+            },
+        shape = RoundedCornerShape(14.dp),
+        color = g.canvas,
+        border = BorderStroke(1.dp, g.border),
+        shadowElevation = 6.dp,
+    ) {
+        Column(Modifier.padding(vertical = 8.dp)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Oc(R.drawable.oc_book, g.accent, 13.dp)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    tr("README 大纲"),
+                    color = g.fg,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "${safeActive + 1}/${nodes.size}",
+                    color = g.accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(g.accent.copy(alpha = 0.12f))
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                )
+            }
+            HDivider(Modifier.padding(vertical = 4.dp))
+            if (window.first > 0) {
+                Text(
+                    "···",
+                    color = g.fgMuted,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 1.dp),
+                )
+            }
+            for (idx in window) {
+                val node = nodes[idx]
+                val isCurrent = idx == safeActive
+                val indent = ((node.level - minLevel).coerceIn(0, 2) * 10).dp
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isCurrent) g.accent.copy(alpha = 0.14f) else Color.Transparent)
+                        .padding(start = 8.dp + indent, end = 8.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .size(if (isCurrent) 7.dp else 5.dp)
+                            .clip(CircleShape)
+                            .then(
+                                if (isCurrent) Modifier.background(g.accent)
+                                else Modifier.border(1.2.dp, g.fgMuted.copy(alpha = 0.75f), CircleShape)
+                            ),
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        node.title,
+                        color = if (isCurrent) g.accent else g.fgMuted,
+                        fontSize = if (isCurrent) 12.sp else 11.5.sp,
+                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (window.last < nodes.lastIndex) {
+                Text(
+                    "···",
+                    color = g.fgMuted,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 1.dp),
+                )
+            }
+        }
+    }
 }

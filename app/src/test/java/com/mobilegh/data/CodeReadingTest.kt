@@ -42,4 +42,46 @@ class CodeReadingTest {
         assertTrue(page.incompleteResults)
         assertEquals("fun foo()", page.items.single().textMatches.single().fragment)
     }
+
+    @Test fun fastFilterFilesRanksExactPrefixContainsAndHandlesLargeTrees() {
+        val large = (1..20_000).map { i -> RepositoryTreeEntry("pkg$i/sub/file_$i.kt", "blob") } +
+            listOf(
+                RepositoryTreeEntry("z/readme", "blob"),
+                RepositoryTreeEntry("a/readme.md", "blob"),
+                RepositoryTreeEntry("docs/my_readme_guide.md", "blob"),
+                RepositoryTreeEntry("readme/notes.txt", "blob"),
+            )
+        val result = CodeReading.filterFiles(large, "readme", limit = 3)
+        assertEquals(4, result.count)
+        assertEquals(
+            listOf("z/readme", "a/readme.md", "docs/my_readme_guide.md"),
+            result.entries.map { it.path },
+        )
+        assertEquals(listOf("src", "main"), CodeReading.splitQueryTokens("  src\t\n main "))
+        assertTrue(CodeReading.matchesAllTokens(listOf("mob", "android"), "MobileGH", "Android client"))
+        assertFalse(CodeReading.matchesAllTokens(listOf("mob", "ios"), "MobileGH", "Android client"))
+    }
+
+    @Test fun mergeEnrichedUsersAndRegistrationDaysPreserveRichMetadata() {
+        val base = listOf(
+            User(login = "linuxserver", id = 123, nodeId = "MDEyOk9yZ2FuaXphdGlvbjEyMw==", type = "Organization"),
+            User(login = "crosery", id = 456, nodeId = "MDQ6VXNlcjQ1Ng==", type = "User"),
+        )
+        val nodes = Api.plain.parseToJsonElement(
+            """
+            [
+              {"__typename":"Organization","id":"MDEyOk9yZ2FuaXphdGlvbjEyMw==","login":"linuxserver","name":"LinuxServer.io","description":"Docker images","location":"Global","createdAt":"2015-08-18T00:00:00Z","repositories":{"totalCount":260}},
+              {"__typename":"User","id":"MDQ6VXNlcjQ1Ng==","login":"crosery","name":"Crosery","bio":"Pixel art & code","location":"Shanghai","createdAt":"2020-01-01T00:00:00Z","followers":{"totalCount":512},"following":{"totalCount":40},"repositories":{"totalCount":42}}
+            ]
+            """.trimIndent(),
+        ).jsonArray
+        val merged = GitHub.mergeEnrichedUsers(base, nodes)
+        assertEquals("LinuxServer.io", merged[0].name)
+        assertEquals("Organization", merged[0].type)
+        assertEquals(260, merged[0].publicRepos)
+        assertEquals(512, merged[1].followers)
+        assertEquals("Shanghai", merged[1].location)
+        val days = com.mobilegh.ui.components.registrationDays("2020-01-01T00:00:00Z", java.time.Instant.parse("2025-01-01T00:00:00Z"))
+        assertEquals(1828L, days)
+    }
 }

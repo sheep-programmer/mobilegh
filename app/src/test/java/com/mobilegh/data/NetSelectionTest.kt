@@ -296,6 +296,31 @@ class NetSelectionTest {
         assertEquals(listOf(Net.DIRECT.id to httpCamo), ImageFetch.raceCandidatesForTarget(httpCamo, "test-key-2"))
     }
 
+    @Test fun freshRawUrlSkipsMirrorsWhenAutoDirectIsHealthyAndRotatesOnFailure() {
+        Net.rawMode = 0
+        Net.bestRawId = Net.DIRECT.id
+        Net.latency.clear()
+        Net.latency[Net.DIRECT.id] = 120
+        Net.latency["gh-proxy"] = 200
+        assertNull(Net.freshRawUrl("public-fixture", "repository", "main", "README.md"))
+
+        Net.bestRawId = "gh-proxy"
+        Net.latency[Net.DIRECT.id] = -1
+        Net.latency["gh-proxy"] = 100
+        Net.latency["ghfast"] = 180
+        val first = Net.freshRawUrl("public-fixture", "repository", "main", "README.md")
+        assertTrue(first?.startsWith("https://gh-proxy.com/") == true)
+        Net.markRawMirrorFailed(first!!)
+        val second = Net.freshRawUrl("public-fixture", "repository", "main", "README.md")
+        assertTrue("expected failover away from failed gh-proxy, actual=$second", second?.startsWith("https://ghfast.top/") == true)
+
+        val beforeGen = Net.mirrorGeneration
+        Net.onNetworkRouteChanged()
+        assertTrue("route change must bump mirrorGeneration", Net.mirrorGeneration > beforeGen)
+        val afterReset = Net.freshRawUrl("public-fixture", "repository", "main", "README.md")
+        assertTrue("route change must clear raw mirror failure memory, actual=$afterReset", afterReset?.startsWith("https://gh-proxy.com/") == true)
+    }
+
     private data class SelectionSnapshot(
         val rawMode: Int,
         val downloadMode: Int,

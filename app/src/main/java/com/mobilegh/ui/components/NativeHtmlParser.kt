@@ -17,7 +17,7 @@ internal sealed interface HtmlBlock {
     data class Code(val language: String?, val text: String) : HtmlBlock
     data class Quote(val blocks: List<HtmlBlock>) : HtmlBlock
     data class Table(val aligns: List<TableAlign>, val header: List<List<Inline>>, val rows: List<List<List<Inline>>>) : HtmlBlock
-    data class Image(val src: String, val alt: String, val width: Int?, val height: Int?, val link: String? = null, val viewSrc: String? = null) : HtmlBlock
+    data class Image(val src: String, val alt: String, val width: Int?, val height: Int?, val link: String? = null, val viewSrc: String? = null, val darkSrc: String? = null) : HtmlBlock
     /** 一排并排的图片：徽章行、并排的截图。按图片自身大小流式排列，放不下自动换行 */
     data class ImageRow(val images: List<Inline.Image>) : HtmlBlock
     data class Video(val src: String) : HtmlBlock
@@ -36,7 +36,7 @@ internal enum class BlockAlign { Center, End }
 /** 行内内容：带样式的文字、行内图片（徽章等）、换行。 */
 internal sealed interface Inline {
     data class Text(val text: String, val style: InlineStyle = InlineStyle()) : Inline
-    data class Image(val src: String, val alt: String, val width: Int?, val height: Int?, val link: String?, val badge: Boolean = false, val viewSrc: String? = null) : Inline
+    data class Image(val src: String, val alt: String, val width: Int?, val height: Int?, val link: String?, val badge: Boolean = false, val viewSrc: String? = null, val darkSrc: String? = null, val fullWidth: Boolean = false) : Inline
     data object Break : Inline
 }
 
@@ -63,8 +63,8 @@ internal object HtmlParser {
     private val SKIP = setOf("script", "style", "svg", "head", "template", "noscript", "button", "meta", "link")
     private val INLINE = setOf(
         "a", "abbr", "b", "bdi", "bdo", "br", "cite", "code", "data", "del", "dfn", "em", "font", "g-emoji", "i", "img",
-        "input", "ins", "kbd", "label", "mark", "q", "s", "samp", "small", "span", "strike", "strong", "sub", "sup",
-        "time", "tt", "u", "var",
+        "input", "ins", "kbd", "label", "mark", "picture", "q", "s", "samp", "small", "span", "strike", "strong", "sub", "sup",
+        "themed-picture", "time", "tt", "u", "var",
     )
     private val WS = Regex("\\s+")
     private val LANG = Regex("language-([\\w+#.-]+)")
@@ -360,7 +360,7 @@ internal object HtmlParser {
         // 整段只有图片（徽章行、赞助商 logo、并排截图）：一排图片并排流式显示。
         // 这一步必须先于「行内图片」判断：带 height=36 的 logo 若塞进文字行，行高固定，会上下重叠
         val onlyImages = inl.all { it is Inline.Image || it is Inline.Break || (it is Inline.Text && it.text.isBlank()) }
-        if (onlyImages && (images.size > 1 || images.single().badge || isInlineImage(images.single()))) {
+        if (onlyImages && images.none { it.fullWidth } && (images.size > 1 || images.single().badge || isInlineImage(images.single()))) {
             return listOf(HtmlBlock.ImageRow(images))
         }
         if (images.all { isInlineImage(it) }) return listOf(HtmlBlock.Paragraph(inl))
@@ -377,7 +377,7 @@ internal object HtmlParser {
                 // 链接到 YouTube 的封面（或封面本身来自 YouTube）是视频，不当成普通图片：显示封面并可在应用内播放
                 val yt = youtubeId(item.link) ?: youtubeId(item.src)
                 out += if (yt != null) HtmlBlock.YouTube(yt, item.src, item.alt)
-                else HtmlBlock.Image(item.src, item.alt, item.width, item.height, item.link, item.viewSrc)
+                else HtmlBlock.Image(item.src, item.alt, item.width, item.height, item.link, item.viewSrc, item.darkSrc)
             } else {
                 seg += item
             }
@@ -446,6 +446,40 @@ internal object HtmlParser {
         when (val tag = el.normalName()) {
             in SKIP -> Unit
             "br" -> out += Inline.Break
+            "picture" -> {
+                var darkSource: String? = null
+                var lightSource: String? = null
+                el.children().filter { it.normalName() == "source" }.forEach { source ->
+                    val media = source.attr("media").lowercase()
+                    val srcset = source.attr("srcset").trim().substringBefore(',').trim().substringBefore(' ')
+                    if (srcset.isNotBlank()) {
+                        val resolved = ctx.imageUrl(srcset)
+                        if (media.contains("prefers-color-scheme") && media.contains("dark")) darkSource = resolved
+                        else if (media.contains("prefers-color-scheme") && media.contains("light")) lightSource = resolved
+                    }
+                }
+                val img = el.selectFirst("img")
+                if (img != null) {
+                    val imgSrc = ctx.imageUrl(img.attr("src").ifBlank { img.attr("data-canonical-src") })
+                    val src = lightSource?.takeIf { it.isNotBlank() } ?: imgSrc
+                    if (src.isNotBlank()) {
+                        val original = img.attr("data-canonical-src").ifBlank { src }
+                        val imageLink = style.link?.takeIf { isImageFileUrl(it) }
+                        val fullWidth = img.attr("width").trim().endsWith("%")
+                        out += Inline.Image(
+                            src = src,
+                            alt = img.attr("alt"),
+                            width = img.attr("width").toIntOrNull(),
+                            height = img.attr("height").toIntOrNull(),
+                            link = if (imageLink != null) null else style.link,
+                            badge = !fullWidth && isBadgeUrl(original),
+                            viewSrc = imageLink?.let { rawImageUrl(it) }?.takeIf { it != rawImageUrl(src) },
+                            darkSrc = darkSource?.takeIf { it.isNotBlank() && it != src },
+                            fullWidth = fullWidth,
+                        )
+                    }
+                }
+            }
             "img" -> {
                 val src = ctx.imageUrl(el.attr("src").ifBlank { el.attr("data-canonical-src") })
                 if (src.isNotBlank()) {
@@ -453,10 +487,13 @@ internal object HtmlParser {
                     val original = el.attr("data-canonical-src").ifBlank { src }
                     // 外层链接指向的就是图片文件（点缩略图看大图）：直接进看图器，不再先跳到仓库的文件页
                     val imageLink = style.link?.takeIf { isImageFileUrl(it) }
+                    // width="100%" 这类全宽横幅 SVG（如个人主页头图、贪吃蛇贡献图）不应被归类成小徽标
+                    val fullWidth = el.attr("width").trim().endsWith("%")
                     out += Inline.Image(
                         src, el.attr("alt"), el.attr("width").toIntOrNull(), el.attr("height").toIntOrNull(),
-                        if (imageLink != null) null else style.link, isBadgeUrl(original),
+                        if (imageLink != null) null else style.link, !fullWidth && isBadgeUrl(original),
                         viewSrc = imageLink?.let { rawImageUrl(it) }?.takeIf { it != rawImageUrl(src) },
+                        fullWidth = fullWidth,
                     )
                 }
             }

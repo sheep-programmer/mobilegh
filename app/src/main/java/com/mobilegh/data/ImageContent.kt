@@ -85,6 +85,57 @@ internal object ImageContent {
         }
     }
 
+    /** 是否属于可能包含多帧动画的图像（GIF87a/89a 或含 ANIM 块的动图 WebP）。 */
+    fun isAnimatedImage(bytes: ByteArray): Boolean {
+        val mime = mimeOf("", bytes) ?: return false
+        if (mime == "image/gif") return true
+        if (mime == "image/webp") {
+            val limit = minOf(bytes.size, 4096) - 4
+            for (i in 12..limit) {
+                if (bytes[i] == 'A'.code.toByte() && bytes[i + 1] == 'N'.code.toByte() &&
+                    bytes[i + 2] == 'I'.code.toByte() && bytes[i + 3] == 'M'.code.toByte()
+                ) return true
+            }
+        }
+        return false
+    }
+
+    private val SVG_ANIM_MARKERS = Regex(
+        """<animate(?:Transform|Motion)?\b|<set\b|@keyframes\b|animation(?:-name)?\s*:|var\s*\(\s*--""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val SVG_OPEN_TAG = Regex("""<svg\b[^>]*>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val SVG_VIEWBOX = Regex("""\bviewBox\s*=\s*["']\s*([+-]?\d*\.?\d+)[\s,]+([+-]?\d*\.?\d+)[\s,]+([+-]?\d*\.?\d+)[\s,]+([+-]?\d*\.?\d+)\s*["']""", RegexOption.IGNORE_CASE)
+    private val SVG_WIDTH = Regex("""\bwidth\s*=\s*["']\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*["']""", RegexOption.IGNORE_CASE)
+    private val SVG_HEIGHT = Regex("""\bheight\s*=\s*["']\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*["']""", RegexOption.IGNORE_CASE)
+
+    /**
+     * 是否是包含动画（SMIL `<animate>` / CSS `@keyframes`）或现代 CSS 变量（`var(--...)`）的 SVG。
+     * AndroidSVG 1.4 无法播放 SMIL/CSS 动画且不支持 `var(--...)`（如个人主页的像素动图和贡献贪吃蛇），
+     * 命中此类特征时交由沙盒化无脚本 WebView 流畅 60fps 渲染。
+     */
+    fun isAnimatedSvg(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty() || bytes.size > 4 * 1024 * 1024) return false
+        if (mimeOf("", bytes) != "image/svg+xml") return false
+        val text = runCatching { String(bytes, Charsets.UTF_8) }.getOrNull() ?: return false
+        return SVG_ANIM_MARKERS.containsMatchIn(text)
+    }
+
+    /** 从 `<svg>` 的 `viewBox` 或 `width`/`height` 提取宽高比，供动图 SVG 精确占位。 */
+    fun svgAspectRatio(bytes: ByteArray): Float? {
+        val head = String(bytes, 0, minOf(bytes.size, 4096), Charsets.UTF_8)
+        val tag = SVG_OPEN_TAG.find(head)?.value ?: return null
+        SVG_VIEWBOX.find(tag)?.let { m ->
+            val w = m.groupValues[3].toFloatOrNull()
+            val h = m.groupValues[4].toFloatOrNull()
+            if (w != null && h != null && w > 0f && h > 0f) return (w / h).coerceIn(0.15f, 12f)
+        }
+        val w = SVG_WIDTH.find(tag)?.groupValues?.get(1)?.toFloatOrNull()
+        val h = SVG_HEIGHT.find(tag)?.groupValues?.get(1)?.toFloatOrNull()
+        if (w != null && h != null && w > 0f && h > 0f) return (w / h).coerceIn(0.15f, 12f)
+        return null
+    }
+
     fun readLimited(input: InputStream, limit: Int): ByteArray? {
         val output = ByteArrayOutputStream()
         val buffer = ByteArray(8192)

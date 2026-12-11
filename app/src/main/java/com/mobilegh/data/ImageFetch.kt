@@ -31,7 +31,8 @@ import com.mobilegh.i18n.tr
  */
 object ImageFetch {
     class Result(val bytes: ByteArray, val mime: String?, val fetchedAt: Long = SystemClock.elapsedRealtime())
-    private const val MAX_BYTES = 16 * 1024 * 1024
+    /** 放宽到 24 MiB，兼容 GitHub README 里较大的演示 GIF 与高分截图 */
+    private const val MAX_BYTES = 24 * 1024 * 1024
     private const val CACHE_TTL_MS = 10 * 60 * 1000L
 
     /** 失败后短时间内不重试，避免 WebView 重排或列表回滚时对同一张图反复跑完整条节点链 */
@@ -44,7 +45,7 @@ object ImageFetch {
     private const val RACE_WINDOW = 4
     private const val MAX_NODE_MEMO = 1024
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(6))
 
     @Volatile
     private var explicitDiskDir: File? = null
@@ -156,6 +157,7 @@ object ImageFetch {
         Api.http.newBuilder()
             // Keep disk publication in the versioned image cache, not in a second, unversioned HTTP cache.
             .cache(null)
+            .connectionPool(okhttp3.ConnectionPool(20, 5, TimeUnit.MINUTES))
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .callTimeout(10, TimeUnit.SECONDS)
@@ -166,6 +168,7 @@ object ImageFetch {
 
     private val mirrorHttp by lazy {
         okhttp3.OkHttpClient.Builder().proxySelector(AppNetwork.proxySelector())
+            .connectionPool(okhttp3.ConnectionPool(20, 5, TimeUnit.MINUTES))
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .callTimeout(10, TimeUnit.SECONDS)
@@ -262,7 +265,7 @@ object ImageFetch {
 
     fun cached(url: String): Result? = cached(version(url))
 
-    private fun cached(version: Version): Result? = version.ifCurrent {
+    internal fun cached(version: Version): Result? = version.ifCurrent {
         val key = version.key
         val result = cache.get(key)
         if (result != null && SystemClock.elapsedRealtime() - result.fetchedAt <= CACHE_TTL_MS) {
@@ -366,12 +369,16 @@ object ImageFetch {
     internal fun raceCandidatesForTarget(target: String, key: String = cacheKey(target)): List<Pair<String, String>> {
         val preferred = nodeMemo.get(key)?.takeIf { it.first == Net.mirrorGeneration }?.second
         val base = prioritizeRaceCandidates(Net.imageCandidates(target), preferred)
-        val canonical = ImageContent.decodeCamoCanonicalUrl(target)
-        return if (canonical != null && base.none { it.second == canonical }) {
-            base + ("canonical" to canonical)
-        } else {
-            base
+        val canonical = ImageContent.decodeCamoCanonicalUrl(target) ?: return base
+        val extra = ArrayList<Pair<String, String>>()
+        val seenUrls = base.mapTo(HashSet()) { it.second }
+        // 若 camo 包裹的是 GitHub 徽章/raw 地址，同步把其可用加速候选纳入首轮竞速
+        for ((node, url) in prioritizeRaceCandidates(Net.imageCandidates(canonical), preferred)) {
+            val tag = if (node == Net.DIRECT.id && url == canonical) "canonical" else node
+            if (seenUrls.add(url)) extra += tag to url
         }
+        if (seenUrls.add(canonical)) extra += "canonical" to canonical
+        return if (extra.isEmpty()) base else base + extra
     }
 
     private fun fetchNetwork(version: Version, force: Boolean, background: Boolean): Outcome {

@@ -6,7 +6,11 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -116,7 +120,11 @@ fun RepoItem(
             MdText(repo.description, fontSize = 14.sp, color = g.fgMuted, maxLines = 2, linkLongPress = false)
         }
         Spacer(Modifier.height(8.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
             if (repo.language != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     LangDot(repo.language)
@@ -132,27 +140,82 @@ fun RepoItem(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UserItem(user: User, subtitle: String? = null) {
     val nav = LocalNav.current
+    val g = Gh.c
+    val isOrg = user.type == "Organization"
+    val days = remember(user.createdAt) { registrationDays(user.createdAt) }
+    val hasRichMeta = days != null || user.followers > 0 || user.publicRepos > 0 || !user.location.isNullOrBlank()
     Row(
         Modifier.fillMaxWidth().clickable {
-            nav.push(if (user.type == "Organization") Screen.Org(user.login) else Screen.Profile(user.login))
+            nav.push(if (isOrg) Screen.Org(user.login) else Screen.Profile(user.login))
         }.padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.Top,
     ) {
         // 多行文字时头像与第一行对齐（GitHub 的用户列表同样顶部对齐）
-        Avatar(user.avatarUrl, 40.dp, square = user.type == "Organization")
+        Avatar(user.avatarUrl, 42.dp, square = isOrg)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            if (!user.name.isNullOrBlank()) {
-                Text(user.name, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Gh.c.fg, maxLines = 1)
-                Text(user.login, fontSize = 13.sp, color = Gh.c.fgMuted, maxLines = 1)
-            } else {
-                Text(user.login, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Gh.c.fg, maxLines = 1)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    user.name?.takeIf { it.isNotBlank() } ?: user.login,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                    color = g.fg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (!user.name.isNullOrBlank() && !user.name.equals(user.login, ignoreCase = true)) {
+                    Text(
+                        "@${user.login}",
+                        fontSize = 12.5.sp,
+                        color = g.fgMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (isOrg) {
+                    Text(
+                        tr("组织"),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = g.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(g.accent.copy(alpha = 0.12f))
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                    )
+                }
             }
-            val sub = subtitle ?: user.bio ?: user.description
-            if (!sub.isNullOrBlank()) MdText(sub, fontSize = 13.sp, color = Gh.c.fgMuted, maxLines = 2)
+            val sub = subtitle ?: user.bio?.takeIf { it.isNotBlank() } ?: user.description?.takeIf { it.isNotBlank() }
+            if (!sub.isNullOrBlank()) {
+                Spacer(Modifier.height(3.dp))
+                MdText(sub, fontSize = 13.sp, color = g.fgMuted, maxLines = 2)
+            }
+            if (hasRichMeta) {
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (!isOrg && (user.followers > 0 || days != null)) {
+                        IconText(R.drawable.oc_people, trf("{0} 粉丝", fmtCount(user.followers)), g.fgMuted)
+                    }
+                    if (user.publicRepos > 0) {
+                        IconText(R.drawable.oc_repo, trf("{0} 仓库", fmtCount(user.publicRepos)), g.fgMuted)
+                    }
+                    if (days != null) {
+                        IconText(R.drawable.oc_calendar, trf("已注册 {0} 天", days), g.fgMuted)
+                    }
+                    user.location?.takeIf { it.isNotBlank() }?.let { loc ->
+                        IconText(R.drawable.oc_location, loc, g.fgMuted, maxLines = 1)
+                    }
+                }
+            }
         }
     }
 }

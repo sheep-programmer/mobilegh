@@ -40,4 +40,47 @@ class ScrollbarMathTest {
         val vThreeQuarters = spec.getVelocityFromNanos(durationNanos * 3 / 4, 0f, initialVelocity)
         assertTrue(initialVelocity > vQuarter && vQuarter > vHalf && vHalf > vThreeQuarters && vThreeQuarters > 0f)
     }
+
+    @Test fun readmeScrollbarNodesMapHeadingsAndTrackActiveSectionOnlyInsideReadme() {
+        val headings = listOf(
+            ReadmeHeading(1, "简介", "intro"),
+            ReadmeHeading(2, "快速开始", "start"),
+            ReadmeHeading(2, "配置说明", "config"),
+            ReadmeHeading(2, "常见问题", "faq"),
+        )
+        val chunkMap = mapOf("intro" to 0, "start" to 2, "config" to 5, "faq" to 8)
+        val nodes = buildReadmeScrollbarNodes(headings, readmeIndex = 5, totalItems = 16) { chunkMap[it] }
+        assertEquals(4, nodes.size)
+        // 分数单调递增，且都落在 README 项下标区间内
+        for (i in 1 until nodes.size) {
+            assertTrue("expected monotonic fractions", nodes[i].fraction > nodes[i - 1].fraction)
+        }
+        // 在 README 之上拖拽时返回 -1（不显示大纲）
+        assertEquals(-1, activeScrollbarNodeIndex(nodes, dragFraction = 0.05f, firstVisibleIndex = 1, readmeIndex = 5))
+        // 拖进 README 区间后能精准定位对应标题
+        assertEquals(0, activeScrollbarNodeIndex(nodes, dragFraction = nodes[0].fraction, firstVisibleIndex = 6, readmeIndex = 5))
+        assertEquals(2, activeScrollbarNodeIndex(nodes, dragFraction = nodes[2].fraction + 0.01f, firstVisibleIndex = 10, readmeIndex = 5))
+        assertEquals(3, activeScrollbarNodeIndex(nodes, dragFraction = 0.99f, firstVisibleIndex = 14, readmeIndex = 5))
+    }
+
+    @Test fun trackMarkerSamplingAndOutlineWindowAlwaysIncludeActiveHeading() {
+        val sampled = sampleTrackMarkerIndices(total = 30, activeIndex = 17, maxMarkers = 12)
+        assertTrue(sampled.size <= 13)
+        assertTrue("active marker must always be included", 17 in sampled)
+        assertEquals(sampled.sorted(), sampled)
+
+        val window = visibleOutlineWindow(total = 30, activeIndex = 17, maxVisible = 9)
+        assertEquals(9, window.count())
+        assertTrue(17 in window)
+        assertEquals(0..4, visibleOutlineWindow(total = 5, activeIndex = 2, maxVisible = 9))
+    }
+
+    @Test fun thumbLengthIsCappedSoShortOverflowCardsNeverShowAGiantBar() {
+        // 弹窗/卡片内容仅超出一点（viewportFraction = 0.88f）时，滑块会被压在紧凑上限以内，不会拉成一整条粗长灰杠
+        assertEquals(52f, computeScrollbarThumbLength(trackPx = 500f, viewportFraction = 0.88f, minThumbPx = 26f, maxThumbPx = 52f), 1e-4f)
+        // 超长列表仍能缩到 minThumbPx 便于拖拽
+        assertEquals(26f, computeScrollbarThumbLength(trackPx = 500f, viewportFraction = 0.01f, minThumbPx = 26f, maxThumbPx = 88f), 1e-4f)
+        // 中等长度按比例计算
+        assertEquals(60f, computeScrollbarThumbLength(trackPx = 600f, viewportFraction = 0.10f, minThumbPx = 26f, maxThumbPx = 88f), 1e-4f)
+    }
 }

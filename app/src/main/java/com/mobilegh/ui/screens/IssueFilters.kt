@@ -169,6 +169,7 @@ fun IssueFilterBar(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Str
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             IssueStateFilter.entries.forEach { st ->
                 FilterChip(selected = query.state == st, onClick = { onChange(query.copy(state = st)) }, label = { Text(st.label) })
@@ -177,6 +178,7 @@ fun IssueFilterBar(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Str
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             // 固定选项的字段点开即下拉菜单；作者、指派人、标签、里程碑需要仓库候选项，点开是选择弹窗
             // 「我的 Issues」里「相关」已经是顶部分段，这里的排序不再提供「相关」（没有关键词时按相关度排序没有意义）
@@ -376,7 +378,11 @@ private fun ActiveFilters(query: IssueQuery, onChange: (IssueQuery) -> Unit) {
                 modifier = Modifier.semantics { contentDescription = trf("移除筛选：{0}", f.text) },
             )
         }
-        SectionActionChip(tr("清除筛选")) { onChange(query.cleared()) }
+        InputChip(
+            selected = false,
+            onClick = { onChange(query.cleared()) },
+            label = { Text(tr("清除筛选"), maxLines = 1) },
+        )
     }
 }
 
@@ -421,9 +427,14 @@ fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Strin
             val close = rememberListCloser(pager, snackbar, key = { it.id }, message = { trf("已关闭 #{0}", it.number) }) { issue ->
                 closeFromAnywhere(issue, owner, name)
             }
-            PagedList(pager, state = listState, empty = empty, emptyIcon = emptyIcon, emptyAction = emptyAction, onEmptyAction = clear, itemKey = { it.id }) { issue ->
-                SwipeCloseRow(enabled = canCloseHere(issue.user?.login, issue.state), onClose = { close(issue) }) {
-                    IssueItem(issue, repoName = if (q.repo == null) issue.repositoryUrl?.substringAfter("/repos/") else null) { openIssue(issue) }
+            PagedList(
+                pager, state = listState, empty = empty, emptyIcon = emptyIcon, emptyAction = emptyAction, onEmptyAction = clear,
+                itemFilter = { issueMatchesStateFilter(com.mobilegh.data.IssueLocalChanges.apply(it, owner, name).state, q.state) },
+                itemKey = { it.id },
+            ) { issue ->
+                val effective = com.mobilegh.data.IssueLocalChanges.apply(issue, owner, name)
+                SwipeCloseRow(enabled = canCloseHere(effective.user?.login, effective.state), onClose = { close(effective) }) {
+                    IssueItem(effective, repoName = if (q.repo == null) effective.repositoryUrl?.substringAfter("/repos/") else null) { openIssue(effective) }
                 }
             }
         }
@@ -438,9 +449,14 @@ fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Strin
             val close = rememberListCloser(pager, snackbar, key = { it.id }, message = { trf("已关闭 #{0}", it.number) }) { pr ->
                 GitHub.setPullState(owner, name, pr.number, false)
             }
-            PagedList(pager, state = listState, empty = empty, emptyIcon = emptyIcon, emptyAction = emptyAction, onEmptyAction = clear, itemKey = { it.id }) { pr ->
-                SwipeCloseRow(enabled = canCloseHere(pr.user?.login, pr.state), onClose = { close(pr) }) {
-                    PullItem(pr) { nav.push(Screen.IssueDetail(owner, name, pr.number, true)) }
+            PagedList(
+                pager, state = listState, empty = empty, emptyIcon = emptyIcon, emptyAction = emptyAction, onEmptyAction = clear,
+                itemFilter = { issueMatchesStateFilter(com.mobilegh.data.IssueLocalChanges.apply(it, owner, name).state, q.state) },
+                itemKey = { it.id },
+            ) { pr ->
+                val effective = com.mobilegh.data.IssueLocalChanges.apply(pr, owner, name)
+                SwipeCloseRow(enabled = canCloseHere(effective.user?.login, effective.state), onClose = { close(effective) }) {
+                    PullItem(effective) { nav.push(Screen.IssueDetail(owner, name, effective.number, true)) }
                 }
             }
         }
@@ -459,13 +475,15 @@ fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Strin
             val pins = pinned.data.orEmpty().takeIf { !q.hasFilters && q.state != IssueStateFilter.Closed }.orEmpty()
             PagedList(
                 pager, state = listState, empty = empty, emptyIcon = emptyIcon, emptyAction = emptyAction, onEmptyAction = clear,
-                itemFilter = { it.pullRequest == null }, itemKey = { it.id },
+                itemFilter = { it.pullRequest == null && issueMatchesStateFilter(com.mobilegh.data.IssueLocalChanges.apply(it, owner, name).state, q.state) },
+                itemKey = { it.id },
                 header = {
                     if (pins.isNotEmpty()) item(key = "pinned") { PinnedIssues(pins) { n -> nav.push(Screen.IssueDetail(owner, name, n, false)) } }
                 },
             ) { i ->
-                SwipeCloseRow(enabled = canCloseHere(i.user?.login, i.state), onClose = { close(i) }) {
-                    IssueItem(i) { nav.push(Screen.IssueDetail(owner, name, i.number, false)) }
+                val effective = com.mobilegh.data.IssueLocalChanges.apply(i, owner, name)
+                SwipeCloseRow(enabled = canCloseHere(effective.user?.login, effective.state), onClose = { close(effective) }) {
+                    IssueItem(effective) { nav.push(Screen.IssueDetail(owner, name, effective.number, false)) }
                 }
             }
         }
@@ -610,6 +628,12 @@ fun SaveSearchDialog(query: IssueQuery, defaultName: String, onDismiss: () -> Un
             SavedSearchIconPicker(icon) { icon = it }
         }
     }
+}
+
+internal fun issueMatchesStateFilter(state: String, filter: IssueStateFilter): Boolean = when (filter) {
+    IssueStateFilter.Open -> state.equals("open", ignoreCase = true)
+    IssueStateFilter.Closed -> state.equals("closed", ignoreCase = true)
+    IssueStateFilter.All -> true
 }
 
 /** 保存的搜索的图标选择：固定的一组 Octicon */

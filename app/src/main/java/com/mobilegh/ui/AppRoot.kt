@@ -181,12 +181,17 @@ private fun Main(nav: Navigator) {
     BackHandler(enabled = nav.stack.isNotEmpty() || nav.tab != Tab.Home) {
         if (!nav.pop()) nav.tab = Tab.Home
     }
-    // 移除已出栈页面的已保存状态
+    // 等退场平移动画结束后再移除已出栈页面的已保存状态，避免退场中途丢状态引起跳闪
     val ids = remember { HashSet<String>() }
     LaunchedEffect(nav.stack.size) {
         val alive = nav.stack.map { it.id }.toSet()
-        ids.filter { it !in alive }.forEach { holder.removeState(it); ids.remove(it) }
+        val stale = ids.filter { it !in alive }
         ids.addAll(alive)
+        if (stale.isNotEmpty()) {
+            kotlinx.coroutines.delay(280)
+            val stillAlive = nav.stack.map { it.id }.toSet()
+            stale.filter { it !in stillAlive }.forEach { holder.removeState(it); ids.remove(it) }
+        }
     }
     // 未读通知数：启动和每次回到前台时刷新（否则在其他页面读过通知后，角标会一直停在旧数字），60 秒内只拉取一次
     val scope = rememberCoroutineScope()
@@ -261,44 +266,33 @@ private fun Main(nav: Navigator) {
                     contentKey = { it?.id ?: "root" },
                     transitionSpec = {
                         val forward = nav.lastWasPush
-                        val move = tween<IntOffset>(if (forward) 240 else 210, easing = pageEasing)
-                        // Keep both pages opaque. The detail page travels over the page below it.
+                        val move = tween<IntOffset>(if (forward) 240 else 220, easing = pageEasing)
+                        // 两层页面均保持完全不透明、纯 GPU 平移：
+                        // 前进：新页从右侧 +100% 滑入盖在上方，旧页微左移 -20%；
+                        // 返回：当前页从 0% 完整滑出右侧 +100%，底层旧页从 -20% 平滑归位到 0%。
                         ContentTransform(
-                            targetContentEnter = slideInHorizontally(move) { slideDirection * if (forward) it else -it },
-                            initialContentExit = slideOutHorizontally(move) { slideDirection * if (forward) -it / 5 else it / 5 },
+                            targetContentEnter = slideInHorizontally(move) { slideDirection * if (forward) it else -it / 5 },
+                            initialContentExit = slideOutHorizontally(move) { slideDirection * if (forward) -it / 5 else it },
                             targetContentZIndex = if (forward) 1f else -1f,
                             sizeTransform = null,
                         )
                     },
                     label = "nav",
                 ) { entry ->
-                    val isTargetLayer = entry?.id == nav.stack.lastOrNull()?.id
-                    val layerScrim by animateFloatAsState(
-                        targetValue = if (isTargetLayer) 0f else if (Gh.c.dark) 0.10f else 0.055f,
-                        animationSpec = tween(150, easing = pageEasing),
-                        label = "nav-layer-scrim",
-                    )
-                    Box(
-                        Modifier.fillMaxSize().drawWithContent {
-                            drawContent()
-                            if (layerScrim > 0f) drawRect(Color.Black.copy(alpha = layerScrim))
-                        },
-                    ) {
-                        // 底部 Tab 栏和网络提示属于各自这一层页面，随页面一起滑入滑出。
-                        // 原先挂在 Scaffold 上、按栈是否为空瞬间显隐，转场开始那一帧两个页面都会被整体重新布局。
-                        if (entry == null) {
-                            Column(Modifier.fillMaxSize().background(Gh.c.canvas)) {
-                                Box(Modifier.weight(1f).fillMaxWidth()) { RootTabs(nav, holder) }
-                                ConnectivityBanner()
-                                if (!useRail) RootNavigationBar(nav)
-                            }
-                        } else {
-                            CompositionLocalProvider(LocalEntry provides entry) {
-                                holder.SaveableStateProvider(entry.id) {
-                                    Column(Modifier.fillMaxSize().background(Gh.c.canvas)) {
-                                        Box(Modifier.weight(1f).fillMaxWidth()) { ScreenHost(entry.screen) }
-                                        ConnectivityBanner(Modifier.navigationBarsPadding())
-                                    }
+                    // 底部 Tab 栏和网络提示属于各自这一层页面，随页面一起滑入滑出。
+                    // 不在转场内容 lambda 内读取逐帧动画状态，确保滑出全程零重组、稳定满帧。
+                    if (entry == null) {
+                        Column(Modifier.fillMaxSize().background(Gh.c.canvas)) {
+                            Box(Modifier.weight(1f).fillMaxWidth()) { RootTabs(nav, holder) }
+                            ConnectivityBanner()
+                            if (!useRail) RootNavigationBar(nav)
+                        }
+                    } else {
+                        CompositionLocalProvider(LocalEntry provides entry) {
+                            holder.SaveableStateProvider(entry.id) {
+                                Column(Modifier.fillMaxSize().background(Gh.c.canvas)) {
+                                    Box(Modifier.weight(1f).fillMaxWidth()) { ScreenHost(entry.screen) }
+                                    ConnectivityBanner(Modifier.navigationBarsPadding())
                                 }
                             }
                         }

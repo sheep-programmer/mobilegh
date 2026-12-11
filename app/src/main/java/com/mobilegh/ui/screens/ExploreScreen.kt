@@ -1182,6 +1182,7 @@ fun TrendingScreen() {
                             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalArrangement = Arrangement.spacedBy(8.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Oc(R.drawable.oc_flame, g.attention, 18.dp, Modifier.padding(end = 6.dp))
@@ -1209,6 +1210,7 @@ fun TrendingScreen() {
                             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalArrangement = Arrangement.spacedBy(8.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Oc(R.drawable.oc_people, g.accent, 18.dp, Modifier.padding(end = 6.dp))

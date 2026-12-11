@@ -366,4 +366,22 @@ class YouTubeEmbedTest {
         val block = parse("<p><a href=\"https://x.io/page\"><img src=\"https://x.io/p.png\" alt=\"pic\"></a></p>").blocks.single()
         assertTrue(block is HtmlBlock.Image)
     }
+
+    @Test fun themedPictureExtractsDarkSourceAndFullWidthSvgBecomesBlockImage() {
+        val html = """
+            <a href="https://github.com/Crosery"><img src="./assets/hero.svg" alt="hero" width="100%"></a>
+            <themed-picture><picture>
+              <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Crosery/Crosery/output/snake-dark.svg">
+              <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Crosery/Crosery/output/snake.svg">
+              <img alt="snake" src="https://raw.githubusercontent.com/Crosery/Crosery/output/snake.svg" width="100%">
+            </picture></themed-picture>
+        """.trimIndent()
+        val blocks = parse(html).blocks
+        assertEquals(2, blocks.size)
+        val hero = blocks[0] as HtmlBlock.Image
+        assertTrue(hero.src.endsWith("/assets/hero.svg"))
+        val snake = blocks[1] as HtmlBlock.Image
+        assertEquals("https://raw.githubusercontent.com/Crosery/Crosery/output/snake.svg", snake.src)
+        assertEquals("https://raw.githubusercontent.com/Crosery/Crosery/output/snake-dark.svg", snake.darkSrc)
+    }
 }

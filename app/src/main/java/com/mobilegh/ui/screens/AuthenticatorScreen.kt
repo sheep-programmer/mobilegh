@@ -82,14 +82,22 @@ fun AuthenticatorScreen(onBack: (() -> Unit)? = null) {
                 val left = (30 - tick / 1000 % 30).toInt()
                 Card {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text("GitHub · $login", color = g.fg, fontWeight = FontWeight.SemiBold)
                             MoreMenu(listOf(MenuAction(tr("移除密钥"), danger = true) { deleting = login }))
                         }
                         Text(code?.let { "${it.take(3)} ${it.takeLast(3)}" } ?: tr("密钥无法解密"), color = if (code == null) g.danger else g.accent,
                             fontSize = 34.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
                         LinearProgressIndicator(progress = { left / 30f }, modifier = Modifier.fillMaxWidth(), color = g.accent, trackColor = g.neutralMuted)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(trf("{0}s 后刷新", left), color = g.fgMuted, fontSize = 13.sp)
                             if (code != null) SectionActionChip(tr("复制验证码")) { ctx.copy(code, tr("验证码已复制")) }
                         }

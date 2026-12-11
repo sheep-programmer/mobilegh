@@ -74,14 +74,30 @@ object Api {
     }
 
     private val cache by lazy { Cache(File(cacheDir, "http"), 64L * 1024 * 1024) }
+    private const val OFFICIAL_API_BASE = "https://api.github.com"
+    private const val API_PROXY_BYPASS_MS = 2 * 60 * 1000L
+
+    /** 当用户配置的自定义 API 代理超时/5xx 不可用且直连官方成功时，短时自动绕过坏代理，网络切换或改设置立即清零。 */
+    @Volatile private var apiProxyBypassUntil = 0L
+
+    fun clearProxyBypass() {
+        apiProxyBypassUntil = 0L
+    }
+
+    internal fun isApiProxyBypassed(now: Long = System.currentTimeMillis()): Boolean =
+        Net.apiProxy.isNotBlank() && now < apiProxyBypassUntil
+
+    internal fun effectiveBase(now: Long = System.currentTimeMillis()): String =
+        if (isApiProxyBypassed(now)) OFFICIAL_API_BASE else BASE
 
     val http: OkHttpClient by lazy {
         OkHttpClient.Builder().proxySelector(AppNetwork.proxySelector())
             .cache(cache)
             .dispatcher(Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 24 })
             .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
-            .connectTimeout(10, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
+            .pingInterval(30, TimeUnit.SECONDS)
             .authenticator { _, response ->
                 val expected = response.request.header("Authorization")?.removePrefix("Bearer ")
                 val host = response.request.url.host
@@ -140,22 +156,34 @@ object Api {
         while (it.hasNext()) if (it.next().contains(fragment, ignoreCase = true)) it.remove()
     }
 
-    fun url(path: String) = if (path.startsWith("http")) path else BASE + path
+    fun url(path: String) = if (path.startsWith("http")) path else effectiveBase() + path
 
-    suspend fun call(
+    internal fun isRetryableNetworkFailure(e: IOException): Boolean = when (e) {
+        is java.net.SocketTimeoutException,
+        is java.net.ConnectException,
+        is java.net.SocketException,
+        is java.io.EOFException,
+        is java.net.ProtocolException,
+        is javax.net.ssl.SSLException,
+        is okhttp3.internal.http2.StreamResetException,
+        -> true
+        else -> e is java.io.InterruptedIOException
+    }
+
+    internal fun isProxyGatewayFailure(code: Int): Boolean =
+        code == 502 || code == 503 || code == 504 || code in 520..526
+
+    private fun buildApiRequest(
         method: String,
-        path: String,
-        body: JsonElement? = null,
-        accept: String? = null,
-        force: Boolean = false,
-        headers: Map<String, String> = emptyMap(),
-    ): Resp {
-        val resolvedUrl = url(path)
+        resolvedUrl: String,
+        reqBody: okhttp3.RequestBody?,
+        accept: String?,
+        force: Boolean,
+        headers: Map<String, String>,
+        callToken: String?,
+    ): Request {
         val rb = Request.Builder().url(resolvedUrl)
         headers.forEach { (k, v) -> rb.header(k, v) }
-        // Bind this operation to its initiating account, before OkHttp queues the request.
-        // A long-running import supplies its captured account explicitly; never overwrite it.
-        val callToken = Session.token
         val requestHost = resolvedUrl.toHttpUrlOrNull()?.host
         val hasAuthHeader = headers.keys.any { it.equals("Authorization", ignoreCase = true) }
         if (callToken != null && !hasAuthHeader &&
@@ -165,17 +193,69 @@ object Api {
         }
         accept?.let { rb.header("Accept", it) }
         if (force) rb.cacheControl(CacheControl.Builder().noCache().build())
+        rb.method(method, reqBody)
+        return rb.build()
+    }
+
+    suspend fun call(
+        method: String,
+        path: String,
+        body: JsonElement? = null,
+        accept: String? = null,
+        force: Boolean = false,
+        headers: Map<String, String> = emptyMap(),
+    ): Resp {
+        val isRelative = !path.startsWith("http")
+        val idempotent = method == "GET" || method == "HEAD"
+        val resolvedUrl = url(path)
+        val usingCustomProxy = isRelative && Net.apiProxy.isNotBlank() && resolvedUrl.startsWith(BASE) && BASE != OFFICIAL_API_BASE
+        // Bind this operation to its initiating account, before OkHttp queues the request.
+        // A long-running import supplies its captured account explicitly; never overwrite it.
+        val callToken = Session.token
         val reqBody = when {
             body != null -> body.toString().toRequestBody(JSON_TYPE)
             method == "POST" || method == "PUT" || method == "PATCH" -> ByteArray(0).toRequestBody(null)
             else -> null
         }
-        rb.method(method, reqBody)
-        val response = try {
-            http.routed().newCall(rb.build()).await()
+        val firstReq = buildApiRequest(method, resolvedUrl, reqBody, accept, force, headers, callToken)
+        var response = try {
+            http.routed().newCall(firstReq).await()
         } catch (e: IOException) {
-            AppLog.warn("network", tr("请求连接失败：") + path.take(180), e)
-            throw ApiException(-1, e.networkHint() ?: tr("网络连接失败，请稍后重试"))
+            if (idempotent && isRetryableNetworkFailure(e)) {
+                // 切 VPN 或网络抖动常留下半开僵尸 HTTP/2 连接：立刻清池并用新连接自动重试一次；
+                // 若当前配置了自定义 API 代理，则安全回退到官方 api.github.com。
+                AppNetwork.evictAllConnections()
+                val retryUrl = if (usingCustomProxy) OFFICIAL_API_BASE + path else resolvedUrl
+                AppLog.info("network", trf("检测到连接异常，已重置连接池并自动重试：{0}", path.take(140)))
+                val retryReq = buildApiRequest(method, retryUrl, reqBody, accept, force, headers, callToken)
+                try {
+                    http.routed().newCall(retryReq).await().also {
+                        if (usingCustomProxy && it.isSuccessful) {
+                            apiProxyBypassUntil = System.currentTimeMillis() + API_PROXY_BYPASS_MS
+                            AppLog.info("network", tr("自定义 API 代理异常，已临时自动切换至官方 API"))
+                        }
+                    }
+                } catch (retryErr: IOException) {
+                    AppLog.warn("network", tr("请求连接失败：") + path.take(180), retryErr)
+                    throw ApiException(-1, retryErr.networkHint() ?: tr("网络连接失败，请稍后重试"))
+                }
+            } else {
+                AppLog.warn("network", tr("请求连接失败：") + path.take(180), e)
+                throw ApiException(-1, e.networkHint() ?: tr("网络连接失败，请稍后重试"))
+            }
+        }
+        if (idempotent && usingCustomProxy && isProxyGatewayFailure(response.code)) {
+            val officialUrl = OFFICIAL_API_BASE + path
+            val fallbackReq = buildApiRequest(method, officialUrl, reqBody, accept, force, headers, callToken)
+            val fallback = runCatching { http.routed().newCall(fallbackReq).await() }.getOrNull()
+            if (fallback != null) {
+                response.close()
+                response = fallback
+                if (fallback.isSuccessful) {
+                    apiProxyBypassUntil = System.currentTimeMillis() + API_PROXY_BYPASS_MS
+                    AppLog.info("network", tr("自定义 API 代理返回网关错误，已临时自动切换至官方 API"))
+                }
+            }
         }
         try {
             return withContext(Dispatchers.IO) {

@@ -3,7 +3,11 @@ package com.mobilegh.ui.screens
 import com.mobilegh.data.RepoChanges
 import com.mobilegh.data.RepoWrite
 import com.mobilegh.ui.components.verticalScrollWithBar
+import com.mobilegh.ui.components.ScrollbarDragState
 import com.mobilegh.ui.components.ScrollbarLazyColumn
+import com.mobilegh.ui.components.ScrollbarOutlineOverlay
+import com.mobilegh.ui.components.activeScrollbarNodeIndex
+import com.mobilegh.ui.components.buildReadmeScrollbarNodes
 import com.mobilegh.nav.OnRepoChanged
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -422,7 +426,7 @@ fun RepoScreen(owner: String, name: String) {
                     }
                 }
             }
-            RepoReadmeLazyColumn(listState, document) { translationHeader, translate ->
+            RepoReadmeLazyColumn(listState, document, headings, readmeIndex) { translationHeader, translate ->
                 item(key = "repo-header") {
                     header?.let { RepoHeader(it) }
                     if (r == null) {
@@ -1081,14 +1085,48 @@ internal fun readmeBaseUrl(owner: String, name: String, ref: String, html: Strin
 private fun RepoReadmeLazyColumn(
     state: LazyListState,
     document: RepoReadmeDocument?,
+    headings: List<ReadmeHeading>,
+    readmeIndex: Int,
     content: LazyListScope.((@Composable () -> Unit)?, @Composable (HtmlBlock, @Composable (HtmlBlock) -> Unit) -> Unit) -> Unit,
 ) {
-    if (document == null) {
-        ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state) { content(null) { block, render -> render(block) } }
-    } else {
-        DocumentTranslationContent(document.parsed, allowed = true) { header, translate ->
-            ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state) { content(header, translate) }
+    var dragState by remember { mutableStateOf(ScrollbarDragState()) }
+    val totalItems = state.layoutInfo.totalItemsCount.coerceAtLeast(readmeIndex + 1 + (document?.chunks?.size ?: 0))
+    val sectionNodes = remember(headings, document, readmeIndex, totalItems) {
+        if (document == null || headings.isEmpty()) emptyList()
+        else buildReadmeScrollbarNodes(headings, readmeIndex, totalItems) { anchor -> document.chunkFor(anchor) }
+    }
+    val activeNodeIndex = if (dragState.dragging && sectionNodes.isNotEmpty()) {
+        activeScrollbarNodeIndex(
+            nodes = sectionNodes,
+            dragFraction = dragState.fraction,
+            firstVisibleIndex = state.firstVisibleItemIndex,
+            readmeIndex = readmeIndex,
+        )
+    } else -1
+    val showReadmeOutline = dragState.dragging && activeNodeIndex >= 0
+    Box(Modifier.fillMaxSize()) {
+        if (document == null) {
+            ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state) { content(null) { block, render -> render(block) } }
+        } else {
+            DocumentTranslationContent(document.parsed, allowed = true) { header, translate ->
+                ScrollbarLazyColumn(
+                    Modifier.fillMaxSize(),
+                    state = state,
+                    sectionNodes = sectionNodes,
+                    showSectionNodes = { showReadmeOutline },
+                    activeSectionIndex = { activeNodeIndex },
+                    onDragStateChange = { dragState = it },
+                ) { content(header, translate) }
+            }
         }
+        ScrollbarOutlineOverlay(
+            visible = showReadmeOutline,
+            nodes = sectionNodes,
+            activeIndex = activeNodeIndex,
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 26.dp),
+        )
     }
 }
 

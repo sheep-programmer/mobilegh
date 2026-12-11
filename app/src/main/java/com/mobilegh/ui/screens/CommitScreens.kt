@@ -75,8 +75,16 @@ import com.mobilegh.i18n.trf
 
 @Composable
 fun CommitsScreen(owner: String, name: String, ref: String?, path: String?, author: String? = null, since: String? = null, until: String? = null) {
+    val nav = LocalNav.current
     val pager = rememberPager("commits:$author:$since:$until") { p, f -> GitHub.commits(owner, name, ref, path, p, f, author, since, until) }
-    Page(tr("提交历史"), subtitle = listOfNotNull("$owner/$name", ref, path, author).joinToString(" · ")) { pad ->
+    Page(
+        tr("提交历史"),
+        subtitle = listOfNotNull("$owner/$name", ref, path, author).joinToString(" / "),
+        onSubtitleClick = { nav.push(Screen.Repo(owner, name)) },
+        actions = {
+            com.mobilegh.ui.components.OcButton(R.drawable.oc_repo, { nav.push(Screen.Repo(owner, name)) }, description = tr("打开仓库"))
+        },
+    ) { pad ->
         PagedList(pager, Modifier.padding(pad), itemKey = { it.sha }, header = {
             if (since != null || until != null) item {
                 Text(trf("{0} 至 {1} · 按提交时间精确筛选（UTC）", since?.take(10) ?: tr("不限"), until?.take(10) ?: tr("不限")),
@@ -134,9 +142,13 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
     // 链接里可能是分支名或 HEAD，加载后统一换成实际 SHA
     val sha = data.data?.sha?.takeIf { it.isNotBlank() } ?: sha
     Page(
-        trf("提交 {0}", sha.take(7)), subtitle = "$owner/$name",
+        trf("提交 {0}", sha.take(7)),
+        subtitle = "$owner/$name",
+        onSubtitleClick = { nav.push(Screen.Repo(owner, name)) },
         actions = {
+            com.mobilegh.ui.components.OcButton(R.drawable.oc_repo, { nav.push(Screen.Repo(owner, name)) }, description = tr("打开仓库"))
             MoreMenu(buildList {
+                add(MenuAction(tr("打开仓库"), icon = R.drawable.oc_repo) { nav.push(Screen.Repo(owner, name)) })
                 add(MenuAction(tr("复制 SHA")) { ctx.copy(sha) })
                 add(MenuAction(tr("浏览此版本的文件")) { nav.push(Screen.Files(owner, name, "", sha)) })
                 addLinkActions(ctx, "https://github.com/$owner/$name/commit/$sha")

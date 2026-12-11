@@ -1,6 +1,17 @@
 package com.mobilegh.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.text.font.FontFamily
+import com.mobilegh.ui.components.fmtRegistrationSpan
+import com.mobilegh.ui.components.registrationDays
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import com.mobilegh.ui.components.ScrollbarLazyColumn
@@ -9,9 +20,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -360,7 +373,7 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
     val profileReadme = rememberLoader("readme:$login") { force ->
         val html = runCatching { GitHub.readme(login, login, null, force) }.getOrNull()
         if (html != null) {
-            HtmlParser.parseCached(html, "https://github.com/$login/$login/blob/main/")
+            HtmlParser.parseCached(html, readmeBaseUrl(login, login, "HEAD", html))
         }
         html
     }
@@ -617,11 +630,16 @@ private fun ProfileHeader(
             // 计数是可点的小文字，扩展到 48dp 的触摸区域
             Text(fmtCount(u.followers), Modifier.minimumInteractiveComponentSize().clickable { nav.push(Screen.Users(UserKind.Followers, u.login)) },
                 fontWeight = FontWeight.SemiBold, color = g.fg, fontSize = 14.sp)
-            Text(tr(" 关注者 · "), color = g.fgMuted, fontSize = 14.sp)
+            Text(tr(" 关注者"), color = g.fgMuted, fontSize = 14.sp)
+            Spacer(Modifier.width(12.dp))
+            Box(Modifier.width(1.dp).height(12.dp).background(g.borderMuted))
+            Spacer(Modifier.width(12.dp))
             Text(fmtCount(u.following), Modifier.minimumInteractiveComponentSize().clickable { nav.push(Screen.Users(UserKind.Following, u.login)) },
                 fontWeight = FontWeight.SemiBold, color = g.fg, fontSize = 14.sp)
             Text(tr(" 关注中"), color = g.fgMuted, fontSize = 14.sp)
         }
+        Spacer(Modifier.height(10.dp))
+        ProfileDetailsCard(u, isSelf = isSelf)
         if (!isSelf) {
             Spacer(Modifier.height(12.dp))
             if (following == true) GhButton(tr("取消关注"), Modifier.fillMaxWidth(), enabled = !followBusy) { onFollow(false) }
@@ -631,6 +649,250 @@ private fun ProfileHeader(
                 Text(tr("关注状态读取失败"), Modifier.weight(1f), fontSize = 13.sp, color = g.fgMuted)
                 SectionActionChip(tr("重试"), onClick = onRetryFollow)
             }
+        }
+    }
+}
+
+/** 个人主页 / 他人主页的「详细信息」可收起卡片：位于关注数下方、关注按钮与 README 上方。 */
+@Composable
+internal fun ProfileDetailsCard(u: User, isSelf: Boolean, initiallyExpanded: Boolean = false) {
+    val g = Gh.c
+    val ctx = rememberCtx()
+    var expanded by rememberSaveable("profile-details:${u.login}:$initiallyExpanded") { mutableStateOf(initiallyExpanded) }
+    val days = remember(u.createdAt) { registrationDays(u.createdAt) }
+    val span = remember(days) { days?.let(::fmtRegistrationSpan) }
+    val createdDate = remember(u.createdAt) { fmtDate(u.createdAt) }
+    val updatedDate = remember(u.updatedAt) { fmtDate(u.updatedAt) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(200),
+        label = "profile-details-chevron",
+    )
+    Card(Modifier.fillMaxWidth()) {
+        Column {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .size(26.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(g.accent.copy(alpha = 0.12f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    com.mobilegh.ui.components.Oc(R.drawable.oc_info, g.accent, 14.dp)
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(tr("详细信息"), fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, color = g.fg)
+                        if (days != null) {
+                            Text(
+                                trf("已注册 {0} 天", days),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = g.accent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(g.accent.copy(alpha = 0.10f))
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                    if (!expanded && (createdDate.isNotEmpty() || u.id > 0)) {
+                        Spacer(Modifier.height(2.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (createdDate.isNotEmpty()) {
+                                Text(trf("注册于 {0}", createdDate), fontSize = 11.5.sp, color = g.fgMuted, maxLines = 1)
+                            }
+                            if (createdDate.isNotEmpty() && u.id > 0) {
+                                Box(Modifier.width(1.dp).height(10.dp).background(g.borderMuted))
+                            }
+                            if (u.id > 0) {
+                                Text("ID ${u.id}", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, color = g.fgMuted, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+                Text(if (expanded) tr("收起") else tr("展开"), fontSize = 12.sp, color = g.accent, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.width(4.dp))
+                com.mobilegh.ui.components.Oc(
+                    R.drawable.oc_chevron_down,
+                    g.accent,
+                    14.dp,
+                    modifier = Modifier.rotate(chevronRotation),
+                )
+            }
+            AnimatedVisibility(
+                visible = expanded,
+                enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+                exit = fadeOut(tween(150)) + shrinkVertically(tween(200)),
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    HDivider()
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        // 顶部三格概览卡片：注册天数 / 公开仓库 / 公开 Gist（等高对齐）
+                        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ProfileMetricTile(
+                                label = tr("已加入 GitHub"),
+                                value = days?.let { trf("{0} 天", it) } ?: "-",
+                                hint = span,
+                                accent = true,
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                            )
+                            ProfileMetricTile(
+                                label = tr("公开仓库"),
+                                value = fmtCount(u.publicRepos),
+                                hint = if (isSelf && (u.totalPrivateRepos ?: 0) > 0) trf("+{0} 私有", u.totalPrivateRepos!!) else null,
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                            )
+                            ProfileMetricTile(
+                                label = tr("公开 Gist"),
+                                value = fmtCount(u.publicGists),
+                                hint = if (isSelf && (u.privateGists ?: 0) > 0) trf("+{0} 私有", u.privateGists!!) else null,
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                            )
+                        }
+                        // 结构化键值明细（ID 支持一键复制）
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(g.canvasSubtle)
+                                .border(1.dp, g.borderMuted.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            if (createdDate.isNotEmpty()) {
+                                ProfileDetailRow(R.drawable.oc_calendar, tr("注册时间"), createdDate)
+                            }
+                            if (updatedDate.isNotEmpty()) {
+                                ProfileDetailRow(R.drawable.oc_clock, tr("最近更新"), updatedDate)
+                            }
+                            if (u.id > 0L) {
+                                ProfileDetailRow(
+                                    R.drawable.oc_key,
+                                    tr("数字 ID"),
+                                    u.id.toString(),
+                                    mono = true,
+                                    onCopy = { ctx.copy(u.id.toString(), tr("已复制数字 ID")) },
+                                )
+                            }
+                            u.nodeId?.takeIf { it.isNotBlank() }?.let { nid ->
+                                ProfileDetailRow(
+                                    R.drawable.oc_code,
+                                    "Node ID",
+                                    nid,
+                                    mono = true,
+                                    onCopy = { ctx.copy(nid, tr("已复制 Node ID")) },
+                                )
+                            }
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                com.mobilegh.ui.components.Oc(R.drawable.oc_people, g.fgMuted, 13.dp)
+                                Spacer(Modifier.width(7.dp))
+                                Text(tr("账号类型"), fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.width(68.dp), maxLines = 1)
+                                Row(
+                                    Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        if (u.type == "Organization") tr("组织") else tr("个人用户"),
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = g.fg,
+                                    )
+                                    if (u.siteAdmin) Pill("GitHub Staff", g.done)
+                                    if (u.hireable == true) Pill(tr("可受雇"), g.success)
+                                }
+                            }
+                            if (isSelf) {
+                                u.plan?.name?.takeIf { it.isNotBlank() }?.let { plan ->
+                                    ProfileDetailRow(R.drawable.oc_star, tr("套餐"), plan)
+                                }
+                                u.diskUsage?.let { kb ->
+                                    ProfileDetailRow(R.drawable.oc_repo, tr("磁盘占用"), fmtSize(kb * 1024))
+                                }
+                                u.twoFactorAuthentication?.let { twoFa ->
+                                    ProfileDetailRow(R.drawable.oc_info, tr("两步验证"), if (twoFa) tr("已开启") else tr("未开启"))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileMetricTile(
+    label: String,
+    value: String,
+    hint: String? = null,
+    accent: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val g = Gh.c
+    Column(
+        modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (accent) g.accent.copy(alpha = 0.08f) else g.canvasSubtle)
+            .border(1.dp, if (accent) g.accent.copy(alpha = 0.25f) else g.borderMuted.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        Text(label, fontSize = 11.sp, color = g.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(3.dp))
+        Text(value, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = if (accent) g.accent else g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (!hint.isNullOrBlank()) {
+            Spacer(Modifier.height(1.dp))
+            Text(hint, fontSize = 10.5.sp, color = g.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun ProfileDetailRow(
+    icon: Int,
+    label: String,
+    value: String,
+    mono: Boolean = false,
+    onCopy: (() -> Unit)? = null,
+) {
+    val g = Gh.c
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .then(if (onCopy != null) Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onCopy) else Modifier)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        com.mobilegh.ui.components.Oc(icon, g.fgMuted, 13.dp)
+        Spacer(Modifier.width(7.dp))
+        Text(label, fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.width(68.dp), maxLines = 1)
+        Text(
+            value,
+            fontSize = 12.5.sp,
+            fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
+            fontWeight = FontWeight.Medium,
+            color = g.fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (onCopy != null) {
+            Spacer(Modifier.width(6.dp))
+            com.mobilegh.ui.components.Oc(R.drawable.oc_copy, g.accent, 13.dp)
         }
     }
 }
@@ -916,7 +1178,7 @@ private fun ProfileReadmeCard(login: String, html: String) {
                         },
                         modifier = Modifier.fillMaxWidth().padding(14.dp),
                     ) {
-                        HtmlView(html, baseUrl = readmeBaseUrl(login, login, "main", html), linkedImagesOpenLink = true)
+                        HtmlView(html, baseUrl = readmeBaseUrl(login, login, "HEAD", html), linkedImagesOpenLink = true)
                     }
                     if (readmeScale > 1.05f) {
                         ReadmeZoomResetPill(

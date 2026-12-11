@@ -1,6 +1,9 @@
 package com.mobilegh.ui.screens
 
 import com.mobilegh.data.InvitationChanges
+import com.mobilegh.data.Issue
+import com.mobilegh.data.IssueLocalChanges
+import com.mobilegh.data.IssueStateFilter
 import com.mobilegh.data.RepoChanges
 import com.mobilegh.data.RepoWrite
 import kotlinx.coroutines.runBlocking
@@ -63,5 +66,21 @@ class ScreenStateHelpersTest {
         val orgBefore = RepoChanges.version("acme", RepoWrite.ANY, RepoWrite.REPOS)
         RepoWrite.orgChanged("acme")
         assertEquals(orgBefore + 1, RepoChanges.version("acme", RepoWrite.ANY, RepoWrite.REPOS))
+    }
+
+    @Test fun closedIssueIsFilteredOutOfOpenSearchResultsImmediatelyDespiteSearchIndexLag() {
+        val staleSearchResult = Issue(
+            number = 1,
+            title = "issue-refresh-test-1",
+            state = "open",
+            repositoryUrl = "https://api.github.com/repos/sheep-programmer/mgh-settings-test",
+        )
+        IssueLocalChanges.recordState("sheep-programmer", "mgh-settings-test", 1, open = false, reason = "completed")
+        val effective = IssueLocalChanges.apply(staleSearchResult)
+        assertEquals("closed", effective.state)
+        assertEquals("completed", effective.stateReason)
+        assertFalse(issueMatchesStateFilter(effective.state, IssueStateFilter.Open))
+        assertTrue(issueMatchesStateFilter(effective.state, IssueStateFilter.Closed))
+        assertTrue(issueMatchesStateFilter(effective.state, IssueStateFilter.All))
     }
 }

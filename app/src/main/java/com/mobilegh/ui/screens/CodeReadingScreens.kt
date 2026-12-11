@@ -105,7 +105,7 @@ fun CodeSearchResults(query: String, highlight: String = query) {
  * 只搜默认分支，不需要先拉取整棵文件树，大仓库也能马上出结果。
  */
 internal fun fileSearchQuery(owner: String, name: String, input: String): String? {
-    val tokens = input.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+    val tokens = CodeReading.splitQueryTokens(input)
     if (tokens.isEmpty()) return null
     val parts = tokens.map { t ->
         when {
@@ -125,7 +125,7 @@ fun FileFinderScreen(owner: String, name: String, ref: String?) {
     var matches by remember { mutableStateOf(FileMatches(emptyList(), 0)) }
     LaunchedEffect(index.data, input) {
         val data = index.data ?: return@LaunchedEffect
-        delay(120)
+        if (input.isNotEmpty()) delay(30)
         matches = withContext(Dispatchers.Default) { CodeReading.filterFiles(data.entries, input) }
     }
     // 文件树还没读完、读取失败或被截断（大仓库）时，改用 GitHub 官方搜索，不必等全量列表

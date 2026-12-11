@@ -2,7 +2,11 @@ package com.mobilegh.data
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.ProxyInfo
+import java.util.concurrent.CopyOnWriteArrayList
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -53,8 +57,11 @@ object AppNetwork {
     @Volatile private var current = NetworkProxy()
     var config by mutableStateOf(current)
         private set
-    /** 经 [routed] 接入的全部客户端（弱引用：客户端被丢弃后自动移除），代理变化时清空它们的空闲连接 */
+    /** 经 [routed] 接入的全部客户端（弱引用：客户端被丢弃后自动移除），代理或网络变化时清空它们的空闲连接 */
     private val clients: MutableSet<OkHttpClient> = Collections.newSetFromMap(WeakHashMap<OkHttpClient, Boolean>())
+    private val routeChangeListeners = CopyOnWriteArrayList<() -> Unit>()
+    @Volatile private var lastRouteSignature: String? = null
+    @Volatile private var callbackRegistered = false
 
     val description: String get() = if (config.mode == ProxyMode.System) tr("跟随系统代理 / VPN") else "${config.mode.label} · ${config.host}:${config.port}"
 
@@ -67,6 +74,65 @@ object AppNetwork {
         )
         current = runCatching { stored.validated() }.getOrDefault(NetworkProxy())
         config = current
+        registerNetworkWatcher()
+    }
+
+    /** 监听系统网络切换与 VPN 开关：一旦底层路由变更，立刻清掉全部半开僵尸连接并通知镜像模块重新选优。 */
+    private fun registerNetworkWatcher() {
+        if (callbackRegistered || !::context.isInitialized) return
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        lastRouteSignature = currentRouteSignature(cm)
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                notifyIfRouteChanged(cm, "available")
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                notifyIfRouteChanged(cm, "capabilities")
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                notifyIfRouteChanged(cm, "link")
+            }
+
+            override fun onLost(network: Network) {
+                notifyIfRouteChanged(cm, "lost")
+            }
+        }
+        runCatching {
+            cm.registerDefaultNetworkCallback(callback)
+            callbackRegistered = true
+        }
+    }
+
+    private fun currentRouteSignature(cm: ConnectivityManager): String {
+        val active = runCatching { cm.activeNetwork }.getOrNull()
+        val caps = active?.let { runCatching { cm.getNetworkCapabilities(it) }.getOrNull() }
+        val vpn = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        val wifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        val cell = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+        val proxy = runCatching { cm.defaultProxy }.getOrNull()
+        return "${active?.toString().orEmpty()}|vpn=$vpn|wifi=$wifi|cell=$cell|proxy=${proxy?.host.orEmpty()}:${proxy?.port ?: -1}"
+    }
+
+    private fun notifyIfRouteChanged(cm: ConnectivityManager, event: String) {
+        val next = currentRouteSignature(cm)
+        val prev = lastRouteSignature
+        if (next == prev) return
+        lastRouteSignature = next
+        if (prev == null) return
+        evictAllConnections()
+        AppLog.info("network", trf("检测到网络或 VPN 变化（{0}），已重置连接池并重新选优", event))
+        routeChangeListeners.forEach { listener -> runCatching { listener() } }
+    }
+
+    fun addRouteChangeListener(listener: () -> Unit) {
+        routeChangeListeners.addIfAbsent(listener)
+    }
+
+    @Synchronized
+    fun evictAllConnections() {
+        clients.forEach { runCatching { it.connectionPool.evictAll() } }
     }
 
     suspend fun save(value: NetworkProxy) = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) {
@@ -80,9 +146,10 @@ object AppNetwork {
         check(context.getSharedPreferences("network_transport", Context.MODE_PRIVATE).edit()
             .putString("mode", valid.mode.name).putString("host", valid.host).putInt("port", valid.port).commit()) { tr("无法保存网络设置") }
         // 空闲连接按路由（含代理）复用，这里清掉旧路由的连接，之后的请求只会按新设置建立连接
-        clients.forEach { it.connectionPool.evictAll() }
+        evictAllConnections()
         current = valid
         AppLog.info("network", trf("传输线路已切换：{0}", valid.mode.label))
+        routeChangeListeners.forEach { listener -> runCatching { listener() } }
     }
 
     @Synchronized

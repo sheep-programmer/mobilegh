@@ -11,6 +11,7 @@ import kotlinx.serialization.json.JsonObject
 data class User(
     val login: String = "",
     val id: Long = 0,
+    val nodeId: String? = null,
     val avatarUrl: String = "",
     val htmlUrl: String = "",
     val type: String = "User",
@@ -26,6 +27,7 @@ data class User(
     val followers: Int = 0,
     val following: Int = 0,
     val createdAt: String? = null,
+    val updatedAt: String? = null,
     val totalPrivateRepos: Int? = null,
     val ownedPrivateRepos: Int? = null,
     val privateGists: Int? = null,

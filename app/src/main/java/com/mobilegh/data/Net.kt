@@ -76,7 +76,7 @@ object Net {
     private val connectivity by lazy {
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
     private var startupTest: Job? = null
     private val mirrorRefresh = Mutex()
     private var mirrorLastAttempt = 0L
@@ -149,6 +149,7 @@ object Net {
         val ids = nodes.mapTo(HashSet()) { it.id }
         restoreMeasurements("latency", latency, ids)
         restoreMeasurements("speeds", speeds, ids)
+        AppNetwork.addRouteChangeListener { onNetworkRouteChanged() }
     }
 
     private val measurements get() = MapSerializer(String.serializer(), Long.serializer())
@@ -468,6 +469,7 @@ object Net {
             host == "raw.githubusercontent.com" || host == "gist.githubusercontent.com" -> "raw"
             host == "avatars.githubusercontent.com" -> "avatar"
             host == "camo.githubusercontent.com" -> "camo"
+            host == "github.com" && url.substringBefore('?').endsWith("/badge.svg", ignoreCase = true) -> "badge"
             else -> "other"
         }
     }
@@ -521,6 +523,16 @@ object Net {
         host == "user-images.githubusercontent.com" || host == "private-user-images.githubusercontent.com" ||
         host == "objects.githubusercontent.com"
 
+    /** 公开仓库的 GitHub Actions 工作流徽章允许参与 Prefix 镜像竞速，避免直连 github.com 缓慢卡住整行徽标。 */
+    private fun isPublicGitHubBadgeUrl(url: String): Boolean {
+        val (host, path) = ImageContent.parseUrl(url) ?: return false
+        if (host != "github.com" || !path.endsWith("/badge.svg", ignoreCase = true)) return false
+        val segs = path.split('/').filter { it.isNotEmpty() }
+        if (segs.size < 5) return false
+        val repoKey = "${segs[0]}/${segs[1]}".lowercase()
+        return !isPrivate(segs[0], segs[1]) && repoKey !in unverifiedImageRepos
+    }
+
     /** 签名 URL 本身就是凭据，不能转发给公共镜像。 */
     fun requiresDirectImage(url: String): Boolean {
         val parsed = ImageContent.parseUrl(url) ?: return true
@@ -559,7 +571,7 @@ object Net {
             return listOf(DIRECT.id to url)
         }
         if (raw == null && !isGithubImageHost(host) &&
-            !(host == "github.com" && url.contains("/user-attachments/"))
+            !(host == "github.com" && (url.contains("/user-attachments/") || isPublicGitHubBadgeUrl(url)))
         ) return listOf(DIRECT.id to url)
         if (raw != null && isPrivate(raw[0], raw[1])) {
             return listOf(GITHUB_API_ID to githubApiContentsUrl(raw), DIRECT.id to url)
@@ -605,15 +617,72 @@ object Net {
         return list.distinctBy { it.second }
     }
 
+    /** 源码原文镜像失败冷却（避免切 VPN 后每次打开文件都白等同一个失效镜像 6 秒超时）。 */
+    private val rawMirrorFailed = Collections.synchronizedMap(HashMap<String, Long>())
+    @Volatile private var routeReprobeJob: Job? = null
+
+    private fun currentRawMirrorFailures(now: Long = System.currentTimeMillis()): Set<String> {
+        synchronized(rawMirrorFailed) {
+            rawMirrorFailed.entries.removeAll { now - it.value > IMAGE_FAIL_TTL_MS }
+            return rawMirrorFailed.keys.toSet()
+        }
+    }
+
+    internal fun markRawMirrorFailed(url: String) {
+        val node = enabledNodes.firstOrNull { it.type == NodeType.Prefix && url.startsWith(it.base) } ?: return
+        synchronized(rawMirrorFailed) { rawMirrorFailed[node.id] = System.currentTimeMillis() }
+    }
+
+    /** 系统网络或 VPN 状态变更后，立刻清空旧线路的节点失败/成功记忆，并在自动模式下防抖重新测速选优。 */
+    internal fun onNetworkRouteChanged() {
+        Api.clearProxyBypass()
+        synchronized(this) {
+            imageOk.clear()
+            imageFailedByClass.clear()
+            imageTransientFailures.clear()
+            downloadOkId = null
+            downloadFailed.clear()
+            speeds.clear()
+        }
+        synchronized(rawMirrorFailed) { rawMirrorFailed.clear() }
+        mirrorGeneration++
+        if (!::appContext.isInitialized || (rawMode != 0 && downloadMode != 0)) return
+        routeReprobeJob?.cancel()
+        routeReprobeJob = scope.launch {
+            kotlinx.coroutines.delay(900)
+            if (testing) return@launch
+            startupTest?.cancel()
+            val route = probeRoute()
+            if (route.network == null) return@launch
+            val candidates = enabledNodes
+            val generation = mirrorGeneration
+            startupTest = currentCoroutineContext()[Job]
+            try {
+                val results = probeForStartup(candidates, isCurrent = {
+                    mirrorGeneration == generation && probeRoute() == route && enabledNodes == candidates
+                }) { probeBatch(it) }
+                if (results != null) saveProbeResults(candidates, results, automatic = true)
+            } finally {
+                if (startupTest === currentCoroutineContext()[Job]) startupTest = null
+            }
+        }
+    }
+
     /** 源码文本：手动严格跟随文件选择；自动在文件类健康 Prefix 中选优，不借用下载状态。 */
     fun freshRawUrl(o: String, r: String, ref: String, encodedPath: String): String? {
         if (rawMode == 2 || isPrivate(o, r)) return null
         val selected = rawNode()
+        // 自动模式下若直连已被测速证明健康且最优（如已开启 VPN），直接走官方 API/直连，不再绕路国内镜像。
+        if (rawMode == 0 && selected.type == NodeType.Direct && (latency[DIRECT.id] ?: -1) >= 0) return null
+        val failed = currentRawMirrorFailures()
         val node = when {
-            selected.type == NodeType.Prefix -> selected
+            selected.type == NodeType.Prefix && selected.id !in failed -> selected
             rawMode == 0 -> enabledNodes.filter { node ->
-                node.type == NodeType.Prefix && (latency[node.id] ?: -1) >= 0
-            }.minByOrNull { latency.getValue(it.id) } ?: byId(DEFAULT_DL)
+                node.type == NodeType.Prefix && node.id !in failed && (latency[node.id] ?: -1) >= 0
+            }.minByOrNull { latency.getValue(it.id) }
+                ?: enabledNodes.firstOrNull { it.type == NodeType.Prefix && it.id !in failed && it.id == DEFAULT_DL }
+                ?: enabledNodes.firstOrNull { it.type == NodeType.Prefix && it.id !in failed }
+                ?: byId(DEFAULT_DL)
             else -> null
         }
         return if (node?.type == NodeType.Prefix) build(node, o, r, ref, encodedPath) else null
@@ -689,6 +758,7 @@ object Net {
         apiProxyError(url)?.let { throw IllegalArgumentException(it) }
         apiProxy = url.trim()
         prefs.edit().putString("api", apiProxy).apply()
+        Api.clearProxyBypass()
         Api.clearCache()
     }
 
@@ -741,10 +811,15 @@ object Net {
             withContext(Dispatchers.IO) {
                 testClient.routed().newCall(request).await().use { response ->
                     val html = response.header("Content-Type")?.startsWith("text/html", ignoreCase = true) == true
-                    if (response.code == 200 && (!html || allowHtml)) response.body.string() else null
+                    if (response.code == 200 && (!html || allowHtml)) response.body.string()
+                    else {
+                        markRawMirrorFailed(url)
+                        null
+                    }
                 }
             }
         } catch (_: java.io.IOException) {
+            markRawMirrorFailed(url)
             null
         }
     }

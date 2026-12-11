@@ -382,10 +382,16 @@ private fun OrganizationReposPanel(
         repos.refreshSilently()
     }
     var category by rememberSaveable { mutableStateOf(EventCat.All) }
-    val filtered = repos.data.orEmpty().filter {
-        (visibility == "all" || (visibility == "private") == it.isPrivate) && (!hideForks || !it.fork) &&
-            (query.isBlank() || it.fullName.contains(query, true) || it.description?.contains(query, true) == true)
-    }.sortedWith(repoComparator(sortOption.apiSort, descending))
+    val filtered = remember(repos.data, visibility, hideForks, query, sortOption, descending) {
+        val tokens = com.mobilegh.data.CodeReading.splitQueryTokens(query)
+        repos.data.orEmpty().filter {
+            (visibility == "all" || (visibility == "private") == it.isPrivate) && (!hideForks || !it.fork) &&
+                com.mobilegh.data.CodeReading.matchesAllTokens(tokens, it.fullName, it.description, it.language)
+        }.sortedWith(repoComparator(sortOption.apiSort, descending))
+    }
+    val grouped = remember(filtered) {
+        filtered.groupBy { it.owner.login }.toSortedMap(String.CASE_INSENSITIVE_ORDER)
+    }
     PullToRefreshBox(repos.refreshing || events.refreshing, { refreshDirectory(); repos.refresh(); events.refresh() }, modifier.fillMaxWidth()) {
         ScrollbarLazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
             if (tab == 0) {
@@ -402,7 +408,7 @@ private fun OrganizationReposPanel(
                 if (filtered.isEmpty() && !repos.loading && repos.error == null) item {
                     EmptyState(if (orgs.isEmpty()) tr("当前授权未返回组织，查看权限诊断或待处理邀请") else tr("没有匹配仓库；私有仓库需相应权限和 SSO 授权"), R.drawable.oc_organization)
                 }
-                filtered.groupBy { it.owner.login }.toSortedMap(String.CASE_INSENSITIVE_ORDER).forEach { (org, group) ->
+                grouped.forEach { (org, group) ->
                     item(key = "group:$org") { SectionTitle(org) { SectionActionChip(tr("组织"), tooltip = tr("查看组织")) { nav.push(Screen.Org(org)) } } }
                     boxedItems(group, key = { "repo:${it.id}" }) { RepoItem(it, showOwner = false) }
                 }
@@ -641,7 +647,10 @@ fun CreateOrgScreen() {
 @Composable
 private fun TemplatePicker(title: String, options: List<Pair<String?, String>>, loading: Boolean, error: String?, onDismiss: () -> Unit, onPick: (String?, String?) -> Unit) {
     var query by remember { mutableStateOf("") }
-    val shown = remember(options, query) { options.filter { query.isBlank() || it.second.contains(query.trim(), ignoreCase = true) } }
+    val shown = remember(options, query) {
+        val tokens = com.mobilegh.data.CodeReading.splitQueryTokens(query)
+        options.filter { com.mobilegh.data.CodeReading.matchesAllTokens(tokens, it.second) }
+    }
     GhDialog(title, onDismiss, confirm = tr("关闭"), onConfirm = onDismiss) {
         Column {
             GhField(query, { query = it }, tr("搜索"), Modifier.fillMaxWidth())

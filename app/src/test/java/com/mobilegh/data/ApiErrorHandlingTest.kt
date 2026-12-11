@@ -34,4 +34,16 @@ class ApiErrorHandlingTest {
         assertTrue(SocketTimeoutException("timeout").networkHint()!!.contains("超时"))
         assertTrue(ConnectException("refused").networkHint()!!.contains("端口"))
     }
+
+    @Test fun retryableNetworkAndProxyGatewayDetectorsCoverStaleSocketsAndGatewayErrors() {
+        assertTrue(Api.isRetryableNetworkFailure(SocketTimeoutException("timeout")))
+        assertTrue(Api.isRetryableNetworkFailure(ConnectException("refused")))
+        assertTrue(Api.isRetryableNetworkFailure(java.io.EOFException("eof")))
+        assertTrue(Api.isRetryableNetworkFailure(javax.net.ssl.SSLHandshakeException("reset")))
+        assertTrue(Api.isProxyGatewayFailure(502))
+        assertTrue(Api.isProxyGatewayFailure(504))
+        assertTrue(Api.isProxyGatewayFailure(522))
+        assertTrue(!Api.isProxyGatewayFailure(404))
+        assertTrue(!Api.isProxyGatewayFailure(500))
+    }
 }

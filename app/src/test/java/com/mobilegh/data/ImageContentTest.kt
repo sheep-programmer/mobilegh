@@ -90,4 +90,29 @@ class ImageContentTest {
         val normalized = ImageContent.normalize(urlWithQuery)
         assertEquals("https://raw.githubusercontent.com/a/b/main/path with space/图 片.png?raw=true&token=abc", normalized)
     }
+
+    @Test fun isAnimatedImageDetectsGifAndAnimatedWebpOnly() {
+        val gif89a = "GIF89a\u0001\u0000\u0001\u0000\u0000\u0000\u0000".toByteArray(Charsets.ISO_8859_1)
+        val gif87a = "GIF87a\u0001\u0000\u0001\u0000\u0000\u0000\u0000".toByteArray(Charsets.ISO_8859_1)
+        val animWebp = "RIFF\u0020\u0000\u0000\u0000WEBPVP8X\u000a\u0000\u0000\u0000\u0002\u0000\u0000\u0000ANIM\u0006\u0000".toByteArray(Charsets.ISO_8859_1)
+        val staticWebp = "RIFF\u0010\u0000\u0000\u0000WEBPVP8 \u0004\u0000\u0000\u0000xxxx".toByteArray(Charsets.ISO_8859_1)
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0)
+        org.junit.Assert.assertTrue(ImageContent.isAnimatedImage(gif89a))
+        org.junit.Assert.assertTrue(ImageContent.isAnimatedImage(gif87a))
+        org.junit.Assert.assertTrue(ImageContent.isAnimatedImage(animWebp))
+        org.junit.Assert.assertFalse(ImageContent.isAnimatedImage(staticWebp))
+        org.junit.Assert.assertFalse(ImageContent.isAnimatedImage(png))
+    }
+
+    @Test fun isAnimatedSvgDetectsSmilKeyframesCssVarsAndExtractsAspectRatio() {
+        val smilSvg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 423 170"><rect width="10" height="10"><animate attributeName="opacity" values="0;1" dur="1s"/></rect></svg>""".toByteArray()
+        val snakeSvg = """<svg viewBox="-16 -32 880 192" xmlns="http://www.w3.org/2000/svg"><style>:root{--c1:#f0cf8f}@keyframes c0{5%{fill:var(--c1)}}</style></svg>""".toByteArray()
+        val staticSvg = """<svg xmlns="http://www.w3.org/2000/svg" width="80" height="20"><rect width="80" height="20" fill="#0969da"/></svg>""".toByteArray()
+        org.junit.Assert.assertTrue(ImageContent.isAnimatedSvg(smilSvg))
+        org.junit.Assert.assertTrue(ImageContent.isAnimatedSvg(snakeSvg))
+        org.junit.Assert.assertFalse(ImageContent.isAnimatedSvg(staticSvg))
+        assertEquals(423f / 170f, ImageContent.svgAspectRatio(smilSvg)!!, 0.01f)
+        assertEquals(880f / 192f, ImageContent.svgAspectRatio(snakeSvg)!!, 0.01f)
+        assertEquals(4f, ImageContent.svgAspectRatio(staticSvg)!!, 0.01f)
+    }
 }

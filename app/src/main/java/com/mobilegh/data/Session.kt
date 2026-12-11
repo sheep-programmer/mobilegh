@@ -95,6 +95,7 @@ object Session {
     var diffSplit by mutableStateOf(true)
         private set
     var codeWrap by mutableStateOf(true)
+    var codeLineNumbers by mutableStateOf(true)
 
     /** 列表右下角的「回到顶部」按钮；默认关闭，在外观设置里打开 */
     var scrollToTopButton by mutableStateOf(false)
@@ -206,6 +207,7 @@ object Session {
         }
         themeMode = prefs.getInt("theme", 0)
         codeWrap = prefs.getBoolean("wrap", true)
+        codeLineNumbers = prefs.getBoolean("code_line_numbers", true)
         scrollToTopButton = prefs.getBoolean("scroll_to_top", false)
         floatingNavigation = prefs.getBoolean("floating_navigation", false)
         translateDocuments = false
@@ -412,6 +414,11 @@ object Session {
     fun toggleWrap() {
         codeWrap = !codeWrap
         prefs.edit().putBoolean("wrap", codeWrap).apply()
+    }
+
+    fun toggleCodeLineNumbers() {
+        codeLineNumbers = !codeLineNumbers
+        prefs.edit().putBoolean("code_line_numbers", codeLineNumbers).apply()
     }
 
     fun chooseScrollToTopButton(on: Boolean) {

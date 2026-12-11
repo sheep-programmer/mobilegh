@@ -447,7 +447,7 @@ private fun issueSortLabel(key: String): String = when (key) {
 
 @Composable
 private fun UserResults(query: String, state: LazyListState) {
-    val pager = rememberPager("search-user:$query") { p, _ -> GitHub.searchUsers(query, p).items }
+    val pager = rememberPager("search-user:$query") { p, force -> GitHub.searchUsers(query, p, force).items }
     PagedList(pager, state = state, itemKey = { it.id }, empty = tr("没有找到匹配的用户"), emptyIcon = R.drawable.oc_people) { UserItem(it) }
 }
 
@@ -517,13 +517,25 @@ private fun IssueResults(query: String, pulls: Boolean, state: LazyListState, so
     val g = Gh.c
     val keys = IssueSearchSort.keys(pulls)
     val index = sort.coerceIn(0, keys.lastIndex)
-    val pager = rememberPager("search-${if (pulls) "pr" else "issue"}:$query:$index") { p, _ ->
+    val pager = rememberPager("search-${if (pulls) "pr" else "issue"}:$query:$index") { p, force ->
         // 「相关」不传 sort/order，GitHub 会按相关度返回最匹配的结果
         val key = keys[index].takeIf { it != IssueSearchSort.RELEVANCE }
-        GitHub.searchIssues(query, p, key, key?.let { "desc" }).items
+        GitHub.searchIssues(query, p, key, key?.let { "desc" }, force).items
+    }
+    com.mobilegh.nav.OnRepoChanged(com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.ISSUES) {
+        if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
+    }
+    val requiredState = remember(query) {
+        val tokens = query.split(Regex("\\s+"))
+        when {
+            tokens.any { it.equals("is:open", ignoreCase = true) || it.equals("state:open", ignoreCase = true) } -> com.mobilegh.data.IssueStateFilter.Open
+            tokens.any { it.equals("is:closed", ignoreCase = true) || it.equals("state:closed", ignoreCase = true) } -> com.mobilegh.data.IssueStateFilter.Closed
+            else -> com.mobilegh.data.IssueStateFilter.All
+        }
     }
     PagedList(pager, state = state, itemKey = { it.id }, empty = trf("没有找到匹配的{0}", if (pulls) " PR" else " Issue"),
         emptyIcon = if (pulls) R.drawable.oc_git_pull_request else R.drawable.oc_issue_opened,
+        itemFilter = { issueMatchesStateFilter(com.mobilegh.data.IssueLocalChanges.apply(it).state, requiredState) },
         header = {
             item {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -534,10 +546,11 @@ private fun IssueResults(query: String, pulls: Boolean, state: LazyListState, so
             }
         },
     ) { issue ->
-        val repo = issue.repositoryUrl?.substringAfter("/repos/") ?: ""
-        IssueItem(issue, repoName = repo) {
+        val effective = com.mobilegh.data.IssueLocalChanges.apply(issue)
+        val repo = effective.repositoryUrl?.substringAfter("/repos/") ?: ""
+        IssueItem(effective, repoName = repo) {
             val (o, r) = repo.split('/').let { it[0] to it.getOrElse(1) { "" } }
-            if (o.isNotEmpty() && r.isNotEmpty()) nav.push(Screen.IssueDetail(o, r, issue.number, pulls))
+            if (o.isNotEmpty() && r.isNotEmpty()) nav.push(Screen.IssueDetail(o, r, effective.number, pulls))
         }
     }
 }

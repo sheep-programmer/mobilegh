@@ -165,6 +165,74 @@ object RepoChanges {
     }
 }
 
+/**
+ * 近期已确认写入的 Issue / PR 状态覆盖：
+ * GitHub 搜索索引（/search/issues）存在数秒延迟，刚关闭或重新开启的条目在搜索结果里仍会被旧条件返回
+ * （甚至 state 字段已变成 closed）。在内存中短暂记住已确认状态，列表即可在返回当帧立即过滤或更新图标。
+ */
+object IssueLocalChanges {
+    data class Patch(
+        val state: String? = null,
+        val stateReason: String? = null,
+        val merged: Boolean = false,
+        val title: String? = null,
+        val atMs: Long = System.currentTimeMillis(),
+    )
+
+    private const val TTL_MS = 60_000L
+    private val patches = mutableStateMapOf<String, Patch>()
+
+    private fun key(owner: String, name: String, number: Int): String =
+        "${owner.lowercase()}/${name.lowercase()}#$number"
+
+    fun recordState(owner: String, name: String, number: Int, open: Boolean, reason: String? = null, merged: Boolean = false) {
+        val k = key(owner, name, number)
+        val prev = patches[k]
+        patches[k] = Patch(
+            state = if (open) "open" else "closed",
+            stateReason = reason,
+            merged = merged,
+            title = prev?.title,
+        )
+    }
+
+    fun recordTitle(owner: String, name: String, number: Int, title: String) {
+        val k = key(owner, name, number)
+        val prev = patches[k]
+        patches[k] = (prev ?: Patch()).copy(title = title, atMs = System.currentTimeMillis())
+    }
+
+    fun patchFor(owner: String, name: String, number: Int, nowMs: Long = System.currentTimeMillis()): Patch? {
+        val p = patches[key(owner, name, number)] ?: return null
+        return p.takeIf { nowMs - it.atMs <= TTL_MS }
+    }
+
+    fun apply(issue: Issue, fallbackOwner: String? = null, fallbackName: String? = null): Issue {
+        val repoPath = issue.repositoryUrl?.substringAfter("/repos/")?.takeIf { it.contains('/') }
+        val o = repoPath?.substringBefore('/') ?: fallbackOwner ?: return issue
+        val n = repoPath?.substringAfter('/') ?: fallbackName ?: return issue
+        val p = patchFor(o, n, issue.number) ?: return issue
+        val nextPr = if (p.merged && issue.pullRequest != null && issue.pullRequest.mergedAt == null) {
+            issue.pullRequest.copy(mergedAt = java.time.Instant.now().toString())
+        } else issue.pullRequest
+        return issue.copy(
+            state = p.state ?: issue.state,
+            stateReason = if (p.state != null) p.stateReason else issue.stateReason,
+            title = p.title ?: issue.title,
+            pullRequest = nextPr,
+        )
+    }
+
+    fun apply(pr: Pull, owner: String, name: String): Pull {
+        val p = patchFor(owner, name, pr.number) ?: return pr
+        return pr.copy(
+            state = p.state ?: pr.state,
+            title = p.title ?: pr.title,
+            mergedAt = if (p.merged && pr.mergedAt == null) java.time.Instant.now().toString() else pr.mergedAt,
+        )
+    }
+}
+
 /** 写入目标：仓库权限 + 当前查看的 ref 是否为分支（标签和提交不能直接提交） */
 data class WriteTarget(val repo: Repo, val baseRef: String, val branch: Branch?, val emptyRepo: Boolean = false) {
     val canPush: Boolean get() = repo.permissions?.push == true && !repo.archived

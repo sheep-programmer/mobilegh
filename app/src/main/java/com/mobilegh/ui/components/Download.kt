@@ -223,6 +223,7 @@ fun DownloadHost() {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         GhButton(tr("取消下载"), danger = true) { Downloads.cancel(selected) }
                         GhButton(closeLabel, closeMod, onClick = Downloads::closeOverlay)
@@ -387,6 +388,7 @@ fun DownloadHost() {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         GhButton(tr("仅清空记录")) {
                             clearDialog = false
@@ -625,6 +627,7 @@ fun FileInfoDialog(info: FileInfo, onDismiss: () -> Unit) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     SectionActionChip(tr("复制文件名")) { ctx.copy(info.name, tr("文件名已复制")) }
                     SectionActionChip(tr("复制链接")) { ctx.copy(info.url, tr("链接已复制")) }
@@ -644,6 +647,7 @@ fun FileInfoDialog(info: FileInfo, onDismiss: () -> Unit) {
                 done != null -> FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     GhButton(tr("重新下载")) {
                         onDismiss()

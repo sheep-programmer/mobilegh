@@ -88,6 +88,7 @@ fun ActiveFilterChips(chips: List<Pair<String, String>>, onRemove: (String) -> U
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         chips.forEach { (key, label) ->
             InputChip(
@@ -98,7 +99,11 @@ fun ActiveFilterChips(chips: List<Pair<String, String>>, onRemove: (String) -> U
                 modifier = Modifier.semantics { contentDescription = trf("移除筛选条件 {0}", label) },
             )
         }
-        SectionActionChip(tr("全部清除"), onClick = onClear)
+        InputChip(
+            selected = false,
+            onClick = onClear,
+            label = { Text(tr("全部清除"), maxLines = 1) },
+        )
     }
 }
 
@@ -115,7 +120,11 @@ fun ChoicePicker(label: String, options: List<String>, selected: Int, onSelect: 
             Segmented(options, selected, Modifier.fillMaxWidth()) { onSelect(it) }
             return@Column
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
             options.forEachIndexed { i, text ->
                 val chipSelected = i == selected
                 FilterChip(

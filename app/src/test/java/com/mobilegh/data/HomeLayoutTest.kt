@@ -160,4 +160,17 @@ class HomeLayoutTest {
         store.moveFavoriteTo("alice", 1, 9)
         assertEquals(listOf("mona/one", "mona/two", "mona/three"), store.read("alice").favorites.map { it.fullName })
     }
+
+    @Test fun freeDragTargetIndexTracksArbitraryMultiSlotMovement() {
+        val heights = listOf(100f, 100f, 100f, 100f, 100f)
+        // Dragging item 4 up across multiple slots to top (index 0)
+        assertEquals(4, com.mobilegh.ui.screens.freeDragTargetIndex(4, -20f, heights))
+        assertEquals(3, com.mobilegh.ui.screens.freeDragTargetIndex(4, -75f, heights))
+        assertEquals(1, com.mobilegh.ui.screens.freeDragTargetIndex(4, -280f, heights))
+        assertEquals(0, com.mobilegh.ui.screens.freeDragTargetIndex(4, -450f, heights))
+        // Dragging item 0 down across multiple slots to bottom (index 4)
+        assertEquals(0, com.mobilegh.ui.screens.freeDragTargetIndex(0, 30f, heights))
+        assertEquals(2, com.mobilegh.ui.screens.freeDragTargetIndex(0, 210f, heights))
+        assertEquals(4, com.mobilegh.ui.screens.freeDragTargetIndex(0, 500f, heights))
+    }
 }

@@ -16,12 +16,15 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,7 +32,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,12 +49,19 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -66,8 +79,6 @@ import com.mobilegh.ui.theme.Gh
 import com.mobilegh.i18n.tr
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.ui.text.font.FontWeight
 import com.mobilegh.i18n.trf
 
 /**
@@ -402,24 +413,38 @@ internal fun CodeZoomDialog(code: String, language: String? = null, onDismiss: (
     val g = Gh.c
     val prefs = remember { ctx.getSharedPreferences("code_view", Context.MODE_PRIVATE) }
     var wrap by remember { mutableStateOf(prefs.getBoolean("wrap", true)) }
+    var showLineNumbers by remember { mutableStateOf(prefs.getBoolean("line_numbers", true)) }
     var fontSp by remember { mutableIntStateOf(prefs.getInt("font", 13)) }
     var menu by remember { mutableStateOf(false) }
     val vertical = rememberScrollState()
     val horizontal = rememberScrollState()
     val sc = syntaxColors(g)
-    val highlighted = remember(code, language, g.dark) {
+    val highlightedLines = remember(code, language, g.dark) {
         if (!language.isNullOrBlank() && language != "text") {
-            val lines = highlightLines(code, language, sc)
-            val b = AnnotatedString.Builder()
-            lines.forEachIndexed { i, line ->
-                if (i > 0) b.append("\n")
-                b.append(line)
-            }
-            b.toAnnotatedString()
+            highlightLines(code, language, sc)
         } else {
-            AnnotatedString(code)
+            code.split('\n').map { AnnotatedString(it) }
         }
     }
+    val codeTextStyle = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontSize = fontSp.sp,
+        // 同一逻辑行内部折行更紧凑，与行间分隔拉开对比，一眼分清哪几行属于同一行代码
+        lineHeight = (fontSp * 1.24f).sp,
+    )
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val digitW = remember(measurer, fontSp) { measurer.measure("0", codeTextStyle.copy(fontWeight = FontWeight.SemiBold)).size.width }
+    val gutterChars = highlightedLines.size.toString().length.coerceAtLeast(2)
+    val gutterWidth = with(density) { (digitW * gutterChars).toDp() } + 22.dp
+    val codeBg = codeBlockSurface(g)
+    val codeAltBg = if (g.dark) androidx.compose.ui.graphics.Color(0xFF1A2029) else androidx.compose.ui.graphics.Color(0xFFE9EEF3)
+    val gutterBg = codeLineNumberBg(g)
+    val gutterAltBg = if (g.dark) androidx.compose.ui.graphics.Color(0xFF232B37) else androidx.compose.ui.graphics.Color(0xFFDCE2EA)
+    val gutterFg = codeLineNumberFg(g)
+    val gutterBorder = g.borderMuted.copy(alpha = 0.85f)
+    val rowDivider = g.borderMuted.copy(alpha = 0.45f)
+    val blockShape = RoundedCornerShape(10.dp)
     fun setFont(v: Int) {
         fontSp = v.coerceIn(10, 22)
         prefs.edit().putInt("font", fontSp).apply()
@@ -433,18 +458,37 @@ internal fun CodeZoomDialog(code: String, language: String? = null, onDismiss: (
                 Modifier.fillMaxWidth().background(g.canvasSubtle).padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                OcButton(R.drawable.oc_x, onDismiss, g.fg)
-                Text(
-                    tr("代码"), color = g.fg, fontSize = 15.sp,
-                    modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
-                )
-                OcButton(R.drawable.oc_copy, { ctx.copy(code) }, g.fg)
+                OcButton(R.drawable.oc_x, onDismiss, g.fg, description = tr("关闭"))
+                Row(
+                    Modifier.weight(1f).padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(tr("代码"), color = g.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    if (!language.isNullOrBlank() && language != "text") {
+                        Text(
+                            language.lowercase(),
+                            color = gutterFg,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(gutterBg)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                OcButton(R.drawable.oc_copy, { ctx.copy(code) }, g.fg, description = tr("复制"))
                 Box {
-                    OcButton(R.drawable.oc_kebab_horizontal, { menu = true }, g.fg)
+                    OcButton(R.drawable.oc_kebab_horizontal, { menu = true }, g.fg, description = tr("更多"))
                     CardDropdownMenu(
                         expanded = menu,
                         onDismissRequest = { menu = false },
                         actions = listOf(
+                            MenuAction(tr("显示行号"), icon = R.drawable.oc_list_ordered, checked = showLineNumbers) {
+                                showLineNumbers = !showLineNumbers
+                                prefs.edit().putBoolean("line_numbers", showLineNumbers).apply()
+                            },
                             MenuAction(tr("自动换行"), icon = R.drawable.oc_wrap_text, checked = wrap) {
                                 wrap = !wrap
                                 prefs.edit().putBoolean("wrap", wrap).apply()
@@ -457,12 +501,91 @@ internal fun CodeZoomDialog(code: String, language: String? = null, onDismiss: (
             }
             HDivider()
             val vFling = rememberDampedFlingBehavior()
-            val scroll = if (wrap) Modifier.columnScrollbar(vertical).verticalScroll(vertical, flingBehavior = vFling) else Modifier.columnScrollbar(vertical).verticalScroll(vertical, flingBehavior = vFling).horizontalScrollWithBar(horizontal)
-            Box(Modifier.weight(1f).fillMaxWidth().then(scroll).padding(16.dp)) {
-                Text(
-                    highlighted, color = g.fg, fontFamily = FontFamily.Monospace,
-                    fontSize = fontSp.sp, lineHeight = (fontSp * 1.45f).sp, softWrap = wrap,
-                )
+            val scroll = if (wrap) {
+                Modifier.columnScrollbar(vertical).verticalScroll(vertical, flingBehavior = vFling)
+            } else {
+                Modifier.columnScrollbar(vertical).verticalScroll(vertical, flingBehavior = vFling)
+            }
+            Box(Modifier.weight(1f).fillMaxWidth().then(scroll).padding(12.dp)) {
+                SelectionContainer {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(blockShape)
+                            .background(codeBg)
+                            .border(1.dp, g.borderMuted, blockShape)
+                            .then(if (wrap) Modifier else Modifier.horizontalScrollWithBar(horizontal)),
+                    ) {
+                        highlightedLines.forEachIndexed { idx, line ->
+                            val isLast = idx == highlightedLines.lastIndex
+                            val isOdd = idx % 2 == 1
+                            val rowTopPad = if (idx == 0) 6.dp else 4.dp
+                            val rowBottomPad = if (isLast) 6.dp else 4.dp
+                            Row(
+                                Modifier
+                                    .then(if (wrap) Modifier.fillMaxWidth() else Modifier)
+                                    .height(IntrinsicSize.Min)
+                                    .background(if (isOdd) codeAltBg else codeBg)
+                                    .drawBehind {
+                                        if (!isLast) {
+                                            drawLine(
+                                                color = rowDivider,
+                                                start = Offset(0f, size.height - 0.5.dp.toPx()),
+                                                end = Offset(size.width, size.height - 0.5.dp.toPx()),
+                                                strokeWidth = 0.75.dp.toPx(),
+                                            )
+                                        }
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (showLineNumbers) {
+                                    DisableSelection {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(gutterWidth)
+                                                .fillMaxHeight()
+                                                .background(if (isOdd) gutterAltBg else gutterBg)
+                                                .drawBehind {
+                                                    drawLine(
+                                                        color = gutterBorder,
+                                                        start = Offset(size.width - 0.5.dp.toPx(), 0f),
+                                                        end = Offset(size.width - 0.5.dp.toPx(), size.height),
+                                                        strokeWidth = 1.dp.toPx(),
+                                                    )
+                                                    if (!isLast) {
+                                                        drawLine(
+                                                            color = rowDivider,
+                                                            start = Offset(0f, size.height - 0.5.dp.toPx()),
+                                                            end = Offset(size.width, size.height - 0.5.dp.toPx()),
+                                                            strokeWidth = 0.75.dp.toPx(),
+                                                        )
+                                                    }
+                                                }
+                                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                (idx + 1).toString(),
+                                                style = codeTextStyle.copy(fontWeight = FontWeight.SemiBold),
+                                                color = gutterFg,
+                                                textAlign = TextAlign.Center,
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    line,
+                                    modifier = Modifier
+                                        .then(if (wrap) Modifier.weight(1f) else Modifier)
+                                        .padding(start = 12.dp, end = 12.dp, top = rowTopPad, bottom = rowBottomPad),
+                                    style = codeTextStyle,
+                                    color = g.fg,
+                                    softWrap = wrap,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

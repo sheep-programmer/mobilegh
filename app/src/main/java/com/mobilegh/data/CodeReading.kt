@@ -30,6 +30,40 @@ data class BlameSnapshot(val commit: String, val ranges: List<BlameRange>, val l
 
 object CodeReading {
     private val oid = Regex("[0-9a-fA-F]{40,64}")
+
+    /** 零正则分词：按空白拆分关键词，避免在每次按键过滤数万条数据时重复构造 Regex。 */
+    internal fun splitQueryTokens(query: String): List<String> {
+        val len = query.length
+        var i = 0
+        var out: ArrayList<String>? = null
+        while (i < len) {
+            while (i < len && query[i].isWhitespace()) i++
+            if (i >= len) break
+            val start = i
+            while (i < len && !query[i].isWhitespace()) i++
+            if (out == null) out = ArrayList(4)
+            out.add(query.substring(start, i))
+        }
+        return out ?: emptyList()
+    }
+
+    /** 零拷贝多关键词匹配：每个关键词只要命中任意一个非空字段（忽略大小写）即通过。 */
+    internal fun matchesAllTokens(tokens: List<String>, vararg fields: String?): Boolean {
+        if (tokens.isEmpty()) return true
+        for (tIdx in tokens.indices) {
+            val token = tokens[tIdx]
+            var matched = false
+            for (fIdx in fields.indices) {
+                val f = fields[fIdx]
+                if (!f.isNullOrEmpty() && f.indexOf(token, ignoreCase = true) >= 0) {
+                    matched = true
+                    break
+                }
+            }
+            if (!matched) return false
+        }
+        return true
+    }
     fun repoPath(owner: String, name: String): String {
         require(Links.fromInput("$owner/$name") is Screen.Repo) { tr("无效的仓库地址") }
         return "/repos/$owner/$name"
@@ -59,14 +93,92 @@ object CodeReading {
     }
     fun validPath(path: String): Boolean = path.length in 1..4096 && path.none(Char::isISOControl) && path.split('/').none { it.isEmpty() || it == "." || it == ".." }
     fun filterFiles(entries: List<RepositoryTreeEntry>, query: String, limit: Int = 200): FileMatches {
-        val q = query.trim().lowercase()
-        val tokens = q.split(Regex("\\s+")).filter(String::isNotBlank)
-        val matches = entries.filter { e -> tokens.all { e.path.contains(it, true) } }
-        fun rank(e: RepositoryTreeEntry): Int {
-            val name = e.path.substringAfterLast('/').lowercase()
-            return when { name == q -> 0; name.startsWith(q) -> 1; name.contains(q) -> 2; else -> 3 }
+        val q = query.trim()
+        val tokens = splitQueryTokens(q)
+        if (limit <= 0) return FileMatches(emptyList(), 0)
+        // 无关键词：直接按路径字典序取前 limit 条（使用有界最大堆 O(N log K)，避免对 10 万条全量排序）
+        if (tokens.isEmpty()) {
+            val total = entries.size
+            if (total <= limit) {
+                return FileMatches(entries.sortedWith(compareBy { it.path.lowercase() }), total)
+            }
+            val top = java.util.PriorityQueue<RepositoryTreeEntry>(limit + 1) { a, b ->
+                b.path.compareTo(a.path, ignoreCase = true)
+            }
+            for (i in entries.indices) {
+                val e = entries[i]
+                if (top.size < limit) {
+                    top.offer(e)
+                } else if (e.path.compareTo(top.peek()!!.path, ignoreCase = true) < 0) {
+                    top.poll()
+                    top.offer(e)
+                }
+            }
+            val out = ArrayList<RepositoryTreeEntry>(top.size)
+            while (top.isNotEmpty()) out.add(top.poll()!!)
+            out.reverse()
+            return FileMatches(out, total)
         }
-        return FileMatches(matches.sortedWith(compareBy<RepositoryTreeEntry> { rank(it) }.thenBy { it.path.lowercase() }).take(limit), matches.size)
+        // 4 级分桶单趟扫描 + 零子串/零 lowercase 分配 + 边界桶有界 Top-K，避免对全部匹配全量排序
+        val buckets = Array(4) { ArrayList<RepositoryTreeEntry>() }
+        var totalMatches = 0
+        val qLen = q.length
+        for (idx in entries.indices) {
+            val e = entries[idx]
+            val path = e.path
+            var allHit = true
+            for (t in tokens.indices) {
+                if (path.indexOf(tokens[t], ignoreCase = true) < 0) {
+                    allHit = false
+                    break
+                }
+            }
+            if (!allHit) continue
+            totalMatches++
+            val slash = path.lastIndexOf('/')
+            val nameStart = slash + 1
+            val nameLen = path.length - nameStart
+            val rank = when {
+                nameLen == qLen && path.regionMatches(nameStart, q, 0, qLen, ignoreCase = true) -> 0
+                nameLen >= qLen && path.regionMatches(nameStart, q, 0, qLen, ignoreCase = true) -> 1
+                path.indexOf(q, startIndex = nameStart, ignoreCase = true) >= 0 -> 2
+                else -> 3
+            }
+            buckets[rank].add(e)
+        }
+        if (totalMatches == 0) return FileMatches(emptyList(), 0)
+        val result = ArrayList<RepositoryTreeEntry>(minOf(limit, totalMatches))
+        val pathCmp = Comparator<RepositoryTreeEntry> { a, b -> a.path.compareTo(b.path, ignoreCase = true) }
+        for (b in 0..3) {
+            val bucket = buckets[b]
+            if (bucket.isEmpty()) continue
+            val need = limit - result.size
+            if (need <= 0) break
+            if (bucket.size <= need) {
+                bucket.sortWith(pathCmp)
+                result.addAll(bucket)
+            } else {
+                // 仅用 O(M log need) 的最大堆选出当前桶最小的前 need 条，跳过对剩余数万条的排序
+                val heap = java.util.PriorityQueue<RepositoryTreeEntry>(need + 1) { a, c ->
+                    c.path.compareTo(a.path, ignoreCase = true)
+                }
+                for (i in bucket.indices) {
+                    val item = bucket[i]
+                    if (heap.size < need) {
+                        heap.offer(item)
+                    } else if (item.path.compareTo(heap.peek()!!.path, ignoreCase = true) < 0) {
+                        heap.poll()
+                        heap.offer(item)
+                    }
+                }
+                val part = ArrayList<RepositoryTreeEntry>(heap.size)
+                while (heap.isNotEmpty()) part.add(heap.poll()!!)
+                part.reverse()
+                result.addAll(part)
+                break
+            }
+        }
+        return FileMatches(result, totalMatches)
     }
     internal const val BLAME_QUERY = "query MobileGHBlame(\$owner:String!,\$name:String!,\$ref:String!,\$path:String!){repository(owner:\$owner,name:\$name){object(expression:\$ref){... on Commit{oid blame(path:\$path){ranges{startingLine endingLine commit{oid messageHeadline committedDate author{name user{login avatarUrl}}}}}}}}}"
     fun parseBlame(data: JsonObject): BlameSnapshot {

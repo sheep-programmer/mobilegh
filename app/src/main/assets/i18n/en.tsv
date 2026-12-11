@@ -3568,3 +3568,27 @@ GitHub 已停用旧版计费接口（410），登录网页会话即可直接在�
 删除编辑记录需要 GitHub 网页会话，请在弹出的页面登录后重试。	Deleting edit history requires a GitHub web session. Sign in on the opened page and try again.
 登录 GitHub 网页以删除编辑记录	Sign in to GitHub Web to delete edit history
 正在保存文件…	Saving file…
+检测到网络或 VPN 变化（{0}），已重置连接池并重新选优	Network or VPN change detected ({0}); connection pools reset and mirrors re-evaluating
+检测到连接异常，已重置连接池并自动重试：{0}	Connection error detected; connection pools reset and retrying: {0}
+自定义 API 代理异常，已临时自动切换至官方 API	Custom API proxy failed; temporarily switched to official GitHub API
+自定义 API 代理返回网关错误，已临时自动切换至官方 API	Custom API proxy returned a gateway error; temporarily switched to official GitHub API
+显示行号	Show line numbers
+全屏	Fullscreen
+README 大纲	README Outline
+详细信息	Details
+{0} 年 {1} 个月	{0} yr {1} mo
+{0} 粉丝	{0} followers
+{0} 仓库	{0} repos
+已注册 {0} 天	{0}d on GitHub
+注册于 {0}	Joined {0}
+已加入 GitHub	On GitHub
+公开仓库	Public repos
+公开 Gist	Public gists
++{0} 私有	+{0} private
+注册时间	Joined
+数字 ID	Numeric ID
+已复制数字 ID	Numeric ID copied
+已复制 Node ID	Node ID copied
+个人用户	Personal
+可受雇	Hireable
+ 关注者	 followers

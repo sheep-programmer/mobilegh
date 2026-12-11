@@ -647,10 +647,16 @@ object GitHub {
         Api.send<Issue>("PATCH", "${r(o, n)}/issues/$num", buildJsonObject {
             put("state", if (open) "open" else "closed")
             reason?.let { put("state_reason", it) }
-        }).also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
+        }).also {
+            IssueLocalChanges.recordState(o, n, num, open, reason)
+            RepoWrite.changed(o, n, RepoWrite.ISSUES)
+        }
     suspend fun setPullState(o: String, n: String, num: Int, open: Boolean) =
         Api.send<Pull>("PATCH", "${r(o, n)}/pulls/$num", buildJsonObject { put("state", if (open) "open" else "closed") })
-            .also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
+            .also {
+                IssueLocalChanges.recordState(o, n, num, open)
+                RepoWrite.changed(o, n, RepoWrite.ISSUES)
+            }
     /** title/message 为空时由 GitHub 生成默认提交信息；sha 用于防止合并时头部已被更新 */
     suspend fun merge(o: String, n: String, num: Int, method: String, title: String? = null, message: String? = null, sha: String? = null) {
         Api.exec("PUT", "${r(o, n)}/pulls/$num/merge", buildJsonObject {
@@ -659,6 +665,7 @@ object GitHub {
             message?.takeIf { it.isNotBlank() }?.let { put("commit_message", it) }
             sha?.takeIf { it.isNotBlank() }?.let { put("sha", it) }
         })
+        IssueLocalChanges.recordState(o, n, num, open = false, merged = true)
         RepoWrite.changed(o, n, RepoWrite.ISSUES)
         RepoWrite.changed(o, n, RepoWrite.CODE)
     }
@@ -946,7 +953,10 @@ object GitHub {
         Api.exec("DELETE", "${r(o, n)}/issues/comments/$commentId").also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
     suspend fun editIssue(o: String, n: String, num: Int, title: String, body: String) =
         Api.send<Issue>("PATCH", "${r(o, n)}/issues/$num", buildJsonObject { put("title", title); put("body", body) })
-            .also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
+            .also {
+                IssueLocalChanges.recordTitle(o, n, num, title)
+                RepoWrite.changed(o, n, RepoWrite.ISSUES)
+            }
 
     /**
      * 切换表情：POST 创建，已存在时 GitHub 返回 200（不是 201）并带回已有那条的 id，此时再 DELETE 即取消。
@@ -1335,8 +1345,64 @@ object GitHub {
         "/search/repositories?q=${Api.q(q)}&per_page=$PER&page=$page" + (sort?.let { "&sort=$it" } ?: ""),
         force,
     )
-    suspend fun searchUsers(q: String, page: Int, force: Boolean = false) =
-        Api.get<SearchResult<User>>("/search/users?q=${Api.q(q)}&per_page=$PER&page=$page", force)
+    private const val USER_NODES_QUERY = """
+        query MobileGHUserSearchEnrich(${'$'}ids: [ID!]!) {
+          nodes(ids: ${'$'}ids) {
+            __typename
+            ... on User {
+              id login name bio location company createdAt updatedAt
+              followers { totalCount }
+              following { totalCount }
+              repositories(privacy: PUBLIC) { totalCount }
+            }
+            ... on Organization {
+              id login name description location createdAt updatedAt
+              repositories(privacy: PUBLIC) { totalCount }
+            }
+          }
+        }
+    """
+
+    internal fun mergeEnrichedUsers(base: List<User>, nodes: JsonArray): List<User> {
+        val byNodeId = HashMap<String, JsonObject>(nodes.size)
+        val byLogin = HashMap<String, JsonObject>(nodes.size)
+        for (el in nodes) {
+            val obj = el as? JsonObject ?: continue
+            obj["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { byNodeId[it] = obj }
+            obj["login"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { byLogin[it.lowercase()] = obj }
+        }
+        return base.map { u ->
+            val obj = u.nodeId?.let { byNodeId[it] } ?: byLogin[u.login.lowercase()] ?: return@map u
+            val isOrg = obj["__typename"]?.jsonPrimitive?.contentOrNull == "Organization"
+            u.copy(
+                nodeId = u.nodeId ?: obj["id"]?.jsonPrimitive?.contentOrNull,
+                type = if (isOrg) "Organization" else u.type,
+                name = obj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: u.name,
+                bio = obj["bio"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: u.bio,
+                description = obj["description"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: u.description,
+                location = obj["location"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: u.location,
+                company = obj["company"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: u.company,
+                createdAt = obj["createdAt"]?.jsonPrimitive?.contentOrNull ?: u.createdAt,
+                updatedAt = obj["updatedAt"]?.jsonPrimitive?.contentOrNull ?: u.updatedAt,
+                followers = (obj["followers"] as? JsonObject)?.get("totalCount")?.jsonPrimitive?.intOrNull ?: u.followers,
+                following = (obj["following"] as? JsonObject)?.get("totalCount")?.jsonPrimitive?.intOrNull ?: u.following,
+                publicRepos = (obj["repositories"] as? JsonObject)?.get("totalCount")?.jsonPrimitive?.intOrNull ?: u.publicRepos,
+            )
+        }
+    }
+
+    suspend fun searchUsers(q: String, page: Int, force: Boolean = false): SearchResult<User> {
+        val result = Api.get<SearchResult<User>>("/search/users?q=${Api.q(q)}&per_page=$PER&page=$page", force)
+        if (Session.token == null || result.items.isEmpty()) return result
+        val ids = result.items.mapNotNull { it.nodeId?.takeIf(String::isNotBlank) }
+        if (ids.isEmpty()) return result
+        val enriched = runCatching {
+            val data = Api.graphql(USER_NODES_QUERY, mapOf("ids" to JsonArray(ids.map(::JsonPrimitive))), force)
+            val nodes = data["nodes"] as? JsonArray ?: return@runCatching result.items
+            mergeEnrichedUsers(result.items, nodes)
+        }.getOrElse { result.items }
+        return result.copy(items = enriched)
+    }
     suspend fun searchIssues(q: String, page: Int, sort: String? = null, order: String? = null, force: Boolean = false) =
         Api.get<SearchResult<Issue>>(
             "/search/issues?q=${Api.q(q)}&per_page=$PER&page=$page&advanced_search=true" +

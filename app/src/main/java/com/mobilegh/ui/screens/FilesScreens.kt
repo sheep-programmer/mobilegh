@@ -321,8 +321,10 @@ internal fun parseJumpLine(input: String, total: Int): Int? =
     input.trim().toIntOrNull()?.takeIf { it in 1..total }
 
 /** 分支 / 标签的筛选：空关键词全部保留，否则不区分大小写地做子串匹配。 */
-internal fun refMatches(name: String, query: String): Boolean =
-    query.isBlank() || name.contains(query.trim(), ignoreCase = true)
+internal fun refMatches(name: String, query: String): Boolean {
+    val tokens = com.mobilegh.data.CodeReading.splitQueryTokens(query)
+    return com.mobilegh.data.CodeReading.matchesAllTokens(tokens, name)
+}
 
 /** 某一行的永久链接（用于长按行号复制），锚点格式与 GitHub 网页一致。 */
 internal fun blobPermalink(owner: String, name: String, ref: String?, path: String, line: Int): String =
@@ -438,6 +440,13 @@ fun FileViewScreen(owner: String, name: String, path: String, ref: String?, line
                 }
                 if (b is FileBody.Code || (b is FileBody.Html && mdSource)) {
                     add(MenuAction(
+                        tr("显示行号"),
+                        icon = R.drawable.oc_list_ordered,
+                        checked = Session.codeLineNumbers,
+                    ) {
+                        Session.toggleCodeLineNumbers()
+                    })
+                    add(MenuAction(
                         if (Session.codeWrap) tr("自动换行（已开启）") else tr("自动换行（已关闭）"),
                         icon = R.drawable.oc_wrap_text,
                     ) {
@@ -522,6 +531,7 @@ fun FileViewScreen(owner: String, name: String, path: String, ref: String?, line
                     HDivider()
                     CodeView(
                         b.lines, Session.codeWrap,
+                        showLineNumbers = Session.codeLineNumbers,
                         focus = focus,
                         searchQuery = if (searchOpen) searchQuery else null,
                         activeMatch = if (searchOpen) activeMatch else null,
@@ -559,7 +569,7 @@ fun FileViewScreen(owner: String, name: String, path: String, ref: String?, line
                     if (mdSource) {
                         val s = source.data
                         when {
-                            s != null -> CodeView(s.second, Session.codeWrap, focus = focus, searchQuery = if (searchOpen) searchQuery else null, activeMatch = if (searchOpen) activeMatch else null)
+                            s != null -> CodeView(s.second, Session.codeWrap, showLineNumbers = Session.codeLineNumbers, focus = focus, searchQuery = if (searchOpen) searchQuery else null, activeMatch = if (searchOpen) activeMatch else null)
                             source.error != null -> ErrorState(source.error!!) { source.refresh() }
                             else -> com.mobilegh.ui.components.Loading()
                         }

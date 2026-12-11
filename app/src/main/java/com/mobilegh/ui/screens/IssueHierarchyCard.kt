@@ -11,6 +11,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -292,7 +293,7 @@ fun IssueHierarchyPicker(
     GhDialog(title, { if (!busy) onDismiss() }, confirm = if (searching) tr("搜索中…") else tr("搜索"), confirmEnabled = !searching && !busy, onConfirm = { search() }) {
         Column(Modifier.heightIn(max = 420.dp)) {
             GhField(text, { text = it }, tr("搜索仓库内的 Issue"), enabled = !busy)
-            if (searching) CircularProgressIndicator(Modifier.padding(12.dp), color = g.fgMuted)
+            if (searching) com.mobilegh.ui.components.Loading(Modifier.fillMaxWidth().height(56.dp))
             else results?.let { found ->
                 if (found.isEmpty()) Text(tr("没有可添加的 Issue"), Modifier.padding(vertical = 12.dp), color = g.fgMuted)
                 else ScrollbarLazyColumn(Modifier.heightIn(max = 340.dp)) {

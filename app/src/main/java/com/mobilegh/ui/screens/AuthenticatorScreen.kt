@@ -91,14 +91,14 @@ fun AuthenticatorScreen(onBack: (() -> Unit)? = null) {
                         LinearProgressIndicator(progress = { left / 30f }, modifier = Modifier.fillMaxWidth(), color = g.accent, trackColor = g.neutralMuted)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(trf("{0}s 后刷新", left), color = g.fgMuted, fontSize = 13.sp)
-                            if (code != null) TextLink(tr("复制验证码")) { ctx.copy(code, tr("验证码已复制")) }
+                            if (code != null) SectionActionChip(tr("复制验证码")) { ctx.copy(code, tr("验证码已复制")) }
                         }
                     }
                 }
             }
             item {
                 Box(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 24.dp), contentAlignment = Alignment.Center) {
-                    TextLink(tr("打开 GitHub 两步验证设置")) { ctx.openBrowser("https://github.com/settings/security") }
+                    GhButton(tr("打开 GitHub 两步验证设置")) { ctx.openBrowser("https://github.com/settings/security") }
                 }
             }
         }

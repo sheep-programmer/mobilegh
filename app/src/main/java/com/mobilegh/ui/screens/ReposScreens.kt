@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
@@ -32,6 +33,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
@@ -49,11 +51,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.data.GitHub
 import com.mobilegh.data.Invitation
+import com.mobilegh.data.InvitationChanges
 import com.mobilegh.data.OrgMembership
 import com.mobilegh.data.OrganizationCreator
 import com.mobilegh.data.Repo
 import com.mobilegh.data.Session
 import com.mobilegh.data.WebSessionMissing
+import com.mobilegh.nav.friendly
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import com.mobilegh.ui.components.GitHubWebLogin
 import com.mobilegh.nav.act
 import com.mobilegh.nav.LocalEntry
@@ -176,8 +182,10 @@ fun ReposTab() {
     val pager = rememberCachedRepoPager(key) { p, force ->
         if (filter == 3) emptyList() else GitHub.myRepos(filters[filter].second, apiSort, vis[visibility].first, p, force, apiDirection)
     }
-    // 新建或 Fork 仓库后回到列表时自动刷新
-    com.mobilegh.nav.OnRepoChanged(com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.REPOS) { pager.refresh() }
+    // 新建、编辑、删除或 Fork 仓库后回到列表时自动静默刷新
+    com.mobilegh.nav.OnRepoChanged(com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.REPOS) {
+        if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
+    }
     val state = rememberLazyListState()
     com.mobilegh.nav.OnTabReselect(Tab.Repos) { state.animateScrollToItem(0) }
     // 离开页面或切到组织视图时停掉全量加载；个人/公开/私有/Fork 列表初次加载即边获取边分块展示，输入搜索词时不打断已有加载
@@ -318,7 +326,7 @@ private fun FilterStatusLine(text: String, color: Color, action: String?, onActi
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(text, Modifier.weight(1f), color = color, fontSize = 12.sp)
-        if (action != null) TextButton(onClick = onAction) { Text(action, fontSize = 13.sp) }
+        if (action != null) SectionActionChip(action, onClick = onAction)
     }
 }
 
@@ -337,7 +345,7 @@ private fun ReposFilterSheet(
     FilterSheet(
         tr("排序与筛选"), tr("选择后立即生效"), tr("关闭筛选"), onDismiss,
         footer = {
-            TextButton(onClick = onReset, enabled = canReset) { Text(tr("重置")) }
+            GhButton(tr("重置"), enabled = canReset, onClick = onReset)
             GhButton(tr("完成"), primary = true) { onDismiss() }
         },
     ) {
@@ -370,6 +378,9 @@ private fun OrganizationReposPanel(
     val apiSort = if (sortOption.localOnly) "pushed" else sortOption.apiSort
     val repos = rememberLoader("org-repos:${orgs.joinToString(",")}:$apiSort") { GitHub.organizationRepos(orgs, apiSort, it) }
     val events = rememberLoader("org-events:${orgs.joinToString(",")}") { GitHub.organizationEvents(login, orgs, it) }
+    com.mobilegh.nav.OnRepoChanged(com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.REPOS) {
+        repos.refreshSilently()
+    }
     var category by rememberSaveable { mutableStateOf(EventCat.All) }
     val filtered = repos.data.orEmpty().filter {
         (visibility == "all" || (visibility == "private") == it.isPrivate) && (!hideForks || !it.fork) &&
@@ -683,9 +694,35 @@ fun OrgsScreen() {
     }
 }
 
+private fun launchInvitationMutation(
+    ctx: android.content.Context,
+    generation: Int,
+    prefix: String,
+    id: String,
+    successToast: String,
+    onDone: () -> Unit,
+    block: suspend () -> Unit,
+) {
+    InvitationChanges.markHidden(generation, prefix, id)
+    InvitationChanges.scope.launch {
+        try {
+            block()
+            if (Session.generation == generation) {
+                ctx.toast(successToast)
+                onDone()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            InvitationChanges.unmarkHidden(generation, prefix, id)
+            if (Session.generation == generation) ctx.toast(e.friendly())
+        }
+    }
+}
+
 /**
  * 通知页顶部的待处理邀请：和「仓库 → 待处理邀请」用同一批数据、同一套接受 / 拒绝操作。
- * 没有邀请时整块不占位；邀请处理后立即从这里移除。
+ * 没有邀请时整块不占位；邀请处理后立即从这里移除，且离开页面不中断请求。
  */
 @Composable
 internal fun InvitationBlock() {
@@ -693,47 +730,64 @@ internal fun InvitationBlock() {
     val nav = LocalNav.current
     val entry = LocalEntry.current
     val ctx = rememberCtx()
-    val repoInv = rememberLoader("rinv") { GitHub.repoInvitations(it) }
-    val orgInv = rememberLoader("oinv") { runCatching { GitHub.orgInvitations(it) }.getOrDefault(emptyList()) }
-    // 已接受 / 已拒绝的邀请先隐藏；服务端刷新后不再列出的，再从隐藏集合里移除
-    var hidden by rememberSaveable(stateSaver = InviteHiddenSaver) { mutableStateOf(emptySet<String>()) }
-    LaunchedEffect(repoInv.data) {
-        repoInv.data?.let { list -> hidden = pruneHiddenInvites(hidden, "r", list.mapTo(HashSet()) { "r${it.id}" }) }
+    val generation = entry.generation
+    val repoInv = rememberLoader("rinv") { GitHub.repoInvitations(true) }
+    val orgInv = rememberLoader("oinv") { runCatching { GitHub.orgInvitations(true) }.getOrDefault(emptyList()) }
+    val inviteVersion by InvitationChanges.version.collectAsState()
+    val hidden by InvitationChanges.hidden.collectAsState()
+    LaunchedEffect(inviteVersion) {
+        if (inviteVersion > 0) {
+            repoInv.refreshSilently()
+            orgInv.refreshSilently()
+        }
     }
-    LaunchedEffect(orgInv.data) {
-        orgInv.data?.let { list -> hidden = pruneHiddenInvites(hidden, "o", list.mapTo(HashSet()) { "o${it.organization.login}" }) }
+    LaunchedEffect(repoInv.data, repoInv.successVersion) {
+        repoInv.data?.let { list -> InvitationChanges.prune(generation, "r", list.mapTo(HashSet()) { it.id.toString() }) }
     }
-    val orgs = orgInv.data.orEmpty().filter { "o${it.organization.login}" !in hidden }
-    val repos = repoInv.data.orEmpty().filter { "r${it.id}" !in hidden }
+    LaunchedEffect(orgInv.data, orgInv.successVersion) {
+        orgInv.data?.let { list -> InvitationChanges.prune(generation, "o", list.mapTo(HashSet()) { it.organization.login }) }
+    }
+    val orgs = orgInv.data.orEmpty().filterNot { InvitationChanges.isHidden(hidden, generation, "o", it.organization.login) }
+    val repos = repoInv.data.orEmpty().filterNot { InvitationChanges.isHidden(hidden, generation, "r", it.id.toString()) }
     if (orgs.isEmpty() && repos.isEmpty()) return
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(trf("待处理邀请 {0}", orgs.size + repos.size), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = g.fg)
         orgs.forEach { m ->
-            OrgInviteRow(m) {
-                hidden = hidden + "o${m.organization.login}"
-                entry.act({ ctx.toast(it); hidden = hidden - "o${m.organization.login}" }, onDone = { orgInv.refreshSilently() }) {
-                    GitHub.acceptOrg(m.organization.login)
-                    ctx.toast(trf("已加入 {0}", m.organization.login))
-                }
-            }
+            OrgInviteRow(
+                m = m,
+                onOpenOrg = { nav.push(Screen.Org(m.organization.login)) },
+                onAccept = {
+                    launchInvitationMutation(
+                        ctx, generation, "o", m.organization.login,
+                        trf("已加入 {0}", m.organization.login),
+                        onDone = { orgInv.refreshSilently() },
+                    ) { GitHub.acceptOrg(m.organization.login) }
+                },
+            )
         }
         repos.forEach { inv ->
             RepoInviteRow(
                 inv,
                 onAccept = {
-                    hidden = hidden + "r${inv.id}"
-                    entry.act({ ctx.toast(it); hidden = hidden - "r${inv.id}" }, onDone = { repoInv.refreshSilently() }) {
-                        GitHub.acceptInvitation(inv.id)
-                        ctx.toast(tr("已接受，现在可以在「仓库 → 协作」中找到它"))
-                    }
+                    launchInvitationMutation(
+                        ctx, generation, "r", inv.id.toString(),
+                        tr("已接受，现在可以在「仓库 → 协作」中找到它"),
+                        onDone = { repoInv.refreshSilently() },
+                    ) { GitHub.acceptInvitation(inv.id) }
                 },
                 onDecline = {
-                    hidden = hidden + "r${inv.id}"
-                    entry.act({ ctx.toast(it); hidden = hidden - "r${inv.id}" }, onDone = { repoInv.refreshSilently() }) {
-                        GitHub.declineInvitation(inv.id)
-                    }
+                    launchInvitationMutation(
+                        ctx, generation, "r", inv.id.toString(),
+                        tr("已拒绝邀请"),
+                        onDone = { repoInv.refreshSilently() },
+                    ) { GitHub.declineInvitation(inv.id) }
                 },
                 onOpen = { nav.push(Screen.Repo(inv.repository.owner.login, inv.repository.name)) },
+                onOpenInviter = inv.inviter?.takeIf { it.login.isNotBlank() }?.let { inviter ->
+                    {
+                        nav.push(if (inviter.type == "Organization") Screen.Org(inviter.login) else Screen.Profile(inviter.login))
+                    }
+                },
             )
         }
     }
@@ -746,15 +800,22 @@ fun InvitationsScreen() {
     val nav = LocalNav.current
     val entry = LocalEntry.current
     val ctx = rememberCtx()
-    val repoInv = rememberLoader("rinv") { GitHub.repoInvitations(it) }
-    val orgInv = rememberLoader("oinv") { runCatching { GitHub.orgInvitations(it) }.getOrDefault(emptyList()) }
-    // 与通知页的邀请区一致：已处理的邀请随页面状态保存，服务端刷新后再清理
-    var hidden by rememberSaveable(stateSaver = InviteHiddenSaver) { mutableStateOf(emptySet<String>()) }
-    LaunchedEffect(repoInv.data) {
-        repoInv.data?.let { list -> hidden = pruneHiddenInvites(hidden, "r", list.mapTo(HashSet()) { "r${it.id}" }) }
+    val generation = entry.generation
+    val repoInv = rememberLoader("rinv") { GitHub.repoInvitations(true) }
+    val orgInv = rememberLoader("oinv") { runCatching { GitHub.orgInvitations(true) }.getOrDefault(emptyList()) }
+    val inviteVersion by InvitationChanges.version.collectAsState()
+    val hidden by InvitationChanges.hidden.collectAsState()
+    LaunchedEffect(inviteVersion) {
+        if (inviteVersion > 0) {
+            repoInv.refreshSilently()
+            orgInv.refreshSilently()
+        }
     }
-    LaunchedEffect(orgInv.data) {
-        orgInv.data?.let { list -> hidden = pruneHiddenInvites(hidden, "o", list.mapTo(HashSet()) { "o${it.organization.login}" }) }
+    LaunchedEffect(repoInv.data, repoInv.successVersion) {
+        repoInv.data?.let { list -> InvitationChanges.prune(generation, "r", list.mapTo(HashSet()) { it.id.toString() }) }
+    }
+    LaunchedEffect(orgInv.data, orgInv.successVersion) {
+        orgInv.data?.let { list -> InvitationChanges.prune(generation, "o", list.mapTo(HashSet()) { it.organization.login }) }
     }
     Page(tr("待处理邀请")) { pad ->
         val list = repoInv.data
@@ -763,37 +824,49 @@ fun InvitationsScreen() {
             list == null -> Loading(Modifier.padding(pad).fillMaxSize())
             else -> PullToRefreshBox(repoInv.refreshing, { repoInv.refresh(); orgInv.refresh() }, Modifier.padding(pad)) {
                 ScrollbarLazyColumn(Modifier.fillMaxSize()) {
-                    val orgs = orgInv.data.orEmpty().filter { "o${it.organization.login}" !in hidden }
+                    val orgs = orgInv.data.orEmpty().filterNot { InvitationChanges.isHidden(hidden, generation, "o", it.organization.login) }
                     if (orgs.isNotEmpty()) {
                         item { SectionTitle(tr("组织邀请")) }
-                        boxedItems(orgs) { m -> OrgInviteRow(m) {
-                            hidden = hidden + "o${m.organization.login}"
-                            entry.act({ ctx.toast(it); hidden = hidden - "o${m.organization.login}" }, onDone = { orgInv.refreshSilently() }) {
-                                GitHub.acceptOrg(m.organization.login)
-                                ctx.toast(trf("已加入 {0}", m.organization.login))
-                            }
-                        } }
+                        boxedItems(orgs) { m ->
+                            OrgInviteRow(
+                                m = m,
+                                onOpenOrg = { nav.push(Screen.Org(m.organization.login)) },
+                                onAccept = {
+                                    launchInvitationMutation(
+                                        ctx, generation, "o", m.organization.login,
+                                        trf("已加入 {0}", m.organization.login),
+                                        onDone = { orgInv.refreshSilently() },
+                                    ) { GitHub.acceptOrg(m.organization.login) }
+                                },
+                            )
+                        }
                     }
                     item { SectionTitle(tr("仓库协作邀请")) }
-                    val repos = list.filter { "r${it.id}" !in hidden }
+                    val repos = list.filterNot { InvitationChanges.isHidden(hidden, generation, "r", it.id.toString()) }
                     if (repos.isEmpty()) item { EmptyState(tr("没有待处理的仓库邀请"), R.drawable.oc_mail) }
                     boxedItems(repos, key = { it.id }) { inv ->
                         RepoInviteRow(
                             inv,
                             onAccept = {
-                                hidden = hidden + "r${inv.id}"
-                                entry.act({ ctx.toast(it); hidden = hidden - "r${inv.id}" }, onDone = { repoInv.refreshSilently() }) {
-                                    GitHub.acceptInvitation(inv.id)
-                                    ctx.toast(tr("已接受，现在可以在「仓库 → 协作」中找到它"))
-                                }
+                                launchInvitationMutation(
+                                    ctx, generation, "r", inv.id.toString(),
+                                    tr("已接受，现在可以在「仓库 → 协作」中找到它"),
+                                    onDone = { repoInv.refreshSilently() },
+                                ) { GitHub.acceptInvitation(inv.id) }
                             },
                             onDecline = {
-                                hidden = hidden + "r${inv.id}"
-                                entry.act({ ctx.toast(it); hidden = hidden - "r${inv.id}" }, onDone = { repoInv.refreshSilently() }) {
-                                    GitHub.declineInvitation(inv.id)
-                                }
+                                launchInvitationMutation(
+                                    ctx, generation, "r", inv.id.toString(),
+                                    tr("已拒绝邀请"),
+                                    onDone = { repoInv.refreshSilently() },
+                                ) { GitHub.declineInvitation(inv.id) }
                             },
                             onOpen = { nav.push(Screen.Repo(inv.repository.owner.login, inv.repository.name)) },
+                            onOpenInviter = inv.inviter?.takeIf { it.login.isNotBlank() }?.let { inviter ->
+                                {
+                                    nav.push(if (inviter.type == "Organization") Screen.Org(inviter.login) else Screen.Profile(inviter.login))
+                                }
+                            },
                         )
                     }
                     item {
@@ -809,20 +882,58 @@ fun InvitationsScreen() {
 }
 
 @Composable
-private fun RepoInviteRow(inv: Invitation, onAccept: () -> Unit, onDecline: () -> Unit, onOpen: () -> Unit) {
+private fun RepoInviteRow(
+    inv: Invitation,
+    onAccept: () -> Unit,
+    onDecline: () -> Unit,
+    onOpen: () -> Unit,
+    onOpenInviter: (() -> Unit)? = null,
+) {
     val g = Gh.c
     var askDecline by remember { mutableStateOf(false) }
     if (askDecline) GhDialog(tr("拒绝仓库邀请？"), { askDecline = false }, confirm = tr("拒绝"), danger = true, onConfirm = {
         askDecline = false
         onDecline()
     }) { Text(trf("拒绝后，对 {0} 的这次邀请将作废，需要对方重新邀请才能协作。", inv.repository.fullName), color = g.fg) }
+    val inviterLogin = inv.inviter?.login?.takeIf { it.isNotBlank() }
     Column(Modifier.fillMaxWidth().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Avatar(inv.inviter?.avatarUrl, 32.dp)
+            Avatar(
+                inv.inviter?.avatarUrl,
+                34.dp,
+                Modifier
+                    .clip(CircleShape)
+                    .then(if (onOpenInviter != null) Modifier.clickable(onClick = onOpenInviter) else Modifier),
+            )
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text(inv.repository.fullName, fontWeight = FontWeight.SemiBold, color = g.accent, fontSize = 15.sp, modifier = Modifier.then(Modifier))
-                Text(trf("{0} 邀请你以「{1}」权限协作 · {2}", inv.inviter?.login ?: "", permZh(inv.permissions), relTime(inv.createdAt)), fontSize = 12.sp, color = g.fgMuted)
+                Text(
+                    inv.repository.fullName,
+                    fontWeight = FontWeight.SemiBold,
+                    color = g.accent,
+                    fontSize = 15.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(4.dp)).clickable(onClick = onOpen).padding(vertical = 1.dp),
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (inviterLogin != null) {
+                        Text(
+                            inviterLogin,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (onOpenInviter != null) g.accent else g.fg,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .then(if (onOpenInviter != null) Modifier.clickable(onClick = onOpenInviter) else Modifier)
+                                .padding(end = 4.dp, top = 2.dp, bottom = 2.dp),
+                        )
+                    }
+                    Text(
+                        trf("邀请你以「{0}」权限协作 · {1}", permZh(inv.permissions), relTime(inv.createdAt)),
+                        fontSize = 12.sp,
+                        color = g.fgMuted,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
         if (inv.expired) Text(tr("邀请已过期"), color = g.danger, fontSize = 12.sp)
@@ -836,14 +947,20 @@ private fun RepoInviteRow(inv: Invitation, onAccept: () -> Unit, onDecline: () -
 }
 
 @Composable
-private fun OrgInviteRow(m: OrgMembership, onAccept: () -> Unit) {
+private fun OrgInviteRow(m: OrgMembership, onOpenOrg: () -> Unit, onAccept: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Avatar(m.organization.avatarUrl, 36.dp, square = true)
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(m.organization.login, fontWeight = FontWeight.SemiBold, color = Gh.c.fg)
-            Text(trf("角色：{0}", if (m.role == "admin") tr("管理员") else tr("成员")), fontSize = 12.sp, color = Gh.c.fgMuted)
+        Row(
+            Modifier.weight(1f).clip(RoundedCornerShape(6.dp)).clickable(onClick = onOpenOrg).padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Avatar(m.organization.avatarUrl, 36.dp, square = true)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(m.organization.login, fontWeight = FontWeight.SemiBold, color = Gh.c.fg)
+                Text(trf("角色：{0}", if (m.role == "admin") tr("管理员") else tr("成员")), fontSize = 12.sp, color = Gh.c.fgMuted)
+            }
         }
+        Spacer(Modifier.width(8.dp))
         GhButton(tr("加入"), primary = true, onClick = onAccept)
     }
 }

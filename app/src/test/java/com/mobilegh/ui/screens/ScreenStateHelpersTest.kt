@@ -1,5 +1,9 @@
 package com.mobilegh.ui.screens
 
+import com.mobilegh.data.InvitationChanges
+import com.mobilegh.data.RepoChanges
+import com.mobilegh.data.RepoWrite
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -28,5 +32,36 @@ class ScreenStateHelpersTest {
             setOf("o7"),
             pruneHiddenInvites(setOf("o7"), "r", setOf("r3")),
         )
+    }
+
+    @Test fun invitationChangesTrackHiddenKeysPerGenerationAndPruneAfterServerSync() {
+        val gen = 9991
+        InvitationChanges.markHidden(gen, "r", "42")
+        InvitationChanges.markHidden(gen, "o", "acme")
+        assertTrue(InvitationChanges.isHidden(InvitationChanges.hidden.value, gen, "r", "42"))
+        assertFalse(InvitationChanges.isHidden(InvitationChanges.hidden.value, gen + 1, "r", "42"))
+        InvitationChanges.prune(gen, "r", setOf("42"))
+        assertTrue(InvitationChanges.isHidden(InvitationChanges.hidden.value, gen, "r", "42"))
+        InvitationChanges.prune(gen, "r", emptySet())
+        assertFalse(InvitationChanges.isHidden(InvitationChanges.hidden.value, gen, "r", "42"))
+        assertTrue(InvitationChanges.isHidden(InvitationChanges.hidden.value, gen, "o", "acme"))
+        InvitationChanges.unmarkHidden(gen, "o", "acme")
+        assertFalse(InvitationChanges.isHidden(InvitationChanges.hidden.value, gen, "o", "acme"))
+    }
+
+    @Test fun repoWriteHelpersBumpStarSocialAndOrgChangeVersions() = runBlocking {
+        val starBefore = RepoChanges.version("alice", "demo", RepoWrite.STARS)
+        val starAnyBefore = RepoChanges.version(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.STARS)
+        RepoWrite.starsChanged("alice", "demo")
+        assertEquals(starBefore + 1, RepoChanges.version("alice", "demo", RepoWrite.STARS))
+        assertEquals(starAnyBefore + 1, RepoChanges.version(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.STARS))
+
+        val socialBefore = RepoChanges.version(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.SOCIAL)
+        RepoWrite.socialChanged("bob")
+        assertEquals(socialBefore + 1, RepoChanges.version(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.SOCIAL))
+
+        val orgBefore = RepoChanges.version("acme", RepoWrite.ANY, RepoWrite.REPOS)
+        RepoWrite.orgChanged("acme")
+        assertEquals(orgBefore + 1, RepoChanges.version("acme", RepoWrite.ANY, RepoWrite.REPOS))
     }
 }

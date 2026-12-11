@@ -369,6 +369,9 @@ fun NetImage(
     val requestKey = requestUrl?.let { ImageFetch.cacheKey(it) }
     val refresh = LocalReadmeImageRefresh.current
     // produceState keeps the last value across same-URL refreshes; an account/URL change starts new state.
+    val cachedAtStart = remember(requestKey, maxDim) {
+        requestUrl != null && maxDim != null && Images.cached(requestUrl, maxDim) != null
+    }
     val bmp by key(requestKey, maxDim) {
         produceState<ImageBitmap?>(
             if (requestUrl != null && maxDim != null) Images.cached(requestUrl, maxDim) else null,
@@ -382,11 +385,16 @@ fun NetImage(
             }
         }
     }
+    val imageAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (bmp != null) 1f else 0f,
+        animationSpec = if (cachedAtStart) androidx.compose.animation.core.snap() else androidx.compose.animation.core.tween(160),
+        label = "net-image-alpha",
+    )
     val desc = contentDescription
     val semanticsModifier = if (desc != null) Modifier.semantics { this.contentDescription = desc } else Modifier
     Box(modifier.onSizeChanged { if (targetDim == null) size = it }.then(semanticsModifier)) {
         Box(if (placeholder && bmp == null) Modifier.matchParentSize().background(Gh.c.neutralMuted) else Modifier.matchParentSize()) {
-            bmp?.let { Image(it, null, Modifier.matchParentSize(), contentScale = contentScale) }
+            bmp?.let { Image(it, null, Modifier.matchParentSize().graphicsLayer { alpha = imageAlpha }, contentScale = contentScale) }
         }
     }
 }

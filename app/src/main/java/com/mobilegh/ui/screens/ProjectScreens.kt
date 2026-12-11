@@ -100,7 +100,7 @@ import com.mobilegh.ui.components.PagedList
 import com.mobilegh.ui.components.Pill
 import com.mobilegh.ui.components.RadioRow
 import com.mobilegh.ui.components.Segmented
-import com.mobilegh.ui.components.TextLink
+import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.components.boxedItems
 import com.mobilegh.ui.components.copy
 import com.mobilegh.ui.components.emptyItem
@@ -185,7 +185,7 @@ private fun WriteError(msg: String) {
     val nav = LocalNav.current
     Column {
         InlineError(msg)
-        if (ProjectErrors.ofMessage(msg) == ProjectErrorKind.Scope) TextLink("重新授权") { nav.push(Screen.Reauthorize) }
+        if (ProjectErrors.ofMessage(msg) == ProjectErrorKind.Scope) SectionActionChip("重新授权") { nav.push(Screen.Reauthorize) }
     }
 }
 
@@ -337,7 +337,7 @@ private fun ProjectBody(
                     if (!d.viewerCanUpdate) add("只读")
                 }
                 Text(status.joinToString(" · "), Modifier.weight(1f), color = g.fgMuted, fontSize = 12.sp)
-                if (canUpdate && !board) TextLink("添加草稿") { addTarget = AddTarget(null) }
+                if (canUpdate && !board) SectionActionChip("添加草稿") { addTarget = AddTarget(null) }
             }
             if (view?.layout == ProjectLayout.Roadmap && mode == null) Text("路线图视图暂以列表显示", color = g.fgMuted, fontSize = 12.sp)
             view?.filter?.let { Text("此视图的筛选条件「$it」未应用，显示全部条目", color = g.fgMuted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
@@ -351,6 +351,7 @@ private fun ProjectBody(
                     Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    flingBehavior = com.mobilegh.ui.components.rememberDampedFlingBehavior(),
                 ) {
                     items(columns, key = { it.key }) { col ->
                         BoardColumn(
@@ -367,7 +368,7 @@ private fun ProjectBody(
                 }
             } else {
                 val listState = rememberLazyListState()
-                LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)) {
+                LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp), flingBehavior = com.mobilegh.ui.components.rememberDampedFlingBehavior()) {
                     boxedItems(shown, key = { it.id }) { item ->
                         ItemRow(item, d, groupField, actions(item), Modifier.combinedClickable(onClick = { open(item) }, onLongClick = { longPress(item) }))
                     }

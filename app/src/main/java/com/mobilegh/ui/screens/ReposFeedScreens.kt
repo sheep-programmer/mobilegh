@@ -55,6 +55,9 @@ internal fun RepoFeedScreen(kind: RepoKind, login: String, name: String) {
         if (kind == RepoKind.Org) GitHub.orgRepos(login, apiSort, page, force)
         else GitHub.userRepos(login, apiSort, page, force)
     }
+    com.mobilegh.nav.OnRepoChanged(com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.REPOS) {
+        if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
+    }
     val state = rememberLazyListState()
     Page(repoFeedTitle(kind), subtitle = repoPageSubtitle(login, name)) { pad ->
         Column(Modifier.padding(pad)) {

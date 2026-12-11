@@ -58,7 +58,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.getValue
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -73,7 +72,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.graphics.Color
@@ -121,24 +119,39 @@ fun IconChips(
     ) {
         options.forEachIndexed { i, opt ->
             val chipSelected = i == selected
+            val container by animateColorAsState(
+                if (chipSelected) (if (Gh.c.dark) Color(0xFF28303C) else Gh.c.accent.copy(alpha = 0.12f)) else Gh.c.canvasSubtle,
+                tween(180),
+                label = "icon-chip-container-$i",
+            )
+            val contentColor by animateColorAsState(
+                if (chipSelected) (if (Gh.c.dark) Gh.c.fg else Gh.c.accent) else Gh.c.fgMuted,
+                tween(180),
+                label = "icon-chip-content-$i",
+            )
+            val borderColor by animateColorAsState(
+                if (chipSelected) (if (Gh.c.dark) Color(0xFF444C56) else Gh.c.accent.copy(alpha = 0.4f)) else Gh.c.borderMuted,
+                tween(180),
+                label = "icon-chip-border-$i",
+            )
             FilterChip(
                 selected = chipSelected,
                 onClick = { onSelect(i) },
                 enabled = enabled,
                 colors = FilterChipDefaults.filterChipColors(
-                    containerColor = Gh.c.canvasSubtle,
-                    labelColor = Gh.c.fgMuted,
-                    selectedContainerColor = if (Gh.c.dark) Color(0xFF28303C) else Gh.c.accent.copy(alpha = 0.12f),
-                    selectedLabelColor = if (Gh.c.dark) Gh.c.fg else Gh.c.accent,
+                    containerColor = container,
+                    labelColor = contentColor,
+                    selectedContainerColor = container,
+                    selectedLabelColor = contentColor,
                 ),
                 border = FilterChipDefaults.filterChipBorder(
                     enabled = enabled,
                     selected = chipSelected,
-                    borderColor = Gh.c.borderMuted,
-                    selectedBorderColor = if (Gh.c.dark) Color(0xFF444C56) else Gh.c.accent.copy(alpha = 0.4f),
+                    borderColor = borderColor,
+                    selectedBorderColor = borderColor,
                 ),
                 leadingIcon = opt.icon?.let { ic ->
-                    { Oc(ic, if (chipSelected) (if (Gh.c.dark) Gh.c.fg else Gh.c.accent) else Gh.c.fgMuted, 14.dp) }
+                    { Oc(ic, contentColor, 14.dp) }
                 },
                 label = { Text(opt.label) },
             )
@@ -157,22 +170,37 @@ fun Chips(options: List<String>, selected: Int, modifier: Modifier = Modifier, e
     ) {
         options.forEachIndexed { i, s ->
             val chipSelected = i == selected
+            val container by animateColorAsState(
+                if (chipSelected) (if (Gh.c.dark) Color(0xFF28303C) else Gh.c.accent.copy(alpha = 0.12f)) else Gh.c.canvasSubtle,
+                tween(180),
+                label = "chip-container-$i",
+            )
+            val contentColor by animateColorAsState(
+                if (chipSelected) (if (Gh.c.dark) Gh.c.fg else Gh.c.accent) else Gh.c.fgMuted,
+                tween(180),
+                label = "chip-content-$i",
+            )
+            val borderColor by animateColorAsState(
+                if (chipSelected) (if (Gh.c.dark) Color(0xFF444C56) else Gh.c.accent.copy(alpha = 0.4f)) else Gh.c.borderMuted,
+                tween(180),
+                label = "chip-border-$i",
+            )
             FilterChip(
                 selected = chipSelected,
                 onClick = { onSelect(i) },
                 enabled = enabled,
                 label = { Text(s) },
                 colors = FilterChipDefaults.filterChipColors(
-                    containerColor = Gh.c.canvasSubtle,
-                    labelColor = Gh.c.fgMuted,
-                    selectedContainerColor = if (Gh.c.dark) Color(0xFF28303C) else Gh.c.accent.copy(alpha = 0.12f),
-                    selectedLabelColor = if (Gh.c.dark) Gh.c.fg else Gh.c.accent,
+                    containerColor = container,
+                    labelColor = contentColor,
+                    selectedContainerColor = container,
+                    selectedLabelColor = contentColor,
                 ),
                 border = FilterChipDefaults.filterChipBorder(
                     enabled = enabled,
                     selected = chipSelected,
-                    borderColor = Gh.c.borderMuted,
-                    selectedBorderColor = if (Gh.c.dark) Color(0xFF444C56) else Gh.c.accent.copy(alpha = 0.4f),
+                    borderColor = borderColor,
+                    selectedBorderColor = borderColor,
                 ),
             )
         }
@@ -709,16 +737,44 @@ fun DropdownButton(
     onClick: () -> Unit,
 ) {
     val g = Gh.c
+    val borderColor by animateColorAsState(
+        targetValue = if (active) g.accent.copy(alpha = 0.5f) else g.borderMuted,
+        animationSpec = tween(180),
+        label = "dropdown-border",
+    )
+    val containerColor by animateColorAsState(
+        targetValue = if (active) g.accent.copy(alpha = 0.08f) else Color.Transparent,
+        animationSpec = tween(180),
+        label = "dropdown-container",
+    )
+    val textColor by animateColorAsState(
+        targetValue = when {
+            !enabled -> g.fgMuted.copy(alpha = 0.55f)
+            active -> g.accent
+            else -> g.fg
+        },
+        animationSpec = tween(180),
+        label = "dropdown-text",
+    )
+    val chevronColor by animateColorAsState(
+        targetValue = when {
+            !enabled -> g.fgMuted.copy(alpha = 0.45f)
+            active -> g.accent
+            else -> g.fgMuted
+        },
+        animationSpec = tween(180),
+        label = "dropdown-chevron",
+    )
     Box(modifier) {
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
                 .border(
                     width = 1.dp,
-                    color = if (active) g.accent.copy(alpha = 0.5f) else g.borderMuted,
+                    color = borderColor,
                     shape = RoundedCornerShape(8.dp),
                 )
-                .background(if (active) g.accent.copy(alpha = 0.08f) else Color.Transparent)
+                .background(containerColor)
                 .clickable(enabled = enabled, onClick = onClick)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
@@ -731,7 +787,7 @@ fun DropdownButton(
                     text = label,
                     fontSize = 13.sp,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (active) g.accent else g.fg,
+                    color = textColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.semantics {
@@ -740,11 +796,7 @@ fun DropdownButton(
                         }
                     },
                 )
-                Oc(
-                    R.drawable.oc_chevron_down,
-                    if (active) g.accent else g.fgMuted,
-                    14.dp,
-                )
+                Oc(R.drawable.oc_chevron_down, chevronColor, 14.dp)
             }
         }
         menu()
@@ -811,22 +863,42 @@ fun MenuActionItem(
 ) {
     val g = Gh.c
     val iconRes = a.icon ?: inferActionIcon(a.text, a.danger)
-    val itemFg = when {
-        !a.enabled -> g.fgMuted.copy(alpha = 0.45f)
-        a.danger -> g.danger
-        else -> g.fg
-    }
-    val iconFg = when {
-        !a.enabled -> g.fgMuted.copy(alpha = 0.45f)
-        a.danger -> g.danger
-        iconRes == R.drawable.oc_check -> g.success
-        else -> g.fgMuted
-    }
+    val itemFg by animateColorAsState(
+        targetValue = when {
+            !a.enabled -> g.fgMuted.copy(alpha = 0.45f)
+            a.danger -> g.danger
+            else -> g.fg
+        },
+        animationSpec = tween(160),
+        label = "menu-action-text",
+    )
+    val iconFg by animateColorAsState(
+        targetValue = when {
+            !a.enabled -> g.fgMuted.copy(alpha = 0.45f)
+            a.danger -> g.danger
+            iconRes == R.drawable.oc_check -> g.success
+            else -> g.fgMuted
+        },
+        animationSpec = tween(160),
+        label = "menu-action-icon",
+    )
+    val itemBg by animateColorAsState(
+        targetValue = if (a.checked == true) g.accent.copy(alpha = 0.09f) else Color.Transparent,
+        animationSpec = tween(180),
+        label = "menu-action-container",
+    )
+    val itemBorder by animateColorAsState(
+        targetValue = if (a.checked == true) g.accent.copy(alpha = 0.24f) else Color.Transparent,
+        animationSpec = tween(180),
+        label = "menu-action-border",
+    )
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
+            .background(itemBg)
+            .border(1.dp, itemBorder, RoundedCornerShape(8.dp))
             .semantics(mergeDescendants = true) {
                 if (!a.enabled) disabled()
             }
@@ -1006,8 +1078,8 @@ fun SwitchRow(title: String, desc: String? = null, checked: Boolean, enabled: Bo
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 15.sp, color = g.fg)
-            if (desc != null) Text(desc, fontSize = 12.sp, color = g.fgMuted)
+            Text(title, fontSize = 15.sp, color = if (enabled) g.fg else g.fgMuted)
+            if (desc != null) Text(desc, fontSize = 12.sp, color = if (enabled) g.fgMuted else g.fgMuted.copy(alpha = 0.65f))
         }
         Switch(
             checked, onCheckedChange = null, enabled = enabled,
@@ -1034,7 +1106,10 @@ fun Segmented(
     val targetIndex = if (hasSelection) selected.toFloat() else 0f
     val indicatorIndex by animateFloatAsState(
         targetValue = targetIndex,
-        animationSpec = if (animateSelection) tween(180) else snap(),
+        animationSpec = if (animateSelection) androidx.compose.animation.core.spring(
+            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+        ) else snap(),
         label = "segment-indicator",
     )
     Row(
@@ -1123,7 +1198,14 @@ fun GhTopTabBar(
         ) {
             tabs.forEachIndexed { index, title ->
                 val isSelected = index == selected
-                val indicatorWidth by animateDpAsState(if (isSelected) 36.dp else 0.dp, tween(220), label = "tab-indicator")
+                val indicatorWidth by animateDpAsState(
+                    if (isSelected) 36.dp else 0.dp,
+                    androidx.compose.animation.core.spring(
+                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                        stiffness = androidx.compose.animation.core.Spring.StiffnessMedium,
+                    ),
+                    label = "tab-indicator",
+                )
                 val aliases = tabAliases?.getOrNull(index).orEmpty()
                 Column(
                     modifier = Modifier

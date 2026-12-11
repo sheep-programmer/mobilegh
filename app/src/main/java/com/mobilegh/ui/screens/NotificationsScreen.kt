@@ -107,7 +107,6 @@ import com.mobilegh.ui.components.OcButton
 import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.PagedList
 import com.mobilegh.ui.components.Pill
-import com.mobilegh.ui.components.TextLink
 import com.mobilegh.ui.components.boxedItems
 import com.mobilegh.ui.components.relTime
 import com.mobilegh.ui.components.rememberCtx
@@ -397,7 +396,7 @@ private fun BulkBanner(label: String, finished: Int, total: Int, onCancel: (() -
                 if (total <= 0) trf("正在{0}…", label) else trf("正在{0}：{1}/{2}", label, finished, total),
                 Modifier.weight(1f), fontSize = 12.sp, color = g.fg,
             )
-            if (onCancel != null) TextLink(tr("取消")) { onCancel() }
+            if (onCancel != null) SectionActionChip(tr("取消")) { onCancel() }
         }
         Spacer(Modifier.height(6.dp))
         if (total <= 0) {
@@ -434,7 +433,7 @@ private fun RepoHeader(list: List<Notification>, onClick: () -> Unit, onMarkRead
         )
         Spacer(Modifier.width(8.dp))
         if (onMarkRead != null) {
-            TextLink(tr("标为已读")) { onMarkRead() }
+            SectionActionChip(tr("标为已读")) { onMarkRead() }
             Spacer(Modifier.width(8.dp))
         }
         Counter(list.size)
@@ -627,7 +626,7 @@ private fun DoneRow(n: Notification, pending: Boolean, onOpen: () -> Unit, onUnd
                 Text(if (pending) tr("已完成 · 待同步") else trf("已完成 · {0}", relTime(n.updatedAt)), fontSize = 12.sp, color = g.done)
             }
         }
-        if (onUndo != null) TextLink(tr("撤销"), onClick = onUndo)
+        if (onUndo != null) SectionActionChip(tr("撤销"), onClick = onUndo)
     }
 }
 
@@ -1040,7 +1039,7 @@ fun NotificationsScreen() {
             when {
                 selection -> {
                     val all = matched.isNotEmpty() && matched.all { it.id in selected }
-                    TextLink(if (all) tr("取消全选") else tr("全选")) {
+                    SectionActionChip(if (all) tr("取消全选") else tr("全选")) {
                         val ids = matched.map { it.id }
                         if (ids.isNotEmpty() && ids.all { it in selected }) selected.removeAll(ids)
                         else {
@@ -1057,14 +1056,14 @@ fun NotificationsScreen() {
                     OcButton(R.drawable.oc_check, { askBulk = BulkKind.Done }, enabled = canAct, description = tr("完成"))
                     MoreMenu(
                         listOf(
-                            MenuAction(tr("标为已读")) {
+                            MenuAction(tr("标为已读"), enabled = canAct) {
                                 if (canAct) {
                                     runBatch(BulkKind.Read, visible.filter { it.id in selected })
                                     clearSelection()
                                 }
                             },
-                            MenuAction(tr("完成")) { if (canAct) askBulk = BulkKind.Done },
-                            MenuAction(tr("标为未读（仅本机）")) {
+                            MenuAction(tr("完成"), enabled = canAct) { if (canAct) askBulk = BulkKind.Done },
+                            MenuAction(tr("标为未读（仅本机）"), enabled = canAct) {
                                 if (!canAct) return@MenuAction
                                 val items = visible.filter { it.id in selected }
                                 val wasUnread = items.count { state.unread(it) }
@@ -1073,7 +1072,7 @@ fun NotificationsScreen() {
                                 if (items.isNotEmpty()) ctx.toast(trf("已在本机将 {0} 条标为未读", items.size))
                                 clearSelection()
                             },
-                            MenuAction(tr("忽略所选线程"), danger = true) { if (canAct) askBulk = BulkKind.Ignore },
+                            MenuAction(tr("忽略所选线程"), danger = true, enabled = canAct) { if (canAct) askBulk = BulkKind.Ignore },
                             MenuAction(tr("取消")) { clearSelection() },
                         ),
                     )

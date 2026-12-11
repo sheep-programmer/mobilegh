@@ -78,7 +78,7 @@ fun OrgDiagnosticsScreen() {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(check.name, fontWeight = FontWeight.SemiBold, color = if (check.ok) g.success else g.attention)
                         Text(check.message, fontSize = 14.sp, color = g.fgMuted)
-                        check.ssoUrl?.let { url -> TextLink(tr("完成 SSO 授权")) { ctx.openBrowser(url) } }
+                        check.ssoUrl?.let { url -> SectionActionChip(tr("完成 SSO 授权")) { ctx.openBrowser(url) } }
                     }
                 }
             } }

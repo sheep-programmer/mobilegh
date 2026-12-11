@@ -70,18 +70,18 @@ fun LinkDefaultPrompt() {
                 color = g.fgMuted, fontSize = 14.sp, lineHeight = 20.sp,
             )
         },
-        // 三个操作都用圆角框：拒绝、跳过为描边，同意为绿色实心（与应用里的主按钮一致）
+        // 三个操作统一使用等高 GhButton：拒绝、跳过为描边，同意为绿色实心
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                PromptButton(tr("拒绝"), filled = false, color = g.fgMuted) {
+                GhButton(tr("拒绝")) {
                     show = false
                     LinkDefault.set(LinkDefault.Status.Declined)
                 }
-                PromptButton(tr("跳过"), filled = false, color = g.fgMuted) {
+                GhButton(tr("跳过")) {
                     show = false
                     LinkDefault.set(LinkDefault.Status.Skipped)
                 }
-                PromptButton(tr("同意"), filled = true, color = Color.White) {
+                GhButton(tr("同意"), primary = true) {
                     show = false
                     LinkDefault.set(LinkDefault.Status.Accepted)
                     openLinkSettings(ctx)
@@ -90,25 +90,6 @@ fun LinkDefaultPrompt() {
         },
         dismissButton = null,
     )
-}
-
-/** 弹窗里的圆角按钮：filled 为绿色实心，否则白底描边 */
-@Composable
-private fun PromptButton(text: String, filled: Boolean, color: Color, onClick: () -> Unit) {
-    val g = Gh.c
-    val shape = RoundedCornerShape(6.dp)
-    val bg = if (filled) g.btnPrimary else g.canvas
-    Box(
-        Modifier
-            .clip(shape)
-            .background(bg)
-            .border(1.dp, if (filled) g.btnPrimary else g.border, shape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(text, color = color, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-    }
 }
 
 /** 设置页里的一行：显示当前是否已是默认打开方式，点按去系统设置。回到应用时重新检查。 */

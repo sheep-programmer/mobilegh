@@ -43,9 +43,9 @@ fun MobileApprovalCard(modifier: Modifier = Modifier) {
                 GhButton(if (setup.busy) tr("正在启用…") else if (Session.token == null) tr("登录并启用") else tr("授权启用"), primary = true, enabled = !setup.busy) {
                     runCatching { MobileApprovalOAuth.begin(ctx) }.onSuccess { authUrl ->
                         GitHubWebLogin.request(tr("GitHub 授权登录"), authUrl, onDismiss = { MobileApprovalOAuth.cancel(ctx) })
-                    }
+                    }.onFailure { ctx.toast(it.message ?: tr("无法开始授权")) }
                 }
-                if (setup.waitingForBrowser) TextLink(tr("取消授权")) { MobileApprovalOAuth.cancel(ctx) }
+                if (setup.waitingForBrowser) SectionActionChip(tr("取消授权")) { MobileApprovalOAuth.cancel(ctx) }
             } else {
                 Text("@${device.login}", color = g.fg, fontWeight = FontWeight.Medium)
                 SwitchRow(tr("自动检测 2FA 请求"), tr("收到请求自动弹窗（应用在后台时才发通知）"), state.enabled) { MobileApprovalMonitor.setEnabled(ctx, it) }
@@ -53,10 +53,10 @@ fun MobileApprovalCard(modifier: Modifier = Modifier) {
                     else if (state.request != null) tr("有一条验证请求等待确认") else if (state.connected) tr("已开启，正在自动检测验证请求") else tr("正在连接 GitHub…"),
                     color = if (state.approvedId != null) g.success else g.fgMuted, fontSize = 13.sp)
                 if (state.request != null) GhButton(tr("输入数字并批准"), primary = true) { MobileApprovalMonitor.show() }
-                if (state.error != null && !state.connected) TextLink(tr("重新授权")) {
+                if (state.error != null && !state.connected) SectionActionChip(tr("重新授权")) {
                     runCatching { MobileApprovalOAuth.begin(ctx) }.onSuccess { authUrl ->
                         GitHubWebLogin.request(tr("GitHub 授权登录"), authUrl, onDismiss = { MobileApprovalOAuth.cancel(ctx) })
-                    }
+                    }.onFailure { ctx.toast(it.message ?: tr("无法开始授权")) }
                 }
             }
             setup.notice?.let { Text(it, color = g.fgMuted, fontSize = 13.sp) }

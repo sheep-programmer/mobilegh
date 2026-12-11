@@ -32,7 +32,8 @@ fun SavedScreen() {
     var kindFilter by remember { mutableIntStateOf(0) }
     val filters = listOf(tr("全部"), "Issues", "Pull Requests", tr("仓库"), tr("讨论"))
 
-    val all = SavedItems.all()
+    val savedRevision by SavedItems.changes.collectAsState()
+    val all = remember(savedRevision) { SavedItems.all() }
     val filtered = when (kindFilter) {
         1 -> all.filter { it.kind == SavedKind.Issue }
         2 -> all.filter { it.kind == SavedKind.PullRequest }
@@ -75,16 +76,18 @@ fun SavedScreen() {
             } else {
                 ScrollbarLazyColumn(Modifier.weight(1f), state = state) {
                     items(filtered, key = { it.id }) { item ->
-                        SavedItemRow(item, onClick = {
-                            when (item.kind) {
-                                SavedKind.Issue -> nav.push(Screen.IssueDetail(item.owner, item.name, item.number ?: 0, false))
-                                SavedKind.PullRequest -> nav.push(Screen.IssueDetail(item.owner, item.name, item.number ?: 0, true))
-                                SavedKind.Repo -> nav.push(Screen.Repo(item.owner, item.name))
-                                SavedKind.Discussion -> nav.push(Screen.DiscussionDetail(item.owner, item.name, item.number ?: 0))
-                            }
-                        }, onRemove = {
-                            SavedItems.remove(item.id)
-                        })
+                        Box(Modifier.animateItem()) {
+                            SavedItemRow(item, onClick = {
+                                when (item.kind) {
+                                    SavedKind.Issue -> nav.push(Screen.IssueDetail(item.owner, item.name, item.number ?: 0, false))
+                                    SavedKind.PullRequest -> nav.push(Screen.IssueDetail(item.owner, item.name, item.number ?: 0, true))
+                                    SavedKind.Repo -> nav.push(Screen.Repo(item.owner, item.name))
+                                    SavedKind.Discussion -> nav.push(Screen.DiscussionDetail(item.owner, item.name, item.number ?: 0))
+                                }
+                            }, onRemove = {
+                                SavedItems.remove(item.id)
+                            })
+                        }
                     }
                 }
             }

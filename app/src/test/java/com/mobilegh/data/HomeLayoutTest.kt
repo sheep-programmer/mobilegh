@@ -147,4 +147,17 @@ class HomeLayoutTest {
         val l3 = store.read("alice")
         assertEquals(listOf("alice/pinned-2", "alice/pinned-3"), l3.favorites.map { it.fullName })
     }
+
+    @Test fun moveFavoriteToReordersWithinBoundsAndIgnoresInvalidIndices() {
+        store.toggleFavorite("alice", "mona", "one")
+        store.toggleFavorite("alice", "mona", "two")
+        store.toggleFavorite("alice", "mona", "three")
+        store.moveFavoriteTo("alice", 0, 2)
+        assertEquals(listOf("mona/two", "mona/three", "mona/one"), store.read("alice").favorites.map { it.fullName })
+        store.moveFavoriteTo("alice", 2, 0)
+        assertEquals(listOf("mona/one", "mona/two", "mona/three"), store.read("alice").favorites.map { it.fullName })
+        store.moveFavoriteTo("alice", -1, 1)
+        store.moveFavoriteTo("alice", 1, 9)
+        assertEquals(listOf("mona/one", "mona/two", "mona/three"), store.read("alice").favorites.map { it.fullName })
+    }
 }

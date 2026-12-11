@@ -3555,3 +3555,16 @@ GitHub 已停用旧版计费接口（410），登录网页会话即可直接在�
 将退出 @{0} 并自动切换到下一个已登录账号。	Sign out @{0} and automatically switch to the next signed-in account.
 将清除 @{0} 在本机的登录凭据并返回登录页。	Remove @{0}'s local credentials and return to the sign-in screen.
 将从多账号列表中移除 @{0} 在本机的凭据。	Remove @{0}'s local credentials from your account list.
+同步失败：{0}	Sync failed: {0}
+该子模块未提供目标地址	This submodule has no target URL
+复制带行号的链接	Copy permalink with line number
+已拒绝邀请	Invitation declined
+邀请你以「{0}」权限协作 · {1}	invited you with "{0}" access · {1}
+已删除搜索记录	Search history item removed
+已清空搜索历史	Search history cleared
+已移出最近浏览	Removed from recent repositories
+已清空最近浏览	Recent repositories cleared
+仅保存在本机，按账号区分；左滑或点右侧 ✕ 可移除	Stored locally per account; swipe left or tap ✕ to remove
+删除编辑记录需要 GitHub 网页会话，请在弹出的页面登录后重试。	Deleting edit history requires a GitHub web session. Sign in on the opened page and try again.
+登录 GitHub 网页以删除编辑记录	Sign in to GitHub Web to delete edit history
+正在保存文件…	Saving file…

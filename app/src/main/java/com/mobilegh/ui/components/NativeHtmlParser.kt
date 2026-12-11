@@ -83,6 +83,10 @@ internal object HtmlParser {
 
     private fun cacheKey(html: String, baseUrl: String) = "${html.length}:${html.hashCode()}:$baseUrl"
 
+    /** 仅查询内存解析缓存，不阻塞、不触发解析。 */
+    fun cached(html: String, baseUrl: String): ParsedHtml? =
+        synchronized(cache) { cache[cacheKey(html, baseUrl)] }
+
     /** 有缓存直接返回，没有则解析并缓存。可在任意线程调用。 */
     fun parseCached(html: String, baseUrl: String): ParsedHtml {
         val key = cacheKey(html, baseUrl)
@@ -148,7 +152,7 @@ internal object HtmlParser {
     /** 预先解析：文档/评论加载完成后在后台逐条解析好，并静默预下载前排图片，滑到时秒开 */
     suspend fun prewarm(htmls: List<String>, baseUrl: String) = kotlinx.coroutines.withContext(prewarmDispatcher) {
         val prefetched = HashSet<String>()
-        val imageBudget = 4
+        val imageBudget = 8
         for (html in htmls) {
             kotlinx.coroutines.yield()
             if (html.isNotBlank()) {

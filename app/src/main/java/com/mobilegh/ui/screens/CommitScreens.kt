@@ -166,7 +166,8 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
                         }
                         Spacer(Modifier.height(12.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Avatar(c.author?.avatarUrl, 22.dp, Modifier.clickable { c.author?.login?.let { nav.push(Screen.Profile(it)) } })
+                            val authorLogin = c.author?.login
+                            Avatar(c.author?.avatarUrl, 22.dp, if (authorLogin != null) Modifier.clickable { nav.push(Screen.Profile(authorLogin)) } else Modifier)
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 trf("{0} 于 {1} 提交", c.author?.login ?: c.commit.author?.name, fmtDateTime(c.commit.author?.date)),

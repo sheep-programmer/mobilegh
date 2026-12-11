@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,10 +20,10 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -88,10 +87,12 @@ import com.mobilegh.ui.components.Avatar
 import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.Chips
 import com.mobilegh.ui.components.ErrorState
+import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.Page
+import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.theme.Gh
 import java.text.NumberFormat
 import java.time.Instant
@@ -184,7 +185,7 @@ fun ContributorsScreen(owner: String, name: String) {
                 Modifier.padding(pad).fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Loading(Modifier.size(48.dp))
+                Loading(Modifier.fillMaxWidth().height(48.dp))
                 Text(tr("正在加载贡献统计…"), color = g.fgMuted, fontSize = 13.sp)
                 Text(tr("GitHub 首次计算可能需要一些时间"), Modifier.padding(16.dp), color = g.fgMuted, fontSize = 12.sp)
             }
@@ -324,7 +325,7 @@ private fun ContributionNotice(message: String, loading: Boolean, retry: () -> U
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(8.dp))
         .background(g.attentionSubtle).padding(12.dp)) {
         Text(message, color = g.fg, fontSize = 12.sp)
-        TextButton(onClick = retry, enabled = !loading) { Text(if (loading) tr("正在重试…") else tr("重新获取统计")) }
+        SectionActionChip(if (loading) tr("正在重试…") else tr("重新获取统计"), enabled = !loading, onClick = retry)
     }
 }
 
@@ -529,8 +530,12 @@ private fun PersonActivitySection(owner: String, name: String, login: String) {
             },
         )
         if (loading) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Loading(Modifier.size(16.dp))
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Gh.c.fgMuted)
                 MutedText(tr("正在读取更早的提交…"))
             }
         } else if (hasEarlier) {
@@ -540,16 +545,8 @@ private fun PersonActivitySection(owner: String, name: String, login: String) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MutedText(trf("已显示最近 {0} 周", shown.weekly.size))
-                TextButton(
-                    onClick = {
-                        if (!loading) weeksCount = (weeksCount + 3).coerceAtMost(52)
-                    },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Oc(R.drawable.oc_history, Gh.c.accent, 14.dp)
-                        Text(tr("往回加载更早 3 周"), color = Gh.c.accent, fontSize = 12.sp)
-                    }
+                SectionActionChip(tr("往回加载更早 3 周")) {
+                    if (!loading) weeksCount = (weeksCount + 3).coerceAtMost(52)
                 }
             }
         } else if (shown.truncated) {
@@ -558,11 +555,15 @@ private fun PersonActivitySection(owner: String, name: String, login: String) {
     }
     error?.let {
         MutedText(it)
-        TextButton(onClick = { attempt++ }, enabled = !loading) { Text(tr("重试")) }
+        SectionActionChip(tr("重试"), enabled = !loading) { attempt++ }
     }
     if (activity == null && error == null) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Loading(Modifier.size(20.dp))
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Gh.c.fgMuted)
             MutedText(tr("正在加载最近 3 周趋势…"))
         }
     }
@@ -582,15 +583,19 @@ private fun AuthorLookupCard(owner: String, name: String, login: String) {
                 count == 0L -> MutedText(tr("默认分支上没有这个作者的提交。"))
                 count != null -> {
                     Text(trf("默认分支共 {0} 次提交", contributionCount(count)), color = g.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    TextButton(onClick = { nav.push(Screen.Commits(owner, name, null, author = login)) }) { Text(tr("查看逐笔提交")) }
+                    SectionActionChip(tr("查看逐笔提交")) { nav.push(Screen.Commits(owner, name, null, author = login)) }
                     PersonActivitySection(owner, name, login)
                 }
                 loader.error != null -> {
                     MutedText(loader.error!!)
-                    TextButton(onClick = { loader.load(true) }, enabled = !loader.loading) { Text(tr("重试")) }
+                    SectionActionChip(tr("重试"), enabled = !loader.loading) { loader.load(true) }
                 }
-                else -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Loading(Modifier.size(20.dp))
+                else -> Row(
+                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = g.fgMuted)
                     MutedText(tr("正在查找…"))
                 }
             }
@@ -619,9 +624,11 @@ private fun LazyListScope.exactLoginLookup(
     showButton: Boolean, onLookup: (String) -> Unit,
 ) {
     if (showButton && LOGIN_PATTERN.matches(query.trim())) item {
-        TextButton(onClick = { onLookup(query.trim()) }, Modifier.padding(horizontal = 16.dp)) {
-            Text(trf("在整个仓库中查找 @{0}", query.trim()), color = Gh.c.accent)
-        }
+        GhButton(
+            trf("在整个仓库中查找 @{0}", query.trim()),
+            modifier = Modifier.padding(horizontal = 16.dp),
+            onClick = { onLookup(query.trim()) },
+        )
     }
     lookup?.let { login -> item { AuthorLookupCard(owner, name, login) } }
 }
@@ -635,19 +642,19 @@ private fun ContributorScanStatus(state: ContributorListState, matches: Int, onS
     Column(Modifier.padding(horizontal = 16.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         when (state.scanPhase) {
             ContributorScanPhase.Scanning -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Loading(Modifier.size(16.dp))
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = g.fgMuted)
                 Text(progress, Modifier.weight(1f), color = g.fgMuted, fontSize = 12.sp)
-                TextButton(onClick = onStop) { Text(tr("停止检索")) }
+                SectionActionChip(tr("停止检索"), onClick = onStop)
             }
             ContributorScanPhase.Complete -> Text(trf("已检索全部 {0} 人，找到 {1} 位", scanned, matches), color = g.fgMuted, fontSize = 12.sp)
             ContributorScanPhase.Stopped -> Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(trf("已停止检索：已检索 {0} 人，找到 {1} 位", scanned, matches), Modifier.weight(1f), color = g.fgMuted, fontSize = 12.sp)
-                TextButton(onClick = onResume) { Text(tr("继续检索")) }
+                SectionActionChip(tr("继续检索"), onClick = onResume)
             }
             ContributorScanPhase.Failed -> {
                 Text(progress, color = g.fgMuted, fontSize = 12.sp)
                 MutedText(state.error.orEmpty(), g.danger)
-                TextButton(onClick = onResume) { Text(tr("重试")) }
+                SectionActionChip(tr("重试"), onClick = onResume)
             }
             ContributorScanPhase.Off -> Unit
         }
@@ -661,17 +668,19 @@ private fun ContributorLoadMore(state: ContributorListState, onLoad: () -> Unit,
     val error = state.error
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         when {
-            state.busy -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Loading(Modifier.size(20.dp))
+            state.busy -> Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = g.fgMuted)
                 MutedText(tr("正在加载更多贡献者…"))
             }
             error != null -> {
                 MutedText(error, g.danger)
-                TextButton(onClick = onRetry) { Text(tr("重试")) }
+                SectionActionChip(tr("重试"), onClick = onRetry)
             }
-            else -> TextButton(onClick = onLoad) {
-                Text(trf("加载更多贡献者（已加载 {0} 人）", state.records.size), color = g.accent)
-            }
+            else -> GhButton(trf("加载更多贡献者（已加载 {0} 人）", state.records.size), onClick = onLoad)
         }
     }
 }
@@ -813,7 +822,7 @@ private fun ContributionEmpty(title: String, detail: String, loading: Boolean = 
         Oc(R.drawable.oc_people, Gh.c.fgMuted, 28.dp)
         Text(title, color = Gh.c.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         Text(detail, color = Gh.c.fgMuted, fontSize = 13.sp)
-        if (retry != null) TextButton(onClick = retry, enabled = !loading) { Text(if (loading) tr("正在加载…") else tr("重试")) }
+        if (retry != null) SectionActionChip(if (loading) tr("正在加载…") else tr("重试"), enabled = !loading, onClick = retry)
     }
 }
 
@@ -835,26 +844,26 @@ internal fun ContributorPreview(owner: String, name: String, loader: com.mobileg
     }
     val snapshot = loader.data
     Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // Keep title and action on separate lines so large fonts never squeeze the link out.
+        // Keep title and action on separate lines so large fonts never squeeze the action out.
         Text(tr("贡献者"), color = g.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        TextButton(onClick = { nav.push(Screen.Contributors(owner, name)) }) {
-            Text(tr("详细统计"), color = g.accent)
-            Spacer(Modifier.size(6.dp))
-            Oc(R.drawable.oc_chevron_right, g.accent, 12.dp)
-        }
+        SectionActionChip(tr("详细统计")) { nav.push(Screen.Contributors(owner, name)) }
         when {
-            snapshot == null && loader.error == null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                Loading(Modifier.size(32.dp))
+            snapshot == null && loader.error == null -> Row(
+                Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = g.fgMuted)
                 Text(tr("正在加载贡献者…"), color = g.fgMuted, fontSize = 12.sp)
             }
             snapshot == null -> {
                 Text(loader.error ?: tr("贡献者暂不可用"), color = g.fgMuted, fontSize = 12.sp)
-                TextButton(onClick = { loader.load(true) }, enabled = !loader.loading) { Text(tr("重试")) }
+                SectionActionChip(tr("重试"), enabled = !loader.loading) { loader.load(true) }
             }
             snapshot.records.isEmpty() -> {
                 MutedText(snapshot.message ?: tr("GitHub 未返回贡献者数据"))
                 if (snapshot.status == ContributionStatus.Pending) {
-                    TextButton(onClick = { loader.load(true) }, enabled = !loader.loading) { Text(tr("重试")) }
+                    SectionActionChip(tr("重试"), enabled = !loader.loading) { loader.load(true) }
                 }
             }
             else -> {

@@ -31,6 +31,10 @@ class ThreadWriteSafetyTest {
         // A pre-existing reaction unknown to this screen is removed by the server.
         assertEquals(2, settledReactionCount(3, false, false))
         assertEquals(0, settledReactionCount(0, false, false))
+        assertEquals(false, optimisticReactionKnownMine(null, 0))
+        assertEquals(null, optimisticReactionKnownMine(null, 3))
+        assertEquals(true, optimisticReactionKnownMine(true, 3))
+        assertEquals(false, optimisticReactionKnownMine(false, 3))
     }
 
     @Test fun failedCompletionRestoresLocalUnreadOverride() {

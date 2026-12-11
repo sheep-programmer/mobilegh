@@ -78,8 +78,8 @@ object Api {
     val http: OkHttpClient by lazy {
         OkHttpClient.Builder().proxySelector(AppNetwork.proxySelector())
             .cache(cache)
-            .dispatcher(Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 16 })
-            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+            .dispatcher(Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 24 })
+            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .authenticator { _, response ->

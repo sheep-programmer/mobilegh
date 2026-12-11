@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import com.mobilegh.data.ImageFetch
 import com.mobilegh.data.VideoRoute
 import kotlinx.coroutines.Dispatchers
@@ -135,7 +136,10 @@ fun HtmlView(
         retain("parsed-html:$key") { mutableStateOf<RenderedDocument?>(null) }
     }
     var parsed by remember(html, baseUrl, retained) {
-        mutableStateOf(retained?.value?.takeIf { it.html == html && it.baseUrl == baseUrl }?.parsed)
+        mutableStateOf(
+            retained?.value?.takeIf { it.html == html && it.baseUrl == baseUrl }?.parsed
+                ?: HtmlParser.cached(html, baseUrl),
+        )
     }
     LaunchedEffect(html, baseUrl, retained) {
         if (parsed == null) {
@@ -146,12 +150,7 @@ fun HtmlView(
     }
     val parsedValue = parsed
     if (parsedValue == null) {
-        Box(
-            modifier.fillMaxWidth().heightIn(min = 48.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(tr("正在准备正文…"), color = Gh.c.fgMuted, fontSize = 13.sp)
-        }
+        Loading(modifier.fillMaxWidth().heightIn(min = 48.dp))
         return
     }
     DocumentTranslationContent(parsedValue, allowTranslation) { header, translate ->
@@ -634,10 +633,16 @@ private fun BlockImage(block: HtmlBlock.Image) {
             onLongClick = if (link == null) null else if (openOnTap != null) preview else ({ openLink(link, alt) }),
         )
     val loaded = bmp
+    val initiallyCached = remember(requestKey) { loaded != null }
+    val imageAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (loaded != null) 1f else 0f,
+        animationSpec = if (initiallyCached) androidx.compose.animation.core.snap() else tween(160),
+        label = "block-image-alpha",
+    )
     val shape = RoundedCornerShape(8.dp)
     Box(viewport) {
         if (loaded != null) {
-            Image(loaded, alt.ifBlank { null }, base, contentScale = ContentScale.FillWidth)
+            Image(loaded, alt.ifBlank { null }, base.graphicsLayer { alpha = imageAlpha }, contentScale = ContentScale.FillWidth)
         } else if (failed) {
             Box(
                 Modifier.fillMaxWidth()
@@ -774,6 +779,12 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp = Dp.Unspecified) {
             onLongClick = if (link == null) null else if (openOnTap != null) preview else ({ openLink(link, img.alt) }),
         )
     val loaded = bmp
+    val rowInitiallyCached = remember(requestKey) { loaded != null }
+    val rowAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (loaded != null) 1f else 0f,
+        animationSpec = if (rowInitiallyCached) androidx.compose.animation.core.snap() else tween(150),
+        label = "row-image-alpha",
+    )
     Box(viewport) {
         if (loaded == null) {
             val placeholderH = when {
@@ -857,7 +868,7 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp = Dp.Unspecified) {
             // width 会被限制在可用宽度内，再按宽高比定高度，超宽的图不会变形
             Image(
                 loaded, img.alt.ifBlank { null },
-                click.width(w.dp).aspectRatio(aspect),
+                click.width(w.dp).aspectRatio(aspect).graphicsLayer { alpha = rowAlpha },
                 contentScale = ContentScale.FillWidth,
             )
         }

@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -27,40 +29,55 @@ data class SavedItem(
 
 object SavedItems {
     private var prefs: android.content.SharedPreferences? = null
+    @Volatile private var cachedKey: String? = null
+    @Volatile private var cachedItems: List<SavedItem> = emptyList()
     var revision by mutableIntStateOf(0)
         private set
+    private val _changes = MutableStateFlow(0)
+    val changes: StateFlow<Int> get() = _changes
     private val json = Json { ignoreUnknownKeys = true }
 
     fun init(context: Context) {
         prefs = context.applicationContext.getSharedPreferences("saved_items_v1", Context.MODE_PRIVATE)
+        cachedKey = null
     }
 
     private fun key(): String = Session.login?.let { "saved:$it" } ?: "saved:anonymous"
 
     fun all(): List<SavedItem> {
-        revision
+        val rev = revision
+        val k = "$rev:${key()}"
+        if (cachedKey == k) return cachedItems
         val p = prefs ?: return emptyList()
-        val raw = p.getString(key(), null) ?: return emptyList()
-        return runCatching { json.decodeFromString<List<SavedItem>>(raw) }.getOrDefault(emptyList())
+        val raw = p.getString(key(), null)
+        val loaded = if (raw == null) emptyList() else runCatching { json.decodeFromString<List<SavedItem>>(raw) }.getOrDefault(emptyList())
+        cachedKey = k
+        cachedItems = loaded
+        return loaded
     }
 
     fun isSaved(id: String): Boolean = all().any { it.id == id }
 
     fun count(): Int = all().size
 
-    fun save(item: SavedItem) {
+    private fun commit(next: List<SavedItem>) {
         val p = prefs ?: return
+        p.edit().putString(key(), json.encodeToString(next)).apply()
+        val nextRev = revision + 1
+        cachedKey = "$nextRev:${key()}"
+        cachedItems = next
+        revision = nextRev
+        _changes.value = nextRev
+    }
+
+    fun save(item: SavedItem) {
         val current = all().filter { it.id != item.id }.toMutableList()
         current.add(0, item)
-        p.edit().putString(key(), json.encodeToString(current)).apply()
-        revision++
+        commit(current)
     }
 
     fun remove(id: String) {
-        val p = prefs ?: return
-        val current = all().filter { it.id != id }
-        p.edit().putString(key(), json.encodeToString(current)).apply()
-        revision++
+        commit(all().filter { it.id != id })
     }
 
     fun toggle(item: SavedItem): Boolean {

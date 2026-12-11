@@ -228,6 +228,12 @@ fun RepoScreen(owner: String, name: String) {
     }) {
         repo.refreshSilently()
         readme.refreshSilently()
+        releaseCount.refreshSilently()
+        openPulls.refreshSilently()
+        discussionInfo.refreshSilently()
+    }
+    OnRepoChanged(owner, name, RepoWrite.DISCUSSIONS, canRefresh = ::canRefreshRepo) {
+        discussionInfo.refreshSilently()
     }
     val ownStarWrite = retain("repo-own-star-write") { intArrayOf(0) }
     OnRepoChanged(owner, name, REPO_STAR_CHANGE, canRefresh = {
@@ -635,7 +641,7 @@ fun RepoScreen(owner: String, name: String) {
                                             linkedImagesOpenLink = true, translate = translate,
                                         )
                                     }
-                                    html != null || readme.loading -> LoadingSkeleton(Modifier.padding(horizontal = 16.dp))
+                                    html != null || readme.loading -> Loading(Modifier.fillMaxWidth().height(120.dp))
                                     readme.error != null -> ErrorState(readme.error!!, Modifier.fillMaxWidth()) { readme.load(true) }
                                     else -> Text(tr("该仓库没有 README"), Modifier.padding(16.dp), color = g.fgMuted)
                                 }

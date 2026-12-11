@@ -218,7 +218,7 @@ object RepoGovernance {
         require(size <= RELEASE_ASSET_MAX) { tr("单个附件不能超过 2 GB") }
         val resp = Api.uploadRaw(releaseAssetUploadUrl(o, n, releaseId, fileName), mediaType, size, open)
         Api.ensureOk(resp)
-        return Api.json.decodeFromString(resp.body)
+        return Api.json.decodeFromString<Asset>(resp.body).also { RepoWrite.changed(o, n) }
     }
 
     suspend fun updateReleaseAsset(
@@ -227,9 +227,11 @@ object RepoGovernance {
         assetId: Long,
         fileName: String,
         label: String?,
-    ): Asset = Api.send("PATCH", releaseAssetPath(o, n, assetId), releaseAssetUpdateBody(fileName, label))
+    ): Asset = Api.send<Asset>("PATCH", releaseAssetPath(o, n, assetId), releaseAssetUpdateBody(fileName, label))
+        .also { RepoWrite.changed(o, n) }
 
     suspend fun deleteReleaseAsset(o: String, n: String, assetId: Long) {
         Api.exec("DELETE", releaseAssetPath(o, n, assetId))
+        RepoWrite.changed(o, n)
     }
 }

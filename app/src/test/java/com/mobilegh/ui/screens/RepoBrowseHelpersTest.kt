@@ -5,7 +5,10 @@ import com.mobilegh.data.Commit
 import com.mobilegh.data.CommitInfo
 import com.mobilegh.data.GitActor
 import com.mobilegh.data.Content
+import com.mobilegh.data.Repo
+import com.mobilegh.data.User
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -76,5 +79,15 @@ class RepoBrowseHelpersTest {
         assertEquals(4, first.size)
         assertSame(first, pf.lines)
         assertTrue(ParsedFile(CommitFile(filename = "b.bin", status = "modified")).lines.isEmpty())
+    }
+
+    @Test fun allowForkingSwitchIsOnlyActionableForUnarchivedPrivateOrOrgRepos() {
+        val user = User(login = "alice", type = "User")
+        val org = User(login = "acme", type = "Organization")
+        assertFalse(canToggleRepoForking(Repo(name = "pub", owner = user, isPrivate = false, archived = false)))
+        assertTrue(canToggleRepoForking(Repo(name = "priv", owner = user, isPrivate = true, archived = false)))
+        assertTrue(canToggleRepoForking(Repo(name = "org-pub", owner = org, isPrivate = false, archived = false)))
+        assertFalse(canToggleRepoForking(Repo(name = "priv-arch", owner = user, isPrivate = true, archived = true)))
+        assertFalse(canToggleRepoForking(Repo(name = "org-arch", owner = org, isPrivate = false, archived = true)))
     }
 }

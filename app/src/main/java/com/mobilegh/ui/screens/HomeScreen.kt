@@ -1,5 +1,12 @@
 package com.mobilegh.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +32,7 @@ import com.mobilegh.R
 import com.mobilegh.data.BuiltinShortcut
 import com.mobilegh.data.GitHub
 import com.mobilegh.data.HomePrefs
+import com.mobilegh.data.InvitationChanges
 import com.mobilegh.data.Involvement
 import com.mobilegh.data.IssueQuery
 import com.mobilegh.data.Session
@@ -63,12 +71,30 @@ fun HomeScreen() {
         }
     }
     RefreshProfileOnChange(me)
+    com.mobilegh.nav.OnRepoChanged(com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.SOCIAL) { me.refreshSilently() }
+    com.mobilegh.nav.OnRepoChanged(com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.REPOS) { me.refreshSilently() }
     val userStatus = rememberLoader("home-status:$login") { runCatching { UserStatusApi.getStatus(login, isViewer = true) }.getOrNull() }
     var showStatusSheet by remember { mutableStateOf(false) }
     var showProfilePopup by remember { mutableStateOf(false) }
-    val repoInvites = rememberLoader("home-repo-invites") { GitHub.repoInvitations(it).size }
-    val orgInvites = rememberLoader("home-org-invites") { GitHub.orgInvitations(it).size }
-    val invitationCount = ((repoInvites.data ?: 0) + (orgInvites.data ?: 0)).takeIf { it > 0 }
+    val repoInvites = rememberLoader("home-repo-invites") { GitHub.repoInvitations(it) }
+    val orgInvites = rememberLoader("home-org-invites") { GitHub.orgInvitations(it) }
+    val inviteVersion by InvitationChanges.version.collectAsState()
+    val hiddenInvites by InvitationChanges.hidden.collectAsState()
+    val homeGeneration = Session.generation
+    val observedInviteVersion = retain("home-invites-version:$login") { mutableIntStateOf(inviteVersion) }
+    LaunchedEffect(inviteVersion) {
+        if (observedInviteVersion.intValue != inviteVersion) {
+            observedInviteVersion.intValue = inviteVersion
+            repoInvites.refreshSilently()
+            orgInvites.refreshSilently()
+        }
+    }
+    val visibleRepoInvites = repoInvites.data.orEmpty().count { !InvitationChanges.isHidden(hiddenInvites, homeGeneration, "r", it.id.toString()) }
+    val visibleOrgInvites = orgInvites.data.orEmpty().count {
+        val orgLogin = it.organization.login
+        orgLogin.isBlank() || !InvitationChanges.isHidden(hiddenInvites, homeGeneration, "o", orgLogin)
+    }
+    val invitationCount = (visibleRepoInvites + visibleOrgInvites).takeIf { it > 0 }
     val pinned = rememberLoader("home-pinned:$login") { runCatching { GitHub.pinned(login) }.getOrDefault(emptyList()) }
     val state = rememberLazyListState()
     val layout = HomePrefs.layout()
@@ -110,6 +136,7 @@ fun HomeScreen() {
     var pickingIssueRepo by remember { mutableStateOf(false) }
     var creatingBusy by remember { mutableStateOf(false) }
     var creatingError by remember { mutableStateOf<String?>(null) }
+    var syncingPinned by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val unread by Badges.unreadFlow.collectAsState()
@@ -177,8 +204,14 @@ fun HomeScreen() {
                 modifier = Modifier.fillMaxSize(),
                 state = state,
             ) {
-                invitationCount?.let { n ->
-                    item { HomeInviteBanner(n) { nav.push(Screen.Invitations) } }
+                item {
+                    AnimatedVisibility(
+                        visible = invitationCount != null,
+                        enter = fadeIn() + expandVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+                        exit = fadeOut() + shrinkVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+                    ) {
+                        HomeInviteBanner(invitationCount ?: 0) { nav.push(Screen.Invitations) }
+                    }
                 }
 
                 // 1. 我的工作区块（排在最上方）
@@ -211,14 +244,24 @@ fun HomeScreen() {
                         tr("收藏夹"),
                         trailing = {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                SectionActionChip(tr("同步"), tooltip = tr("同步 GitHub 置顶仓库")) {
+                                SectionActionChip(tr("同步"), tooltip = tr("同步 GitHub 置顶仓库"), enabled = !syncingPinned) {
+                                    if (syncingPinned) return@SectionActionChip
+                                    syncingPinned = true
                                     scope.launch {
-                                        val pins = runCatching { GitHub.pinned(login) }.getOrDefault(emptyList())
-                                        if (pins.isNotEmpty()) {
-                                            HomePrefs.syncWithPinned(pins, merge = true)
-                                            snackbar.showSnackbar(trf("已同步 {0} 个 GitHub 置顶仓库", pins.size))
-                                        } else {
-                                            snackbar.showSnackbar(tr("GitHub 暂无置顶仓库"))
+                                        try {
+                                            val pins = GitHub.pinned(login)
+                                            if (pins.isNotEmpty()) {
+                                                HomePrefs.syncWithPinned(pins, merge = true)
+                                                snackbar.showSnackbar(trf("已同步 {0} 个 GitHub 置顶仓库", pins.size))
+                                            } else {
+                                                snackbar.showSnackbar(tr("GitHub 暂无置顶仓库"))
+                                            }
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Throwable) {
+                                            snackbar.showSnackbar(trf("同步失败：{0}", e.friendly()))
+                                        } finally {
+                                            syncingPinned = false
                                         }
                                     }
                                 }
@@ -254,15 +297,26 @@ fun HomeScreen() {
                                         tr("同步 GitHub 置顶"),
                                         icon = R.drawable.oc_sync,
                                         primary = true,
+                                        enabled = !syncingPinned,
                                     ) {
+                                        if (syncingPinned) return@GhButton
+                                        syncingPinned = true
                                         scope.launch {
-                                            val pins = runCatching { GitHub.pinned(login) }.getOrDefault(emptyList())
-                                            if (pins.isNotEmpty()) {
-                                                HomePrefs.syncWithPinned(pins, merge = true)
-                                                snackbar.showSnackbar(trf("已同步 {0} 个 GitHub 置顶仓库", pins.size))
-                                            } else {
-                                                snackbar.showSnackbar(tr("GitHub 暂无置顶仓库，去添加常用仓库"))
-                                                nav.push(Screen.AddFavorites)
+                                            try {
+                                                val pins = GitHub.pinned(login)
+                                                if (pins.isNotEmpty()) {
+                                                    HomePrefs.syncWithPinned(pins, merge = true)
+                                                    snackbar.showSnackbar(trf("已同步 {0} 个 GitHub 置顶仓库", pins.size))
+                                                } else {
+                                                    snackbar.showSnackbar(tr("GitHub 暂无置顶仓库，去添加常用仓库"))
+                                                    nav.push(Screen.AddFavorites)
+                                                }
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: Throwable) {
+                                                snackbar.showSnackbar(trf("同步失败：{0}", e.friendly()))
+                                            } finally {
+                                                syncingPinned = false
                                             }
                                         }
                                     }

@@ -49,7 +49,14 @@ internal fun rememberRepoReadme(
     val retained = retain("repo-rendered:$positionKey") { mutableStateOf<RepoReadmeDocument?>(null) }
     // Returning to the page needs the real item sizes on the first layout. A refresh also keeps
     // the previous document laid out until the replacement is ready.
-    var rendered by remember(retained, html, ref) { mutableStateOf(retained.value) }
+    var rendered by remember(retained, html, ref) {
+        val current = retained.value?.takeIf { it.html == html && it.ref == ref }
+        val instant = current ?: html?.let { raw ->
+            val baseUrl = resolveBaseUrl(raw)
+            HtmlParser.cached(raw, baseUrl)?.let { RepoReadmeDocument(raw, ref, baseUrl, it) }
+        }
+        mutableStateOf(instant ?: retained.value)
+    }
     LaunchedEffect(retained, html, ref) {
         if (html == null) {
             retained.value = null
@@ -57,7 +64,11 @@ internal fun rememberRepoReadme(
         } else if (rendered?.html != html || rendered?.ref != ref) {
             val result = withContext(Dispatchers.Default) {
                 val baseUrl = resolveBaseUrl(html)
-                RepoReadmeDocument(html, ref, baseUrl, HtmlParser.parseCached(html, baseUrl))
+                val parsed = HtmlParser.parseCached(html, baseUrl)
+                val doc = RepoReadmeDocument(html, ref, baseUrl, parsed)
+                val headBlocks = doc.chunks.firstOrNull() ?: parsed.blocks
+                HtmlParser.extractImageUrls(headBlocks, limit = 8).forEach(com.mobilegh.data.ImageFetch::prefetch)
+                doc
             }
             retained.value = result
             rendered = result

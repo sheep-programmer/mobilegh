@@ -337,12 +337,28 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
     /** 写入成功后刷新导航栈里同一仓库的列表（状态、新建会改变列表内容） */
     fun refreshIssueList() = nav.refreshRetained { s -> s is Screen.Issues && s.owner.equals(owner, true) && s.name.equals(name, true) }
 
+    val ownIssueWrite = retain("issue-own-write") { intArrayOf(0) }
+    com.mobilegh.nav.OnRepoChanged(owner, name, com.mobilegh.data.RepoWrite.ISSUES, canRefresh = {
+        nav.top === entry && !issueLoader.loading && !writing
+    }) {
+        if (com.mobilegh.data.RepoChanges.version(owner, name, com.mobilegh.data.RepoWrite.ISSUES) != ownIssueWrite[0]) {
+            issueLoader.refreshSilently()
+            if (isPull) {
+                pullLoader.refreshSilently()
+                reviewsLoader.refreshSilently()
+                checksLoader.refreshSilently()
+            }
+            commentsLoader.refreshSilently()
+        }
+    }
+
     fun write(onSuccess: () -> Unit = {}, block: suspend () -> Unit) {
         if (writing) return
         writing = true
         entry.scope.launch {
             try {
                 block()
+                ownIssueWrite[0] = com.mobilegh.data.RepoChanges.version(owner, name, com.mobilegh.data.RepoWrite.ISSUES)
                 onSuccess()
                 reload()
             } catch (e: CancellationException) {
@@ -360,6 +376,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
         if (id.isNullOrBlank()) return
         write {
             GitHub.setPullDraft(id, draft)
+            com.mobilegh.data.RepoWrite.changed(owner, name, com.mobilegh.data.RepoWrite.ISSUES)
             ctx.toast(if (draft) tr("已转为草稿") else tr("已标记为可评审"))
         }
     }
@@ -753,7 +770,8 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                                 }
                                 Oc(icon, color, 16.dp)
                                 Spacer(Modifier.width(8.dp))
-                                Avatar(e.user?.avatarUrl, 20.dp, Modifier.clickable { e.user?.let { nav.push(Screen.Profile(it.login)) } })
+                                val reviewerLogin = e.user?.login
+                                Avatar(e.user?.avatarUrl, 20.dp, if (reviewerLogin != null) Modifier.clickable { nav.push(Screen.Profile(reviewerLogin)) } else Modifier)
                                 Spacer(Modifier.width(6.dp))
                                 Text("${e.user?.login ?: ""} $label · ${relTime(e.submittedAt)}", fontSize = 13.sp, color = g.fgMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
@@ -782,7 +800,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                             if (moreFailed) {
                                 Text(tr("更多评论加载失败，点按重试"), fontSize = 13.sp, color = g.fgMuted)
                             } else {
-                                CircularProgressIndicator(Modifier.size(24.dp), color = g.fgMuted, strokeWidth = 2.dp)
+                                Loading(Modifier.fillMaxWidth().height(40.dp))
                             }
                         }
                     }
@@ -1373,8 +1391,14 @@ private fun EditHistoryDialog(nodeId: String, title: String, onDismiss: () -> Un
                 deleteError = null
                 scope.launch {
                     try {
+                        ContentEdits.delete(target.id)
                         result = Result.success(ContentEdits.applyLocalDelete(result?.getOrNull().orEmpty(), target.id, Session.login ?: "mobilegh"))
                         pendingDelete = null
+                    } catch (_: WebSessionMissing) {
+                        deleteError = tr("删除编辑记录需要 GitHub 网页会话，请在弹出的页面登录后重试。")
+                        GitHubWebLogin.request(tr("登录 GitHub 网页以删除编辑记录"))
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         deleteError = e.message ?: tr("删除失败")
                     } finally {

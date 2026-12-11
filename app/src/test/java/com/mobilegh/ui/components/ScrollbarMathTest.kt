@@ -1,6 +1,8 @@
 package com.mobilegh.ui.components
 
+import androidx.compose.animation.core.FloatExponentialDecaySpec
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ScrollbarMathTest {
@@ -21,5 +23,21 @@ class ScrollbarMathTest {
         // 只见过前两项：其余按中位数（100）估算
         assertEquals(3 to 50, estimateScrollTarget(10, mapOf(0 to 100, 1 to 100), 300f, 0.5f))
         assertEquals(0 to 0, estimateScrollTarget(0, emptyMap(), 300f, 0.5f))
+    }
+
+    @Test fun dampedFlingDeceleratesSmoothlyAndMonotonically() {
+        val spec = FloatExponentialDecaySpec(
+            frictionMultiplier = DAMPED_FLING_FRICTION,
+            absVelocityThreshold = DAMPED_FLING_VELOCITY_THRESHOLD,
+        )
+        val initialVelocity = 4000f
+        val durationNanos = spec.getDurationNanos(0f, initialVelocity)
+        val totalDistance = spec.getTargetValue(0f, initialVelocity)
+        assertTrue("expected noticeable damped glide distance, got $totalDistance", totalDistance > 1000f)
+        assertTrue("expected gradual stop duration > 1s, got ${durationNanos / 1_000_000L}ms", durationNanos > 1_000_000_000L)
+        val vQuarter = spec.getVelocityFromNanos(durationNanos / 4, 0f, initialVelocity)
+        val vHalf = spec.getVelocityFromNanos(durationNanos / 2, 0f, initialVelocity)
+        val vThreeQuarters = spec.getVelocityFromNanos(durationNanos * 3 / 4, 0f, initialVelocity)
+        assertTrue(initialVelocity > vQuarter && vQuarter > vHalf && vHalf > vThreeQuarters && vThreeQuarters > 0f)
     }
 }

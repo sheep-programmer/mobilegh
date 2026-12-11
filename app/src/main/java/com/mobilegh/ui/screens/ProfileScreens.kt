@@ -61,7 +61,9 @@ import com.mobilegh.data.StargazerPage
 import com.mobilegh.data.User
 import com.mobilegh.data.UserStatus
 import com.mobilegh.data.UserStatusApi
+import com.mobilegh.data.RepoWrite
 import com.mobilegh.nav.LocalEntry
+import com.mobilegh.nav.OnRepoChanged
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Loader
 import com.mobilegh.nav.PagerPage
@@ -365,6 +367,7 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
     val userStatus = rememberLoader("status:$login") { runCatching { UserStatusApi.getStatus(login, isViewer = isSelf) }.getOrNull() }
     var showStatusDialog by remember { mutableStateOf(false) }
     val following = retain("following:$login") { mutableStateOf<Boolean?>(null) }
+    val followBusy = retain("following-busy:$login") { mutableStateOf(false) }
     // 状态查询失败要记下来并给出重试；LaunchedEffect 只在登录名变化时跑一次，否则关注按钮会一直禁用
     val followFailed = retain("following-failed:$login") { mutableStateOf(false) }
     var followRetry by remember(login) { mutableIntStateOf(0) }
@@ -378,6 +381,10 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
     }
     var showOrgs by remember(login) { mutableStateOf(false) }
     val state = rememberLazyListState()
+    if (isSelf) {
+        OnRepoChanged(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.SOCIAL) { user.refreshSilently() }
+        OnRepoChanged(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.REPOS) { user.refreshSilently() }
+    }
     if (me) com.mobilegh.nav.OnTabReselect(Tab.Me) { state.animateScrollToItem(0) }
 
     Page(
@@ -405,12 +412,22 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
                 ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state) {
                     item { ProfileHeader(
                         u, isSelf, following.value, followFailed.value,
+                        followBusy = followBusy.value,
                         status = userStatus.data,
                         onEditStatus = if (isSelf) ({ showStatusDialog = true }) else null,
                         onRetryFollow = { followFailed.value = false; followRetry++ },
                     ) { on ->
-                        following.value = on
-                        entry.act({ following.value = !on; ctx.toast(it) }) { GitHub.follow(login, on) }
+                        if (followBusy.value) return@ProfileHeader
+                        followBusy.value = true
+                        entry.act(
+                            onError = { followBusy.value = false; ctx.toast(it) },
+                            onDone = { followBusy.value = false },
+                        ) {
+                            GitHub.follow(login, on)
+                            following.value = on
+                            followFailed.value = false
+                            user.refreshSilently()
+                        }
                     } }
                     val orgList = orgs.data.orEmpty()
                     if (orgList.isNotEmpty()) item {
@@ -525,6 +542,7 @@ private fun ProfileHeader(
     isSelf: Boolean,
     following: Boolean?,
     followFailed: Boolean,
+    followBusy: Boolean = false,
     status: UserStatus? = null,
     onEditStatus: (() -> Unit)? = null,
     onRetryFollow: () -> Unit,
@@ -606,12 +624,12 @@ private fun ProfileHeader(
         }
         if (!isSelf) {
             Spacer(Modifier.height(12.dp))
-            if (following == true) GhButton(tr("取消关注"), Modifier.fillMaxWidth()) { onFollow(false) }
+            if (following == true) GhButton(tr("取消关注"), Modifier.fillMaxWidth(), enabled = !followBusy) { onFollow(false) }
             // 状态未知时：查询中禁用；查询失败则允许直接关注（PUT 是幂等的，已关注时也只会确认），并提供重试
-            else GhButton(tr("关注"), Modifier.fillMaxWidth(), primary = true, enabled = following != null || followFailed) { onFollow(true) }
-            if (following == null && followFailed) Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            else GhButton(tr("关注"), Modifier.fillMaxWidth(), primary = true, enabled = !followBusy && (following != null || followFailed)) { onFollow(true) }
+            if (following == null && followFailed) Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("关注状态读取失败"), Modifier.weight(1f), fontSize = 13.sp, color = g.fgMuted)
-                TextLink(tr("重试"), onClick = onRetryFollow)
+                SectionActionChip(tr("重试"), onClick = onRetryFollow)
             }
         }
     }
@@ -669,6 +687,10 @@ fun OrgScreen(login: String) {
     var sort by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
     val sorts = listOf("pushed" to tr("最近推送"), "updated" to tr("最近更新"), "full_name" to tr("名称"), "created" to tr("创建时间"))
     val repos = rememberPager("orgrepos:$login:$sort") { p, f -> GitHub.orgRepos(login, sorts[sort].first, p, f) }
+    OnRepoChanged(login, RepoWrite.ANY, RepoWrite.REPOS) { org.refreshSilently() }
+    OnRepoChanged(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.REPOS) {
+        if (repos.items.isNotEmpty()) repos.refreshSilently() else repos.refresh()
+    }
     val state = rememberLazyListState()
     Page(
         org.data?.name ?: login, subtitle = tr("组织"),
@@ -769,6 +791,15 @@ fun UsersScreen(kind: UserKind, a: String, b: String) {
         }
     })
     val state = rememberLazyListState()
+    when (kind) {
+        UserKind.Followers, UserKind.Following -> OnRepoChanged(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.SOCIAL) {
+            if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
+        }
+        UserKind.Stargazers -> OnRepoChanged(a, b, RepoWrite.STARS) {
+            if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
+        }
+        else -> Unit
+    }
     Page(title, subtitle = if (b.isNotEmpty()) "$a/$b" else a) { pad ->
         val restriction = restricted.value
         if (restriction != null) {

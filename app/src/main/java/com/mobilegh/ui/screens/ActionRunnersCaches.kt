@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -192,7 +193,7 @@ private fun RunnerRegistrationDialog(owner: String, name: String, onDismiss: () 
                     Text(tr("关闭后令牌将被丢弃"), color = Gh.c.fgMuted, fontSize = 12.sp)
                 }
                 error != null -> Text(error!!, color = Gh.c.danger, fontSize = 12.sp)
-                else -> Loading(Modifier.fillMaxWidth())
+                else -> Loading(Modifier.fillMaxWidth().height(64.dp))
             }
         }
     }
@@ -231,7 +232,7 @@ private fun RunnerDownloadsDialog(owner: String, name: String, onDismiss: () -> 
                     }
                 }
                 error != null -> Text(error!!, color = Gh.c.danger, fontSize = 12.sp)
-                else -> Loading(Modifier.fillMaxWidth())
+                else -> Loading(Modifier.fillMaxWidth().height(64.dp))
             }
         }
     }
@@ -364,7 +365,7 @@ private fun CacheRetentionSetting(
             color = Gh.c.fgMuted,
         )
         loader.error != null -> InlineError(loader.error!!) { loader.load(true) }
-        else -> Loading(Modifier.fillMaxWidth())
+        else -> Loading(Modifier.fillMaxWidth().height(64.dp))
     }
     if (editing) {
         loader.data?.let { original ->
@@ -401,7 +402,7 @@ private fun CacheStorageSetting(
             color = Gh.c.fgMuted,
         )
         loader.error != null -> InlineError(loader.error!!) { loader.load(true) }
-        else -> Loading(Modifier.fillMaxWidth())
+        else -> Loading(Modifier.fillMaxWidth().height(64.dp))
     }
     if (editing) {
         loader.data?.let { original ->
@@ -580,7 +581,7 @@ private fun <T> RunnerCacheList(
             content(loader.data!!)
         }
         loader.error != null -> InlineError(loader.error!!) { loader.load(true) }
-        else -> Loading(Modifier.fillMaxWidth())
+        else -> Loading(Modifier.fillMaxWidth().height(64.dp))
     }
 }
 

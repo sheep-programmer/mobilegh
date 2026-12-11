@@ -381,6 +381,7 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
                                     try {
                                         AppLog.info("actions", (if (approve) tr("批准部署 Run #") else tr("拒绝部署 Run #")) + runId + " · environments=${input.environmentIds.size}")
                                         GitHub.reviewDeployments(input, approve)
+                                        com.mobilegh.data.RepoWrite.changed(owner, name, com.mobilegh.data.RepoWrite.ACTIONS)
                                         deployments.accept(pendingReviews.orEmpty().filterNot { it.environmentId in input.environmentIds })
                                         ctx.toast(if (approve) tr("已批准部署") else tr("已拒绝部署"))
                                         reload()
@@ -811,10 +812,11 @@ fun JobLogScreen(owner: String, name: String, jobId: Long, title: String, runId:
                         Text(tr("没有匹配的日志"), Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = g.fgMuted, fontSize = 12.sp)
                     }
                     val hs = rememberScrollState()
-                    Box(Modifier.fillMaxSize().lazyScrollbar(state).then(if (Session.codeWrap) Modifier else Modifier.horizontalScroll(hs))) {
+                    val logFling = com.mobilegh.ui.components.rememberDampedFlingBehavior()
+                    Box(Modifier.fillMaxSize().lazyScrollbar(state).then(if (Session.codeWrap) Modifier else Modifier.horizontalScroll(hs, flingBehavior = logFling))) {
                         SelectionContainer {
                             RegisterScrollTop(state)
-                            LazyColumn(if (Session.codeWrap) Modifier.fillMaxSize() else Modifier.width(2400.dp).fillMaxSize(), state = state) {
+                            LazyColumn(if (Session.codeWrap) Modifier.fillMaxSize() else Modifier.width(2400.dp).fillMaxSize(), state = state, flingBehavior = logFling) {
                                 if (shown.isEmpty()) item { Text(if (onlyErrors) tr("没有错误或警告") else tr("日志为空"), Modifier.padding(16.dp), color = g.fgMuted) }
                                 itemsIndexed(shown, key = { _, index -> index }) { _, index ->
                                     val l = lines[index]

@@ -38,7 +38,6 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -99,7 +98,7 @@ fun ActiveFilterChips(chips: List<Pair<String, String>>, onRemove: (String) -> U
                 modifier = Modifier.semantics { contentDescription = trf("移除筛选条件 {0}", label) },
             )
         }
-        TextButton(onClick = onClear) { Text(tr("全部清除")) }
+        SectionActionChip(tr("全部清除"), onClick = onClear)
     }
 }
 
@@ -154,7 +153,7 @@ fun FilterSheet(
     onDismiss: () -> Unit,
     contentPadding: PaddingValues = PaddingValues(horizontal = 24.dp, vertical = 16.dp),
     contentSpacing: androidx.compose.ui.unit.Dp = 24.dp,
-    footerArrangement: Arrangement.Horizontal = Arrangement.End,
+    footerArrangement: Arrangement.Horizontal = Arrangement.spacedBy(8.dp, Alignment.End),
     footer: @Composable RowScope.() -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {

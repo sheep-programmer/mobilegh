@@ -13,6 +13,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,21 +67,29 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -317,7 +328,7 @@ fun InlineError(msg: String, modifier: Modifier = Modifier, retry: (() -> Unit)?
         Oc(R.drawable.oc_alert, g.attention, 16.dp)
         Spacer(Modifier.width(8.dp))
         Text(msg, Modifier.weight(1f), color = g.fgMuted, fontSize = 13.sp)
-        if (retry != null) TextLink(tr("重试"), onClick = retry)
+        if (retry != null) SectionActionChip(tr("重试"), onClick = retry)
     }
 }
 
@@ -374,14 +385,27 @@ private fun remainingHeight(state: LazyListState, key: Any): Dp {
     return with(LocalDensity.current) { px.toDp() }
 }
 
-/** 加载容器：加载中/错误/内容 + 下拉刷新 */
+/** 加载容器：加载中/错误/内容 + 下拉刷新，切换时平滑淡入过渡 */
 @Composable
 fun <T> LoadBox(loader: Loader<T>, modifier: Modifier = Modifier.fillMaxSize(), content: @Composable (T) -> Unit) {
-    val d = loader.data
-    when {
-        d != null -> PullToRefreshBox(loader.refreshing, onRefresh = loader::refresh, modifier) { content(d) }
-        loader.error != null -> ErrorState(loader.error!!, modifier) { loader.load(true) }
-        else -> Loading(modifier)
+    val state = when {
+        loader.data != null -> 2
+        loader.error != null -> 1
+        else -> 0
+    }
+    androidx.compose.animation.Crossfade(
+        targetState = state,
+        modifier = modifier,
+        animationSpec = androidx.compose.animation.core.tween(170),
+        label = "load-box",
+    ) { s ->
+        when (s) {
+            2 -> loader.data?.let { d ->
+                PullToRefreshBox(loader.refreshing, onRefresh = loader::refresh, Modifier.fillMaxSize()) { content(d) }
+            }
+            1 -> ErrorState(loader.error ?: tr("加载失败"), Modifier.fillMaxSize()) { loader.load(true) }
+            else -> Loading(Modifier.fillMaxSize())
+        }
     }
 }
 
@@ -420,7 +444,7 @@ fun <T> PagedList(
     val near by remember(state) {
         derivedStateOf {
             val li = state.layoutInfo
-            (li.visibleItemsInfo.lastOrNull()?.index ?: 0) >= li.totalItemsCount - 6
+            (li.visibleItemsInfo.lastOrNull()?.index ?: 0) >= li.totalItemsCount - 10
         }
     }
     LaunchedEffect(pager, state, autoLoad) {
@@ -457,23 +481,20 @@ fun <T> PagedList(
             // 首批数据插到占位项上方时会跟随它滚到列表中部/底部，而不是停在顶部
             val footerKey = if (shown.isEmpty()) EMPTY_KEY else FOOTER_KEY
             item(key = footerKey) {
-                // 首屏骨架紧跟列表头部，空状态与首屏错误在剩余可见区域居中。
+                // 首屏加载、空状态与首屏错误在剩余可见区域居中。
                 val fill = if (shown.isEmpty()) Modifier.fillMaxWidth().heightIn(min = remainingHeight(state, footerKey)) else Modifier.fillMaxWidth()
                 when {
                     pager.error != null && pager.items.isEmpty() -> ErrorState(pager.error!!, fill, retry = pager::retry)
                     pager.error != null -> Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                        TextLink(tr("加载失败，点击重试")) { pager.retry() }
+                        SectionActionChip(tr("加载失败，点击重试")) { pager.retry() }
                     }
-                    pager.loading && !pager.refreshing && shown.isEmpty() -> LoadingSkeleton(
-                        Modifier.padding(horizontal = 20.dp, vertical = 8.dp), list = true,
-                    )
                     pager.loading && !pager.refreshing -> Loading(fill.padding(24.dp))
                     !autoLoad && !pager.loading && !pager.end && shown.isEmpty() -> EmptyState(
                         filteredEmpty, emptyIcon, fill, tr("加载更多"), { pager.loadMore() },
                     )
                     !autoLoad && !pager.loading && !pager.end -> Box(
                         Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center,
-                    ) { TextLink(tr("加载更多")) { pager.loadMore() } }
+                    ) { SectionActionChip(tr("加载更多")) { pager.loadMore() } }
                     pager.end && shown.isEmpty() -> EmptyState(
                         if (pager.items.isEmpty()) empty else filteredEmpty, emptyIcon, fill, emptyAction,
                         onEmptyAction ?: refresh,
@@ -502,6 +523,36 @@ internal fun SilentRefreshBanner(modifier: Modifier = Modifier) {
 }
 
 // ---------------- 小部件 ----------------
+
+/** Lightweight spring feedback for compact clickable surfaces without changing their semantics. */
+fun Modifier.pressScale(enabled: Boolean = true, pressedScale: Float = 0.96f): Modifier = composed {
+    var pressed by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (enabled && pressed) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "press-scale",
+    )
+    this
+        .pointerInput(enabled) {
+            if (!enabled) return@pointerInput
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                pressed = true
+                try {
+                    waitForUpOrCancellation()
+                } finally {
+                    pressed = false
+                }
+            }
+        }
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -750,6 +801,7 @@ fun SectionActionChip(
     GhTooltip(tooltip ?: text) {
         Box(
             modifier
+                .pressScale(enabled)
                 .clip(RoundedCornerShape(50))
                 .background(g.canvasSubtle)
                 .border(1.dp, g.border, RoundedCornerShape(50))
@@ -786,6 +838,7 @@ fun SectionActionCircle(
         Box(
             modifier
                 .size(32.dp)
+                .pressScale()
                 .clip(CircleShape)
                 .background(tint.copy(alpha = if (Gh.c.dark) 0.18f else 0.12f))
                 .clickable(onClick = onClick)

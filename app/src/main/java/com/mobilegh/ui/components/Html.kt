@@ -456,7 +456,8 @@ internal fun CodeZoomDialog(code: String, language: String? = null, onDismiss: (
                 }
             }
             HDivider()
-            val scroll = if (wrap) Modifier.columnScrollbar(vertical).verticalScroll(vertical) else Modifier.columnScrollbar(vertical).verticalScroll(vertical).horizontalScrollWithBar(horizontal)
+            val vFling = rememberDampedFlingBehavior()
+            val scroll = if (wrap) Modifier.columnScrollbar(vertical).verticalScroll(vertical, flingBehavior = vFling) else Modifier.columnScrollbar(vertical).verticalScroll(vertical, flingBehavior = vFling).horizontalScrollWithBar(horizontal)
             Box(Modifier.weight(1f).fillMaxWidth().then(scroll).padding(16.dp)) {
                 Text(
                     highlighted, color = g.fg, fontFamily = FontFamily.Monospace,
@@ -511,10 +512,11 @@ internal fun DiagramZoomDialog(kind: String, source: String, dark: Boolean, onDi
             HDivider()
             if (showSource) {
                 SelectionContainer {
+                    val srcFling = rememberDampedFlingBehavior()
                     Box(
                         Modifier.weight(1f).fillMaxWidth()
-                            .columnScrollbar(sourceVertical).verticalScroll(sourceVertical)
-                            .horizontalScroll(sourceHorizontal)
+                            .columnScrollbar(sourceVertical).verticalScroll(sourceVertical, flingBehavior = srcFling)
+                            .horizontalScroll(sourceHorizontal, flingBehavior = srcFling)
                             .padding(16.dp),
                     ) {
                         Text(

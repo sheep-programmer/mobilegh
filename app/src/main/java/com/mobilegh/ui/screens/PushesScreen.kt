@@ -5,6 +5,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -33,6 +34,8 @@ import com.mobilegh.nav.OnRepoChanged
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.friendly
 import com.mobilegh.ui.components.Avatar
+import com.mobilegh.ui.components.EmptyState
+import com.mobilegh.ui.components.ErrorState
 import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.Oc
@@ -79,16 +82,9 @@ fun PushesScreen(owner: String, name: String) {
     Page(tr("最近推送"), subtitle = "$owner/$name", onSubtitleClick = { nav.toRepoHome(owner, name) }) { pad ->
         val list = pushes
         when {
-            list == null && loading -> Column(Modifier.padding(pad).fillMaxWidth().padding(24.dp)) { Loading(Modifier.fillMaxWidth()) }
-            list == null && error != null -> Column(Modifier.padding(pad).fillMaxWidth().padding(24.dp)) {
-                Text(error!!, color = g.danger, fontSize = 13.sp)
-                Spacer(Modifier.padding(top = 12.dp))
-                GhButton(tr("重试"), primary = true) { revision++ }
-            }
-            list.isNullOrEmpty() -> Column(Modifier.padding(pad).fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Oc(R.drawable.oc_history, g.fgMuted, 28.dp)
-                Text(tr("还没有提交记录"), Modifier.padding(top = 8.dp), color = g.fgMuted, fontSize = 13.sp)
-            }
+            list == null && loading -> Loading(Modifier.padding(pad).fillMaxSize())
+            list == null && error != null -> ErrorState(error!!, Modifier.padding(pad).fillMaxSize()) { revision++ }
+            list.isNullOrEmpty() -> EmptyState(tr("还没有提交记录"), R.drawable.oc_history, Modifier.padding(pad).fillMaxSize())
             else -> ScrollbarLazyColumn(Modifier.padding(pad).fillMaxWidth(), state = state) {
                 items(list.size, key = { i -> list[i].stableKey() }) { i ->
                     PushRow(owner, name, list[i])

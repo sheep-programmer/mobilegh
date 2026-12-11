@@ -3,10 +3,17 @@ package com.mobilegh.data
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -32,6 +39,47 @@ internal sealed interface StargazerPage {
 
 internal data class WatcherPage(val users: List<User>, val nextCursor: String?)
 
+/**
+ * 邀请变更的进程内状态：接受 / 拒绝在应用级作用域执行，返回上一页不会取消请求；
+ * 同时共享待处理/已处理的邀请键，通知首页、通知页和邀请页立即同步。
+ */
+object InvitationChanges {
+    val scope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
+
+    private val _version = MutableStateFlow(0)
+    val version: StateFlow<Int> get() = _version
+
+    private val _hidden = MutableStateFlow<Set<String>>(emptySet())
+    val hidden: StateFlow<Set<String>> get() = _hidden
+
+    fun key(generation: Int, prefix: String, id: String): String = "$generation:$prefix$id"
+
+    fun markHidden(generation: Int, prefix: String, id: String) {
+        val k = key(generation, prefix, id)
+        _hidden.update { it + k }
+    }
+
+    fun unmarkHidden(generation: Int, prefix: String, id: String) {
+        val k = key(generation, prefix, id)
+        _hidden.update { it - k }
+    }
+
+    fun isHidden(hiddenSet: Set<String>, generation: Int, prefix: String, id: String): Boolean =
+        key(generation, prefix, id) in hiddenSet
+
+    fun prune(generation: Int, prefix: String, liveIds: Set<String>) {
+        val fullPrefix = "$generation:$prefix"
+        val liveKeys = liveIds.mapTo(HashSet()) { "$fullPrefix$it" }
+        _hidden.update { cur ->
+            cur.filterTo(LinkedHashSet()) { !it.startsWith(fullPrefix) || it in liveKeys }
+        }
+    }
+
+    fun bump() {
+        _version.value += 1
+    }
+}
+
 /** GitHub REST / GraphQL 接口封装 */
 object GitHub {
     const val PER = 30
@@ -47,7 +95,10 @@ object GitHub {
     suspend fun followers(login: String, page: Int, force: Boolean) = Api.get<List<User>>("/users/$login/followers?per_page=$PER&page=$page", force)
     suspend fun following(login: String, page: Int, force: Boolean) = Api.get<List<User>>("/users/$login/following?per_page=$PER&page=$page", force)
     suspend fun isFollowing(login: String) = Api.exists("/user/following/$login")
-    suspend fun follow(login: String, on: Boolean) = Api.exec(if (on) "PUT" else "DELETE", "/user/following/$login")
+    suspend fun follow(login: String, on: Boolean) {
+        Api.exec(if (on) "PUT" else "DELETE", "/user/following/$login")
+        RepoWrite.socialChanged(login)
+    }
 
     // ---------------- 仓库列表 ----------------
     /** affiliation: owner / collaborator / organization_member 的任意组合——官方 App 只显示 owner */
@@ -201,15 +252,28 @@ object GitHub {
         if (e.code == 403 || e.code == 404) null else throw e
     }
     suspend fun updateOrg(login: String, body: JsonObject): Org =
-        Api.send<Org>("PATCH", "/orgs/${Api.encodePath(login)}", body)
+        Api.send<Org>("PATCH", "/orgs/${Api.encodePath(login)}", body).also { RepoWrite.orgChanged(login) }
     suspend fun orgMembers(org: String, page: Int, force: Boolean) = Api.get<List<User>>("/orgs/$org/members?per_page=$PER&page=$page", force)
 
     // ---------------- 邀请 ----------------
     suspend fun repoInvitations(force: Boolean) = Api.get<List<Invitation>>("/user/repository_invitations?per_page=100", force)
-    suspend fun acceptInvitation(id: Long) = Api.exec("PATCH", "/user/repository_invitations/$id")
-    suspend fun declineInvitation(id: Long) = Api.exec("DELETE", "/user/repository_invitations/$id")
+    suspend fun acceptInvitation(id: Long) {
+        Api.exec("PATCH", "/user/repository_invitations/$id")
+        withContext(Dispatchers.IO) { Api.invalidate("/user/repository_invitations") }
+        RepoChanges.bump(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.REPOS)
+        InvitationChanges.bump()
+    }
+    suspend fun declineInvitation(id: Long) {
+        Api.exec("DELETE", "/user/repository_invitations/$id")
+        withContext(Dispatchers.IO) { Api.invalidate("/user/repository_invitations") }
+        InvitationChanges.bump()
+    }
     suspend fun orgInvitations(force: Boolean) = Api.get<List<OrgMembership>>("/user/memberships/orgs?state=pending&per_page=100", force)
-    suspend fun acceptOrg(org: String) = Api.exec("PATCH", "/user/memberships/orgs/$org", buildJsonObject { put("state", "active") })
+    suspend fun acceptOrg(org: String) {
+        Api.exec("PATCH", "/user/memberships/orgs/$org", buildJsonObject { put("state", "active") })
+        withContext(Dispatchers.IO) { Api.invalidate("/user/memberships/orgs") }
+        InvitationChanges.bump()
+    }
 
     // ---------------- 仓库 ----------------
     suspend fun repo(o: String, n: String, force: Boolean = false, headers: Map<String, String> = emptyMap()) =
@@ -413,8 +477,11 @@ object GitHub {
     }
 
     suspend fun isStarred(o: String, n: String) = Api.exists("/user/starred/$o/$n")
-    suspend fun star(o: String, n: String, on: Boolean) =
-        Api.exec(if (on) "PUT" else "DELETE", "/user/starred/$o/$n").also { StarListCache.onStarChanged() }
+    suspend fun star(o: String, n: String, on: Boolean) {
+        Api.exec(if (on) "PUT" else "DELETE", "/user/starred/$o/$n")
+        StarListCache.onStarChanged()
+        RepoWrite.starsChanged(o, n)
+    }
     suspend fun isWatching(o: String, n: String): Boolean = try {
         Api.get<JsonObject>("${r(o, n)}/subscription", force = true)["subscribed"]?.let { (it as JsonPrimitive).content == "true" } ?: false
     } catch (e: ApiException) {
@@ -565,9 +632,11 @@ object GitHub {
     /** [issueId] 是议题的内部 id（[Issue.id]），不是 number */
     suspend fun addRelatedIssue(o: String, n: String, num: Int, issueId: Long) =
         Api.exec("POST", "${r(o, n)}/issues/$num/relates_to", buildJsonObject { put("issue_id", issueId) }, RELATED_API)
+            .also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
 
     suspend fun removeRelatedIssue(o: String, n: String, num: Int, issueId: Long) =
         Api.exec("DELETE", "${r(o, n)}/issues/$num/relates_to/$issueId", headers = RELATED_API)
+            .also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
     suspend fun pullFiles(o: String, n: String, num: Int, page: Int, force: Boolean = false) = Api.get<List<CommitFile>>("${r(o, n)}/pulls/$num/files?per_page=50&page=$page", force)
     suspend fun pullCommits(o: String, n: String, num: Int) = Api.get<List<Commit>>("${r(o, n)}/pulls/$num/commits?per_page=100")
     suspend fun pullReviews(o: String, n: String, num: Int, force: Boolean) = Api.get<List<Review>>("${r(o, n)}/pulls/$num/reviews?per_page=100", force, Api.FULL)
@@ -583,14 +652,20 @@ object GitHub {
         Api.send<Pull>("PATCH", "${r(o, n)}/pulls/$num", buildJsonObject { put("state", if (open) "open" else "closed") })
             .also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
     /** title/message 为空时由 GitHub 生成默认提交信息；sha 用于防止合并时头部已被更新 */
-    suspend fun merge(o: String, n: String, num: Int, method: String, title: String? = null, message: String? = null, sha: String? = null) =
+    suspend fun merge(o: String, n: String, num: Int, method: String, title: String? = null, message: String? = null, sha: String? = null) {
         Api.exec("PUT", "${r(o, n)}/pulls/$num/merge", buildJsonObject {
             put("merge_method", method)
             title?.takeIf { it.isNotBlank() }?.let { put("commit_title", it) }
             message?.takeIf { it.isNotBlank() }?.let { put("commit_message", it) }
             sha?.takeIf { it.isNotBlank() }?.let { put("sha", it) }
         })
-    suspend fun deleteBranch(o: String, n: String, branch: String) = Api.exec("DELETE", "${r(o, n)}/git/refs/heads/${Api.encodePath(branch)}")
+        RepoWrite.changed(o, n, RepoWrite.ISSUES)
+        RepoWrite.changed(o, n, RepoWrite.CODE)
+    }
+    suspend fun deleteBranch(o: String, n: String, branch: String) {
+        Api.exec("DELETE", "${r(o, n)}/git/refs/heads/${Api.encodePath(branch)}")
+        RepoWrite.changed(o, n, RepoWrite.CODE)
+    }
     /** 将目标分支最新提交合并到当前 PR 分支；expectedHeadSha 防止并发改写 */
     suspend fun updatePullBranch(o: String, n: String, num: Int, expectedHeadSha: String? = null) =
         Api.exec("PUT", "${r(o, n)}/pulls/$num/update-branch", buildJsonObject {
@@ -604,6 +679,7 @@ object GitHub {
         val pending = findPendingReview(o, n, num, currentLogin())
         if (pending != null) Api.exec("POST", "${r(o, n)}/pulls/$num/reviews/${pending.id}/events", payload)
         else Api.exec("POST", "${r(o, n)}/pulls/$num/reviews", payload)
+        RepoWrite.changed(o, n, RepoWrite.ISSUES)
     }
 
     // ---------------- 待提交审查（PENDING） ----------------
@@ -709,9 +785,12 @@ object GitHub {
 
     suspend fun replyReviewComment(o: String, n: String, num: Int, commentId: Long, body: String) =
         Api.send<ReviewComment>("POST", "${r(o, n)}/pulls/$num/comments/$commentId/replies", buildJsonObject { put("body", body) })
+            .also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
     suspend fun editReviewComment(o: String, n: String, commentId: Long, body: String) =
         Api.send<ReviewComment>("PATCH", "${r(o, n)}/pulls/comments/$commentId", buildJsonObject { put("body", body) })
-    suspend fun deleteReviewComment(o: String, n: String, commentId: Long) = Api.exec("DELETE", "${r(o, n)}/pulls/comments/$commentId")
+            .also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
+    suspend fun deleteReviewComment(o: String, n: String, commentId: Long) =
+        Api.exec("DELETE", "${r(o, n)}/pulls/comments/$commentId").also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
 
     /** GraphQL 变更：出错时 data 中对应字段为 null，需要单独判断 */
     private suspend fun mutate(field: String, query: String, vars: Map<String, Any?>) {
@@ -792,8 +871,10 @@ object GitHub {
     }
     suspend fun requestReviewers(o: String, n: String, num: Int, logins: List<String>) =
         Api.exec("POST", "${r(o, n)}/pulls/$num/requested_reviewers", buildJsonObject { put("reviewers", JsonArray(logins.map { JsonPrimitive(it) })) })
+            .also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
     suspend fun removeReviewers(o: String, n: String, num: Int, logins: List<String>) =
         Api.exec("DELETE", "${r(o, n)}/pulls/$num/requested_reviewers", buildJsonObject { put("reviewers", JsonArray(logins.map { JsonPrimitive(it) })) })
+            .also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
 
     // ---------------- 检查（check runs + commit status） ----------------
     suspend fun checkRuns(o: String, n: String, sha: String, force: Boolean) =
@@ -860,7 +941,9 @@ object GitHub {
     // ---------------- 评论 / 表情 / 元数据 ----------------
     suspend fun editComment(o: String, n: String, commentId: Long, body: String) =
         Api.send<Comment>("PATCH", "${r(o, n)}/issues/comments/$commentId", buildJsonObject { put("body", body) })
-    suspend fun deleteComment(o: String, n: String, commentId: Long) = Api.exec("DELETE", "${r(o, n)}/issues/comments/$commentId")
+            .also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
+    suspend fun deleteComment(o: String, n: String, commentId: Long) =
+        Api.exec("DELETE", "${r(o, n)}/issues/comments/$commentId").also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
     suspend fun editIssue(o: String, n: String, num: Int, title: String, body: String) =
         Api.send<Issue>("PATCH", "${r(o, n)}/issues/$num", buildJsonObject { put("title", title); put("body", body) })
             .also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
@@ -872,9 +955,13 @@ object GitHub {
     suspend fun toggleReaction(o: String, n: String, num: Int, commentId: Long?, content: String): Boolean {
         val base = if (commentId == null) "${r(o, n)}/issues/$num/reactions" else "${r(o, n)}/issues/comments/$commentId/reactions"
         val resp = Api.ensureOk(Api.call("POST", base, buildJsonObject { put("content", content) }))
-        if (resp.code == 201) return true
+        if (resp.code == 201) {
+            withContext(Dispatchers.IO) { Api.invalidate("${r(o, n)}/issues") }
+            return true
+        }
         val id = Api.json.decodeFromString(ReactionResp.serializer(), resp.body).id
         Api.exec("DELETE", "$base/$id")
+        withContext(Dispatchers.IO) { Api.invalidate("${r(o, n)}/issues") }
         return false
     }
 
@@ -902,12 +989,14 @@ object GitHub {
     suspend fun repoMilestones(o: String, n: String) = Api.get<List<Milestone>>("${r(o, n)}/milestones?state=open&per_page=100", true)
     suspend fun setLabels(o: String, n: String, num: Int, names: List<String>) =
         Api.exec("PUT", "${r(o, n)}/issues/$num/labels", buildJsonObject { put("labels", JsonArray(names.map { JsonPrimitive(it) })) })
+            .also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
     suspend fun setAssignees(o: String, n: String, num: Int, logins: List<String>) =
         Api.exec("PATCH", "${r(o, n)}/issues/$num", buildJsonObject { put("assignees", JsonArray(logins.map { JsonPrimitive(it) })) })
+            .also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
     suspend fun setMilestone(o: String, n: String, num: Int, milestone: Int?) =
         Api.exec("PATCH", "${r(o, n)}/issues/$num", buildJsonObject {
             put("milestone", milestone?.let { JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull)
-        })
+        }).also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
 
     /** 用 GitHub 官方接口把 Markdown 渲染成 HTML（GFM，带仓库上下文，可解析 #123、@user、任务列表等）。用于编辑器预览。 */
     suspend fun renderMarkdown(text: String, context: String?): String =
@@ -949,9 +1038,14 @@ object GitHub {
     }
 
     // 写入后响应解析失败时返回 null：Release 已生效，调用方不要再次提交（否则会因标签已存在而失败，或产生重复内容）
-    suspend fun createRelease(o: String, n: String, form: ReleaseEdit): Release? = Api.sendWrite<Release>("POST", "${r(o, n)}/releases", releaseBody(form))
-    suspend fun updateRelease(o: String, n: String, id: Long, form: ReleaseEdit): Release? = Api.sendWrite<Release>("PATCH", "${r(o, n)}/releases/$id", releaseBody(form))
-    suspend fun deleteRelease(o: String, n: String, id: Long) = Api.exec("DELETE", "${r(o, n)}/releases/$id")
+    suspend fun createRelease(o: String, n: String, form: ReleaseEdit): Release? =
+        Api.sendWrite<Release>("POST", "${r(o, n)}/releases", releaseBody(form)).also { RepoWrite.changed(o, n) }
+    suspend fun updateRelease(o: String, n: String, id: Long, form: ReleaseEdit): Release? =
+        Api.sendWrite<Release>("PATCH", "${r(o, n)}/releases/$id", releaseBody(form)).also { RepoWrite.changed(o, n) }
+    suspend fun deleteRelease(o: String, n: String, id: Long) {
+        Api.exec("DELETE", "${r(o, n)}/releases/$id")
+        RepoWrite.changed(o, n)
+    }
 
     /** 让 GitHub 根据两次发布之间合并的 PR 生成说明 */
     suspend fun generateNotes(o: String, n: String, tag: String, target: String?, previousTag: String?) =
@@ -967,11 +1061,16 @@ object GitHub {
     suspend fun run(o: String, n: String, id: Long, force: Boolean) = Api.get<Run>("${r(o, n)}/actions/runs/$id", force)
     suspend fun jobs(o: String, n: String, runId: Long, force: Boolean) = Api.get<Jobs>("${r(o, n)}/actions/runs/$runId/jobs?per_page=100", force).jobs
     suspend fun artifacts(o: String, n: String, runId: Long, force: Boolean) = Api.get<Artifacts>("${r(o, n)}/actions/runs/$runId/artifacts", force).artifacts
-    suspend fun rerun(o: String, n: String, runId: Long, failedOnly: Boolean, enableDebugLogging: Boolean = false) =
+    suspend fun rerun(o: String, n: String, runId: Long, failedOnly: Boolean, enableDebugLogging: Boolean = false) {
         WorkflowRerun.request(runId, failedOnly, enableDebugLogging).let {
             Api.exec("POST", "${r(o, n)}${it.path}", it.body)
         }
-    suspend fun cancelRun(o: String, n: String, runId: Long) = Api.exec("POST", "${r(o, n)}/actions/runs/$runId/cancel")
+        RepoWrite.changed(o, n, RepoWrite.ACTIONS)
+    }
+    suspend fun cancelRun(o: String, n: String, runId: Long) {
+        Api.exec("POST", "${r(o, n)}/actions/runs/$runId/cancel")
+        RepoWrite.changed(o, n, RepoWrite.ACTIONS)
+    }
     suspend fun pendingDeploymentRequests(workflowRunNodeId: String): List<DeploymentReview> =
         DeploymentReviews.pendingDeploymentRequests(workflowRunNodeId)
     suspend fun reviewDeployments(input: DeploymentReviewInput, approve: Boolean) =
@@ -990,8 +1089,10 @@ object GitHub {
         Api.text("${r(o, n)}/contents/${Api.encodePath(path)}" + (ref?.let { "?ref=${Api.q(it)}" } ?: ""), Api.RAW, force = true)
 
     suspend fun environments(o: String, n: String) = Api.get<Environments>("${r(o, n)}/environments?per_page=100").environments.map { it.name }
-    suspend fun setWorkflowEnabled(o: String, n: String, workflowId: Long, on: Boolean) =
+    suspend fun setWorkflowEnabled(o: String, n: String, workflowId: Long, on: Boolean) {
         Api.exec("PUT", "${r(o, n)}/actions/workflows/$workflowId/" + if (on) "enable" else "disable")
+        RepoWrite.changed(o, n, RepoWrite.ACTIONS)
+    }
 
     private suspend inline fun <reified T> actionGet(o: String, n: String, request: ActionRequest, force: Boolean = false): T =
         Api.get("${r(o, n)}${request.path}", force)
@@ -1122,10 +1223,20 @@ object GitHub {
     suspend fun pendingInvites(o: String, n: String, force: Boolean) = Api.get<List<Invitation>>("${r(o, n)}/invitations", force)
     suspend fun cancelInvite(o: String, n: String, id: Long) = Api.exec("DELETE", "${r(o, n)}/invitations/$id")
     suspend fun updateRepo(o: String, n: String, patch: JsonObject, headers: Map<String, String> = emptyMap()) =
-        Api.send<Repo>("PATCH", r(o, n), patch, headers = headers)
-    suspend fun setTopics(o: String, n: String, topics: List<String>) =
+        Api.send<Repo>("PATCH", r(o, n), patch, headers = headers).also {
+            RepoWrite.changed(o, n)
+            RepoWrite.reposChanged()
+        }
+    suspend fun setTopics(o: String, n: String, topics: List<String>) {
         Api.exec("PUT", "${r(o, n)}/topics", JsonObject(mapOf("names" to JsonArray(topics.map { JsonPrimitive(it) }))))
-    suspend fun deleteRepo(o: String, n: String) = Api.exec("DELETE", r(o, n))
+        RepoWrite.changed(o, n)
+        RepoWrite.reposChanged()
+    }
+    suspend fun deleteRepo(o: String, n: String) {
+        Api.exec("DELETE", r(o, n))
+        RepoWrite.changed(o, n)
+        RepoWrite.reposChanged()
+    }
     /**
      * 新建仓库。[gitignore] 为 .gitignore 模板名（如 Android），[license] 为许可证 key（如 mit）；
      * 选了任一模板时 GitHub 会用它们生成第一个提交。
@@ -1153,11 +1264,23 @@ object GitHub {
     // ---------------- 通知 ----------------
     suspend fun notifications(all: Boolean, participating: Boolean, page: Int, force: Boolean) =
         Api.get<List<Notification>>("/notifications?all=$all&participating=$participating&per_page=$PER&page=$page", force)
-    suspend fun markRead(id: String) = Api.exec("PATCH", "/notifications/threads/$id")
-    suspend fun markDone(id: String) = Api.exec("DELETE", "/notifications/threads/$id")
-    suspend fun markAllRead() = Api.exec("PUT", "/notifications", buildJsonObject { put("read", true) })
+    suspend fun markRead(id: String) {
+        Api.exec("PATCH", "/notifications/threads/$id")
+        RepoWrite.invalidateNotifications()
+    }
+    suspend fun markDone(id: String) {
+        Api.exec("DELETE", "/notifications/threads/$id")
+        RepoWrite.invalidateNotifications()
+    }
+    suspend fun markAllRead() {
+        Api.exec("PUT", "/notifications", buildJsonObject { put("read", true) })
+        RepoWrite.invalidateNotifications()
+    }
     /** 取消订阅线程：之后不再收到该会话的通知，直到再次评论或被 @ */
-    suspend fun unsubscribeThread(id: String) = Api.exec("DELETE", "/notifications/threads/$id/subscription")
+    suspend fun unsubscribeThread(id: String) {
+        Api.exec("DELETE", "/notifications/threads/$id/subscription")
+        RepoWrite.invalidateNotifications()
+    }
 
     // ---------------- 动态 ----------------
     suspend fun received(login: String, page: Int, force: Boolean) = Api.get<List<Event>>("/users/$login/received_events?per_page=$PER&page=$page", force)
@@ -1227,14 +1350,20 @@ object GitHub {
     suspend fun gist(id: String, force: Boolean) = Api.get<Gist>("/gists/$id", force)
 
     /** 新建 / 编辑 Gist；请求体由 [gistCreatePayload] / [gistPatchPayload] 构造 */
-    suspend fun createGist(payload: JsonObject) = Api.send<Gist>("POST", "/gists", payload)
-    suspend fun editGist(id: String, payload: JsonObject) = Api.send<Gist>("PATCH", "/gists/$id", payload)
-    suspend fun deleteGist(id: String) = Api.exec("DELETE", "/gists/$id")
+    suspend fun createGist(payload: JsonObject) = Api.send<Gist>("POST", "/gists", payload).also { RepoWrite.invalidateGists() }
+    suspend fun editGist(id: String, payload: JsonObject) = Api.send<Gist>("PATCH", "/gists/$id", payload).also { RepoWrite.invalidateGists() }
+    suspend fun deleteGist(id: String) {
+        Api.exec("DELETE", "/gists/$id")
+        RepoWrite.invalidateGists()
+    }
 
     suspend fun isGistStarred(id: String) = Api.exists("/gists/$id/star")
-    suspend fun starGist(id: String, on: Boolean) = Api.exec(if (on) "PUT" else "DELETE", "/gists/$id/star")
+    suspend fun starGist(id: String, on: Boolean) {
+        Api.exec(if (on) "PUT" else "DELETE", "/gists/$id/star")
+        RepoWrite.invalidateGists()
+    }
 
-    suspend fun forkGist(id: String) = Api.send<Gist>("POST", "/gists/$id/forks")
+    suspend fun forkGist(id: String) = Api.send<Gist>("POST", "/gists/$id/forks").also { RepoWrite.invalidateGists() }
 
     /** full+json 带回 body_html；个别情况下缺失时由调用方用 /markdown 补渲染 */
     suspend fun gistComments(id: String, force: Boolean): List<Comment> {
@@ -1248,12 +1377,15 @@ object GitHub {
     }
 
     suspend fun addGistComment(id: String, body: String) =
-        Api.send<Comment>("POST", "/gists/$id/comments", buildJsonObject { put("body", body) })
+        Api.send<Comment>("POST", "/gists/$id/comments", buildJsonObject { put("body", body) }).also { RepoWrite.invalidateGists() }
 
     suspend fun editGistComment(id: String, commentId: Long, body: String) =
-        Api.send<Comment>("PATCH", "/gists/$id/comments/$commentId", buildJsonObject { put("body", body) })
+        Api.send<Comment>("PATCH", "/gists/$id/comments/$commentId", buildJsonObject { put("body", body) }).also { RepoWrite.invalidateGists() }
 
-    suspend fun deleteGistComment(id: String, commentId: Long) = Api.exec("DELETE", "/gists/$id/comments/$commentId")
+    suspend fun deleteGistComment(id: String, commentId: Long) {
+        Api.exec("DELETE", "/gists/$id/comments/$commentId")
+        RepoWrite.invalidateGists()
+    }
 
     suspend fun rateLimit() = Api.get<RateLimit>("/rate_limit", force = true)
 

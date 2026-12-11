@@ -38,13 +38,15 @@ internal fun LoadingDots(modifier: Modifier) {
     Box(modifier, contentAlignment = Alignment.Center) {
         Canvas(Modifier.size(width = 40.dp, height = 28.dp).loadingProgress()) {
             val time = phase.value
-            val step = 11.dp.toPx()
+            val scale = minOf(size.width / 40.dp.toPx(), size.height / 28.dp.toPx()).coerceIn(0.4f, 1f)
+            val step = 11.dp.toPx() * scale
             repeat(3) { index ->
                 val pulse = ((1.0 + cos(2.0 * PI * (time - index * 0.18))) * 0.5).toFloat()
+                val lift = (2.2f * pulse).dp.toPx() * scale
                 drawCircle(
-                    color = color.copy(alpha = 0.42f + pulse * 0.48f),
-                    radius = (2.6f + 0.9f * pulse).dp.toPx(),
-                    center = Offset(center.x + (index - 1) * step, center.y),
+                    color = color.copy(alpha = 0.40f + pulse * 0.52f),
+                    radius = (2.6f + 0.9f * pulse).dp.toPx() * scale,
+                    center = Offset(center.x + (index - 1) * step, center.y - lift),
                 )
             }
         }

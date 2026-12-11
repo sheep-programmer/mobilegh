@@ -16,11 +16,16 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.mobilegh.data.Reactions
+import com.mobilegh.ui.components.DropdownButton
 import com.mobilegh.ui.components.GhButton
+import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.RadioRow
 import com.mobilegh.ui.components.Segmented
 import com.mobilegh.ui.components.SwitchRow
+import com.mobilegh.ui.screens.ReactionBar
 import com.mobilegh.ui.theme.MobileGhTheme
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -85,5 +90,60 @@ class ComponentUsabilityTest {
         compose.onAllNodes(isToggleable()).assertCountEquals(1)
         val bounds = compose.onNodeWithText("本机").getUnclippedBoundsInRoot()
         assertTrue(bounds.bottom - bounds.top >= 48.dp)
+    }
+
+    @Test fun reactionBarDoesNotFakeIncrementBeforeServerConfirmsUnknownReaction() {
+        val gate = CompletableDeferred<Boolean>()
+        compose.setContent {
+            MobileGhTheme {
+                ReactionBar(Reactions(plusOne = 2)) {
+                    gate.await()
+                }
+            }
+        }
+        compose.onNodeWithText("2").assertIsDisplayed()
+        compose.onNodeWithText("2").performClick()
+        compose.waitForIdle()
+        // Viewer state was unknown on first tap: count stays at 2 while request is in flight.
+        compose.onNodeWithText("2").assertIsDisplayed()
+        compose.onNodeWithText("3").assertDoesNotExist()
+        gate.complete(false)
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("1").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("1").assertIsDisplayed()
+    }
+
+    @Test fun disabledDropdownAndSwitchIgnoreClicks() {
+        var dropdownClicks = 0
+        var switchChanges = 0
+        compose.setContent {
+            MobileGhTheme {
+                Column {
+                    DropdownButton("排序", enabled = false) { dropdownClicks++ }
+                    SwitchRow("允许 Fork", checked = false, enabled = false) { switchChanges++ }
+                }
+            }
+        }
+        compose.onNodeWithText("排序").performClick()
+        compose.onNodeWithText("允许 Fork").assertIsNotEnabled().performClick()
+        compose.runOnIdle {
+            assertEquals(0, dropdownClicks)
+            assertEquals(0, switchChanges)
+        }
+    }
+
+    @Test fun loadingAnimationCentersHorizontallyWithinContainer() {
+        compose.setContent {
+            MobileGhTheme {
+                Loading(Modifier.width(300.dp))
+            }
+        }
+        val indicator = compose.onNode(
+            SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, androidx.compose.ui.semantics.ProgressBarRangeInfo.Indeterminate),
+        )
+        val bounds = indicator.getUnclippedBoundsInRoot()
+        val center = (bounds.left + bounds.right) / 2f
+        assertEquals(150f, center.value, 2f)
     }
 }

@@ -52,4 +52,19 @@ class HistoryStoreTest {
         assertEquals(HistoryData(), store.read("alice"))
         assertEquals("{invalid", storage.values["history:alice"])
     }
+    @Test fun removingAndRestoringHistoryReturnsUpdatedSnapshot() {
+        store.search("alice", "compose", 0)
+        store.search("alice", "kotlin", 0)
+        val beforeSearches = store.read("alice").searches
+        val afterRemove = store.removeSearch("alice", SearchHistoryEntry("compose", 0))
+        assertEquals(listOf(SearchHistoryEntry("kotlin", 0)), afterRemove.searches)
+        assertEquals(beforeSearches, store.restoreSearches("alice", beforeSearches).searches)
+
+        store.repository("alice", "mona", "first")
+        store.repository("alice", "mona", "second")
+        val beforeRepos = store.read("alice").repositories
+        val afterRepoRemove = store.removeRepository("alice", RecentRepository("mona", "first"))
+        assertEquals(listOf("mona/second"), afterRepoRemove.repositories.map { it.fullName })
+        assertEquals(beforeRepos, store.restoreRepositories("alice", beforeRepos).repositories)
+    }
 }

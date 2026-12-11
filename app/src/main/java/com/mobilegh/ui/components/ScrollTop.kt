@@ -3,6 +3,11 @@ package com.mobilegh.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
@@ -53,14 +58,37 @@ fun ScrollToTopButton(target: ScrollTopTarget) {
     val state = target.list
     val scope = rememberCoroutineScope()
     val away by remember(state) { derivedStateOf { state != null && state.firstVisibleItemIndex > 0 } }
-    AnimatedVisibility(visible = away, enter = fadeIn(), exit = fadeOut()) {
+    AnimatedVisibility(
+        visible = away,
+        enter = fadeIn(tween(120)) + scaleIn(
+            initialScale = 0.78f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium,
+            ),
+        ),
+        exit = fadeOut(tween(100)) + scaleOut(
+            targetScale = 0.84f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMedium,
+            ),
+        ),
+    ) {
         SmallFloatingActionButton(
-            onClick = { scope.launch { state?.animateScrollToItem(0) } },
+            onClick = {
+                scope.launch {
+                    val s = state ?: return@launch
+                    if (s.firstVisibleItemIndex > 18) s.scrollToItem(12)
+                    s.animateScrollToItem(0)
+                }
+            },
             containerColor = g.canvas,
             contentColor = g.fg,
             elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
             modifier = Modifier
                 .padding(bottom = 8.dp)
+                .pressScale()
                 .border(1.dp, g.border, CircleShape)
                 .semantics { contentDescription = tr("回到顶部") },
         ) {

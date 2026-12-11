@@ -112,7 +112,7 @@ import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.components.SectionTitle
 import com.mobilegh.ui.components.Segmented
 import com.mobilegh.ui.components.SwitchRow
-import com.mobilegh.ui.components.TextLink
+import com.mobilegh.ui.components.pressScale
 import com.mobilegh.ui.components.copy
 import com.mobilegh.ui.components.openBrowser
 import com.mobilegh.ui.components.rememberCtx
@@ -343,15 +343,11 @@ fun SettingsScreen() {
                 )
                 GhField(url, { url = it; loginError = null }, tr("登录地址"), placeholder = "https://login.example.workers.dev")
                 loginError?.let { InlineError(it) }
-                Text(
-                    tr("恢复默认"),
-                    Modifier.clickable {
-                        loginDialog = false
-                        Net.setLogin("")
-                        ctx.toast(tr("已恢复默认登录地址"))
-                    }.padding(vertical = 4.dp),
-                    color = g.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                )
+                SectionActionChip(tr("恢复默认")) {
+                    loginDialog = false
+                    Net.setLogin("")
+                    ctx.toast(tr("已恢复默认登录地址"))
+                }
             }
         }
     }
@@ -375,25 +371,30 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
         val hasWebSession = remember(curLogin, Session.generation, GitHubWebLogin.sessionRevision, Session.webSessionRevision) {
             GitHubWebLogin.hasSession()
         }
+        SectionTitle(tr("账号"))
         Card(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
+                .padding(horizontal = 16.dp, vertical = 2.dp),
         ) {
             Column(Modifier.fillMaxWidth()) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        trf("账号列表 ({0})", accountList.size),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = g.fgMuted,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        MenuIcon(R.drawable.oc_person, g.accent)
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            trf("账号列表 ({0})", accountList.size),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = g.fg,
+                        )
+                    }
                     SectionActionChip(tr("添加账号")) { nav.push(Screen.Login) }
                 }
                 accountList.forEach { acc ->
@@ -406,10 +407,10 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
                             .clickable {
                                 if (isCurrent) nav.push(Screen.Me) else Session.switchTo(acc.login)
                             }
-                            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                            .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Avatar(acc.avatarUrl, 36.dp)
+                        Avatar(acc.avatarUrl, 40.dp)
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Row(
@@ -436,54 +437,18 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 if (isCurrent) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = (if (!hasWebSession) Modifier.clickable { promptMissingAuth = "web" } else Modifier)
-                                            .padding(vertical = 2.dp),
-                                    ) {
-                                        Text(tr("网页"), fontSize = 12.sp, color = g.fgMuted)
-                                        Spacer(Modifier.width(4.dp))
-                                        Oc(
-                                            if (hasWebSession) R.drawable.oc_check_circle else R.drawable.oc_x_circle,
-                                            if (hasWebSession) g.success else g.danger,
-                                            13.dp,
-                                        )
+                                    AccountAuthStatus(tr("网页"), hasWebSession) {
+                                        if (!hasWebSession) promptMissingAuth = "web"
                                     }
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = (if (!accHasOAuth) Modifier.clickable { promptMissingAuth = "oauth" } else Modifier)
-                                            .padding(vertical = 2.dp),
-                                    ) {
-                                        Text("OAuth", fontSize = 12.sp, color = g.fgMuted)
-                                        Spacer(Modifier.width(4.dp))
-                                        Oc(
-                                            if (accHasOAuth) R.drawable.oc_check_circle else R.drawable.oc_x_circle,
-                                            if (accHasOAuth) g.success else g.danger,
-                                            13.dp,
-                                        )
+                                    AccountAuthStatus("OAuth", accHasOAuth) {
+                                        if (!accHasOAuth) promptMissingAuth = "oauth"
                                     }
                                 } else {
                                     val otherWebSession = remember(acc.login, Session.generation, GitHubWebLogin.sessionRevision, Session.webSessionRevision) {
                                         Session.hasSavedWebSession(acc.login)
                                     }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(tr("网页"), fontSize = 12.sp, color = g.fgMuted)
-                                        Spacer(Modifier.width(4.dp))
-                                        Oc(
-                                            if (otherWebSession) R.drawable.oc_check_circle else R.drawable.oc_x_circle,
-                                            if (otherWebSession) g.success else g.danger,
-                                            13.dp,
-                                        )
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text("OAuth", fontSize = 12.sp, color = g.fgMuted)
-                                        Spacer(Modifier.width(4.dp))
-                                        Oc(
-                                            if (accHasOAuth) R.drawable.oc_check_circle else R.drawable.oc_x_circle,
-                                            if (accHasOAuth) g.success else g.danger,
-                                            13.dp,
-                                        )
-                                    }
+                                    AccountAuthStatus(tr("网页"), otherWebSession)
+                                    AccountAuthStatus("OAuth", accHasOAuth)
                                 }
                             }
                         }
@@ -573,24 +538,61 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
         }
     }
 
-    Spacer(Modifier.height(6.dp))
+    SectionTitle(tr("阅读"))
     MenuGroup {
         MenuRow(R.drawable.oc_sun, tr("外观与语言"), g.accent, value = themeName() + " · " + languageName()) { open(SettingsPage.Appearance) }
-        MenuRow(R.drawable.oc_lock, tr("安全与隐私"), g.done, value = if (AppLock.enabled) tr("应用锁已开启") else null) { open(SettingsPage.Security) }
+    }
+    SectionTitle(tr("应用锁"))
+    MenuGroup {
+        MenuRow(
+            R.drawable.oc_lock,
+            tr("安全与隐私"),
+            g.done,
+            value = if (AppLock.enabled) tr("已启用") else tr("已关闭"),
+        ) { open(SettingsPage.Security) }
         MenuRow(R.drawable.oc_shield_lock, tr("两步验证与数字批准"), g.success, count = Session.totpAccounts().size.takeIf { it > 0 }) { open(SettingsPage.TwoFactor) }
     }
-    Spacer(Modifier.height(10.dp))
+    SectionTitle(tr("加速节点"))
     MenuGroup {
-        MenuRow(R.drawable.oc_globe, tr("网络与加速"), g.attention) { open(SettingsPage.Network) }
+        MenuRow(
+            R.drawable.oc_globe,
+            tr("网络与加速"),
+            g.attention,
+            value = accelerationModeLabels()[Net.rawMode.coerceIn(0, 2)] + " · " + trf("{0} 线程", Downloads.threads),
+        ) { open(SettingsPage.Network) }
         MenuRow(R.drawable.oc_key, tr("Token 与 API 配额"), g.severe) { open(SettingsPage.Quota) }
+    }
+    SectionTitle(tr("存储"))
+    MenuGroup {
         MenuRow(R.drawable.oc_log, tr("存储与诊断"), g.fgMuted, value = AppLog.entries.size.toString() + tr(" 条日志")) { open(SettingsPage.Storage) }
         MenuRow(
             R.drawable.oc_info, tr("关于与更新"), g.accent,
-            value = if (Update.available != null) tr("有新版") else "v${BuildConfig.VERSION_NAME}",
+            value = "v${BuildConfig.VERSION_NAME}" + if (Update.available != null) " · ${tr("有新版")}" else "",
         ) { open(SettingsPage.About) }
     }
     Spacer(Modifier.height(18.dp))
     GhButton(tr("退出当前账号"), Modifier.padding(horizontal = 16.dp).fillMaxWidth(), danger = true, icon = R.drawable.oc_sign_out, onClick = onLogout)
+}
+
+@Composable
+private fun AccountAuthStatus(label: String, available: Boolean, onClick: (() -> Unit)? = null) {
+    val g = Gh.c
+    val color = if (available) g.success else g.danger
+    val shape = RoundedCornerShape(50)
+    Row(
+        Modifier
+            .pressScale(enabled = !available && onClick != null, pressedScale = 0.97f)
+            .clip(shape)
+            .background(color.copy(alpha = if (g.dark) 0.14f else 0.07f))
+            .border(1.dp, color.copy(alpha = 0.24f), shape)
+            .then(if (!available && onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Oc(if (available) R.drawable.oc_check_circle else R.drawable.oc_x_circle, color, 13.dp)
+        Spacer(Modifier.width(4.dp))
+        Text(label, fontSize = 11.sp, color = g.fgMuted, fontWeight = FontWeight.Medium)
+    }
 }
 
 @Composable
@@ -626,8 +628,11 @@ private fun AppearanceSettings() {
         Segmented(
             listOf(tr("简体中文"), "English", tr("跟随系统")), com.mobilegh.i18n.I18n.choice.ordinal, Modifier.fillMaxWidth(),
         ) { index ->
-            com.mobilegh.i18n.I18n.select(com.mobilegh.i18n.AppLanguage.entries[index])
-            ctx.findFragmentActivity()?.recreate()
+            val target = com.mobilegh.i18n.AppLanguage.entries[index]
+            if (target != com.mobilegh.i18n.I18n.choice) {
+                com.mobilegh.i18n.I18n.select(target)
+                ctx.findFragmentActivity()?.recreate()
+            }
         }
         Text(
             tr("默认简体中文。切换后立即生效；「跟随系统」在系统语言为中文时显示中文，其余显示英文。"),
@@ -703,8 +708,9 @@ private fun QuotaSection() {
                 missingScopes.forEach {
                     Text("• $it：${DeviceAuth.scopeFeature(it)}", fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.padding(top = 3.dp))
                 }
-                TextLink(tr("重新登录补齐权限")) { nav.push(Screen.Reauthorize) }
                 Spacer(Modifier.height(8.dp))
+                SectionActionChip(tr("重新登录补齐权限")) { nav.push(Screen.Reauthorize) }
+                Spacer(Modifier.height(4.dp))
             }
             val res = rate.data?.resources
             listOf("core" to "REST API", "graphql" to "GraphQL", "search" to tr("搜索")).forEach { (k, label) ->
@@ -735,8 +741,8 @@ internal fun ActionsQuotaCard() {
     val data = webExtracted ?: billing.data
 
     SectionTitle(tr("Actions 与存储配额"))
-    Card(Modifier.padding(horizontal = 16.dp)) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Card(Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when {
                 billing.loading && data == null -> Text(tr("正在读取 Actions 与存储配额…"), fontSize = 13.sp, color = g.fgMuted)
                 billing.error != null && data == null -> InlineError(billing.error!!) {
@@ -756,7 +762,11 @@ internal fun ActionsQuotaCard() {
                     }
                 }
                 data?.needsWebExtract == true && !webExtractFailed -> {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = g.accent)
                         Spacer(Modifier.width(8.dp))
                         Text(tr("正在从 GitHub 计费页读取最新配额…"), fontSize = 13.sp, color = g.fgMuted)
@@ -836,6 +846,7 @@ internal fun ActionsQuotaCard() {
                 GhTooltip(tr("刷新配额")) {
                     Box(
                         Modifier
+                            .pressScale(enabled = !billing.loading)
                             .clip(RoundedCornerShape(50))
                             .background(g.canvasSubtle)
                             .border(1.dp, g.border, RoundedCornerShape(50))
@@ -935,7 +946,11 @@ private fun NativeBillingDetailDialog(
             HDivider()
             Text(tr("本月计费条目"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
             when {
-                detailLoader.loading && items.isEmpty() -> Row(verticalAlignment = Alignment.CenterVertically) {
+                detailLoader.loading && items.isEmpty() -> Row(
+                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = g.accent)
                     Spacer(Modifier.width(8.dp))
                     Text(tr("正在读取计费明细…"), fontSize = 12.sp, color = g.fgMuted)
@@ -1108,7 +1123,7 @@ private fun NetworkSection(onAdd: () -> Unit, onApi: () -> Unit, onLogin: () -> 
     }
     SectionTitle(tr("加速节点")) {
         if (Net.testing) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = g.fgMuted)
-        else com.mobilegh.ui.components.TextLink(tr("立即测速")) { Net.refreshMirrorsAndProbeAsync(fullProbe = true, forceRefresh = true) }
+        else SectionActionChip(tr("立即测速")) { Net.refreshMirrorsAndProbeAsync(fullProbe = true, forceRefresh = true) }
     }
     MenuGroup {
         AccelerationSetting(
@@ -1300,7 +1315,7 @@ private fun SettingsImportDialog(onDismiss: () -> Unit) {
             if (payload == null) {
                 GhField(text, { text = it; error = null }, tr("设置 JSON"), singleLine = false, minLines = 5,
                     placeholder = tr("粘贴之前导出的设置内容"))
-                TextLink(tr("从剪贴板粘贴")) {
+                SectionActionChip(tr("从剪贴板粘贴")) {
                     val clip = (ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
                         .primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString()
                     if (clip.isNullOrBlank()) ctx.toast(tr("剪贴板里没有文字")) else { text = clip; error = null }
@@ -1326,7 +1341,7 @@ private fun SettingsImportDialog(onDismiss: () -> Unit) {
                     Text(tr("API 反向代理会收到你的 Token。请确认这是你自己部署的地址，再点击导入。"), color = g.attention, fontSize = 12.sp)
                 }
                 Text(tr("应用锁不会通过导入改变，请在本机设置。"), color = g.fgMuted, fontSize = 12.sp)
-                TextLink(tr("返回修改")) { preview = null }
+                SectionActionChip(tr("返回修改")) { preview = null }
             }
             error?.let { InlineError(it) }
         }

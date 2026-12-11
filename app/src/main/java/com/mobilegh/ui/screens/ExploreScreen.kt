@@ -101,9 +101,7 @@ fun ExploreScreen() {
         back = false,
         contentWindowInsets = WindowInsets(0),
         actions = {
-            IconButton(onClick = { nav.push(Screen.Search()) }) {
-                Oc(R.drawable.oc_search, g.fg, 20.dp)
-            }
+            OcButton(R.drawable.oc_search, { nav.push(Screen.Search()) }, description = tr("搜索"))
         },
     ) { pad ->
         Column(
@@ -696,8 +694,8 @@ private fun RecommendedRepoCard(repo: Repo, visible: Boolean) {
 
                     if (!snippetState.resolved) {
                         // 保留预览区高度，让等待中的卡片仍可滚动到既有的加载触发位置。
-                        Box(Modifier.fillMaxWidth().height(220.dp)) {
-                            LoadingSkeleton(Modifier.padding(horizontal = 4.dp))
+                        Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
+                            Loading(Modifier.fillMaxSize())
                         }
                     } else {
                         val content = snippet ?: fallbackContent
@@ -1001,10 +999,7 @@ internal fun ExploreActivityCard(e: Event) {
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { nav.push(card.target) },
+                .clickable { nav.push(card.target) },
         ) {
             Column(
                 Modifier
@@ -1013,10 +1008,7 @@ internal fun ExploreActivityCard(e: Event) {
             ) {
                 // 仓库行（小头像 + owner/repo）
                 Row(
-                    Modifier.fillMaxWidth().clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { nav.push(Screen.Repo(o, r)) },
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).clickable { nav.push(Screen.Repo(o, r)) },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Avatar(repoAvatarUrl, size = 16.dp)
@@ -1070,10 +1062,7 @@ internal fun ExploreActivityCard(e: Event) {
                         .clip(RoundedCornerShape(16.dp))
                         .background(g.canvasSubtle)
                         .border(1.dp, g.border, RoundedCornerShape(16.dp))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) { nav.push(card.target) }
+                        .clickable { nav.push(card.target) }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {

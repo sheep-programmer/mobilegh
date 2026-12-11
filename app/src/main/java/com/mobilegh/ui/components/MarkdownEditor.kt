@@ -8,7 +8,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.material3.TextButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -428,12 +427,10 @@ private fun AttachmentsPreviewDialog(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (onRemove != null) {
-                    TextButton(onClick = {
+                    GhButton(tr("移除"), danger = true) {
                         onRemove(current)
                         if (attachments.size <= 1) onDismiss()
                         else selected = selected.coerceAtMost(attachments.size - 2)
-                    }) {
-                        Text(tr("移除"), color = g.danger)
                     }
                 }
                 Spacer(Modifier.weight(1f))
@@ -462,7 +459,11 @@ fun MarkdownPreview(text: String, contextRepo: String?, modifier: Modifier = Mod
     }
     val h = html
     if (h == null) {
-        Row(modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier.fillMaxWidth().padding(16.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             CircularProgressIndicator(Modifier.size(18.dp), color = g.fgMuted, strokeWidth = 2.dp)
             Spacer(Modifier.width(8.dp))
             Text(tr("渲染中…"), color = g.fgMuted, fontSize = 13.sp)

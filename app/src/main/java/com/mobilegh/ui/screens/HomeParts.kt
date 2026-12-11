@@ -1,6 +1,9 @@
 package com.mobilegh.ui.screens
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +44,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -75,7 +80,7 @@ import com.mobilegh.ui.components.Avatar
 import com.mobilegh.ui.components.NetImage
 import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.Pill
-import com.mobilegh.ui.components.TextLink
+import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.components.fmtCount
 import com.mobilegh.ui.theme.Gh
 import com.mobilegh.i18n.tr
@@ -472,33 +477,58 @@ fun HomeFavoriteRow(repo: FavoriteRepo, canUp: Boolean, canDown: Boolean, onOpen
 /** 四列快捷入口：浅色底图标 + 短标签，暗色模式下同样协调 */
 @Composable
 fun HomeShortcuts(items: List<HomeShortcut>) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+    val g = Gh.c
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(shape)
+            .background(g.canvas, shape)
+            .border(1.dp, g.border, shape)
+            .padding(horizontal = 4.dp, vertical = 3.dp),
+    ) {
         items.chunked(4).forEach { row ->
             Row(Modifier.fillMaxWidth()) {
                 row.forEach { s ->
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val pressed by interactionSource.collectIsPressedAsState()
+                    val pressScale by animateFloatAsState(
+                        targetValue = if (pressed) 0.95f else 1f,
+                        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
+                        label = "home_shortcut_press",
+                    )
                     Column(
-                        Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
-                            .clickable(role = Role.Button, onClick = s.onClick)
+                        Modifier
+                            .weight(1f)
+                            .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = null,
+                                role = Role.Button,
+                                onClick = s.onClick,
+                            )
                             .semantics { contentDescription = trf("打开{0}", s.label) }
-                            .padding(vertical = 10.dp),
+                            .padding(vertical = 11.dp, horizontal = 2.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Box(Modifier.size(44.dp)) {
-                            Box(Modifier.matchParentSize().background(s.color.copy(alpha = if (Gh.c.dark) 0.18f else 0.11f), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                            Box(Modifier.matchParentSize().background(s.color.copy(alpha = if (g.dark) 0.18f else 0.11f), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
                                 Oc(s.icon, s.color, 22.dp)
                             }
                             s.count?.let { n ->
                                 Text(
                                     fmtCount(n),
                                     Modifier.align(Alignment.TopEnd).offset(x = 10.dp, y = (-6).dp)
-                                        .background(Gh.c.neutralMuted, RoundedCornerShape(10.dp))
+                                        .background(g.neutralMuted, RoundedCornerShape(10.dp))
                                         .padding(horizontal = 6.dp, vertical = 1.dp),
-                                    fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold, color = Gh.c.fg,
+                                    fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold, color = g.fg,
                                 )
                             }
                         }
                         Spacer(Modifier.height(6.dp))
-                        Text(s.label, fontSize = 12.sp, lineHeight = 16.sp, color = Gh.c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(s.label, fontSize = 12.sp, lineHeight = 16.sp, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
@@ -530,7 +560,7 @@ fun HomeLists(shown: List<GitHubStarList>?, total: Int, error: String?, onList: 
     when {
         shown == null && error != null -> Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(tr("列表暂时无法读取"), Modifier.weight(1f), fontSize = 13.sp, color = g.fgMuted)
-            TextLink(tr("重试"), onClick = onRetry)
+            SectionActionChip(tr("重试"), onClick = onRetry)
         }
         shown == null -> Row(Modifier.horizontalScroll(rememberScrollState(), enabled = false).padding(start = 16.dp, end = 16.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             repeat(3) { Box(Modifier.size(148.dp, 80.dp).background(g.canvasSubtle, RoundedCornerShape(8.dp))) }
@@ -556,11 +586,28 @@ fun HomeLists(shown: List<GitHubStarList>?, total: Int, error: String?, onList: 
 @Composable
 private fun ListTile(@DrawableRes icon: Int, title: String, subtitle: String, description: String, muted: Boolean = false, onClick: () -> Unit) {
     val g = Gh.c
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.95f else 1f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
+        label = "home_list_press",
+    )
+    val shape = RoundedCornerShape(10.dp)
     Column(
-        Modifier.width(148.dp).fillMaxHeight().clip(RoundedCornerShape(8.dp))
+        Modifier
+            .width(148.dp)
+            .fillMaxHeight()
+            .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
+            .clip(shape)
             .background(if (muted) g.canvasSubtle else g.canvas)
-            .border(1.dp, g.border, RoundedCornerShape(8.dp))
-            .clickable(role = Role.Button, onClick = onClick)
+            .border(1.dp, g.border, shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
             .semantics(mergeDescendants = true) { contentDescription = description }
             .padding(12.dp),
     ) {
@@ -622,7 +669,7 @@ fun HomeAchievementsRow(badges: List<Achievement>?, error: String?, onOpen: () -
             Spacer(Modifier.width(4.dp))
             Oc(R.drawable.oc_chevron_right, g.fgMuted, 14.dp)
         }
-        if (state == AchievementRowState.Error) TextLink(tr("重试"), onClick = onRetry)
+        if (state == AchievementRowState.Error) SectionActionChip(tr("重试"), onClick = onRetry)
     }
 }
 
@@ -758,6 +805,7 @@ fun HomePinnedRow(
     LazyRow(
         contentPadding = PaddingValues(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
+        flingBehavior = com.mobilegh.ui.components.rememberDampedFlingBehavior(),
         modifier = modifier.fillMaxWidth(),
     ) {
         items(pins, key = { it.owner.login + "/" + it.name }) { p ->

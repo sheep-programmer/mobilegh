@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +57,7 @@ import com.mobilegh.nav.friendly
 import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.FilterSheet
 import com.mobilegh.ui.components.GhButton
+import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.InlineError
 import com.mobilegh.ui.components.Loading
@@ -360,13 +360,10 @@ internal fun StarListsPickerDialog(repo: Repo, account: StarListAccount, onDismi
             } else {
                 Spacer(Modifier.width(1.dp))
             }
-            TextButton(
-                onClick = {
-                    onDismiss()
-                    nav.push(Screen.StarLists(account.login))
-                },
-                enabled = !saving && !writing,
-            ) { Text(tr("管理列表")) }
+            GhButton(tr("管理列表"), enabled = !saving && !writing) {
+                onDismiss()
+                nav.push(Screen.StarLists(account.login))
+            }
         },
     ) {
         if (snapshot?.starred == false) Text(
@@ -575,10 +572,11 @@ private fun LocalOnlyStarListDialogContent(repo: Repo, account: StarListAccount,
                     }
                 }
             }
-            TextButton(
-                onClick = { onDismiss(); nav.push(Screen.StarLists(account.login, local = true)) },
-                enabled = !saving,
-            ) { Text(tr("管理")) }
+            Spacer(Modifier.width(8.dp))
+            GhButton(tr("管理"), enabled = !saving) {
+                onDismiss()
+                nav.push(Screen.StarLists(account.login, local = true))
+            }
         },
     ) {
         if (starred == false) Text(

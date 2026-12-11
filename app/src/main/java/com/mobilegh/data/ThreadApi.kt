@@ -10,22 +10,28 @@ import kotlinx.serialization.json.put
  */
 object ThreadApi {
     /** 忽略线程：即使之后被 @ 也不再收到该线程的通知 */
-    suspend fun ignoreThread(id: String) =
+    suspend fun ignoreThread(id: String) {
         Api.exec("PUT", threadSubscriptionPath(id), subscriptionBody(ignored = true))
+        RepoWrite.invalidateNotifications()
+    }
 
     /**
      * 恢复订阅：把线程的忽略标记改回未忽略。
      * GitHub 的通知列表不返回订阅状态，调用方只能对本机记录为忽略的线程使用。
      */
-    suspend fun restoreThread(id: String) =
+    suspend fun restoreThread(id: String) {
         Api.exec("PUT", threadSubscriptionPath(id), subscriptionBody(ignored = false))
+        RepoWrite.invalidateNotifications()
+    }
 
     /**
      * 仓库级「标为已读」：[lastReadAt] 之前更新的该仓库通知全部标为已读，包括未加载的条目。
      * [lastReadAt] 为 ISO-8601 时间，通常取当前时间。
      */
-    suspend fun markRepoRead(owner: String, repo: String, lastReadAt: String) =
+    suspend fun markRepoRead(owner: String, repo: String, lastReadAt: String) {
         Api.exec("PUT", repoNotificationsPath(owner, repo), repoReadBody(lastReadAt))
+        RepoWrite.invalidateNotifications()
+    }
 }
 
 internal fun threadSubscriptionPath(id: String): String = "/notifications/threads/$id/subscription"

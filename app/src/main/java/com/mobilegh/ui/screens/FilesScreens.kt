@@ -249,7 +249,11 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                             onClick = {
                             when (c.type) {
                                 "dir" -> nav.push(Screen.Files(owner, name, c.path, ref))
-                                "submodule" -> c.htmlUrl?.let { u -> com.mobilegh.nav.Links.route(u)?.let(nav::pushLink) ?: ExternalLinkDialog.show(u, c.name) }
+                                "submodule" -> {
+                                    val u = c.htmlUrl
+                                    if (u != null) com.mobilegh.nav.Links.route(u)?.let(nav::pushLink) ?: ExternalLinkDialog.show(u, c.name)
+                                    else ctx.toast(tr("该子模块未提供目标地址"))
+                                }
                                 else -> nav.push(Screen.FileView(owner, name, c.path, ref))
                             }
                             },

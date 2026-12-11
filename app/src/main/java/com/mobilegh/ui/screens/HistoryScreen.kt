@@ -1,6 +1,7 @@
 package com.mobilegh.ui.screens
 
 import com.mobilegh.ui.components.ScrollbarLazyColumn
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,11 +21,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,6 +55,7 @@ import com.mobilegh.ui.components.*
 import com.mobilegh.ui.theme.Gh
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
+import kotlinx.coroutines.launch
 
 private val searchTypeLabels get() = listOf(tr("仓库"), tr("用户"), "Issue", "PR", tr("代码"))
 
@@ -140,15 +149,74 @@ private fun SearchHistoryRow(entry: SearchHistoryEntry, onOpen: (SearchHistoryEn
     }
 }
 
-/** 独立的搜索历史页：分类型查看，可逐条删除或清空 */
+@Composable
+private fun SwipeDeleteRow(
+    modifier: Modifier = Modifier,
+    onDelete: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val g = Gh.c
+    val tick = rememberTick()
+    val dismiss = rememberSwipeToDismissBoxState()
+    SwipeToDismissBox(
+        state = dismiss,
+        modifier = modifier,
+        enableDismissFromStartToEnd = false,
+        enableDismissFromEndToStart = true,
+        backgroundContent = {
+            Box(
+                Modifier.fillMaxSize().background(g.dangerSubtle).padding(horizontal = 20.dp),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Oc(R.drawable.oc_trash, g.danger, 16.dp)
+                    Text(tr("删除"), color = g.danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        },
+        onDismiss = { value ->
+            if (value == SwipeToDismissBoxValue.EndToStart) {
+                tick()
+                onDelete()
+            }
+        },
+    ) {
+        Box(Modifier.fillMaxWidth().background(g.canvas)) { content() }
+    }
+}
+
+/** 独立的搜索历史页：分类型查看，支持左滑或点按逐条删除、撤销与清空 */
 @Composable
 fun SearchHistoryScreen() {
     val nav = LocalNav.current
-    val all = History.data().searches
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    val rev by History.changes.collectAsState()
+    val all = remember(rev) { History.data().searches }
     var type by rememberSaveable { mutableStateOf(-1) }
     val shown = if (type < 0) all else all.filter { it.type == type }
 
-    Page(tr("搜索历史"), actions = { if (all.isNotEmpty()) OcButton(R.drawable.oc_trash, { History.clearSearches() }, description = tr("清空搜索历史")) }) { pad ->
+    fun removeOne(entry: SearchHistoryEntry) {
+        val before = History.data().searches
+        History.removeSearch(entry)
+        scope.launch {
+            if (snackbar.offerUndo(tr("已删除搜索记录"))) History.restoreSearches(before)
+        }
+    }
+
+    fun clearAll() {
+        val before = History.data().searches
+        History.clearSearches()
+        scope.launch {
+            if (snackbar.offerUndo(tr("已清空搜索历史"))) History.restoreSearches(before)
+        }
+    }
+
+    Page(
+        tr("搜索历史"),
+        snackbar = snackbar,
+        actions = { if (all.isNotEmpty()) OcButton(R.drawable.oc_trash, ::clearAll, description = tr("清空搜索历史")) },
+    ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             val options = listOf(tr("全部")) + searchTypeLabels
             Row(
@@ -171,23 +239,27 @@ fun SearchHistoryScreen() {
                 EmptyState(tr("这个类型还没有搜索记录"), R.drawable.oc_search, action = tr("查看全部")) { type = -1 }
             } else {
                 ScrollbarLazyColumn {
-                    items(shown, key = { "${it.type}:${it.query}" }) { entry ->
-                        Row(
-                            Modifier.fillMaxWidth().clickable { nav.push(Screen.Search(entry.type, entry.query)) }
-                                .padding(start = 16.dp, end = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Oc(R.drawable.oc_history, Gh.c.fgMuted)
-                            Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 10.dp)) {
-                                Text(entry.query, color = Gh.c.fg, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(searchTypeLabels.getOrElse(entry.type) { "" }, color = Gh.c.fgMuted, fontSize = 11.sp)
+                    items(shown, key = { "${it.type}:${it.query}:${it.keyword}:${it.filters.orEmpty()}" }) { entry ->
+                        Column(Modifier.animateItem()) {
+                            SwipeDeleteRow(onDelete = { removeOne(entry) }) {
+                                Row(
+                                    Modifier.fillMaxWidth().clickable { nav.push(Screen.Search(entry.type, entry.query)) }
+                                        .padding(start = 16.dp, end = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Oc(R.drawable.oc_history, Gh.c.fgMuted)
+                                    Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                        Text(entry.query, color = Gh.c.fg, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text(searchTypeLabels.getOrElse(entry.type) { "" }, color = Gh.c.fgMuted, fontSize = 11.sp)
+                                    }
+                                    IconButton(
+                                        { removeOne(entry) },
+                                        Modifier.semantics { contentDescription = trf("移除搜索历史：{0}", entry.query) },
+                                    ) { Oc(R.drawable.oc_x, Gh.c.fgMuted, 18.dp) }
+                                }
                             }
-                            IconButton(
-                                { History.removeSearch(entry) },
-                                Modifier.semantics { contentDescription = trf("移除搜索历史：{0}", entry.query) },
-                            ) { Oc(R.drawable.oc_x) }
+                            HDivider()
                         }
-                        HDivider()
                     }
                     item { Spacer(Modifier.height(16.dp)) }
                 }
@@ -199,24 +271,60 @@ fun SearchHistoryScreen() {
 @Composable
 fun RecentRepositoriesScreen() {
     val nav = LocalNav.current
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
     var filter by rememberSaveable { mutableStateOf("") }
-    val all = History.data().repositories
+    val rev by History.changes.collectAsState()
+    val all = remember(rev) { History.data().repositories }
     val shown = all.filter { it.fullName.contains(filter.trim(), true) }
     val state = rememberLazyListState()
-    Page(tr("最近浏览"), actions = { if (all.isNotEmpty()) OcButton(R.drawable.oc_trash, { History.clearRepositories() }, description = tr("清空最近浏览")) }) { pad ->
+
+    fun removeOne(repo: com.mobilegh.data.RecentRepository) {
+        val before = History.data().repositories
+        History.removeRepository(repo)
+        scope.launch {
+            if (snackbar.offerUndo(tr("已移出最近浏览"))) History.restoreRepositories(before)
+        }
+    }
+
+    fun clearAll() {
+        val before = History.data().repositories
+        History.clearRepositories()
+        scope.launch {
+            if (snackbar.offerUndo(tr("已清空最近浏览"))) History.restoreRepositories(before)
+        }
+    }
+
+    Page(
+        tr("最近浏览"),
+        snackbar = snackbar,
+        actions = { if (all.isNotEmpty()) OcButton(R.drawable.oc_trash, ::clearAll, description = tr("清空最近浏览")) },
+    ) { pad ->
         Column(Modifier.padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize()) {
             CompactSearchField(filter, { filter = it }, tr("搜索最近浏览的仓库"), Modifier.padding(12.dp), trailing = {
                 if (filter.isNotEmpty()) FieldAction(R.drawable.oc_x, tr("清空最近浏览搜索")) { filter = "" }
             })
-            Text(tr("仅保存在本机，按账号区分"), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Gh.c.fgMuted, fontSize = 12.sp)
+            Text(tr("仅保存在本机，按账号区分；左滑或点右侧 ✕ 可移除"), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Gh.c.fgMuted, fontSize = 12.sp)
             if (all.isEmpty()) EmptyState(tr("还没有浏览过仓库"), R.drawable.oc_history)
             else if (shown.isEmpty()) EmptyState(tr("没有匹配的仓库"), R.drawable.oc_search, action = tr("清除搜索")) { filter = "" }
             else ScrollbarLazyColumn(state = state) {
                 items(shown, key = { it.fullName.lowercase() }) { repo ->
-                    Row(Modifier.fillMaxWidth().clickable { nav.push(Screen.Repo(repo.owner, repo.name)) }.padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Oc(R.drawable.oc_repo)
-                        Text(repo.fullName, Modifier.weight(1f).padding(12.dp), color = Gh.c.accent, fontSize = 14.sp)
-                        IconButton({ History.removeRepository(repo) }, Modifier.semantics { contentDescription = trf("移除最近浏览：{0}", repo.fullName) }) { Oc(R.drawable.oc_x) }
+                    Column(Modifier.animateItem()) {
+                        SwipeDeleteRow(onDelete = { removeOne(repo) }) {
+                            Row(
+                                Modifier.fillMaxWidth().clickable { nav.push(Screen.Repo(repo.owner, repo.name)) }
+                                    .padding(start = 16.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Oc(R.drawable.oc_repo, Gh.c.fgMuted)
+                                Text(repo.fullName, Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 14.dp), color = Gh.c.accent, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                IconButton(
+                                    { removeOne(repo) },
+                                    Modifier.semantics { contentDescription = trf("移除最近浏览：{0}", repo.fullName) },
+                                ) { Oc(R.drawable.oc_x, Gh.c.fgMuted, 18.dp) }
+                            }
+                        }
+                        HDivider()
                     }
                 }
             }

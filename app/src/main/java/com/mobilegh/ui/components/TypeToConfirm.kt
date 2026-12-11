@@ -72,7 +72,7 @@ fun TypeToConfirmDialog(
                 SelectionContainer(Modifier.weight(1f)) {
                     Text(expected, color = g.fg, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
                 }
-                TextLink(tr("复制")) { ctx.copy(expected) }
+                SectionActionChip(tr("复制")) { ctx.copy(expected) }
             }
             Spacer(Modifier.height(8.dp))
             GhField(typed, { typed = it }, fieldLabel, placeholder = expected)

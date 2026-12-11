@@ -32,7 +32,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -151,9 +150,13 @@ fun DownloadHost() {
                     Spacer(Modifier.width(10.dp))
                     Text(stateTitle, color = g.fg, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     if (selected.state == DownloadState.Complete) {
-                        IconButton({ Downloads.revealFolder(ctx, selected) }) {
-                            Oc(R.drawable.oc_file_directory, g.fgMuted, 20.dp)
-                        }
+                        DownloadCircleAction(
+                            R.drawable.oc_file_directory,
+                            { Downloads.revealFolder(ctx, selected) },
+                            tr("打开所在文件夹"),
+                            size = 40.dp,
+                        )
+                        Spacer(Modifier.width(8.dp))
                     }
                     DownloadCircleAction(R.drawable.oc_minimize, Downloads::minimize, tr("最小化"), size = 40.dp)
                 }
@@ -169,9 +172,10 @@ fun DownloadHost() {
                     DownloadProgress(selected)
                     // 排队、传输中、已暂停的任务都能暂停或继续（暂停会保留已下的部分）
                     if (selected.canTogglePause) {
-                        TextButton({ Downloads.togglePause(selected) }) {
-                            Text(if (selected.paused) tr("继续") else tr("暂停"), color = g.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        }
+                        GhButton(
+                            if (selected.paused) tr("继续") else tr("暂停"),
+                            onClick = { Downloads.togglePause(selected) },
+                        )
                     }
                     Spacer(Modifier.height(14.dp))
                     Text(
@@ -187,34 +191,44 @@ fun DownloadHost() {
             },
             confirmButton = {
                 when {
-                    done && selected.actionsArchive -> TextButton({ ApkArchiveDialogState.task = selected }) {
-                        Text(tr("查找 APK"), color = g.accent, fontWeight = FontWeight.SemiBold)
-                    }
-                    done -> TextButton({
-                        if (selected.filename.endsWith(".apk", true)) Downloads.installApk(ctx, selected) else Downloads.open(ctx, selected)
-                    }) {
+                    done && selected.actionsArchive -> GhButton(
+                        tr("查找 APK"),
+                        primary = true,
+                        onClick = { ApkArchiveDialogState.task = selected },
+                    )
+                    done -> {
                         val label = when {
                             selected.filename.endsWith(".apk", true) -> {
                                 if (selected.isAppUpdate || com.mobilegh.data.Update.isPendingUpdate(selected.filename)) tr("安装更新") else tr("安装应用")
                             }
                             else -> tr("打开文件")
                         }
-                        Text(label, color = g.accent, fontWeight = FontWeight.SemiBold)
+                        GhButton(label, primary = true) {
+                            if (selected.filename.endsWith(".apk", true)) Downloads.installApk(ctx, selected) else Downloads.open(ctx, selected)
+                        }
                     }
                     selected.active -> Unit
                     // 文件已不在时也走这里：按同一个 URL 重新下载
-                    else -> TextButton({ Downloads.retry(selected) }) {
+                    else -> GhButton(
                         // 失败的任务从断点继续；已取消或文件被删的按同一个 URL 重新下载
-                        Text(if (selected.state == DownloadState.Failed) tr("重试") else tr("重新下载"), color = g.accent, fontWeight = FontWeight.SemiBold)
-                    }
+                        if (selected.state == DownloadState.Failed) tr("重试") else tr("重新下载"),
+                        onClick = { Downloads.retry(selected) },
+                    )
                 }
             },
             dismissButton = {
-                FlowRow(verticalArrangement = Arrangement.Center) {
-                    if (selected.active) TextButton({ Downloads.cancel(selected) }) {
-                        Text(tr("取消下载"), color = g.danger)
+                val closeLabel = tr("关闭")
+                val closeMod = Modifier.semantics { contentDescription = closeLabel }
+                if (selected.active) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        GhButton(tr("取消下载"), danger = true) { Downloads.cancel(selected) }
+                        GhButton(closeLabel, closeMod, onClick = Downloads::closeOverlay)
                     }
-                    DownloadCloseButton(Downloads::closeOverlay)
+                } else {
+                    GhButton(closeLabel, closeMod, onClick = Downloads::closeOverlay)
                 }
             },
         )
@@ -337,16 +351,17 @@ fun DownloadHost() {
                     }
                 }
                 HDivider()
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     if (Downloads.tasks.isNotEmpty()) {
-                        Text(
-                            tr("清空"), color = g.danger, fontSize = 14.sp, fontWeight = FontWeight.Medium,
-                            modifier = Modifier.clip(RoundedCornerShape(50)).border(1.dp, g.danger.copy(alpha = 0.5f), RoundedCornerShape(50))
-                                .clickable { clearDialog = true }.padding(horizontal = 16.dp, vertical = 8.dp),
-                        )
+                        GhButton(tr("清空"), danger = true) { clearDialog = true }
                     }
                     Spacer(Modifier.weight(1f))
-                    DownloadCloseButton(Downloads::closeOverlay)
+                    val closeLabel = tr("关闭")
+                    GhButton(closeLabel, Modifier.semantics { contentDescription = closeLabel }, onClick = Downloads::closeOverlay)
                 }
             }
         }
@@ -360,24 +375,27 @@ fun DownloadHost() {
                 title = { Text(tr("清空下载记录"), color = g.fg, fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
                 text = { Text(tr("是否同时删除已下载到手机的文件？删除后无法恢复。正在下载或排队中的任务会保留。"), color = g.fgMuted, fontSize = 14.sp, lineHeight = 20.sp) },
                 confirmButton = {
-                    TextButton({
+                    GhButton(tr("同时删除文件"), primary = true, danger = true) {
                         clearDialog = false
                         scope.launch {
                             val (n, f) = Downloads.clearHistory(ctx, true)
                             ctx.toast(trf("已清空 {0} 条记录，删除 {1} 个文件", n, f))
                         }
-                    }) { Text(tr("同时删除文件"), color = g.danger, fontWeight = FontWeight.SemiBold) }
+                    }
                 },
                 dismissButton = {
-                    FlowRow {
-                        TextButton({
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        GhButton(tr("仅清空记录")) {
                             clearDialog = false
                             scope.launch {
                                 val (n, _) = Downloads.clearHistory(ctx, false)
                                 ctx.toast(trf("已清空 {0} 条记录，文件保留在「下载」文件夹", n))
                             }
-                        }) { Text(tr("仅清空记录"), color = g.fgMuted) }
-                        TextButton({ clearDialog = false }) { Text(tr("取消"), color = g.fgMuted) }
+                        }
+                        GhButton(tr("取消")) { clearDialog = false }
                     }
                 },
             )
@@ -430,20 +448,6 @@ private fun FinishedNotice(task: DownloadTask) {
             DownloadCircleAction(R.drawable.oc_x, Downloads::closeOverlay, tr("关闭"), size = 36.dp, danger = false)
         }
     }
-}
-
-@Composable
-private fun DownloadCloseButton(onClick: () -> Unit) {
-    val g = Gh.c
-    val label = tr("关闭")
-    val pill = RoundedCornerShape(50)
-    Text(
-        label, color = g.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium,
-        modifier = Modifier.clip(pill).background(g.canvasSubtle, pill).border(1.dp, g.borderMuted, pill)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 8.dp)
-            .semantics { contentDescription = label },
-    )
 }
 
 @Composable
@@ -529,8 +533,9 @@ private fun DownloadProgress(task: DownloadTask) {
         task.state == DownloadState.Cancelled -> g.fgMuted
         else -> g.accent
     }
-    // 进行中的任务带着提示（节点无响应、正在换节点、等待网络）时，说明文字用警示色
-    val noteColor = if (missing || (task.active && task.message != null)) g.attention else color
+    // 进行中的任务带着异常提示（节点无响应、正在换节点、等待网络）时用警示色；正常的校验/保存提示用主色调
+    val finalizing = task.message == tr("正在保存文件…") || task.message == tr("正在验证 SHA-256…")
+    val noteColor = if (missing || (task.active && task.message != null && !finalizing)) g.attention else color
     // 排队中的任务没有进展，显示为 0 的静止进度条，不用不确定的转圈动画（那像是在下载）
     if (progress == null && task.active && !task.waitingForSlot) {
         LinearProgressIndicator(Modifier.fillMaxWidth().height(6.dp), color = color, trackColor = g.neutralMuted)
@@ -617,9 +622,12 @@ fun FileInfoDialog(info: FileInfo, onDismiss: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                FlowRow(verticalArrangement = Arrangement.Center) {
-                    TextButton({ ctx.copy(info.name, tr("文件名已复制")) }) { Text(tr("复制文件名"), color = g.accent, fontSize = 13.sp) }
-                    TextButton({ ctx.copy(info.url, tr("链接已复制")) }) { Text(tr("复制链接"), color = g.accent, fontSize = 13.sp) }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SectionActionChip(tr("复制文件名")) { ctx.copy(info.name, tr("文件名已复制")) }
+                    SectionActionChip(tr("复制链接")) { ctx.copy(info.url, tr("链接已复制")) }
                 }
                 when {
                     running != null -> Text(tr("正在下载中…"), color = g.accent, fontSize = 12.sp)
@@ -629,27 +637,35 @@ fun FileInfoDialog(info: FileInfo, onDismiss: () -> Unit) {
         },
         confirmButton = {
             when {
-                running != null -> TextButton({ onDismiss(); Downloads.selectedKey = running.key }) { Text(tr("查看进度"), color = g.accent, fontWeight = FontWeight.SemiBold) }
-                done != null -> FlowRow {
-                    TextButton({ onDismiss(); Downloads.start(info.url, info.name, info.isPrivate, info.mimeType, digest = info.digest) }) { Text(tr("重新下载"), color = g.fgMuted) }
-                    TextButton({
+                running != null -> GhButton(tr("查看进度"), primary = true) {
+                    onDismiss()
+                    Downloads.selectedKey = running.key
+                }
+                done != null -> FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    GhButton(tr("重新下载")) {
+                        onDismiss()
+                        Downloads.start(info.url, info.name, info.isPrivate, info.mimeType, digest = info.digest)
+                    }
+                    val label = when {
+                        done.filename.endsWith(".apk", true) -> {
+                            if (done.isAppUpdate || com.mobilegh.data.Update.isPendingUpdate(done.filename)) tr("安装更新") else tr("安装应用")
+                        }
+                        else -> tr("打开")
+                    }
+                    GhButton(label, primary = true) {
                         onDismiss()
                         if (done.filename.endsWith(".apk", true)) Downloads.installApk(ctx, done) else Downloads.open(ctx, done)
-                    }) {
-                        val label = when {
-                            done.filename.endsWith(".apk", true) -> {
-                                if (done.isAppUpdate || com.mobilegh.data.Update.isPendingUpdate(done.filename)) tr("安装更新") else tr("安装应用")
-                            }
-                            else -> tr("打开")
-                        }
-                        Text(label, color = g.accent, fontWeight = FontWeight.SemiBold)
                     }
                 }
-                else -> TextButton({ onDismiss(); Downloads.start(info.url, info.name, info.isPrivate, info.mimeType, digest = info.digest) }) {
-                    Text(tr("下载"), color = g.accent, fontWeight = FontWeight.SemiBold)
+                else -> GhButton(tr("下载"), primary = true) {
+                    onDismiss()
+                    Downloads.start(info.url, info.name, info.isPrivate, info.mimeType, digest = info.digest)
                 }
             }
         },
-        dismissButton = { TextButton(onDismiss) { Text(tr("取消"), color = g.fgMuted) } },
+        dismissButton = { GhButton(tr("取消"), onClick = onDismiss) },
     )
 }

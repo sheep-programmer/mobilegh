@@ -79,7 +79,11 @@ fun UpdateDialog(onDismiss: () -> Unit, onSkip: (() -> Unit)? = null) {
                     Text(trf("当前版本 v{0} · 设备架构 {1}", BuildConfig.VERSION_NAME, Update.abi), fontSize = 13.sp, color = g.fgMuted)
                     Spacer(Modifier.height(8.dp))
                     when {
-                        Update.checking -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        Update.checking -> Row(
+                            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             CircularProgressIndicator(Modifier.size(18.dp), color = g.accent, strokeWidth = 2.dp)
                             Spacer(Modifier.width(10.dp))
                             Text(tr("正在读取最新 Release…"), color = g.fg, fontSize = 14.sp)
@@ -101,7 +105,8 @@ fun UpdateDialog(onDismiss: () -> Unit, onSkip: (() -> Unit)? = null) {
             HDivider()
             FlowRow(
                 Modifier.fillMaxWidth().padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (onSkip != null && info != null) GhButton(tr("跳过此版本"), onClick = onSkip)
                 GhButton(if (onSkip != null) tr("稍后") else tr("关闭"), onClick = onDismiss)

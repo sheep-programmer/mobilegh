@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -92,7 +93,7 @@ import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.PagedList
 import com.mobilegh.ui.components.RepoItem
 import com.mobilegh.ui.components.SearchText
-import com.mobilegh.ui.components.TextLink
+import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.components.UserItem
 import com.mobilegh.ui.theme.Gh
 import com.mobilegh.i18n.tr
@@ -111,7 +112,6 @@ import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TextButton
 import androidx.compose.ui.focus.onFocusChanged
 import com.mobilegh.data.Session
 import com.mobilegh.data.searchCompletion
@@ -249,7 +249,7 @@ private fun SearchBar(
     // 从示例、历史或别的页面带关键词进来时，光标要停在末尾，方便直接接着输入
     var field by remember { mutableStateOf(TextFieldValue(input, TextRange(input.length))) }
     var focused by remember { mutableStateOf(false) }
-    val historyRevision = History.revision
+    val historyRevision by History.changes.collectAsState()
     val login = Session.login
     val history = remember(historyRevision, login) { History.data() }
     val completion = remember(field, focused, type, history, login) {
@@ -333,7 +333,8 @@ private fun recordSearch(type: Int, keyword: String, filters: SearchFilters) {
 @Composable
 private fun HintPane(type: Int, onHistory: (SearchHistoryEntry) -> Unit, onExample: (String) -> Unit) {
     val g = Gh.c
-    val searches = History.data().searches
+    val historyRevision by History.changes.collectAsState()
+    val searches = remember(historyRevision, Session.login) { History.data().searches }
     val examples = when (type) {
         SearchType.REPO -> listOf("language:Kotlin stars:>1000", "topic:android", "pushed:>2026-01-01")
         SearchType.USER -> listOf("location:China followers:>100", "type:org", "language:Rust")
@@ -552,8 +553,8 @@ internal fun SearchFilterDialog(type: Int, initial: SearchFilters, onApply: (Sea
     FilterSheet(
         trf("筛选 · {0}", SearchType.labels[type]), tr("条件之间为「并且」，应用后立即收窄结果"), tr("关闭筛选"), onDismiss,
         footer = {
-            TextButton(onClick = { f = f.cleared(type) }, enabled = f.hasActive(type)) { Text(tr("重置")) }
-            TextButton(onClick = { onDismiss() }) { Text(tr("取消")) }
+            GhButton(tr("重置"), enabled = f.hasActive(type)) { f = f.cleared(type) }
+            GhButton(tr("取消"), onClick = onDismiss)
             GhButton(trc("应用", "action") + if (f.activeCount(type) > 0) " · ${f.activeCount(type)}" else "", primary = true) { onApply(f) }
         },
     ) {

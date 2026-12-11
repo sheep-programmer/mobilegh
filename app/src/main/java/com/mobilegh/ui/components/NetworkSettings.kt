@@ -71,7 +71,7 @@ fun NetworkSettingsDialog(onDismiss: () -> Unit) {
             } else {
                 Text(tr("使用 VPN 时，请在代理软件的分应用规则里包含 MobileGH 和登录浏览器。App 无法替你修改其他软件的规则。"), color = g.fgMuted, fontSize = 12.sp)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 GhButton(if (checking) tr("检查中…") else tr("检查连接"), enabled = !checking && !saving) {
                     val value = try { draft() } catch (e: Exception) {
                         error = e.message; return@GhButton
@@ -86,7 +86,7 @@ fun NetworkSettingsDialog(onDismiss: () -> Unit) {
                         finally { checking = false }
                     }
                 }
-                TextLink(tr("系统网络设置")) {
+                GhButton(tr("系统网络设置")) {
                     runCatching { ctx.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS)) }
                         .onFailure { ctx.toast(tr("无法打开系统网络设置")) }
                 }

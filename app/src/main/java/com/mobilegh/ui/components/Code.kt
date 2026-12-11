@@ -3,6 +3,7 @@ package com.mobilegh.ui.components
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -461,9 +462,10 @@ fun CodeView(
         }
     }
     // 滚动条挂在外层可视区域上：不换行时内容比屏幕宽，挂在列表上会画到屏幕外
-    Box(modifier.fillMaxSize().lazyScrollbar(listState).then(if (wrap) Modifier else Modifier.horizontalScroll(hs))) {
+    val fling = rememberDampedFlingBehavior()
+    Box(modifier.fillMaxSize().lazyScrollbar(listState).then(if (wrap) Modifier else Modifier.horizontalScroll(hs, flingBehavior = fling))) {
         SelectionContainer {
-            LazyColumn(state = listState, modifier = if (wrap) Modifier.fillMaxSize() else Modifier.width(contentW).fillMaxSize()) {
+            LazyColumn(state = listState, flingBehavior = fling, modifier = if (wrap) Modifier.fillMaxSize() else Modifier.width(contentW).fillMaxSize()) {
                 itemsIndexed(lines) { idx, line ->
                     val number = idx + 1
                     val marked = target != null && number in target
@@ -485,7 +487,15 @@ fun CodeView(
                         DisableSelection {
                             Text(
                                 number.toString(),
-                                if (onLineLongPress != null) gutterMod.combinedClickable(onClick = {}, onLongClick = { onLineLongPress(number) }) else gutterMod,
+                                if (onLineLongPress != null) {
+                                    gutterMod.combinedClickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onLongClickLabel = tr("复制带行号的链接"),
+                                        onClick = {},
+                                        onLongClick = { onLineLongPress(number) },
+                                    )
+                                } else gutterMod,
                                 style = CodeStyle, color = g.fgMuted.copy(alpha = 0.7f), textAlign = TextAlign.End,
                             )
                         }

@@ -71,7 +71,7 @@ fun SubscriptionDialog(owner: String, name: String, onDismiss: () -> Unit, onSav
         }) {
         Column {
             if (state.loading && state.data == null) Loading(Modifier.fillMaxWidth().height(96.dp))
-            state.error?.let { Text(it, color = Gh.c.danger); TextLink(tr("重试")) { state.load(true) } }
+            state.error?.let { Text(it, color = Gh.c.danger); SectionActionChip(tr("重试")) { state.load(true) } }
             if (state.data != null) SubscriptionMode.entries.forEach { mode ->
                 RadioRow((selected ?: state.data) == mode, mode.title, mode.description, enabled = !saving) { selected = mode }
             }

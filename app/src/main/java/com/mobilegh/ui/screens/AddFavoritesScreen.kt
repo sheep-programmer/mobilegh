@@ -1,6 +1,12 @@
 package com.mobilegh.ui.screens
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,13 +16,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -24,29 +34,39 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.mobilegh.R
+import com.mobilegh.data.FavoriteRepo
 import com.mobilegh.data.GitHub
 import com.mobilegh.data.HomeLayout
 import com.mobilegh.data.HomePrefs
-import com.mobilegh.data.Repo
 import com.mobilegh.data.Session
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
+import com.mobilegh.nav.friendly
 import com.mobilegh.nav.rememberLoader
+import kotlinx.coroutines.CancellationException
 import com.mobilegh.ui.components.Avatar
 import com.mobilegh.ui.components.CompactSearchField
 import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.ButtonRowAdaptive
 import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.Loading
-import com.mobilegh.ui.components.MenuGroup
 import com.mobilegh.ui.components.MenuAction
 import com.mobilegh.ui.components.MoreMenu
 import com.mobilegh.ui.components.Oc
@@ -55,8 +75,8 @@ import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.ScrollbarLazyColumn
 import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.components.SectionTitle
-import com.mobilegh.ui.components.TextLink
 import com.mobilegh.ui.components.rememberCtx
+import com.mobilegh.ui.components.rememberTick
 import com.mobilegh.ui.components.toast
 import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.delay
@@ -241,19 +261,54 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
     val nav = LocalNav.current
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val tick = rememberTick()
     val layout = HomePrefs.layout()
     val login = Session.login.orEmpty()
     var organizing by rememberSaveable(initialOrganize) { mutableStateOf(initialOrganize) }
+    var syncingPinned by remember { mutableStateOf(false) }
+    var draggedFavoriteId by remember { mutableStateOf<String?>(null) }
+    var favoriteDragOffset by remember { mutableFloatStateOf(0f) }
+    val favoriteRowHeights = remember { mutableStateMapOf<String, Float>() }
+
+    fun updateFavoriteDrag(itemId: String, deltaY: Float) {
+        var nextOffset = favoriteDragOffset + deltaY
+        val rowHeight = favoriteRowHeights[itemId]?.takeIf { it > 0f } ?: run {
+            favoriteDragOffset = nextOffset
+            return
+        }
+        val favorites = HomePrefs.layout().favorites
+        val index = favorites.indexOfFirst { it.fullName.equals(itemId, ignoreCase = true) }
+        if (index < 0) return
+        if (nextOffset > rowHeight / 2f && index < favorites.lastIndex) {
+            HomePrefs.moveFavoriteTo(index, index + 1)
+            nextOffset -= rowHeight
+            tick()
+        } else if (nextOffset < -rowHeight / 2f && index > 0) {
+            HomePrefs.moveFavoriteTo(index, index - 1)
+            nextOffset += rowHeight
+            tick()
+        }
+        favoriteDragOffset = nextOffset
+    }
 
     fun syncPinned() {
+        if (syncingPinned || login.isBlank()) return
+        syncingPinned = true
         scope.launch {
-            if (login.isBlank()) return@launch
-            val pins = runCatching { GitHub.pinned(login) }.getOrDefault(emptyList())
-            if (pins.isNotEmpty()) {
-                HomePrefs.syncWithPinned(pins, merge = true)
-                snackbar.showSnackbar(trf("已同步 {0} 个 GitHub 置顶仓库", pins.size))
-            } else {
-                snackbar.showSnackbar(tr("GitHub 暂无置顶仓库"))
+            try {
+                val pins = GitHub.pinned(login)
+                if (pins.isNotEmpty()) {
+                    HomePrefs.syncWithPinned(pins, merge = true)
+                    snackbar.showSnackbar(trf("已同步 {0} 个 GitHub 置顶仓库", pins.size))
+                } else {
+                    snackbar.showSnackbar(tr("GitHub 暂无置顶仓库"))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                snackbar.showSnackbar(trf("同步失败：{0}", e.friendly()))
+            } finally {
+                syncingPinned = false
             }
         }
     }
@@ -268,7 +323,7 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
             }
             MoreMenu(
                 listOf(
-                    MenuAction(tr("同步 GitHub 置顶"), icon = R.drawable.oc_sync) { syncPinned() },
+                    MenuAction(tr("同步 GitHub 置顶"), icon = R.drawable.oc_sync, enabled = !syncingPinned) { syncPinned() },
                     MenuAction(tr("添加收藏")) { nav.push(Screen.AddFavorites) },
                 ),
             )
@@ -293,7 +348,7 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
                     )
                     Spacer(Modifier.height(18.dp))
                     ButtonRowAdaptive(spacing = 10.dp) {
-                        GhButton(tr("同步 GitHub 置顶"), icon = R.drawable.oc_sync, primary = true) {
+                        GhButton(tr("同步 GitHub 置顶"), icon = R.drawable.oc_sync, primary = true, enabled = !syncingPinned) {
                             syncPinned()
                         }
                         GhButton(tr("手动添加"), icon = R.drawable.oc_plus) { nav.push(Screen.AddFavorites) }
@@ -302,38 +357,36 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
             } else {
                 ScrollbarLazyColumn(Modifier.fillMaxSize()) {
                     item {
-                        MenuGroup {
+                        Column(
+                            Modifier
+                                .padding(horizontal = 16.dp)
+                                .background(g.canvas, RoundedCornerShape(10.dp))
+                                .border(1.dp, g.border, RoundedCornerShape(10.dp)),
+                        ) {
                             layout.favorites.forEachIndexed { i, f ->
                                 if (i > 0) HDivider()
                                 if (organizing) {
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Avatar("https://avatars.githubusercontent.com/${f.owner}", 26.dp, square = true)
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                f.name,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = g.fg,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                f.owner,
-                                                fontSize = 12.sp,
-                                                color = g.fgMuted,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        OcButton(R.drawable.oc_arrow_up, { HomePrefs.moveFavorite(i, -1) }, g.fgMuted, i > 0, description = trf("上移{0}", f.name))
-                                        OcButton(R.drawable.oc_arrow_down, { HomePrefs.moveFavorite(i, 1) }, g.fgMuted, i < layout.favorites.lastIndex, description = trf("下移{0}", f.name))
-                                        OcButton(R.drawable.oc_trash, { removeFavoriteWithUndo(scope, snackbar, i, f) }, g.fgMuted, description = trf("移出收藏 {0}", "${f.owner} / ${f.name}"))
+                                    key(f.fullName.lowercase()) {
+                                        OrganizeFavoriteRow(
+                                            favorite = f,
+                                            canUp = i > 0,
+                                            canDown = i < layout.favorites.lastIndex,
+                                            isDragging = draggedFavoriteId.equals(f.fullName, ignoreCase = true),
+                                            dragOffsetY = if (draggedFavoriteId.equals(f.fullName, ignoreCase = true)) favoriteDragOffset else 0f,
+                                            onHeight = { favoriteRowHeights[f.fullName] = it },
+                                            onDragStart = {
+                                                draggedFavoriteId = f.fullName
+                                                favoriteDragOffset = 0f
+                                                tick()
+                                            },
+                                            onDrag = { updateFavoriteDrag(f.fullName, it) },
+                                            onDragEnd = {
+                                                draggedFavoriteId = null
+                                                favoriteDragOffset = 0f
+                                            },
+                                            onMove = { delta -> HomePrefs.moveFavorite(i, delta) },
+                                            onRemove = { removeFavoriteWithUndo(scope, snackbar, i, f) },
+                                        )
                                     }
                                 } else {
                                     HomeFavoriteRow(
@@ -349,16 +402,107 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
                     item {
                         Row(
                             Modifier.fillMaxWidth().padding(16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            TextLink(tr("同步 GitHub 置顶")) { syncPinned() }
-                            Text("·", color = g.fgMuted)
-                            TextLink(tr("添加更多收藏")) { nav.push(Screen.AddFavorites) }
+                            SectionActionChip(tr("同步 GitHub 置顶"), enabled = !syncingPinned) { syncPinned() }
+                            SectionActionChip(tr("添加更多收藏")) { nav.push(Screen.AddFavorites) }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OrganizeFavoriteRow(
+    favorite: FavoriteRepo,
+    canUp: Boolean,
+    canDown: Boolean,
+    isDragging: Boolean,
+    dragOffsetY: Float,
+    onHeight: (Float) -> Unit,
+    onDragStart: () -> Unit,
+    onDrag: (Float) -> Unit,
+    onDragEnd: () -> Unit,
+    onMove: (Int) -> Unit,
+    onRemove: () -> Unit,
+) {
+    val g = Gh.c
+    val shape = RoundedCornerShape(10.dp)
+    val liftScale by animateFloatAsState(
+        targetValue = if (isDragging) 1.015f else 1f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium),
+        label = "organize_favorite_lift",
+    )
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .zIndex(if (isDragging) 10f else 0f)
+            .graphicsLayer {
+                translationY = dragOffsetY
+                scaleX = liftScale
+                scaleY = liftScale
+            }
+            .shadow(if (isDragging) 10.dp else 0.dp, shape)
+            .background(if (isDragging) g.canvas else Color.Transparent, shape)
+            .then(if (isDragging) Modifier.border(1.5.dp, g.accent, shape) else Modifier)
+            .onGloballyPositioned { onHeight(it.size.height.toFloat()) }
+            .padding(start = 6.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        androidx.compose.foundation.layout.Box(
+            Modifier
+                .width(32.dp)
+                .height(40.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .pointerInput(favorite.fullName) {
+                    detectDragGestures(
+                        onDragStart = { onDragStart() },
+                        onDrag = { change, amount ->
+                            change.consume()
+                            onDrag(amount.y)
+                        },
+                        onDragEnd = onDragEnd,
+                        onDragCancel = onDragEnd,
+                    )
+                }
+                .semantics { contentDescription = tr("调整收藏") + " " + favorite.fullName },
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                repeat(3) {
+                    androidx.compose.foundation.layout.Box(
+                        Modifier
+                            .width(14.dp)
+                            .height(2.dp)
+                            .background(if (isDragging) g.accent else g.fgMuted.copy(alpha = 0.7f), RoundedCornerShape(2.dp)),
+                    )
+                }
+            }
+        }
+        Avatar("https://avatars.githubusercontent.com/${favorite.owner}", 26.dp, square = true)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                favorite.name,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = g.fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                favorite.owner,
+                fontSize = 12.sp,
+                color = g.fgMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        OcButton(R.drawable.oc_arrow_up, { onMove(-1) }, g.fgMuted, canUp, description = trf("上移{0}", favorite.name))
+        OcButton(R.drawable.oc_arrow_down, { onMove(1) }, g.fgMuted, canDown, description = trf("下移{0}", favorite.name))
+        OcButton(R.drawable.oc_trash, onRemove, g.fgMuted, description = trf("移出收藏 {0}", "${favorite.owner} / ${favorite.name}"))
     }
 }

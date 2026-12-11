@@ -23,7 +23,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -62,9 +61,11 @@ import com.mobilegh.data.StarredReposClient
 import com.mobilegh.data.UserLists
 import com.mobilegh.data.UserListsClient
 import com.mobilegh.data.RepoFeedCache
+import com.mobilegh.data.RepoWrite
 import com.mobilegh.data.starMatches
 import com.mobilegh.nav.Loader
 import com.mobilegh.nav.LocalEntry
+import com.mobilegh.nav.OnRepoChanged
 import com.mobilegh.nav.Pager
 import com.mobilegh.nav.PagerPage
 import com.mobilegh.nav.act
@@ -88,7 +89,7 @@ import com.mobilegh.ui.components.MenuAction
 import com.mobilegh.ui.components.MoreMenu
 import com.mobilegh.ui.components.RepoItem
 import com.mobilegh.ui.components.Segmented
-import com.mobilegh.ui.components.TextLink
+import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.components.relTime
 import com.mobilegh.ui.theme.Gh
 import com.mobilegh.i18n.tr
@@ -214,6 +215,11 @@ private fun ColumnScope.StarFeedTab(login: String, isMe: Boolean, signedIn: Bool
     // 重新进入页面时的刷新策略在 rememberStarFeedPager 里统一处理：未过期则保留已加载的页
     val feed = rememberStarFeedPager(login, isMe, serverQuery, sortIndex, descending)
     val pager = feed.pager
+    if (isMe) {
+        OnRepoChanged(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.STARS) {
+            if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
+        }
+    }
     // 初次进入或本地过滤时边获取边分块加载：第一页先展示，后续页在后台逐页追加显示
     DisposableEffect(pager) { onDispose { pager.cancelLoadAll() } }
     LaunchedEffect(pager, searching) {
@@ -306,13 +312,10 @@ private fun ColumnScope.StarFeedTab(login: String, isMe: Boolean, signedIn: Bool
         FilterSheet(
             tr("排序与筛选"), tr("选择后立即生效"), tr("关闭筛选"), { sheet = false },
             footer = {
-                TextButton(
-                    onClick = {
-                        localSort = -1; index = 0; descending = STAR_SORTS[0].descending
-                        visibility = 0; hideForks = false; selectedLanguage = null
-                    },
-                    enabled = active.isNotEmpty(),
-                ) { Text(tr("重置")) }
+                GhButton(tr("重置"), enabled = active.isNotEmpty()) {
+                    localSort = -1; index = 0; descending = STAR_SORTS[0].descending
+                    visibility = 0; hideForks = false; selectedLanguage = null
+                }
                 GhButton(tr("完成"), primary = true) { sheet = false }
             },
         ) {
@@ -608,8 +611,8 @@ private fun ColumnScope.StarListsTab(
     var itemDesc by rememberSaveable(selectedList) { mutableStateOf(true) }
     val all = lists.data
     when {
-        all == null && lists.error != null -> ErrorState(lists.error!!, Modifier.fillMaxWidth()) { lists.load(true) }
-        all == null -> Loading(Modifier.fillMaxWidth().height(60.dp))
+        all == null && lists.error != null -> ErrorState(lists.error!!, Modifier.weight(1f).fillMaxWidth()) { lists.load(true) }
+        all == null -> Loading(Modifier.weight(1f).fillMaxWidth())
         selectedList == null -> StarListDirectory(lists, all, isMe, login, account) { onSelect(it) }
         else -> StarListDetail(
             pager = rememberListDetailPager(selectedList, itemDesc, lists, account),

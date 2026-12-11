@@ -177,7 +177,7 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
         if (device == null) Text(tr("代码、协作与动态，随时掌握"), Modifier.padding(top = 8.dp), fontSize = 14.sp, color = g.fgMuted)
         Spacer(Modifier.height(if (device == null) 28.dp else 20.dp))
         if (device == null) {
-            Chips(listOf(tr("Token 登录"), tr("GitHub 授权")), method) { if (!busy) method = it }
+            Chips(listOf(tr("Token 登录"), tr("GitHub 授权")), method, enabled = !busy) { if (!busy) method = it }
             Spacer(Modifier.height(16.dp))
             if (method == 0) {
                 GhField(token, { token = it }, "Personal Access Token", placeholder = tr("粘贴你的 Token"),
@@ -344,7 +344,7 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
             Spacer(Modifier.height(12.dp))
             if (!flow.confirming) MobileApprovalCard()
         }
-        if (busy && device == null) CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp), color = g.fgMuted)
+        if (busy && device == null) com.mobilegh.ui.components.Loading(Modifier.fillMaxWidth().height(48.dp))
         flow.error?.let { InlineError(it, Modifier.padding(vertical = 4.dp)) }
         Spacer(Modifier.height(if (device == null) 24.dp else 12.dp))
         // 设备授权码流程里才需要验证器验证码，随手可点；其余入口都收进右上角菜单

@@ -132,9 +132,12 @@ fun ReactionBar(initial: Reactions?, modifier: Modifier = Modifier, onToggle: su
         if (pending[key] == true) return
         pending[key] = true
         val before = counts[key] ?: 0
-        val was = mine[key] == true
-        counts[key] = if (was) (before - 1).coerceAtLeast(0) else before + 1
-        mine[key] = !was
+        val knownMine = optimisticReactionKnownMine(mine[key], before)
+        val was = knownMine == true
+        if (knownMine != null) {
+            counts[key] = if (was) (before - 1).coerceAtLeast(0) else before + 1
+            mine[key] = !was
+        }
         picking = false
         scope.launch {
             try {
@@ -143,11 +146,11 @@ fun ReactionBar(initial: Reactions?, modifier: Modifier = Modifier, onToggle: su
                 mine[key] = on
             } catch (e: kotlinx.coroutines.CancellationException) {
                 counts[key] = before
-                mine[key] = was
+                if (knownMine != null) mine[key] = was else mine.remove(key)
                 throw e
             } catch (e: Throwable) {
                 counts[key] = before
-                mine[key] = was
+                if (knownMine != null) mine[key] = was else mine.remove(key)
                 ctx.toast(e.message ?: tr("操作失败"))
             } finally {
                 pending.remove(key)
@@ -244,7 +247,7 @@ fun TimelineCard(
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(user?.avatarUrl, 24.dp, Modifier.clickable { user?.let { nav.push(Screen.Profile(it.login)) } })
+                    Avatar(user?.avatarUrl, 24.dp, if (user != null) Modifier.clickable { nav.push(Screen.Profile(user.login)) } else Modifier)
                     Spacer(Modifier.width(8.dp))
                     Text(
                         user?.login ?: "ghost", fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
@@ -468,9 +471,7 @@ private fun MetaOptionList(
     val opts = state.options?.filter { filter.isBlank() || it.label.contains(filter.trim(), true) }
     when {
         state.error != null -> InlineError(state.error, retry = state.retry)
-        opts == null -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(Modifier.size(24.dp), color = g.fgMuted, strokeWidth = 2.dp)
-        }
+        opts == null -> com.mobilegh.ui.components.Loading(Modifier.fillMaxWidth().height(64.dp))
         state.options.isEmpty() -> Text(
             when (kind) { "labels" -> tr("这个仓库还没有标签"); "assignees" -> tr("没有可指派的人"); "reviewers" -> tr("没有可请求审查的协作者"); "issueType" -> tr("这个仓库还没有 Issue 类型"); else -> tr("没有进行中的里程碑") },
             color = g.fgMuted, fontSize = 14.sp,
@@ -799,6 +800,9 @@ internal suspend fun updateReviewers(
 }
 
 /** Reconcile the optimistic count with the server's final toggle state. */
+internal fun optimisticReactionKnownMine(recorded: Boolean?, beforeCount: Int): Boolean? =
+    recorded ?: if (beforeCount == 0) false else null
+
 internal fun settledReactionCount(before: Int, wasMine: Boolean, isMine: Boolean): Int =
     (before + if (isMine) { if (wasMine) 0 else 1 } else -1).coerceAtLeast(0)
 

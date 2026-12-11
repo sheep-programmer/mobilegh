@@ -90,7 +90,7 @@ import com.mobilegh.ui.components.OcButton
 import com.mobilegh.ui.components.PagedList
 import com.mobilegh.ui.components.PullItem
 import com.mobilegh.ui.components.Segmented
-import com.mobilegh.ui.components.TextLink
+import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.components.rememberTick
 import com.mobilegh.ui.components.verticalScrollWithBar
 import com.mobilegh.ui.theme.Gh
@@ -100,7 +100,6 @@ import com.mobilegh.i18n.trf
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.InputChip
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.LocalContentColor
 import com.mobilegh.ui.components.CompactSearchField
 import com.mobilegh.ui.components.FieldAction
@@ -367,7 +366,7 @@ private fun ActiveFilters(query: IssueQuery, onChange: (IssueQuery) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(6.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        // 每个生效条件是可点掉的输入胶囊，末尾是标准的文字按钮
+        // 每个生效条件是可点掉的输入胶囊，末尾提供清除操作胶囊
         active.forEach { f ->
             InputChip(
                 selected = true,
@@ -377,7 +376,7 @@ private fun ActiveFilters(query: IssueQuery, onChange: (IssueQuery) -> Unit) {
                 modifier = Modifier.semantics { contentDescription = trf("移除筛选：{0}", f.text) },
             )
         }
-        TextButton(onClick = { onChange(query.cleared()) }) { Text(tr("清除筛选")) }
+        SectionActionChip(tr("清除筛选")) { onChange(query.cleared()) }
     }
 }
 
@@ -415,8 +414,10 @@ fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Strin
     when {
         q.needsSearch -> {
             val pager = rememberPager("search:${q.key()}") { p, f -> GitHub.searchIssues(q.searchQuery(), p, q.sort.field, q.sort.order, f).items }
-            // 新建、关闭、评论等写入后列表自动刷新，不用手动下拉（跨仓库的列表监听任意仓库的变化）
-            OnRepoChanged(owner ?: RepoWrite.ANY, name ?: RepoWrite.ANY, RepoWrite.ISSUES) { pager.refresh() }
+            // 新建、关闭、评论等写入后列表自动静默刷新，不用手动下拉（跨仓库的列表监听任意仓库的变化）
+            OnRepoChanged(owner ?: RepoWrite.ANY, name ?: RepoWrite.ANY, RepoWrite.ISSUES) {
+                if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
+            }
             val close = rememberListCloser(pager, snackbar, key = { it.id }, message = { trf("已关闭 #{0}", it.number) }) { issue ->
                 closeFromAnywhere(issue, owner, name)
             }
@@ -430,8 +431,10 @@ fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Strin
         q.pulls -> {
             val sort = if (q.sort == IssueSort.Updated) "updated" else "created"
             val pager = rememberPager("pulls:${q.key()}") { p, f -> GitHub.pulls(owner, name, q.state.api, p, f, sort, q.sort.order ?: "desc") }
-            // 新建、关闭、评论等写入后列表自动刷新，不用手动下拉（跨仓库的列表监听任意仓库的变化）
-            OnRepoChanged(owner, name, RepoWrite.ISSUES) { pager.refresh() }
+            // 新建、关闭、评论等写入后列表自动静默刷新，不用手动下拉（跨仓库的列表监听任意仓库的变化）
+            OnRepoChanged(owner, name, RepoWrite.ISSUES) {
+                if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
+            }
             val close = rememberListCloser(pager, snackbar, key = { it.id }, message = { trf("已关闭 #{0}", it.number) }) { pr ->
                 GitHub.setPullState(owner, name, pr.number, false)
             }
@@ -443,14 +446,16 @@ fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Strin
         }
         else -> {
             val pager = rememberPager("issues:${q.key()}") { p, f -> GitHub.issues(owner, name, q.state.api, p, f, q.sort.field ?: "created", q.sort.order ?: "desc") }
-            // 新建、关闭、评论等写入后列表自动刷新，不用手动下拉（跨仓库的列表监听任意仓库的变化）
-            OnRepoChanged(owner, name, RepoWrite.ISSUES) { pager.refresh() }
+            // 新建、关闭、评论等写入后列表自动静默刷新，不用手动下拉（跨仓库的列表监听任意仓库的变化）
+            OnRepoChanged(owner, name, RepoWrite.ISSUES) {
+                if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
+            }
             val close = rememberListCloser(pager, snackbar, key = { it.id }, message = { trf("已关闭 #{0}", it.number) }) { issue ->
                 GitHub.setIssueState(owner, name, issue.number, false)
             }
             // 与网页版一致：仓库置顶的 Issue（最多 3 个）显示在列表最上面；读取失败时不显示
             val pinned = rememberLoader("pinned-issues") { _ -> runCatching { GitHub.pinnedIssues(owner, name) }.getOrDefault(emptyList()) }
-            OnRepoChanged(owner, name, RepoWrite.ISSUES) { pinned.refresh() }
+            OnRepoChanged(owner, name, RepoWrite.ISSUES) { pinned.refreshSilently() }
             val pins = pinned.data.orEmpty().takeIf { !q.hasFilters && q.state != IssueStateFilter.Closed }.orEmpty()
             PagedList(
                 pager, state = listState, empty = empty, emptyIcon = emptyIcon, emptyAction = emptyAction, onEmptyAction = clear,

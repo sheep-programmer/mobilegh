@@ -44,6 +44,7 @@ import com.mobilegh.nav.friendly
 import com.mobilegh.nav.rememberLoader
 import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.Dropdown
+import com.mobilegh.ui.components.ErrorState
 import com.mobilegh.ui.components.GhDialog
 import com.mobilegh.ui.components.GhField
 import com.mobilegh.ui.components.GhTopTabBar
@@ -70,7 +71,7 @@ fun ActionsSettingsScreen(
     Page(tr("Actions 设置"), subtitle = "$owner/$name") { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
             when {
-                repo.error != null && repo.data == null -> InlineError(repo.error!!) { repo.load(true) }
+                repo.error != null && repo.data == null -> ErrorState(repo.error!!, Modifier.fillMaxSize()) { repo.load(true) }
                 repository == null -> Loading()
                 repository.permissions?.admin != true || repository.archived -> Text(
                     tr("需要仓库管理员权限，且仓库不能处于归档状态。"),
@@ -119,7 +120,7 @@ private fun GeneralSettings(owner: String, name: String, repo: Repo) {
     val permissions = rememberLoader("actions-permissions") { GitHub.actionPermissions(owner, name, it) }
     val retention = rememberLoader("actions-retention") { GitHub.actionArtifactRetention(owner, name, it) }
     val workflow = rememberLoader("actions-workflow") { GitHub.actionWorkflowPermissions(owner, name, it) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState(), flingBehavior = com.mobilegh.ui.components.rememberDampedFlingBehavior()).padding(vertical = 4.dp)) {
         PermissionsSetting(owner, name, permissions)
         if (permissions.data?.let { it.enabled && it.allowedActions == "selected" } == true) {
             val selected = rememberLoader("actions-selected") { GitHub.actionSelectedActions(owner, name, it) }

@@ -9,6 +9,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -24,8 +25,8 @@ sealed interface TransferResult {
     data class Failed(val message: String, val retryable: Boolean, val httpCode: Int? = null) : TransferResult
 }
 
-private const val BUFFER_SIZE = 64 * 1024
-private const val PROGRESS_INTERVAL_NANOS = 200_000_000L
+private const val BUFFER_SIZE = 128 * 1024
+private const val PROGRESS_INTERVAL_NANOS = 150_000_000L
 private val CONTENT_RANGE_TOTAL = Regex("""bytes\s+\d+-\d+/(\d+|\*)""")
 private val UNSATISFIED_RANGE_TOTAL = Regex("""bytes\s+\*/(\d+)""")
 
@@ -56,8 +57,11 @@ class ResumableTransfer(
     }
 
     /**
-     * 先探测总长与 Range 支持：支持则交给 [SegmentedTransfer] 并行分段（大文件明显更快），
-     * 不支持或探测失败就按原有的整文件续传走。
+     * 先探测总长与 Range 支持：
+     * - 首次下载时直接请求第 0 块范围（bytes=0..MIN_PIECE-1），拿到 206 响应头立即复用重定向后的最终 CDN 地址，
+     *   一边把第 0 块流直接落盘、一边并行拉取其余分块，省去单独一次 bytes=0-0 探测往返和后续每块的 302 跳转。
+     * - 续传时仍用 bytes=0-0 探测总长并复用最终 CDN 地址，不重复下载第 0 块。
+     * - 不支持分段或文件较小时直接消费探测响应或退回单连接续传。
      */
     suspend fun runParallel(
         url: String,
@@ -68,17 +72,30 @@ class ResumableTransfer(
         rejectHtml: Boolean = false,
     ): TransferResult = withContext(Dispatchers.IO) {
         // 线程数设为 1 时不探测，直接单连接续传
-        if (segments.maxSegments <= 1) return@withContext run(url, headers, partial, onProgress = onProgress)
+        if (segments.maxSegments <= 1) return@withContext run(url, headers, partial, rejectHtml = rejectHtml, onProgress = onProgress)
+        val canStreamProbe = !partial.exists() && !SegmentedTransfer.hasPlan(partial)
+        val probeRange = if (canStreamProbe) "bytes=0-${SegmentPlan.MIN_PIECE - 1}" else "bytes=0-0"
         val probe = Request.Builder().url(url)
             .header("Accept-Encoding", "identity")
-            .header("Range", "bytes=0-0")
+            .header("Range", probeRange)
             .apply { headers.forEach { (n, v) -> header(n, v) } }
             .build()
-        val probeResult = try {
-            client.newCall(probe).await().use { resp ->
-                val total = CONTENT_RANGE_TOTAL.find(resp.header("Content-Range").orEmpty())
-                    ?.groupValues?.get(1)?.toLongOrNull()
-                if (resp.code == 206 && total != null && SegmentPlan.worthSplitting(total)) total else null
+        val resp = try {
+            coroutineScope {
+                val call = client.newCall(probe)
+                var received = false
+                val watcher = launch {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        if (!received) call.cancel()
+                    }
+                }
+                try {
+                    call.await().also { received = true }
+                } finally {
+                    watcher.cancel()
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -88,13 +105,64 @@ class ResumableTransfer(
             currentCoroutineContext().ensureActive()
             return@withContext TransferResult.Failed(e.message ?: "probe failed", retryable = true)
         }
-        if (probeResult == null) {
-            // 服务器不支持分段（或文件很小）：按单连接续传，分段残留的文件不再使用
-            SegmentedTransfer.cleanup(partial)
-            run(url, headers, partial, rejectHtml = rejectHtml, onProgress = onProgress)
-        } else {
-            segments.run(url, headers, partial, probeResult, rejectHtml = rejectHtml, onProgress = onProgress)
+
+        var handedOff = false
+        try {
+            if (rejectHtml && isHtmlResponse(resp)) {
+                return@withContext TransferResult.Failed("HTML response", retryable = false)
+            }
+            val finalUrl = resp.request.url.toString()
+            val sameHost = resp.request.url.host.equals(url.toHttpUrlOrNull()?.host, ignoreCase = true)
+            val resolvedHeaders = if (sameHost) headers else headers.filterKeys { !it.equals("Authorization", ignoreCase = true) }
+            val total = if (resp.code == 206) {
+                CONTENT_RANGE_TOTAL.find(resp.header("Content-Range").orEmpty())
+                    ?.groupValues?.get(1)?.toLongOrNull()
+            } else null
+
+            if (resp.code == 206 && total != null && SegmentPlan.worthSplitting(total)) {
+                val initial = if (canStreamProbe) {
+                    handedOff = true
+                    resp
+                } else {
+                    resp.close()
+                    handedOff = true
+                    null
+                }
+                return@withContext segments.run(
+                    url = url,
+                    headers = headers,
+                    partial = partial,
+                    total = total,
+                    rejectHtml = rejectHtml,
+                    onProgress = onProgress,
+                    resolvedUrl = finalUrl,
+                    resolvedHeaders = resolvedHeaders,
+                    initialResponse = initial,
+                )
+            }
+
+            // 首次请求已直接返回完整文件（200 或小文件 206 一次下完）：直接消费响应，零额外往返
+            if (canStreamProbe && (resp.code == 200 || (resp.code == 206 && total != null && total <= SegmentPlan.MIN_PIECE))) {
+                SegmentedTransfer.cleanup(partial)
+                val progress = Progress(onProgress)
+                val directResult = try {
+                    consume(resp, partial, 0L, progress, rejectHtml)
+                } catch (e: IOException) {
+                    currentCoroutineContext().ensureActive()
+                    null
+                }
+                if (directResult != null) {
+                    progress.finish(partial.length())
+                    return@withContext directResult
+                }
+            }
+        } finally {
+            if (!handedOff) resp.close()
         }
+
+        // 服务器不支持分段（或文件较小需要续传）：按单连接续传，分段残留的文件不再使用
+        SegmentedTransfer.cleanup(partial)
+        run(url, headers, partial, rejectHtml = rejectHtml, onProgress = onProgress)
     }
 
     private suspend fun transfer(

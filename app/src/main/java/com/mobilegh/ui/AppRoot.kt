@@ -9,8 +9,12 @@ import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -33,6 +37,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Badge
@@ -61,6 +66,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -167,7 +173,7 @@ fun AppRoot(nav: Navigator) {
     }
 }
 
-private val pageEasing = CubicBezierEasing(0.2f, 0.72f, 0.24f, 1f)
+private val pageEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 @Composable
 private fun Main(nav: Navigator) {
@@ -255,31 +261,44 @@ private fun Main(nav: Navigator) {
                     contentKey = { it?.id ?: "root" },
                     transitionSpec = {
                         val forward = nav.lastWasPush
-                        val move = tween<IntOffset>(if (forward) 290 else 250, easing = pageEasing)
+                        val move = tween<IntOffset>(if (forward) 240 else 210, easing = pageEasing)
                         // Keep both pages opaque. The detail page travels over the page below it.
                         ContentTransform(
-                            targetContentEnter = slideInHorizontally(move) { slideDirection * if (forward) it else -it / 7 },
-                            initialContentExit = slideOutHorizontally(move) { slideDirection * if (forward) -it / 7 else it },
+                            targetContentEnter = slideInHorizontally(move) { slideDirection * if (forward) it else -it },
+                            initialContentExit = slideOutHorizontally(move) { slideDirection * if (forward) -it / 5 else it / 5 },
                             targetContentZIndex = if (forward) 1f else -1f,
                             sizeTransform = null,
                         )
                     },
                     label = "nav",
                 ) { entry ->
-                    // 底部 Tab 栏和网络提示属于各自这一层页面，随页面一起滑入滑出。
-                    // 原先挂在 Scaffold 上、按栈是否为空瞬间显隐，转场开始那一帧两个页面都会被整体重新布局。
-                    if (entry == null) {
-                        Column(Modifier.fillMaxSize().background(Gh.c.canvas)) {
-                            Box(Modifier.weight(1f).fillMaxWidth()) { RootTabs(nav, holder) }
-                            ConnectivityBanner()
-                            if (!useRail) RootNavigationBar(nav)
-                        }
-                    } else {
-                        CompositionLocalProvider(LocalEntry provides entry) {
-                            holder.SaveableStateProvider(entry.id) {
-                                Column(Modifier.fillMaxSize().background(Gh.c.canvas)) {
-                                    Box(Modifier.weight(1f).fillMaxWidth()) { ScreenHost(entry.screen) }
-                                    ConnectivityBanner(Modifier.navigationBarsPadding())
+                    val isTargetLayer = entry?.id == nav.stack.lastOrNull()?.id
+                    val layerScrim by animateFloatAsState(
+                        targetValue = if (isTargetLayer) 0f else if (Gh.c.dark) 0.10f else 0.055f,
+                        animationSpec = tween(150, easing = pageEasing),
+                        label = "nav-layer-scrim",
+                    )
+                    Box(
+                        Modifier.fillMaxSize().drawWithContent {
+                            drawContent()
+                            if (layerScrim > 0f) drawRect(Color.Black.copy(alpha = layerScrim))
+                        },
+                    ) {
+                        // 底部 Tab 栏和网络提示属于各自这一层页面，随页面一起滑入滑出。
+                        // 原先挂在 Scaffold 上、按栈是否为空瞬间显隐，转场开始那一帧两个页面都会被整体重新布局。
+                        if (entry == null) {
+                            Column(Modifier.fillMaxSize().background(Gh.c.canvas)) {
+                                Box(Modifier.weight(1f).fillMaxWidth()) { RootTabs(nav, holder) }
+                                ConnectivityBanner()
+                                if (!useRail) RootNavigationBar(nav)
+                            }
+                        } else {
+                            CompositionLocalProvider(LocalEntry provides entry) {
+                                holder.SaveableStateProvider(entry.id) {
+                                    Column(Modifier.fillMaxSize().background(Gh.c.canvas)) {
+                                        Box(Modifier.weight(1f).fillMaxWidth()) { ScreenHost(entry.screen) }
+                                        ConnectivityBanner(Modifier.navigationBarsPadding())
+                                    }
                                 }
                             }
                         }
@@ -326,13 +345,20 @@ internal fun RootNavigationRail(nav: Navigator) {
                 Tab.Star -> if (selected) R.drawable.oc_star_fill else R.drawable.oc_star
                 else -> if (selected) R.drawable.oc_telescope_fill else R.drawable.oc_telescope
             }
+            val labelColor by animateColorAsState(
+                if (selected) g.accent else g.fgMuted,
+                tween(180, easing = pageEasing),
+                label = "rail-label-${tab.name}",
+            )
             NavigationRailItem(
                 selected = selected,
                 onClick = { nav.popToRoot(); nav.select(tab) },
-                icon = { Oc(icon, if (selected) g.accent else g.fgMuted, 22.dp) },
-                label = { Text(tab.title, fontSize = 12.sp) },
+                icon = { RootTabIcon(icon, selected) },
+                label = { Text(tab.title, fontSize = 12.sp, color = labelColor) },
                 colors = NavigationRailItemDefaults.colors(
-                    indicatorColor = g.accent.copy(alpha = 0.10f),
+                    indicatorColor = Color.Transparent,
+                    selectedIconColor = g.accent,
+                    unselectedIconColor = g.fgMuted,
                     selectedTextColor = g.accent,
                     unselectedTextColor = g.fgMuted,
                 ),
@@ -365,11 +391,16 @@ internal fun RootNavigationBar(nav: Navigator, floating: Boolean = Session.float
                     Tab.Notifications -> if (sel) R.drawable.oc_bell_fill else R.drawable.oc_bell
                     Tab.Me -> if (sel) R.drawable.oc_person_fill else R.drawable.oc_person
                 }
+                val labelColor by animateColorAsState(
+                    if (sel) g.accent else g.fgMuted,
+                    tween(180, easing = pageEasing),
+                    label = "bar-label-${t.name}",
+                )
                 NavigationBarItem(
                     selected = sel,
                     onClick = { nav.select(t) },
-                    icon = { Oc(icon, if (sel) g.accent else g.fgMuted, 22.dp) },
-                    label = { Text(t.title, fontSize = 11.sp, color = if (sel) g.accent else g.fgMuted) },
+                    icon = { RootTabIcon(icon, sel) },
+                    label = { Text(t.title, fontSize = 11.sp, color = labelColor) },
                     colors = NavigationBarItemDefaults.colors(
                         indicatorColor = Color.Transparent,
                         selectedIconColor = g.accent,
@@ -380,6 +411,35 @@ internal fun RootNavigationBar(nav: Navigator, floating: Boolean = Session.float
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun RootTabIcon(icon: Int, selected: Boolean) {
+    val g = Gh.c
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 1.10f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "root-tab-icon-scale",
+    )
+    val indicator by animateColorAsState(
+        targetValue = if (selected) g.accent.copy(alpha = if (g.dark) 0.18f else 0.11f) else Color.Transparent,
+        animationSpec = tween(180, easing = pageEasing),
+        label = "root-tab-indicator",
+    )
+    val tint by animateColorAsState(
+        targetValue = if (selected) g.accent else g.fgMuted,
+        animationSpec = tween(160, easing = pageEasing),
+        label = "root-tab-icon-tint",
+    )
+    Box(
+        Modifier.width(46.dp).height(30.dp).clip(RoundedCornerShape(50)).background(indicator),
+        contentAlignment = Alignment.Center,
+    ) {
+        Oc(icon, tint, 22.dp, Modifier.graphicsLayer { scaleX = scale; scaleY = scale })
     }
 }
 
@@ -410,12 +470,12 @@ internal fun TabPageMotion(tab: Tab, content: @Composable () -> Unit) {
     val offset = remember(tab) { Animatable(tab.ordinal.compareTo(lastTab.value.ordinal).toFloat()) }
     SideEffect { lastTab.value = tab }
     LaunchedEffect(offset) {
-        if (offset.value != 0f) offset.animateTo(0f, tween(210, easing = pageEasing))
+        if (offset.value != 0f) offset.animateTo(0f, tween(170, easing = pageEasing))
     }
     // The previous tab leaves composition immediately, including its tab-specific effects.
     Box(Modifier.fillMaxSize().clipToBounds()) {
         Box(Modifier.fillMaxSize().graphicsLayer {
-            translationX = direction * 24.dp.toPx() * offset.value
+            translationX = direction * 16.dp.toPx() * offset.value
         }) { content() }
     }
 }

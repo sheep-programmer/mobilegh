@@ -62,6 +62,19 @@ data class HomeLayout(
 
     fun visibleSlots(): List<ShortcutSlot> = slots().filter { it.visible }
 
+    /** Move a favorite to an absolute position; invalid or identical indices leave the layout unchanged. */
+    fun moveFavoriteTo(fromIndex: Int, toIndex: Int): HomeLayout {
+        val moved = favorites.movedTo(fromIndex, toIndex)
+        return if (moved === favorites) this else copy(favorites = moved)
+    }
+
+    /** Move a shortcut slot to an absolute position while preserving visibility. */
+    fun moveShortcutTo(fromIndex: Int, toIndex: Int): HomeLayout {
+        val current = slots()
+        val moved = current.movedTo(fromIndex, toIndex)
+        return if (moved === current) this else copy(shortcuts = moved)
+    }
+
     fun isFavorite(owner: String, name: String) = favorites.any { it.fullName.equals("$owner/$name", true) }
 
     fun search(slotId: String): SavedSearch? = searches.firstOrNull { searchSlotId(it.id) == slotId }
@@ -74,14 +87,16 @@ data class HomeLayout(
     }
 }
 
-/** 把 list[from] 移动 delta 位，越界时原样返回 */
-fun <T> List<T>.moved(from: Int, delta: Int): List<T> {
-    val to = from + delta
-    if (from !in indices || to !in indices || delta == 0) return this
-    val m = toMutableList()
-    m.add(to, m.removeAt(from))
-    return m
+/** 把 list[from] 移动到绝对位置 to，越界或位置相同时原样返回 */
+fun <T> List<T>.movedTo(from: Int, to: Int): List<T> {
+    if (from !in indices || to !in indices || from == to) return this
+    val moved = toMutableList()
+    moved.add(to, moved.removeAt(from))
+    return moved
 }
+
+/** 把 list[from] 移动 delta 位，越界时原样返回 */
+fun <T> List<T>.moved(from: Int, delta: Int): List<T> = movedTo(from, from + delta)
 
 /** 按账号保存在本机；只保存仓库名与查询条件，不保存任何 API 数据 */
 class HomeLayoutStore internal constructor(private val storage: LocalRecordStorage) {
@@ -129,6 +144,8 @@ class HomeLayoutStore internal constructor(private val storage: LocalRecordStora
 
     fun moveFavorite(login: String, index: Int, delta: Int) = change(login) { it.copy(favorites = it.favorites.moved(index, delta)) }
 
+    fun moveFavoriteTo(login: String, fromIndex: Int, toIndex: Int) = change(login) { it.moveFavoriteTo(fromIndex, toIndex) }
+
     fun removeFavorite(login: String, repo: FavoriteRepo) =
         change(login) { l -> l.copy(favorites = l.favorites.filterNot { it.fullName.equals(repo.fullName, true) }) }
 
@@ -167,6 +184,8 @@ class HomeLayoutStore internal constructor(private val storage: LocalRecordStora
     }
 
     fun moveShortcut(login: String, index: Int, delta: Int) = change(login) { it.copy(shortcuts = it.slots().moved(index, delta)) }
+
+    fun moveShortcutTo(login: String, fromIndex: Int, toIndex: Int) = change(login) { it.moveShortcutTo(fromIndex, toIndex) }
 
     fun setShortcutVisible(login: String, id: String, visible: Boolean) =
         change(login) { l -> l.copy(shortcuts = l.slots().map { if (it.id == id) it.copy(visible = visible) else it }) }
@@ -298,9 +317,11 @@ object HomePrefs {
     fun syncWithPinned(pinned: List<PinnedRepo>, merge: Boolean = true): HomeLayout? = change { syncWithPinned(it, pinned, merge) }
     fun markPinnedSynced(): HomeLayout? = change { markPinnedSynced(it) }
     fun moveFavorite(index: Int, delta: Int) = change { moveFavorite(it, index, delta) }
+    fun moveFavoriteTo(fromIndex: Int, toIndex: Int) = change { moveFavoriteTo(it, fromIndex, toIndex) }
     fun removeFavorite(repo: FavoriteRepo) = change { removeFavorite(it, repo) }
     fun restoreFavorite(index: Int, repo: FavoriteRepo) = change { restoreFavorite(it, index, repo) }
     fun moveShortcut(index: Int, delta: Int) = change { moveShortcut(it, index, delta) }.also { syncShortcuts() }
+    fun moveShortcutTo(fromIndex: Int, toIndex: Int) = change { moveShortcutTo(it, fromIndex, toIndex) }.also { syncShortcuts() }
     fun setShortcutVisible(id: String, visible: Boolean) = change { setShortcutVisible(it, id, visible) }.also { syncShortcuts() }
     fun setShortcuts(slots: List<ShortcutSlot>) = change { setShortcuts(it, slots) }.also { syncShortcuts() }
     fun resetShortcuts() = change { resetShortcuts(it) }.also { syncShortcuts() }

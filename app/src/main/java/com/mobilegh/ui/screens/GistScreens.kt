@@ -230,7 +230,7 @@ fun GistDetailScreen(id: String) {
                     if (mine) {
                         add(MenuAction(tr("编辑")) { nav.push(Screen.GistEditor(id)) })
                     } else {
-                        add(MenuAction(tr("Fork 到我的 Gist")) {
+                        add(MenuAction(tr("Fork 到我的 Gist"), enabled = !busy) {
                             if (busy) return@MenuAction
                             busy = true
                             entry.write<Gist>({ busy = false; ctx.toast(it) }, { fork ->

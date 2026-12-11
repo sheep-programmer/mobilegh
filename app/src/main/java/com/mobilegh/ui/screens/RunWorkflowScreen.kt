@@ -39,7 +39,7 @@ import com.mobilegh.data.RepoWrite
 import com.mobilegh.data.WorkflowDispatch
 import com.mobilegh.data.WorkflowInput
 import com.mobilegh.data.WorkflowPresetStore
-import com.mobilegh.ui.components.TextLink
+import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.friendly
@@ -155,7 +155,7 @@ fun RunWorkflowScreen(owner: String, name: String, workflowId: Long, path: Strin
                     if (usePreset && savedPreset != null) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(tr("已自动填入上次运行参数"), Modifier.weight(1f), fontSize = 12.sp, color = g.fgMuted)
-                            TextLink(tr("恢复默认")) {
+                            SectionActionChip(tr("恢复默认")) {
                                 usePreset = false
                                 values.clear()
                                 WorkflowPresetStore.clear(ctx, owner, name, workflowId)

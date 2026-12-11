@@ -16,7 +16,7 @@ import com.mobilegh.ui.components.addLinkActions
 import com.mobilegh.ui.components.MarkdownEditor
 import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.SectionTitle
-import com.mobilegh.ui.components.TextLink
+import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.components.copy
 import com.mobilegh.ui.components.toast
 import androidx.compose.foundation.clickable
@@ -281,6 +281,7 @@ fun DiscussionsScreen(
                             val created = entry.guarded {
                                 Discussions.create(repo, category!!, title, body, allowed && Session.token != null && !Session.authExpired)
                             }
+                            com.mobilegh.data.RepoWrite.changed(owner, name, com.mobilegh.data.RepoWrite.DISCUSSIONS)
                             composing = false
                             discussions.refresh()
                             nav.push(Screen.DiscussionDetail(owner, name, created.number))
@@ -499,7 +500,7 @@ fun DiscussionDetailScreen(
                                 full && replies.loading -> Loading(Modifier.fillMaxWidth().height(40.dp))
                                 full && replies.error != null -> InlineError(replies.error!!) { replies.retry() }
                                 full && replies.limited -> Text(tr("已达到回复加载上限，更多回复可在 GitHub 查看。"), color = g.fgMuted, fontSize = 12.sp)
-                                more -> TextLink(trf("查看更多回复（共 {0} 条）", comment.replyCount)) {
+                                more -> SectionActionChip(trf("查看更多回复（共 {0} 条）", comment.replyCount)) {
                                     if (full) replies.loadMore()
                                     else {
                                         expanded = comment.id
@@ -507,7 +508,7 @@ fun DiscussionDetailScreen(
                                         if (comment.replies != null) replies.loadMore()
                                     }
                                 }
-                                else -> TextLink(tr("收起回复"), Gh.c.fgMuted) {
+                                else -> SectionActionChip(tr("收起回复")) {
                                     replies.stop()
                                     expanded = null
                                 }
@@ -594,7 +595,10 @@ fun DiscussionDetailScreen(
                     ctx.toast(tr("讨论已删除"))
                     nav.refreshDiscussionList(owner, name)
                     nav.pop()
-                }) { Discussions.delete(d.id) }
+                }) {
+                    Discussions.delete(d.id)
+                    com.mobilegh.data.RepoWrite.changed(owner, name, com.mobilegh.data.RepoWrite.DISCUSSIONS)
+                }
             },
         ) { Text(trf("「{0}」及其全部评论将被永久删除，无法恢复。", d.title), color = g.fg) }
     }

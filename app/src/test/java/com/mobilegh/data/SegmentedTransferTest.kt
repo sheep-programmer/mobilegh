@@ -41,6 +41,9 @@ class SegmentedTransferTest {
     @Volatile private var dropOnce = false
     /** 模拟服务器故障：起点不小于该偏移的 Range 请求一律回 500 */
     @Volatile private var failFrom: Long? = null
+    /** 模拟尾块卡死：首次命中该偏移的请求发送少量字节后长时间挂起 */
+    @Volatile private var stallOnceFrom: Long? = null
+    private val stalledTail = java.util.concurrent.atomic.AtomicBoolean(false)
     private var url = ""
     private val client = OkHttpClient()
 
@@ -100,6 +103,13 @@ class SegmentedTransferTest {
                         ("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes $start-$end/${data.size}\r\n" +
                             "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n").toByteArray(),
                     )
+                    if (stallOnceFrom != null && start >= stallOnceFrom!! && stalledTail.compareAndSet(false, true)) {
+                        val first = minOf(32 * 1024, body.size)
+                        out.write(body, 0, first)
+                        out.flush()
+                        try { Thread.sleep(10_000) } catch (_: InterruptedException) {}
+                        return
+                    }
                     if (dropOnce && start > 0) {
                         dropOnce = false
                         // 声明了完整长度却只发一半：客户端会看到连接提前断开
@@ -262,6 +272,39 @@ class SegmentedTransferTest {
         } finally {
             ignoreRange = false
         }
+    }
+
+    @Test fun stalledTailPieceIsRescuedByIdleWorkerWithoutWaitingForTimeout() = runBlocking {
+        // 回归：最后一块连接挂起时，空闲线程应尽快发起抢跑接管，不必死等 20 秒读超时
+        data = randomBytes(6 * 1024 * 1024)
+        stallOnceFrom = 5L * 1024 * 1024
+        stalledTail.set(false)
+        val partial = File(dir, "tail-hedge.part")
+        val started = System.nanoTime()
+        val result = SegmentedTransfer(
+            client,
+            maxSegments = 4,
+            retryBaseMillis = 1,
+            tailStallMillis = 150,
+            hedgePollMillis = 40,
+        ).run(url, emptyMap(), partial, data.size.toLong()) { _, _ -> }
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+        assertEquals(TransferResult.Complete, result)
+        assertArrayEquals(data, partial.readBytes())
+        assertTrue("expected tail hedge rescue well below 10s hang, took ${elapsedMs}ms", elapsedMs < 4_000L)
+    }
+
+    @Test fun runParallelStreamsPieceZeroWithoutWastingBytes0To0Probe() = runBlocking {
+        data = randomBytes(6 * 1024 * 1024)
+        val partial = File(dir, "stream-probe.part")
+        val result = ResumableTransfer(client).runParallel(
+            url, emptyMap(), partial, { _, _ -> }, SegmentedTransfer(client, maxSegments = 4),
+        )
+        assertEquals(TransferResult.Complete, result)
+        assertArrayEquals(data, partial.readBytes())
+        // 首次下载直接以第 0 块范围探测并复用该响应流，不再浪费 bytes=0-0
+        assertFalse("should not send bytes=0-0 on fresh download: $requestedRanges", requestedRanges.contains("bytes=0-0"))
+        assertEquals(1, requestedRanges.count { it.startsWith("bytes=0-") })
     }
 
     @Test fun cleanupRemovesWorkFilesOnly() {

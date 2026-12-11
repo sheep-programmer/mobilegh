@@ -107,7 +107,6 @@ import com.mobilegh.ui.components.Pill
 import com.mobilegh.ui.components.SectionTitle
 import com.mobilegh.ui.components.StatCell
 import com.mobilegh.ui.components.SwitchRow
-import com.mobilegh.ui.components.TextLink
 import com.mobilegh.ui.components.boxedItems
 import com.mobilegh.ui.components.copy
 import com.mobilegh.ui.components.fmtCount
@@ -285,7 +284,7 @@ private fun ReleaseCard(owner: String, name: String, r: Release, first: Boolean,
             if (!r.body.isNullOrBlank() || !r.bodyHtml.isNullOrBlank()) {
                 if (expanded) {
                     ReleaseNotes(r.body, r.bodyHtml, r.htmlUrl.ifBlank { "https://github.com/$owner/$name" }, Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-                    Row(Modifier.padding(horizontal = 8.dp)) { TextLink(tr("收起"), onClick = onToggle) }
+                    Row(Modifier.padding(horizontal = 8.dp)) { SectionActionChip(tr("收起"), onClick = onToggle) }
                 } else {
                     r.body?.takeIf(String::isNotBlank)?.let { body ->
                         Text(
@@ -293,7 +292,7 @@ private fun ReleaseCard(owner: String, name: String, r: Release, first: Boolean,
                             fontSize = 13.sp, color = g.fgMuted, maxLines = 4, overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Row(Modifier.padding(horizontal = 8.dp)) { TextLink(tr("展开说明"), onClick = onToggle) }
+                    Row(Modifier.padding(horizontal = 8.dp)) { SectionActionChip(tr("展开说明"), onClick = onToggle) }
                 }
             }
             run {
@@ -629,7 +628,11 @@ fun InsightsScreen(owner: String, name: String) {
                 InsightBody(paths) { list ->
                     if (list.isEmpty()) Text(tr("暂无数据"), Modifier.padding(16.dp), color = g.fgMuted, fontSize = 13.sp)
                     list.forEach { p ->
-                        Column(Modifier.fillMaxWidth().clickable { com.mobilegh.nav.Links.route("https://github.com${p.path}")?.let(nav::pushLink) }.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        val url = "https://github.com${p.path}"
+                        Column(Modifier.fillMaxWidth().clickable {
+                            com.mobilegh.nav.Links.route(url)?.let(nav::pushLink)
+                                ?: com.mobilegh.ui.components.ExternalLinkDialog.show(url, p.path)
+                        }.padding(horizontal = 16.dp, vertical = 6.dp)) {
                             Text(p.path, fontSize = 13.sp, color = g.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(trf("{0} 次浏览 · {1} 位访客", p.count, p.uniques), fontSize = 12.sp, color = g.fgMuted)
                         }
@@ -726,6 +729,9 @@ fun RepoSettingsScreen(owner: String, name: String) {
 }
 
 /** 仓库设置「保存修改」要提交的字段：只包含和当前值不同的项 */
+internal fun canToggleRepoForking(repo: Repo): Boolean =
+    !repo.archived && (repo.isPrivate || repo.owner.type == "Organization")
+
 internal fun repoSettingsPatch(r: Repo, name: String, description: String, homepage: String, defaultBranch: String): JsonObject =
     buildJsonObject {
         name.trim().takeIf { it.isNotEmpty() && it != r.name }?.let { put("name", JsonPrimitive(it)) }
@@ -926,7 +932,9 @@ private fun SettingsForm(r: Repo, reload: () -> Unit) {
     val o = r.owner.login
 
     fun patch(msg: String, vararg kv: Pair<String, Any>) {
-        entry.act({ ctx.toast(it) }, reload) {
+        if (saving) return
+        saving = true
+        entry.act({ saving = false; ctx.toast(it) }, { saving = false; reload() }) {
             GitHub.updateRepo(o, r.name, buildJsonObject {
                 kv.forEach { (k, v) -> put(k, if (v is Boolean) JsonPrimitive(v) else JsonPrimitive(v.toString())) }
             })
@@ -963,12 +971,13 @@ private fun SettingsForm(r: Repo, reload: () -> Unit) {
             }
         }
         SectionTitle(tr("功能"))
-        SwitchRow("Issues", null, r.hasIssues) { patch(tr("已更新"), "has_issues" to it) }
-        SwitchRow("Wiki", null, r.hasWiki) { patch(tr("已更新"), "has_wiki" to it) }
-        SwitchRow("Projects", null, r.hasProjects) { patch(tr("已更新"), "has_projects" to it) }
-        SwitchRow("Discussions", null, r.hasDiscussions) { patch(tr("已更新"), "has_discussions" to it) }
-        SwitchRow(tr("模板仓库"), tr("允许他人以此仓库为模板创建新仓库"), r.isTemplate) { patch(tr("已更新"), "is_template" to it) }
-        SwitchRow(tr("允许 Fork"), tr("仅对私有仓库/组织仓库有效"), r.allowForking) { forkTarget = it; confirm = "forking" }
+        val canEditFeatures = !saving && !r.archived
+        SwitchRow("Issues", null, r.hasIssues, enabled = canEditFeatures) { patch(tr("已更新"), "has_issues" to it) }
+        SwitchRow("Wiki", null, r.hasWiki, enabled = canEditFeatures) { patch(tr("已更新"), "has_wiki" to it) }
+        SwitchRow("Projects", null, r.hasProjects, enabled = canEditFeatures) { patch(tr("已更新"), "has_projects" to it) }
+        SwitchRow("Discussions", null, r.hasDiscussions, enabled = canEditFeatures) { patch(tr("已更新"), "has_discussions" to it) }
+        SwitchRow(tr("模板仓库"), tr("允许他人以此仓库为模板创建新仓库"), r.isTemplate, enabled = canEditFeatures) { patch(tr("已更新"), "is_template" to it) }
+        SwitchRow(tr("允许 Fork"), tr("仅对私有仓库/组织仓库有效"), r.allowForking, enabled = !saving && canToggleRepoForking(r)) { forkTarget = it; confirm = "forking" }
 
         SectionTitle(tr("协作者"))
         MenuGroup {

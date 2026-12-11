@@ -97,7 +97,7 @@ import com.mobilegh.ui.components.ExternalLinkDialog
 import com.mobilegh.ui.components.TranslationMoreMenu
 import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.Pill
-import com.mobilegh.ui.components.TextLink
+import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.components.copy
 import com.mobilegh.ui.components.fmtDuration
 import com.mobilegh.ui.components.openBrowser
@@ -256,7 +256,7 @@ private fun ReviewThreadCard(
                     },
                     Modifier.weight(1f), fontSize = 12.sp, color = g.fgMuted, maxLines = 1,
                 )
-                TextLink(tr("收起"), g.fgMuted, onToggle)
+                SectionActionChip(tr("收起"), onClick = onToggle)
             }
             // 已过时的评论无法挂到当前 diff，用评论时的 diff 片段（最后几行）还原上下文
             if (thread.outdated) thread.diffHunk?.let { hunk ->
@@ -270,7 +270,8 @@ private fun ReviewThreadCard(
                     Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Avatar(c.user?.avatarUrl, 22.dp, Modifier.clickable { c.user?.let { nav.push(Screen.Profile(it.login)) } })
+                    val commentAuthor = c.user?.login
+                    Avatar(c.user?.avatarUrl, 22.dp, if (commentAuthor != null) Modifier.clickable { nav.push(Screen.Profile(commentAuthor)) } else Modifier)
                     Spacer(Modifier.width(8.dp))
                     Text(c.user?.login ?: "ghost", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = g.fg, maxLines = 1)
                     Spacer(Modifier.width(6.dp))
@@ -290,9 +291,9 @@ private fun ReviewThreadCard(
                 Modifier.fillMaxWidth().padding(start = 6.dp, end = 8.dp, top = 2.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextLink(tr("回复")) { onReply() }
+                SectionActionChip(tr("回复")) { onReply() }
                 if (thread.root.threadId != null && onResolve != null) {
-                    TextLink(if (thread.resolved) tr("重新打开") else tr("标记为已解决")) { onResolve(!thread.resolved) }
+                    SectionActionChip(if (thread.resolved) tr("重新打开") else tr("标记为已解决")) { onResolve(!thread.resolved) }
                 }
             }
         }
@@ -467,7 +468,7 @@ private fun CommentComposer(
             if (canSuggest) {
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextLink(tr("插入代码建议")) {
+                    SectionActionChip(tr("插入代码建议")) {
                         val block = "```suggestion\n${target.preview}\n```"
                         val text = body.text
                         body = TextFieldValue(
@@ -489,7 +490,7 @@ fun PendingReviewLine(commentCount: Int, onDiscard: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(trf("你有 {0} 条待提交的行内评论", commentCount), fontSize = 13.sp, color = g.attention)
         Spacer(Modifier.width(8.dp))
-        TextLink(tr("放弃待提交审查"), color = g.danger, onClick = onDiscard)
+        GhButton(tr("放弃待提交审查"), danger = true, onClick = onDiscard)
     }
 }
 
@@ -706,7 +707,7 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                             Text("+${list.sumOf { it.file.additions }} ", fontSize = 14.sp, color = g.success, fontWeight = FontWeight.SemiBold)
                             Text("−${list.sumOf { it.file.deletions }}", fontSize = 14.sp, color = g.danger, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.weight(1f))
-                            TextLink(tr("全部折叠")) { list.forEach { collapsed[it.file.filename] = true } }
+                            SectionActionChip(tr("全部折叠")) { list.forEach { collapsed[it.file.filename] = true } }
                         }
                         Spacer(Modifier.height(8.dp))
                         DiffModeToggle()
@@ -751,7 +752,7 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                                 }
                                 if (selectedCommitSha != null) {
                                     Spacer(Modifier.width(8.dp))
-                                    TextLink(tr("全部")) { selectedCommitSha = null }
+                                    SectionActionChip(tr("全部")) { selectedCommitSha = null }
                                 }
                             }
                         }
@@ -786,7 +787,7 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                                     Text(trf("{0} 个状态未确认", discussionSummary.unknownCount), fontSize = 12.sp, color = g.fgMuted)
                                 }
                                 Spacer(Modifier.weight(1f))
-                                TextLink(if (unresolvedOnly) tr("显示全部文件") else tr("只看未解决")) {
+                                SectionActionChip(if (unresolvedOnly) tr("显示全部文件") else tr("只看未解决")) {
                                     unresolvedOnly = !unresolvedOnly
                                     if (unresolvedOnly) list.forEach { collapsed[it.file.filename] = true }
                                 }

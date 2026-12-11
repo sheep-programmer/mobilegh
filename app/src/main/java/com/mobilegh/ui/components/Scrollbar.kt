@@ -1,7 +1,13 @@
 package com.mobilegh.ui.components
 
+import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.DecayAnimationSpec
+import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.gestures.FlingBehavior
+import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +27,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +43,43 @@ import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
+
+/** 指数阻尼惯性滑动参数：平滑减速、自然渐停，不突兀急刹 */
+internal const val DAMPED_FLING_FRICTION = 0.72f
+internal const val DAMPED_FLING_VELOCITY_THRESHOLD = 12f
+
+internal class DampedFlingBehavior(
+    private val decay: DecayAnimationSpec<Float>,
+) : FlingBehavior {
+    override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
+        if (abs(initialVelocity) <= DAMPED_FLING_VELOCITY_THRESHOLD) return initialVelocity
+        var velocityLeft = initialVelocity
+        var lastValue = 0f
+        AnimationState(initialValue = 0f, initialVelocity = initialVelocity)
+            .animateDecay(decay) {
+                val delta = value - lastValue
+                val consumed = scrollBy(delta)
+                lastValue = value
+                velocityLeft = velocity
+                if (abs(delta - consumed) > 0.5f) cancelAnimation()
+            }
+        return velocityLeft
+    }
+}
+
+/** 丝滑指数阻尼滑动：松手后按粘性阻尼渐进减速至停止，触边立即把余速交给弹性过滚。 */
+@Composable
+fun rememberDampedFlingBehavior(
+    frictionMultiplier: Float = DAMPED_FLING_FRICTION,
+): FlingBehavior {
+    val decay = remember(frictionMultiplier) {
+        exponentialDecay<Float>(
+            frictionMultiplier = frictionMultiplier,
+            absVelocityThreshold = DAMPED_FLING_VELOCITY_THRESHOLD,
+        )
+    }
+    return remember(decay) { DampedFlingBehavior(decay) }
+}
 
 /**
  * 右侧滚动进度条（所有可滚动的列表和页面共用）。
@@ -244,10 +288,10 @@ fun Modifier.columnScrollbar(state: ScrollState): Modifier = scrollbar(
     },
 )
 
-/** 带滚动条的 verticalScroll */
+/** 带滚动条的 verticalScroll（使用指数阻尼惯性渐停） */
 @Composable
 fun Modifier.verticalScrollWithBar(state: ScrollState = rememberScrollState(), enabled: Boolean = true): Modifier =
-    columnScrollbar(state).verticalScroll(state, enabled = enabled)
+    columnScrollbar(state).verticalScroll(state, enabled = enabled, flingBehavior = rememberDampedFlingBehavior())
 
 private class HScrollbarGeometry {
     var trackLeft = 0f
@@ -388,14 +432,14 @@ fun Modifier.horizontalScrollbar(
         }
 }
 
-/** 带横向滚动条的 horizontalScroll */
+/** 带横向滚动条的 horizontalScroll（使用指数阻尼惯性渐停） */
 @Composable
 fun Modifier.horizontalScrollWithBar(
     state: ScrollState = rememberScrollState(),
     persistent: Boolean = true,
-): Modifier = horizontalScrollbar(state, persistent).horizontalScroll(state)
+): Modifier = horizontalScrollbar(state, persistent).horizontalScroll(state, flingBehavior = rememberDampedFlingBehavior())
 
-/** 带右侧滚动条的 LazyColumn，参数与 LazyColumn 一致 */
+/** 带右侧滚动条的 LazyColumn，参数与 LazyColumn 一致，默认启用指数阻尼惯性渐停 */
 @Composable
 fun ScrollbarLazyColumn(
     modifier: Modifier = Modifier,
@@ -404,6 +448,7 @@ fun ScrollbarLazyColumn(
     reverseLayout: Boolean = false,
     verticalArrangement: Arrangement.Vertical = if (!reverseLayout) Arrangement.Top else Arrangement.Bottom,
     horizontalAlignment: Alignment.Horizontal = Alignment.Start,
+    flingBehavior: FlingBehavior = rememberDampedFlingBehavior(),
     content: LazyListScope.() -> Unit,
 ) {
     LazyColumn(
@@ -413,6 +458,7 @@ fun ScrollbarLazyColumn(
         reverseLayout = reverseLayout,
         verticalArrangement = verticalArrangement,
         horizontalAlignment = horizontalAlignment,
+        flingBehavior = flingBehavior,
         content = content,
     )
 }

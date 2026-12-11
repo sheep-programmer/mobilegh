@@ -31,7 +31,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
@@ -87,6 +86,7 @@ import com.mobilegh.ui.components.EmptyState
 import com.mobilegh.ui.components.emptyItem
 import com.mobilegh.ui.components.ErrorState
 import com.mobilegh.ui.components.GhButton
+import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.components.GhDialog
 import com.mobilegh.ui.components.GhField
 import com.mobilegh.ui.components.HDivider
@@ -280,11 +280,14 @@ private fun StarListsContent(login: String, generation: Int, onGitHub: () -> Uni
     Page(selected?.name ?: tr("Star 列表"), subtitle = trf("{0} · 本机列表", login), onBack = if (selected != null) ({ selectedId = null; query = "" }) else null, actions = {
         if (selected != null) {
             OcButton(R.drawable.oc_plus, { pickerOpen = true }, enabled = !saving && selected.repositories.size < LocalStarListsStore.MAX_REPOSITORIES)
-            MoreMenu(listOf(MenuAction(tr("编辑列表")) { editing = selected; editorOpen = true }, MenuAction(tr("删除列表"), danger = true) { deleting = selected }))
+            MoreMenu(listOf(
+                MenuAction(tr("编辑列表"), enabled = !saving) { editing = selected; editorOpen = true },
+                MenuAction(tr("删除列表"), danger = true, enabled = !saving) { deleting = selected },
+            ))
         } else OcButton(R.drawable.oc_link_external, { ctx.openBrowser("https://github.com/${Api.encodePath(login)}?tab=stars") }, description = tr("在浏览器打开"))
     }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            if (selectedId == null && self) Segmented(listOf("GitHub", tr("本机")), 1, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), enabled = !saving) { onGitHub() }
+            if (selectedId == null && self) Segmented(listOf("GitHub", tr("本机")), 1, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), enabled = !saving) { if (it == 0) onGitHub() }
             Column(Modifier.weight(1f)) {
                 if (selected != null) Text(tr("按账号保存在当前设备，不会同步到 GitHub。"), Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 12.sp, color = Gh.c.fgMuted)
                 if (error != null && lists != null) Text(error!!, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = Gh.c.danger, fontSize = 13.sp)
@@ -328,7 +331,7 @@ private fun StarListsContent(login: String, generation: Int, onGitHub: () -> Uni
                                         Text(repo.fullName, fontWeight = FontWeight.SemiBold, color = Gh.c.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                         if (repo.isPrivate) Text(tr("私有仓库"), fontSize = 11.sp, color = Gh.c.fgMuted)
                                     }
-                                    TextButton(onClick = { change { store.removeRepository(account, selected.id, repo.id) } }, enabled = !saving) { Text(tr("移除")) }
+                                    SectionActionChip(tr("移除"), enabled = !saving) { change { store.removeRepository(account, selected.id, repo.id) } }
                                 }
                             }
                         }
@@ -688,24 +691,24 @@ private fun GitHubListsContent(login: String, generation: Int, initialListId: St
         if (selected != null) {
             if (self) OcButton(R.drawable.oc_plus, { pickerOpen = true }, enabled = !saving && !loading)
             MoreMenu(buildList {
-                add(MenuAction(tr("刷新")) { if (!saving && !loading) { load(); detail.refresh() } })
+                add(MenuAction(tr("刷新"), enabled = !saving && !loading) { if (!saving && !loading) { load(); detail.refresh() } })
                 if (self) {
-                    add(MenuAction(tr("编辑列表")) { editing = selected; editorOpen = true })
-                    add(MenuAction(tr("删除列表"), danger = true) { deleting = selected })
+                    add(MenuAction(tr("编辑列表"), enabled = !saving && !loading) { editing = selected; editorOpen = true })
+                    add(MenuAction(tr("删除列表"), danger = true, enabled = !saving && !loading) { deleting = selected })
                 }
             })
         } else MoreMenu(listOf(
-            MenuAction(tr("刷新")) { if (!saving && !loading) load() },
+            MenuAction(tr("刷新"), enabled = !saving && !loading) { if (!saving && !loading) load() },
         ))
     }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            if (selected == null && onLocal != null) Segmented(listOf("GitHub", tr("本机")), 0, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), enabled = !saving && !loading) { onLocal() }
+            if (selected == null && onLocal != null) Segmented(listOf("GitHub", tr("本机")), 0, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), enabled = !saving && !loading) { if (it == 1) onLocal() }
             val visibleError = error ?: detail.error
             if (visibleError != null && lists != null) Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                 Text(visibleError, fontSize = 13.sp, color = Gh.c.danger)
-                if (!saving && !loading) TextButton(onClick = {
+                if (!saving && !loading) SectionActionChip(tr("重新加载")) {
                     if (error != null || selected == null) load() else detail.retry()
-                }) { Text(tr("重新加载")) }
+                }
             }
             if (lists == null) {
                 if (error != null && !loading) ErrorState(error!!, Modifier.weight(1f).fillMaxWidth()) { load() }

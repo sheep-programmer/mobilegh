@@ -729,6 +729,11 @@ object Downloads {
     private fun finishTransfer(key: String, partial: File) {
         transfers.remove(key)
         val task = tasks.firstOrNull { it.key == key } ?: return
+        verifying.add(key)
+        update(task.copy(
+            downloaded = if (task.total > 0) task.total else task.downloaded,
+            message = tr("正在保存文件…"),
+        ))
         scope.launch {
             val published = try {
                 withContext(Dispatchers.IO) { publish(task, partial) }
@@ -739,6 +744,8 @@ object Downloads {
                 update(task.copy(state = DownloadState.Failed, message = tr("无法保存到「下载」文件夹，请检查存储空间后重试")))
                 save(); pump()
                 return@launch
+            } finally {
+                verifying.remove(key)
             }
             partial.delete()
             val current = tasks.firstOrNull { it.key == key } ?: return@launch
@@ -861,7 +868,12 @@ object Downloads {
             val uri = context.contentResolver.insert(collection, values) ?: error(tr("无法创建下载文件"))
             try {
                 val out = context.contentResolver.openOutputStream(uri) ?: error(tr("无法写入下载文件"))
-                out.use { stream -> partial.inputStream().use { it.copyTo(stream, 64 * 1024) } }
+                out.use { stream ->
+                    partial.inputStream().use { input ->
+                        // Android 10+ 使用内核级 FileUtils.copy（sendfile / copy_file_range），大文件落盘显著更快
+                        android.os.FileUtils.copy(input, stream)
+                    }
+                }
                 context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
             } catch (e: Exception) {
                 context.contentResolver.delete(uri, null, null)
@@ -878,7 +890,11 @@ object Downloads {
         directory.mkdirs()
         val name = uniqueFilename(task.filename, directory)
         val target = File(directory, name)
-        partial.copyTo(target, overwrite = false)
+        if (!partial.renameTo(target)) {
+            partial.inputStream().use { input ->
+                target.outputStream().use { output -> input.copyTo(output, 256 * 1024) }
+            }
+        }
         return Published(name, target.absolutePath, null)
     }
 
@@ -1293,10 +1309,15 @@ object Downloads {
                 if (old.state != task.state && task.state == DownloadState.Waiting) {
                     AppLog.info("download", task.filename + tr("：暂停（") + (task.message ?: tr("原因未知")) + "）")
                 }
-                // 记下哪个节点真的下成了：下次优先用它，失败过的节点排到最后
+                // 记下哪个节点真的下成了及实测速度：下次优先用真正快的节点，失败过的节点排到最后
                 if (old.state != task.state && task.state == DownloadState.Complete) {
-                    task.targets.getOrNull(task.attempt)?.takeIf { it.nodeId == task.nodeId }?.let {
-                        Net.markDownloadOk(it, task.url)
+                    val pace = paces.remove(task.key)
+                    stalledSince.remove(task.key)
+                    task.targets.getOrNull(task.attempt)?.takeIf { it.nodeId == task.nodeId }?.let { target ->
+                        Net.markDownloadOk(target, task.url)
+                        if (pace != null && pace.totalMs >= MIN_SPEED_SAMPLE_MS && pace.totalBytes > 0) {
+                            Net.recordDownloadSpeed(target.nodeId, pace.totalBytes * 1000L / pace.totalMs)
+                        }
                     }
                     if ((task.isAppUpdate || Update.isPendingUpdate(task.filename)) && autoInstalledKeys.add(task.key)) {
                         pendingAutoInstallKey = task.key

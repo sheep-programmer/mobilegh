@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -13,10 +14,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
@@ -163,9 +166,9 @@ internal fun OfflineTranslationSettings() {
             modifier = Modifier.dialogFrame(),
             title = { Text(tr("离线翻译")) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(message)
-                    LinearProgressIndicator()
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
             },
             confirmButton = { GhButton(tr("取消"), onClick = ::cancel) },
@@ -180,13 +183,22 @@ internal fun OfflineTranslationSettings() {
 @Composable
 private fun DownloadedLanguages(downloaded: List<String>?, loaded: Boolean) {
     val g = Gh.c
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(10.dp)
     Column(
-        Modifier.fillMaxWidth().padding(vertical = 8.dp).clip(shape).background(g.canvasSubtle)
-            .border(1.dp, g.borderMuted, shape).padding(12.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp).clip(shape).background(g.canvasSubtle)
+            .border(1.dp, g.borderMuted.copy(alpha = 0.8f), shape).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(tr("已下载的语言"), color = g.fg, fontSize = 14.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(28.dp).background(g.success.copy(alpha = if (g.dark) 0.16f else 0.09f), RoundedCornerShape(8.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Oc(R.drawable.oc_download, g.success, 15.dp)
+            }
+            Spacer(Modifier.width(9.dp))
+            Text(tr("已下载的语言"), color = g.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             LanguageChip(trf("{0} · 内置", OfflineTranslation.languageName("en")), ready = true)
             downloaded?.forEach { code ->
@@ -207,8 +219,10 @@ private fun LanguageChip(label: String, ready: Boolean) {
     val g = Gh.c
     val shape = RoundedCornerShape(50)
     Row(
-        Modifier.clip(shape).border(1.dp, if (ready) g.success.copy(alpha = 0.5f) else g.border, shape)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+        Modifier.clip(shape)
+            .background(if (ready) g.success.copy(alpha = if (g.dark) 0.12f else 0.06f) else g.canvas)
+            .border(1.dp, if (ready) g.success.copy(alpha = 0.45f) else g.border, shape)
+            .padding(horizontal = 11.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Oc(R.drawable.oc_check, if (ready) g.success else g.fgMuted, 14.dp)

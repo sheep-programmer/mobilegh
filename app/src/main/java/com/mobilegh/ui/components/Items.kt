@@ -85,8 +85,6 @@ fun RepoItem(
     Column(
         Modifier.fillMaxWidth()
             .combinedClickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
                 onClick = { nav.openRepo(repo) },
                 onLongClick = if (repo.htmlUrl.isBlank() && longPressActions.isEmpty()) null else ({ menu = true }),
             )
@@ -138,10 +136,7 @@ fun RepoItem(
 fun UserItem(user: User, subtitle: String? = null) {
     val nav = LocalNav.current
     Row(
-        Modifier.fillMaxWidth().clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null,
-        ) {
+        Modifier.fillMaxWidth().clickable {
             nav.push(if (user.type == "Organization") Screen.Org(user.login) else Screen.Profile(user.login))
         }.padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.Top,
@@ -173,8 +168,6 @@ fun IssueItem(issue: Issue, repoName: String? = null, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth()
             .combinedClickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
                 onClick = onClick,
                 onLongClick = if (issue.htmlUrl.isBlank()) null else ({ menu = true }),
             )
@@ -219,8 +212,6 @@ fun PullItem(pr: Pull, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth()
             .combinedClickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
                 onClick = onClick,
                 onLongClick = if (pr.htmlUrl.isBlank()) null else ({ menu = true }),
             )
@@ -281,15 +272,9 @@ fun EventItem(e: Event) {
     val (o, r) = e.repo.name.split('/').let { (it.getOrNull(0) ?: "") to (it.getOrNull(1) ?: "") }
     val (icon, action, detail, target) = describeEvent(e, o, r)
     Row(
-        Modifier.fillMaxWidth().clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null,
-        ) { nav.push(target) }.padding(horizontal = 16.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().clickable { nav.push(target) }.padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
-        Avatar(e.actor.avatarUrl, 32.dp, Modifier.clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null,
-        ) { nav.push(Screen.Profile(e.actor.login)) })
+        Avatar(e.actor.avatarUrl, 32.dp, Modifier.clickable { nav.push(Screen.Profile(e.actor.login)) })
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(

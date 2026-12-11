@@ -60,6 +60,8 @@ class App : Application() {
     private fun scheduleDeferredStartupWork() {
         val main = Handler(Looper.getMainLooper())
         Choreographer.getInstance().postFrameCallback {
+            // 后台提前初始化 OkHttp 客户端与磁盘缓存，避免首次页面请求在主线程触发类加载与 TLS 栈初始化
+            Thread({ runCatching { Api.http } }, "http-warmup").apply { isDaemon = true }.start()
             main.post {
                 com.mobilegh.service.NotificationPollingWorker.sync(this)
                 Update.removeInstalledPackage(this)

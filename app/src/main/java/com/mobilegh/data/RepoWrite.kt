@@ -61,6 +61,14 @@ object RepoWrite {
     fun isAlreadyExists(e: Throwable): Boolean =
         e is ApiException && e.code == 422 && e.message.contains("already exists", ignoreCase = true)
 
+    private suspend fun bumpChanges(block: () -> Unit) {
+        try {
+            withContext(Dispatchers.Main.immediate) { block() }
+        } catch (_: IllegalStateException) {
+            block()
+        }
+    }
+
     /**
      * 写入成功后：丢弃该仓库的 HTTP 缓存，并通知已打开的页面刷新。
      * 同时记一次「任意仓库」的变化（[ANY]），跨仓库的列表（我的 Issues、仓库列表）据此刷新。
@@ -71,27 +79,77 @@ object RepoWrite {
             // Issue / PR 也出现在搜索结果里（我的 Issues、仓库页的 Issue 数），一并丢弃
             if (kind == ISSUES) Api.invalidate("/search/issues")
         }
-        withContext(Dispatchers.Main) {
+        bumpChanges {
             RepoChanges.bump(owner, name, kind)
             RepoChanges.bump(ANY, ANY, kind)
         }
     }
 
-    /** 新建或 Fork 仓库后：丢弃仓库列表的缓存，通知仓库列表刷新 */
+    /** 新建、编辑、删除或 Fork 仓库后：丢弃仓库列表的缓存，通知仓库列表刷新 */
     suspend fun reposChanged() {
         withContext(Dispatchers.IO) {
             Api.invalidate("/user/repos")
+            Api.invalidate("/users/")
             Api.invalidate("/orgs/")
         }
-        withContext(Dispatchers.Main) { RepoChanges.bump(ANY, ANY, REPOS) }
+        bumpChanges { RepoChanges.bump(ANY, ANY, REPOS) }
+    }
+
+    /** Star / 取消 Star 后：丢弃星标列表缓存并通知「已 Star」与仓库页刷新 */
+    suspend fun starsChanged(owner: String, name: String) {
+        withContext(Dispatchers.IO) {
+            Api.invalidate("/user/starred")
+            Api.invalidate("/starred")
+            Api.invalidate("/repos/$owner/$name")
+        }
+        bumpChanges {
+            RepoChanges.bump(owner, name, STARS)
+            RepoChanges.bump(ANY, ANY, STARS)
+        }
+    }
+
+    /** 关注 / 取消关注后：丢弃用户与关注列表缓存并通知相关页面静默刷新 */
+    suspend fun socialChanged(login: String) {
+        withContext(Dispatchers.IO) {
+            Api.invalidate("/users/$login")
+            Api.invalidate("/user/following")
+            Api.invalidate("/user")
+        }
+        bumpChanges { RepoChanges.bump(ANY, ANY, SOCIAL) }
+    }
+
+    /** 编辑组织资料后：丢弃组织缓存并通知组织页静默刷新 */
+    suspend fun orgChanged(login: String) {
+        withContext(Dispatchers.IO) {
+            Api.invalidate("/orgs/$login")
+            Api.invalidate("/user/orgs")
+        }
+        bumpChanges {
+            RepoChanges.bump(login, ANY, REPOS)
+            RepoChanges.bump(ANY, ANY, REPOS)
+        }
+    }
+
+    suspend fun invalidateNotifications() {
+        withContext(Dispatchers.IO) { Api.invalidate("/notifications") }
+    }
+
+    suspend fun invalidateGists() {
+        withContext(Dispatchers.IO) { Api.invalidate("/gists") }
     }
 
     const val CODE = "code"
     const val ACTIONS = "actions"
-    /** Issue / PR 的新建、关闭、重新开启、评论 */
+    /** Issue / PR 的新建、关闭、重新开启、评论、合并、审查、元数据 */
     const val ISSUES = "issues"
-    /** 仓库本身的新建、Fork */
+    /** 仓库本身的新建、Fork、设置修改、删除 */
     const val REPOS = "repos"
+    /** Star / 取消 Star */
+    const val STARS = "stars"
+    /** 关注 / 取消关注 */
+    const val SOCIAL = "social"
+    /** Discussions 新建、回复、标记答案、删除 */
+    const val DISCUSSIONS = "discussions"
     /** 「任意仓库」：跨仓库的页面用它监听变化 */
     const val ANY = "*"
 }

@@ -18,7 +18,6 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -132,8 +131,7 @@ fun HomeScreen() {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val unread by Badges.unreadFlow.collectAsState()
-    val refreshing = me.refreshing || userStatus.refreshing || lists.refreshing || pinned.refreshing ||
-        repoInvites.refreshing || orgInvites.refreshing
+    val loaders = listOf(me, userStatus, lists, pinned, repoInvites, orgInvites)
 
     Page(
         title = tr("首页"),
@@ -180,17 +178,11 @@ fun HomeScreen() {
             }
         },
     ) { pad ->
-        PullToRefreshBox(
-            isRefreshing = refreshing,
-            onRefresh = {
-                me.refresh()
-                userStatus.refresh()
-                repoInvites.refresh()
-                orgInvites.refresh()
-                lists.refresh()
-                pinned.refresh()
-            },
+        RefreshBox(
+            isRefreshing = loaders.any { it.refreshing },
+            onRefresh = { loaders.forEach { it.refresh(fromPull = true) } },
             modifier = Modifier.padding(pad).fillMaxSize(),
+            error = me.error,
         ) {
             ScrollbarLazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -327,6 +319,7 @@ fun HomeScreen() {
                                 // 首页最多显示 8 个，其余通过右上角「全部」查看
                                 layout.favorites.take(HOME_FAVORITES_MAX).forEachIndexed { i, f ->
                                     if (i > 0) HDivider()
+                                    RepoPrefetch.Readme(f.owner, f.name)
                                     HomeFavoriteRow(
                                         repo = f,
                                         canUp = i > 0,

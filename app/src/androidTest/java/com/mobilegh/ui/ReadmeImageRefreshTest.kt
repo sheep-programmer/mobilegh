@@ -5,6 +5,7 @@ import android.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.mobilegh.data.AppNetwork
 import com.mobilegh.data.ImageFetch
 import com.mobilegh.ui.components.Images
 import com.mobilegh.ui.components.ReadmeImageRefresh
@@ -18,6 +19,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -27,6 +31,25 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ReadmeImageRefreshTest {
+    @Test fun switchingNetworksReleasesAStuckImageAndForgetsTransientFailures() = runBlocking {
+        MockWebServer().use { server ->
+            server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+            val image = MockResponse.Builder().body(Buffer().write(png(Color.BLUE))).setHeader("Content-Type", "image/png")
+            server.enqueue(MockResponse.Builder().headersDelay(4, TimeUnit.SECONDS).code(503).build())
+            server.enqueue(image.build())
+            server.enqueue(image.build())
+            val url = "http://127.0.0.1:${server.port}/${UUID.randomUUID()}.png"
+            val failed = "http://127.0.0.1:${server.port}/${UUID.randomUUID()}.png"
+            ImageFetch.markFailed(failed)
+            val waiting = async(Dispatchers.IO) { Images.load(url, 128) }
+            checkNotNull(server.takeRequest(3, TimeUnit.SECONDS))
+            AppNetwork.routeChanged(available = true)
+            assertEquals(Color.BLUE, pixel(withTimeout(2_000) { waiting.await() }))
+            assertEquals(Color.BLUE, pixel(Images.load(failed, 128)))
+            assertEquals(3, server.requestCount)
+        }
+    }
+
     @Test fun sameRefreshSharesNetworkAcrossSizesAndSupersedesAnOrdinaryLoad() = runBlocking {
         val ordinaryStarted = CountDownLatch(1)
         val releaseOrdinary = CountDownLatch(1)

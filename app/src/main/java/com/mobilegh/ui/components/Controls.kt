@@ -4,6 +4,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.height
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,7 +46,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -228,19 +228,15 @@ fun Dropdown(
         DropdownMenu(
             expanded = open,
             onDismissRequest = { open = false },
-            modifier = Modifier
-                .widthIn(min = 180.dp, max = 280.dp)
-                .heightIn(max = 360.dp),
+            scrollState = scrollState,
+            modifier = Modifier.widthIn(min = 180.dp, max = 280.dp).menuScrollbar(open, scrollState),
             shape = RoundedCornerShape(12.dp),
             containerColor = if (g.dark) Color(0xFF1C2128) else g.canvas,
             border = BorderStroke(1.dp, g.borderMuted.copy(alpha = 0.5f)),
             shadowElevation = 0.dp,
         ) {
             Column(
-                modifier = Modifier
-                    .heightIn(max = 360.dp)
-                    .verticalScrollWithBar(scrollState)
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 options.forEachIndexed { i, s ->
@@ -350,19 +346,15 @@ fun MultiSelectDropdown(
         DropdownMenu(
             expanded = open,
             onDismissRequest = { open = false },
-            modifier = Modifier
-                .widthIn(min = 210.dp, max = 310.dp)
-                .heightIn(max = 360.dp),
+            scrollState = scrollState,
+            modifier = Modifier.widthIn(min = 210.dp, max = 310.dp).menuScrollbar(open, scrollState),
             shape = RoundedCornerShape(12.dp),
             containerColor = if (g.dark) Color(0xFF1C2128) else g.canvas,
             border = BorderStroke(1.dp, g.borderMuted.copy(alpha = 0.5f)),
             shadowElevation = 0.dp,
         ) {
             Column(
-                modifier = Modifier
-                    .heightIn(max = 360.dp)
-                    .verticalScrollWithBar(scrollState)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 // 顶部快捷行：全选 / 清空 / 完成（每一个操作都有专属的可爱圆角外框包裹，不再是裸文字）
@@ -931,9 +923,13 @@ fun MenuActionItem(
     }
 }
 
-/**
- * 清晰圆角边框与柔和阴影的现代下拉菜单：消除层层嵌套黑框，视觉轻盈现代
- */
+@Composable
+internal fun Modifier.menuScrollbar(expanded: Boolean, state: ScrollState): Modifier {
+    if (!expanded) return this
+    LaunchedEffect(state) { if (state.value != 0) state.scrollTo(0) }
+    return columnScrollbar(state, compact = true)
+}
+
 @Composable
 fun CardDropdownMenu(
     expanded: Boolean,
@@ -943,22 +939,19 @@ fun CardDropdownMenu(
 ) {
     val g = Gh.c
     val scrollState = rememberScrollState()
+    if (expanded) LaunchedEffect(scrollState) { if (scrollState.value != 0) scrollState.scrollTo(0) }
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
-        modifier = modifier
-            .widthIn(min = 200.dp, max = 280.dp)
-            .heightIn(max = 380.dp),
+        scrollState = scrollState,
+        modifier = modifier.widthIn(min = 200.dp, max = 280.dp),
         shape = RoundedCornerShape(12.dp),
         containerColor = if (g.dark) Color(0xFF1C2128) else g.canvas,
         border = BorderStroke(1.dp, g.borderMuted.copy(alpha = 0.5f)),
         shadowElevation = 0.dp,
     ) {
         Column(
-            modifier = Modifier
-                .heightIn(max = 380.dp)
-                .verticalScrollWithBar(scrollState)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             actions.forEach { a ->

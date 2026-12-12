@@ -13,17 +13,14 @@ import android.webkit.WebView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -31,12 +28,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -45,6 +40,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import com.mobilegh.data.ImageFetch
 import com.mobilegh.data.ImageContent
 import com.mobilegh.data.Session
@@ -385,7 +383,7 @@ object Images {
     }
 
     @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.P)
-    private fun decodeAnimatedDrawable(bytes: ByteArray, maxDim: Int): Drawable? = try {
+    internal fun decodeAnimatedDrawable(bytes: ByteArray, maxDim: Int): Drawable? = try {
         val source = android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))
         val drawable = android.graphics.ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
             val w = info.size.width
@@ -495,6 +493,7 @@ internal fun AnimatedImageBox(
     modifier: Modifier = Modifier,
 ) {
     if (drawable !is Animatable) return
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     androidx.compose.ui.viewinterop.AndroidView(
         modifier = modifier,
         factory = { ctx ->
@@ -511,7 +510,7 @@ internal fun AnimatedImageBox(
                 (view.drawable as? Animatable)?.stop()
                 view.setImageDrawable(drawable)
             }
-            if (playing) {
+            if (playing && lifecycle.isAtLeast(Lifecycle.State.RESUMED)) {
                 if (!drawable.isRunning) drawable.start()
             } else if (drawable.isRunning) {
                 drawable.stop()
@@ -597,42 +596,24 @@ fun Avatar(url: String?, size: Dp, modifier: Modifier = Modifier, square: Boolea
 /** 支持双指缩放、双击放大的图片查看 */
 @Composable
 fun ZoomImage(url: String, modifier: Modifier = Modifier) {
-    var scale by remember(url) { mutableFloatStateOf(1f) }
-    var offset by remember(url) { mutableStateOf(Offset.Zero) }
-    var box by remember { mutableStateOf(IntSize.Zero) }
-    fun clamp(o: Offset, s: Float): Offset {
-        if (s <= 1f || box.width <= 0 || box.height <= 0) return Offset.Zero
-        val mx = box.width * (s - 1f) / 2f
-        val my = box.height * (s - 1f) / 2f
-        return Offset(o.x.coerceIn(-mx, mx), o.y.coerceIn(-my, my))
-    }
-    val state = rememberTransformableState { zoom, pan, _ ->
-        val ns = (scale * zoom).coerceIn(1f, 8f)
-        scale = ns
-        offset = clamp(offset + pan, ns)
-    }
-    Box(
-        modifier
-            .onSizeChanged { box = it; offset = clamp(offset, scale) }
-            .pointerInput(url) {
-                detectTapGestures(
-                    // 单击进入全屏查看器（可保存、分享）
-                    onTap = { ImageViewer.open(url) },
-                    onDoubleTap = {
-                        if (scale > 1f) { scale = 1f; offset = Offset.Zero } else scale = 2.5f
-                    },
-                )
+    val source = ImageFetch.cacheKey(url)
+    key(source) {
+        val bitmap by produceState(Images.cached(url, 2048), source) {
+            if (value == null) value = Images.loadWithRecovery(url, 2048)?.takeIf { source == ImageFetch.cacheKey(url) }
+        }
+        val animation by produceState<Drawable?>(null, bitmap) {
+            if (bitmap?.let(Images::animationKind) == Images.AnimationKind.Raster) {
+                value = Images.loadAnimatedDrawable(url, 2048)
             }
-            .transformable(state),
-    ) {
-        NetImage(
-            url,
-            Modifier.matchParentSize().graphicsLayer {
-                scaleX = scale; scaleY = scale
-                translationX = offset.x; translationY = offset.y
-            },
-            contentScale = ContentScale.Fit,
-            placeholder = false,
-        )
+        }
+        val ratio = bitmap?.let { it.width.toFloat() / it.height }
+        ImageZoomFrame(source, ratio, modifier, onTap = { ImageViewer.open(url) }) {
+            val drawable = animation
+            if (drawable != null) {
+                AnimatedImageBox(drawable, ImageViewer.url == null, null, Modifier.fillMaxSize())
+            } else {
+                bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+            }
+        }
     }
 }

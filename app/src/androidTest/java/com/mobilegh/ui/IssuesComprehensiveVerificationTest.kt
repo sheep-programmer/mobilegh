@@ -225,15 +225,15 @@ class IssuesComprehensiveVerificationTest {
                 }
             }
         }
-        compose.onNodeWithText("160% · 还原").assertIsDisplayed()
+        compose.onNodeWithText("160%  还原").assertIsDisplayed()
         saveScreen("verify_issue_27_readme_zoom")
 
         // Click reset pill -> scale resets to 1.0f and pill disappears
-        compose.onNodeWithText("160% · 还原").performClick()
+        compose.onNodeWithText("160%  还原").performClick()
         compose.runOnIdle {
             assertEquals(1.0f, scale, 0.01f)
         }
-        compose.onAllNodesWithText("160% · 还原").assertCountEquals(0)
+        compose.onAllNodesWithText("160%  还原").assertCountEquals(0)
         saveScreen("verify_issue_27_readme_reset")
     }
 }

@@ -38,15 +38,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,7 +52,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.Placeholder
@@ -127,6 +123,10 @@ import androidx.compose.ui.window.DialogProperties
 import com.mobilegh.data.ContributionStats
 import com.mobilegh.nav.Loader
 import com.mobilegh.ui.components.DocumentTranslationContent
+import com.mobilegh.ui.components.renderReadmePreview
+import com.mobilegh.ui.components.readmeZoomViewport
+import com.mobilegh.ui.components.rememberReadmeZoom
+import com.mobilegh.ui.components.ReadmeZoomState
 import com.mobilegh.ui.components.HtmlBlock
 import com.mobilegh.ui.components.NativeHtml
 import com.mobilegh.ui.components.ReadmeCardSection
@@ -137,7 +137,6 @@ import com.mobilegh.ui.components.rememberRepoReadme
 import com.mobilegh.ui.components.HtmlAnchorRequest
 import com.mobilegh.ui.components.ReadmeHeading
 import com.mobilegh.ui.components.readmeHeadings
-import com.mobilegh.ui.components.ReadmeInlineZoomBox
 import com.mobilegh.ui.components.ReadmeZoomResetPill
 import com.mobilegh.ui.components.IconText
 import com.mobilegh.ui.components.LanguageBar
@@ -151,6 +150,7 @@ import com.mobilegh.ui.components.TranslationMoreMenu
 import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.OcButton
 import com.mobilegh.ui.components.Page
+import com.mobilegh.ui.components.RefreshBox
 import com.mobilegh.ui.components.Pill
 import com.mobilegh.ui.components.SectionTitle
 import com.mobilegh.ui.components.Topic
@@ -186,7 +186,51 @@ import com.mobilegh.i18n.trf
 
 private const val REPO_STAR_CHANGE = "repo-star"
 
-private data class LoadedReadme(val html: String, val headings: List<ReadmeHeading>)
+internal data class LoadedReadme(val html: String) {
+    val headings = readmeHeadings(html)
+    val path = readmePath(html)
+}
+
+private val readmeCodec = BrowseCodec<LoadedReadme?>(
+    { Api.plain.encodeToString(it?.html) },
+    { raw -> Api.plain.decodeFromString<String?>(raw)?.let(::LoadedReadme) },
+)
+
+internal fun readmeSlot(owner: String, name: String, ref: String?) =
+    BrowseCache.slot(repoGroup(owner, name), browseKey("readme", ref), readmeCodec)
+
+internal suspend fun defaultReadmeHtml(owner: String, name: String, force: Boolean = false): String? {
+    val slot = readmeSlot(owner, name, null)
+    val version = slot?.version()
+    val saved = if (!force && slot != null && slot.mayHaveSnapshot()) slot.peek() ?: slot.read() else null
+    if (slot != null && saved != null && !slot.stale(saved) && slot.version() == version) return saved.data?.html
+    if (slot?.current() == false) return null
+    val html = GitHub.readme(owner, name, null, force)
+    if (version != null) {
+        val loaded = html?.let { withContext(Dispatchers.Default) { LoadedReadme(it) } }
+        if (force || slot.peek() === saved) slot.save(loaded, version)
+    }
+    return html
+}
+
+@Composable
+internal fun rememberReadmeLoader(owner: String, name: String, ref: String? = null): Loader<LoadedReadme?> {
+    val readme = retain(browseKey("readme", owner, name, ref)) { current ->
+        Loader(current.scope) { force ->
+            GitHub.readme(owner, name, ref, force)?.let(::LoadedReadme)
+        }.cached(readmeSlot(owner, name, ref)).also { it.load() }
+    }
+    val checked = retain(browseKey("readme-token", owner, name, ref)) { booleanArrayOf(false) }
+    LaunchedEffect(readme, readme.data) {
+        val html = readme.data?.html ?: return@LaunchedEffect
+        if (checked[0] || readme.loading || readme.silentRefreshing) return@LaunchedEffect
+        val version = readme.successVersion
+        val expired = withContext(Dispatchers.Default) { com.mobilegh.data.MediaProxy.hasExpiredToken(html) }
+        checked[0] = true
+        if (expired && readme.successVersion == version && !readme.silentRefreshing) readme.refreshSilently()
+    }
+    return readme
+}
 
 @Composable
 internal fun rememberRepoInfo(owner: String, name: String): Loader<Repo> = retain("repo") { entry ->
@@ -206,33 +250,18 @@ fun RepoScreen(owner: String, name: String) {
     val group = repoGroup(owner, name)
     val ref = retain("ref") { mutableStateOf<String?>(null) }
     val requestedRef = ref.value
-    val readme = retain(browseKey("readme", requestedRef)) { current ->
-        val codec = BrowseCodec<LoadedReadme?>(
-            { Api.plain.encodeToString(it?.html) },
-            { raw -> Api.plain.decodeFromString<String?>(raw)?.let { LoadedReadme(it, readmeHeadings(it)) } },
-        )
-        Loader(current.scope) { force ->
-            val html = GitHub.readme(owner, name, requestedRef, force)
-            val finalHtml = if (html != null && !force && com.mobilegh.data.MediaProxy.hasExpiredToken(html)) {
-                GitHub.readme(owner, name, requestedRef, true)
-            } else html
-            finalHtml?.let { LoadedReadme(it, readmeHeadings(it)) }
-        }.cached(BrowseCache.slot(group, browseKey("readme", requestedRef), codec)).also { it.load() }
-    }
+    val readme = rememberReadmeLoader(owner, name, requestedRef)
     var requestedImageRefresh by remember(readme) { mutableIntStateOf(0) }
     val refreshedImages = remember(readme, readme.successVersion) {
         if (requestedImageRefresh > 0 && readme.successVersion >= requestedImageRefresh) ReadmeImageRefresh() else null
     }
-    LaunchedEffect(readme, readme.data) {
-        val html = readme.data?.html ?: return@LaunchedEffect
-        if (readme.successVersion == 0 && !readme.silentRefreshing &&
-            withContext(Dispatchers.Default) { com.mobilegh.data.MediaProxy.hasExpiredToken(html) }
-        ) {
-            readme.refreshSilently()
-        }
-    }
     val detailsReady = retain("repo-details-ready") { CompletableDeferred<Unit>() }
-    val repoAvailable = repo.data != null
+    val r = repo.data
+    val repoAvailable = r != null
+    val directory = if (Session.token != null || r?.visibility == "public") {
+        retain(directoryKey(owner, name, "", requestedRef)) { DirectoryListing(it, owner, name, "", requestedRef) }
+    } else null
+    val rootFiles = directory?.items?.data
     LaunchedEffect(repoAvailable, readme) {
         if (repoAvailable && !detailsReady.isCompleted) {
             withFrameNanos { }
@@ -255,13 +284,15 @@ fun RepoScreen(owner: String, name: String) {
     val starBusyState = retain("star-busy") { mutableStateOf(false) }
     var starBusy by starBusyState
     val watching = rememberBrowseLoader("watch-status", group) { detailsReady.await(); entry.guarded { SubscriptionSettings.current(owner, name) } }
-    fun refreshPage() {
-        if (starBusy) return
+    fun refreshPage(fromPull: Boolean = false) {
         requestedImageRefresh = readme.successVersion + 1
-        repo.refresh()
-        readme.refresh()
+        if (!starBusy) {
+            repo.refresh(fromPull)
+            starStatus.refreshSilently()
+        }
+        readme.refresh(fromPull)
+        directory?.refresh()
         langs.refresh()
-        starStatus.refreshSilently()
         watching.refreshSilently()
         openPulls.refresh()
         releaseCount.refresh()
@@ -280,6 +311,7 @@ fun RepoScreen(owner: String, name: String) {
     }) {
         repo.refreshSilently()
         readme.refreshSilently()
+        directory?.refresh()
         releaseCount.refreshSilently()
         openPulls.refreshSilently()
         discussionInfo.refreshSilently()
@@ -329,6 +361,7 @@ fun RepoScreen(owner: String, name: String) {
                     .first { it }
                 if (!entry.sameAccount()) return@LaunchedEffect
                 readme.refreshSilently()
+                directory?.refresh()
             }
             readmeDefaultBranch[0] = defaultBranch
         }
@@ -340,45 +373,66 @@ fun RepoScreen(owner: String, name: String) {
     var showLists by remember { mutableStateOf(false) }
     // README 目录：标题取自 README 的 HTML 源串；点选后经 anchorRequest 滚到该标题
     var tocOpen by remember { mutableStateOf(false) }
-    var readmeScale by rememberSaveable { mutableFloatStateOf(1.0f) }
-    var readmeOffset by remember { mutableStateOf(Offset.Zero) }
     var anchorRequest by remember(requestedRef) { mutableStateOf<HtmlAnchorRequest?>(null) }
-    val loadedReadme = readme.data
+    val source = remember(rootFiles) { rootFiles?.singleOrNull { it.name.equals("README.md", true) } }
+    var preview by remember(readme, source, defaultBranch) { mutableStateOf<LoadedReadme?>(null) }
+    val readmeError = readme.httpErrorCode
+    val needsPreview = readme.data == null && (readme.loading || readme.silentRefreshing ||
+        (readme.error != null && (readmeError == null || readmeError == -1 || readmeError >= 500)))
+    LaunchedEffect(needsPreview, r, source, repo.silentRefreshing, requestedRef, Net.mirrorGeneration) {
+        if (!needsPreview || r == null || source == null || repo.silentRefreshing ||
+            !r.fullName.equals("$owner/$name", true) || r.visibility != "public" || r.isPrivate) return@LaunchedEffect
+        val branchName = requestedRef ?: r.defaultBranch
+        val slot = BrowseCache.slot<String>(group, browseKey("readme-preview", branchName, source.sha))
+        val version = slot?.version()
+        val cached = slot?.peek() ?: slot?.takeIf { it.mayHaveSnapshot() }?.read()
+        if (entry.generation != Session.generation) return@LaunchedEffect
+        val result = try {
+            withContext(Dispatchers.Default) {
+                val html = cached?.data ?: Net.readmeMarkdown(r, branchName, source)?.let(::renderReadmePreview)
+                html?.let(::LoadedReadme)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        if (result != null && entry.generation == Session.generation && slot?.current() != false && slot?.version() == version) {
+            preview = result
+            if (cached == null && version != null) slot.save(result.html, version)
+        }
+    }
+    val loadedReadme = readme.data ?: preview?.takeIf { needsPreview }
     val headings = loadedReadme?.headings.orEmpty()
     var zipInfo by remember { mutableStateOf<FileInfo?>(null) }
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
 
-    val r = repo.data
     val header = r ?: entry.repoPreview
     val admin = r?.permissions?.admin == true
     val canPush = r?.let { it.permissions?.push == true && !it.archived } == true
     val branch = ref.value ?: r?.defaultBranch
-    val readmeRef = Api.encodePath(requestedRef ?: header?.defaultBranch ?: "HEAD")
+    val readmeRef = requestedRef ?: header?.defaultBranch ?: "HEAD"
     val positionKey = readingPositionKey("README", owner, name, readingPositionRef(requestedRef))
     val listState = rememberEntryLazyListState(positionKey)
+    val zoom = rememberReadmeZoom(listState)
     val html = loadedReadme?.html
     val document = rememberRepoReadme(html, readmeRef, positionKey) {
-        readmeBaseUrl(owner, name, readmeRef, it)
+        readmeBaseUrl(owner, name, readmeRef, it, loadedReadme?.path)
     }
 
     Page(
         name, subtitle = owner,
         translationInMenu = !html.isNullOrBlank(),
         floating = {
-            ReadmeZoomResetPill(
-                scale = readmeScale,
-                onReset = {
-                    readmeScale = 1.0f
-                    readmeOffset = Offset.Zero
-                },
-            )
+            ReadmeZoomResetPill(scale = zoom.scale, onReset = zoom::reset)
         },
         actions = {
             // Fork 是仓库页最常用的操作之一，直接放在标题栏，不用藏进三点菜单
             OcButton(R.drawable.oc_repo_forked, { showFork = true }, enabled = r != null, description = tr("Fork 此仓库"))
             TranslationMoreMenu(buildList {
                 add(MenuAction(tr("刷新")) { refreshPage() })
+                addLinkActions(ctx, "https://github.com/$owner/$name")
                 add(MenuAction(tr("克隆地址…")) { showClone = true })
                 // 和网页上 Code → Download ZIP 一样：把当前分支/标签的源码打包下来，不用 clone
                 if (r != null) add(MenuAction(tr("下载源码 zip")) {
@@ -430,13 +484,17 @@ fun RepoScreen(owner: String, name: String) {
                     val bmp = com.mobilegh.ui.components.ShareCardRenderer.renderRepoCard(r, g.dark)
                     com.mobilegh.ui.components.ShareCardRenderer.shareBitmap(ctx, bmp, "repo-${r.owner.login}-${r.name}", tr("分享仓库名片"))
                 })
-                addLinkActions(ctx, "https://github.com/$owner/$name")
                 if (admin) add(MenuAction(tr("仓库设置")) { openSettings() })
             })
         },
     ) { pad ->
         RegisterScrollTop(listState)
-        PullToRefreshBox(repo.refreshing || readme.refreshing, ::refreshPage, Modifier.padding(pad)) {
+        RefreshBox(
+            repo.refreshing || readme.refreshing,
+            { refreshPage(fromPull = true) },
+            Modifier.padding(pad),
+            repo.error ?: readme.error,
+        ) {
             val readmeIndex = repoReadmeIndex(langs.data?.isNotEmpty() == true)
             val request = anchorRequest
             val targetChunk = remember(document, request) { request?.let { document?.chunkFor(it.anchor) } }
@@ -447,11 +505,6 @@ fun RepoScreen(owner: String, name: String) {
                     listState.scrollToItem(readmeIndex + 1 + targetChunk)
                     positionedAnchor = request
                 }
-            }
-            val scaleForAnchor by rememberUpdatedState(readmeScale)
-            val onTransform: (Float, Offset) -> Unit = { scale, offset ->
-                readmeScale = scale
-                readmeOffset = offset
             }
             val jumpTo: ((String) -> Boolean)? = if (document?.isChunked == true) { anchor ->
                 if (document.chunkFor(anchor) == null) false else {
@@ -468,7 +521,7 @@ fun RepoScreen(owner: String, name: String) {
                     }
                 }
             }
-            RepoReadmeLazyColumn(listState, document, headings, readmeIndex) { translationHeader, translate ->
+            RepoReadmeLazyColumn(listState, zoom, document, headings, readmeIndex) { translationHeader, translate ->
                 item(key = "repo-header") {
                     header?.let { RepoHeader(it) }
                     if (r == null) {
@@ -476,7 +529,7 @@ fun RepoScreen(owner: String, name: String) {
                         if (error != null) {
                             InlineError(error, Modifier.padding(horizontal = 16.dp)) { repo.refresh() }
                         } else if (header == null) {
-                            Loading(Modifier.fillMaxWidth().height(44.dp))
+                            Spacer(Modifier.fillMaxWidth().height(44.dp))
                         }
                     }
                 }
@@ -620,27 +673,24 @@ fun RepoScreen(owner: String, name: String) {
                 }
                 val readmeHeader: @Composable () -> Unit = {
                     Column {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Oc(R.drawable.oc_book, g.fgMuted)
                                 Spacer(Modifier.width(8.dp))
                                 Text("README", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = g.fg)
-                                if (readmeScale > 1.05f) {
+                                if (zoom.scale > 1.02f) {
                                     Spacer(Modifier.width(8.dp))
                                     Row(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(12.dp))
                                             .background(g.accent.copy(alpha = 0.12f))
-                                            .clickable {
-                                                readmeScale = 1.0f
-                                                readmeOffset = Offset.Zero
-                                            }
+                                            .clickable(onClick = zoom::reset)
                                             .padding(horizontal = 8.dp, vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         Oc(R.drawable.oc_sync, g.accent, 12.dp)
                                         Text(
-                                            "${(readmeScale * 100).toInt()}% · " + tr("还原"),
+                                            "${(zoom.scale * 100).toInt()}%  " + tr("还原"),
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = g.accent,
@@ -678,16 +728,16 @@ fun RepoScreen(owner: String, name: String) {
                             Column {
                                 readmeHeader()
                                 when {
-                                    document != null -> ReadmeInlineZoomBox(readmeScale, readmeOffset, onTransform) {
+                                    document != null -> ReadmeChunkZoomBox(zoom, "repo-readme") {
                                         NativeHtml(
                                             document.parsed.blocks, Modifier.fillMaxWidth(),
-                                            onAnchor = { y -> onAnchor(readmeIndex, with(density) { (y + 44).dp.roundToPx() }) },
+                                            onAnchor = { y -> onAnchor(readmeIndex, with(density) { (y * zoom.scale + 44).dp.roundToPx() }) },
                                             anchorRequest = request, baseUrl = document.baseUrl,
                                             header = translationHeader, imageRefresh = imageRefresh,
                                             linkedImagesOpenLink = true, translate = translate,
                                         )
                                     }
-                                    html != null || readme.loading -> Loading(Modifier.fillMaxWidth().height(120.dp))
+                                    html != null || readme.loading -> LoadingSkeleton(Modifier.padding(horizontal = 16.dp), animated = false)
                                     readme.error != null -> ErrorState(readme.error!!, Modifier.fillMaxWidth()) { readme.load(true) }
                                     else -> Text(tr("该仓库没有 README"), Modifier.padding(16.dp), color = g.fgMuted)
                                 }
@@ -699,10 +749,10 @@ fun RepoScreen(owner: String, name: String) {
                     itemsIndexed(document.chunks, key = { index, _ -> "repo-readme-chunk:$positionKey:$index" }) { index, blocks ->
                         val refine = positionedAnchor?.takeIf { index == targetChunk }
                         ReadmeCardSection(last = index == document.chunks.lastIndex) {
-                            ReadmeChunkZoomBox(readmeScale, readmeOffset, onTransform) {
+                            ReadmeChunkZoomBox(zoom, "repo-readme-chunk:$positionKey:$index") {
                                 NativeHtml(
                                     blocks, Modifier.fillMaxWidth(),
-                                    onAnchor = { y -> onAnchor(readmeIndex + 1 + index, with(density) { (y.dp * scaleForAnchor).roundToPx() }) },
+                                    onAnchor = { y -> onAnchor(readmeIndex + 1 + index, with(density) { (y.dp * zoom.scale).roundToPx() }) },
                                     anchorRequest = refine, baseUrl = document.baseUrl,
                                     header = translationHeader.takeIf { index == 0 },
                                     anchorNavigation = jumpTo, imageRefresh = imageRefresh,
@@ -1102,30 +1152,31 @@ private val README_DATA_PATH = Regex("""<div\b[^>]*\bid=["']readme["'][^>]*\bdat
 private val README_DATA_PATH_ALT = Regex("""<div\b[^>]*\bdata-path=["']([^"']+)["'][^>]*\bid=["']readme["']""", RegexOption.IGNORE_CASE)
 
 /** 从 GitHub README HTML 的 `data-path` 还原真实文件路径，避免 `docs/README.md` 里的相对语言切换链接错解析到根目录。 */
-internal fun readmeBaseUrl(owner: String, name: String, ref: String, html: String): String {
+private fun readmePath(html: String): String {
     val rawPath = (README_DATA_PATH.find(html) ?: README_DATA_PATH_ALT.find(html))
         ?.groupValues?.getOrNull(1)
         ?.trim()
         ?.trimStart('/')
         ?.takeIf { it.isNotEmpty() }
-        ?: "README.md"
-    val encodedPath = rawPath.split('/').filter { it.isNotEmpty() }.joinToString("/") { segment ->
+        ?: return "README.md"
+    return rawPath.split('/').filter { it.isNotEmpty() }.joinToString("/") { segment ->
         runCatching {
             val decoded = java.net.URLDecoder.decode(segment, "UTF-8")
             java.net.URLEncoder.encode(decoded, "UTF-8").replace("+", "%20")
         }.getOrDefault(segment)
     }
-    val encodedRef = ref.split('/').filter { it.isNotEmpty() }.joinToString("/") { segment ->
-        runCatching {
-            java.net.URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
-        }.getOrDefault(segment)
-    }.ifEmpty { "HEAD" }
+}
+
+internal fun readmeBaseUrl(owner: String, name: String, ref: String, html: String, path: String? = null): String {
+    val encodedPath = path ?: readmePath(html)
+    val encodedRef = Api.encodePath(ref).ifEmpty { "HEAD" }
     return "https://github.com/$owner/$name/blob/$encodedRef/$encodedPath"
 }
 
 @Composable
 private fun RepoReadmeLazyColumn(
     state: LazyListState,
+    zoom: ReadmeZoomState,
     document: RepoReadmeDocument?,
     headings: List<ReadmeHeading>,
     readmeIndex: Int,
@@ -1151,7 +1202,7 @@ private fun RepoReadmeLazyColumn(
         } else {
             DocumentTranslationContent(document.parsed, allowed = true) { header, translate ->
                 ScrollbarLazyColumn(
-                    Modifier.fillMaxSize(),
+                    Modifier.fillMaxSize().readmeZoomViewport(zoom),
                     state = state,
                     sectionNodes = sectionNodes,
                     showSectionNodes = { showReadmeOutline },

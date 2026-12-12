@@ -288,10 +288,10 @@ object GitHub {
     }
 
     suspend fun contents(o: String, n: String, path: String, ref: String?, force: Boolean): List<Content> {
-        val body = Api.text("${r(o, n)}/contents/${Api.encodePath(path)}" + (ref?.let { "?ref=${Api.q(it)}" } ?: ""), force = force)
-        val el = Api.json.parseToJsonElement(body)
-        return if (el is JsonArray) Api.json.decodeFromJsonElement(ListSerializer(Content.serializer()), el)
-        else listOf(Api.json.decodeFromJsonElement(Content.serializer(), el))
+        val url = "${r(o, n)}/contents/${Api.encodePath(path)}" + (ref?.let { "?ref=${Api.q(it)}" } ?: "")
+        val body = Api.text(url, force = force)
+        return if (body.firstOrNull { !it.isWhitespace() } == '[') Api.decodeJson<List<Content>>(url, body)
+        else listOf(Api.decodeJson<Content>(url, body))
     }
 
     /**
@@ -299,11 +299,28 @@ object GitHub {
      * 刚提交过文件时用 [force] 跳过它直接读 API，保证看到的就是最新内容。
      */
     suspend fun fileRaw(o: String, n: String, path: String, ref: String?, force: Boolean = false): String {
-        if (!force) Net.freshRawUrl(o, n, ref ?: "HEAD", Api.encodePath(path))?.let { url ->
-            val allowHtml = path.endsWith(".html") || path.endsWith(".htm")
-            Net.readPublicRawMirror(url, allowHtml)?.let { return it }
-        }
-        return Api.text("${r(o, n)}/contents/${Api.encodePath(path)}" + (ref?.let { "?ref=${Api.q(it)}" } ?: ""), Api.RAW, force)
+        val encoded = Api.encodePath(path)
+        val url = "${r(o, n)}/contents/$encoded" + (ref?.let { "?ref=${Api.q(it)}" } ?: "")
+        if (force) return Api.text(url, Api.RAW, true)
+        val mirror = Net.freshRawUrl(o, n, ref ?: "HEAD", encoded) ?: return Api.text(url, Api.RAW)
+        val allowHtml = path.endsWith(".html") || path.endsWith(".htm")
+        return readSource({ Net.readPublicRawMirror(mirror, allowHtml) }, { Api.text(url, Api.RAW) })
+    }
+
+    internal suspend fun readSource(mirror: suspend () -> String?, official: suspend () -> String): String {
+        val account = Session.generation
+        val base = Api.BASE
+        var failure: Exception? = null
+        return firstAvailableRead(450, mirror) {
+            if (account != Session.generation || base != Api.BASE) throw kotlinx.coroutines.CancellationException("Session changed")
+            try {
+                official()
+            } catch (error: Exception) {
+                if (error !is java.io.IOException && !(error is ApiException && (error.code == -1 || error.code >= 500))) throw error
+                failure = error
+                null
+            }
+        } ?: throw checkNotNull(failure)
     }
 
     suspend fun fileHtml(o: String, n: String, path: String, ref: String?, force: Boolean = false) =

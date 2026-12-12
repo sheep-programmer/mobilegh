@@ -12,22 +12,28 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.URI
@@ -80,7 +86,7 @@ object Net {
     private var startupTest: Job? = null
     private val mirrorRefresh = Mutex()
     private var mirrorLastAttempt = 0L
-    @Volatile internal var mirrorGeneration = 0L
+    internal var mirrorGeneration by mutableLongStateOf(0L)
         private set
 
     var rawMode by mutableIntStateOf(0) // 0 自动 1 手动 2 关闭
@@ -149,7 +155,7 @@ object Net {
         val ids = nodes.mapTo(HashSet()) { it.id }
         restoreMeasurements("latency", latency, ids)
         restoreMeasurements("speeds", speeds, ids)
-        AppNetwork.addRouteChangeListener { onNetworkRouteChanged() }
+        AppNetwork.addRouteChangeListener { scope.launch { onNetworkRouteChanged() } }
     }
 
     private val measurements get() = MapSerializer(String.serializer(), Long.serializer())
@@ -165,9 +171,14 @@ object Net {
 
     fun refreshMirrorsAndProbeAsync(fullProbe: Boolean = false, forceRefresh: Boolean = false) {
         scope.launch {
+            val generation = mirrorGeneration
+            if (!fullProbe) startupSpeedTestAsync()
             refreshMirrorCatalog(forceRefresh)
             if (fullProbe && (forceRefresh || System.currentTimeMillis() - lastTest > LAUNCH_TEST_TTL_MS)) speedTest()
-            else startupSpeedTestAsync()
+            else if (generation != mirrorGeneration) {
+                startupTest?.cancelAndJoin()
+                startupSpeedTestAsync()
+            } else if (fullProbe) startupSpeedTestAsync()
         }
     }
 
@@ -627,6 +638,8 @@ object Net {
     /** 系统网络或 VPN 状态变更后，立刻清空旧线路的节点失败/成功记忆，并在自动模式下防抖重新测速选优。 */
     internal fun onNetworkRouteChanged() {
         Api.clearProxyBypass()
+        startupTest?.cancel()
+        routeReprobeJob?.cancel()
         synchronized(this) {
             imageOk.clear()
             imageFailedByClass.clear()
@@ -634,28 +647,20 @@ object Net {
             downloadOkId = null
             downloadFailed.clear()
             speeds.clear()
+            latency.clear()
+            lastReadmeSource = null
+            bestRawId = validOr(null, DEFAULT_RAW)
+            bestDlId = validOr(null, DEFAULT_DL, download = true)
+            lastTest = 0L
         }
         synchronized(rawMirrorFailed) { rawMirrorFailed.clear() }
         mirrorGeneration++
-        if (!::appContext.isInitialized || (rawMode != 0 && downloadMode != 0)) return
-        routeReprobeJob?.cancel()
+        if (!::appContext.isInitialized) return
+        prefs.edit().remove("latency").remove("speeds").remove("bestRaw").remove("bestDl").remove("lastTest").apply()
+        if (rawMode != 0 && downloadMode != 0) return
         routeReprobeJob = scope.launch {
-            kotlinx.coroutines.delay(900)
-            if (testing) return@launch
-            startupTest?.cancel()
-            val route = probeRoute()
-            if (route.network == null) return@launch
-            val candidates = enabledNodes
-            val generation = mirrorGeneration
-            startupTest = currentCoroutineContext()[Job]
-            try {
-                val results = probeForStartup(candidates, isCurrent = {
-                    mirrorGeneration == generation && probeRoute() == route && enabledNodes == candidates
-                }) { probeBatch(it) }
-                if (results != null) saveProbeResults(candidates, results, automatic = true)
-            } finally {
-                if (startupTest === currentCoroutineContext()[Job]) startupTest = null
-            }
+            delay(350)
+            startupSpeedTestAsync()
         }
     }
 
@@ -663,17 +668,17 @@ object Net {
     fun freshRawUrl(o: String, r: String, ref: String, encodedPath: String): String? {
         if (rawMode == 2 || isPrivate(o, r) || visibilityPending(o, r)) return null
         val selected = rawNode()
+        val timings = latency.toMap()
         // 自动模式下若直连已被测速证明健康且最优（如已开启 VPN），直接走官方 API/直连，不再绕路国内镜像。
-        if (rawMode == 0 && selected.type == NodeType.Direct && (latency[DIRECT.id] ?: -1) >= 0) return null
+        if (rawMode == 0 && selected.type == NodeType.Direct && (timings[DIRECT.id] ?: -1) >= 0) return null
         val failed = currentRawMirrorFailures()
         val node = when {
             selected.type == NodeType.Prefix && selected.id !in failed -> selected
             rawMode == 0 -> enabledNodes.filter { node ->
-                node.type == NodeType.Prefix && node.id !in failed && (latency[node.id] ?: -1) >= 0
-            }.minByOrNull { latency.getValue(it.id) }
+                node.type == NodeType.Prefix && node.id !in failed && (timings[node.id] ?: -1) >= 0
+            }.minByOrNull { timings.getValue(it.id) }
                 ?: enabledNodes.firstOrNull { it.type == NodeType.Prefix && it.id !in failed && it.id == DEFAULT_DL }
                 ?: enabledNodes.firstOrNull { it.type == NodeType.Prefix && it.id !in failed }
-                ?: byId(DEFAULT_DL)
             else -> null
         }
         return if (node?.type == NodeType.Prefix) build(node, o, r, ref, encodedPath) else null
@@ -795,22 +800,100 @@ object Net {
     }
 
     private val mirrorClient by lazy { testClient.newBuilder().followRedirects(false).build() }
+    @Volatile private var lastReadmeSource: Pair<Long, String>? = null
+
+    internal fun readmeSources(repo: Repo, ref: String, file: Content): List<Pair<String, String>> {
+        val owner = repo.owner.login
+        val name = repo.name
+        if (rawMode == 2 || repo.visibility != "public" || repo.isPrivate || isPrivate(owner, name) ||
+            visibilityPending(owner, name) || owner.isBlank() || name.isBlank() || ref.isBlank() ||
+            file.type != "file" || file.path != file.name || !file.name.equals("README.md", true) ||
+            file.size !in 1L..1_048_576L || file.sha.length != 40) return emptyList()
+        val chosen = rawNode()
+        val failed = currentRawMirrorFailures()
+        val timings = latency.toMap()
+        val recent = lastReadmeSource?.takeIf { it.first == mirrorGeneration }?.second
+        val candidates = if (rawMode == 1) listOf(chosen) else enabledNodes.sortedWith(
+            compareBy<CdnNode>(
+                { (timings[it.id] ?: 0) < 0 },
+                { it.id != recent },
+                { it.id !in timings },
+                { it.id != chosen.id },
+                { timings[it.id] ?: Long.MAX_VALUE },
+            ),
+        )
+        return candidates.asSequence().filter { rawMode == 1 || it.id !in failed }
+            .filterNot { it.type == NodeType.JsDelivr && '/' in ref }
+            .mapNotNull { node ->
+                build(node, Api.q(owner), Api.q(name), Api.encodePath(ref), file.name)?.let { node.id to it }
+            }.distinctBy { it.second }.take(3).toList()
+    }
+
+    private suspend fun fetchReadmeBytes(url: String, limit: Int): ByteArray? {
+        val target = url.toHttpUrlOrNull()?.takeIf { it.isHttps } ?: return null
+        val call = mirrorClient.routed().newCall(Request.Builder().url(target).build())
+        call.timeout().timeout(3, TimeUnit.SECONDS)
+        return call.readResponse { response ->
+            if (response.code == 200) ImageContent.readLimited(response.body.byteStream(), limit) else null
+        }
+    }
+
+    internal suspend fun readmeMarkdown(
+        repo: Repo,
+        ref: String,
+        file: Content,
+        read: suspend (String, Int) -> ByteArray? = ::fetchReadmeBytes,
+    ): String? {
+        val generation = mirrorGeneration
+        val account = Session.generation
+        val sources = readmeSources(repo, ref, file)
+        if (sources.isEmpty()) return null
+        fun current() = generation == mirrorGeneration && account == Session.generation
+        fun allowed(id: String) = current() && (rawMode == 0 || rawMode == 1 && rawNode().id == id) &&
+            byId(id) != null && !isPrivate(repo.owner.login, repo.name) && !visibilityPending(repo.owner.login, repo.name)
+        suspend fun fetch(source: Pair<String, String>): Pair<String, String>? {
+            if (!allowed(source.first)) return null
+            val text = try {
+                read(source.second, file.size.toInt())?.let { verifiedReadme(it, file) }
+            } catch (_: java.io.IOException) {
+                null
+            }
+            if (!allowed(source.first)) return null
+            if (text == null) rawMirrorFailed[source.first] = System.currentTimeMillis()
+            return text?.let { source.first to it }
+        }
+        val winner = withTimeoutOrNull(3_000) {
+            firstAvailableRead(150, { fetch(sources.first()) }) {
+                val second = sources.getOrNull(1) ?: return@firstAvailableRead null
+                firstAvailableRead(250, { fetch(second) }) { sources.getOrNull(2)?.let { fetch(it) } }
+            }
+        }
+        if (!current()) return null
+        if (winner == null) {
+            if (rawMode == 0) {
+                val now = System.currentTimeMillis()
+                val remaining = readmeSources(repo, ref, file)
+                sources.filter { it in remaining }.forEach { rawMirrorFailed[it.first] = now }
+            }
+            return null
+        }
+        if (rawMode == 0) lastReadmeSource = generation to winner.first
+        return winner.second
+    }
+
+    internal fun verifiedReadme(bytes: ByteArray, file: Content): String? =
+        if (bytes.size.toLong() == file.size && GitUpload.blobSha(bytes).equals(file.sha, true)) bytes.decodeToString() else null
 
     internal suspend fun readPublicRawMirror(url: String, allowHtml: Boolean): String? {
+        val generation = mirrorGeneration
         val request = Request.Builder().url(url).build()
         return try {
-            withContext(Dispatchers.IO) {
-                testClient.routed().newCall(request).await().use { response ->
-                    val html = response.header("Content-Type")?.startsWith("text/html", ignoreCase = true) == true
-                    if (response.code == 200 && (!html || allowHtml)) response.body.string()
-                    else {
-                        markRawMirrorFailed(url)
-                        null
-                    }
-                }
-            }
+            testClient.routed().newCall(request).readResponse { response ->
+                val html = response.header("Content-Type")?.startsWith("text/html", ignoreCase = true) == true
+                if (response.code == 200 && (!html || allowHtml)) response.body.string() else null
+            }.also { if (it == null && generation == mirrorGeneration) markRawMirrorFailed(url) }
         } catch (_: java.io.IOException) {
-            markRawMirrorFailed(url)
+            if (generation == mirrorGeneration) markRawMirrorFailed(url)
             null
         }
     }
@@ -821,29 +904,37 @@ object Net {
         NodeType.Prefix -> "${n.base}https://raw.githubusercontent.com/$TEST_PATH"
     }
 
-    private fun probe(url: String): Long {
+    private suspend fun probe(url: String, automatic: Boolean): Long {
         val start = System.nanoTime()
+        val target = url.toHttpUrlOrNull()?.takeIf { it.isHttps } ?: return -1
+        val request = Request.Builder().url(target).header("Cache-Control", "no-cache").header("User-Agent", "MobileGH").build()
+        val call = testClient.newCall(request)
+        if (automatic) call.timeout().timeout(3, TimeUnit.SECONDS)
+        val registration = AppNetwork.routeChange.invokeOnCompletion { call.cancel() }
         return try {
-            testClient.newCall(Request.Builder().url(url).header("Cache-Control", "no-cache").header("User-Agent", "MobileGH").build()).execute().use {
-                val ok = it.isSuccessful && it.body.string().contains(TEST_MARK)
+            call.readResponse {
+                val ok = it.isSuccessful && it.peekBody(8192).string().contains(TEST_MARK)
                 if (ok) (System.nanoTime() - start) / 1_000_000 else -1
             }
-        } catch (e: Exception) {
+        } catch (_: java.io.IOException) {
             -1
+        } finally {
+            registration.dispose()
         }
     }
 
     /** 每个节点测两次：两次都成功取平均；只成功一次视为不稳定并加罚时 */
-    private suspend fun score(n: CdnNode): Long {
-        if (!isNodeEnabled(n.id)) return -1
-        val url = testUrl(n)
-        val a = probe(url)
+    private suspend fun score(node: CdnNode, automatic: Boolean = false): Long {
+        if (!isNodeEnabled(node.id)) return -1
+        val generation = mirrorGeneration
+        val url = testUrl(node)
+        val first = probe(url, automatic)
         currentCoroutineContext().ensureActive()
-        if (!isNodeEnabled(n.id)) return -1
-        val b = probe(url)
+        if (generation != mirrorGeneration || !isNodeEnabled(node.id)) return -1
+        val second = probe(url, automatic)
         return when {
-            a >= 0 && b >= 0 -> (a + b) / 2
-            a >= 0 || b >= 0 -> maxOf(a, b) + 1500
+            first >= 0 && second >= 0 -> (first + second) / 2
+            first >= 0 || second >= 0 -> maxOf(first, second) + 1500
             else -> -1
         }
     }
@@ -880,11 +971,16 @@ object Net {
             startupTest = currentCoroutineContext()[Job]
             try {
                 val results = probeForStartup(candidates, isCurrent = {
-                    mirrorGeneration == generation && probeRoute() == route && enabledNodes == candidates
-                }) { probeBatch(it) }
-                if (results != null) saveProbeResults(candidates, results, automatic = true)
+                    mirrorGeneration == generation && enabledNodes == candidates
+                }, onProgress = { partial ->
+                    if (lastTest == 0L) {
+                        latency.putAll(partial)
+                        selectProbeResults(candidates, partial, automatic = true)
+                    }
+                }) { score(it, automatic = true) }
+                if (results != null && probeRoute() == route) saveProbeResults(candidates, results, automatic = true)
             } finally {
-                startupTest = null
+                if (startupTest === currentCoroutineContext()[Job]) startupTest = null
             }
         }
     }
@@ -892,14 +988,31 @@ object Net {
     internal suspend fun probeForStartup(
         candidates: List<CdnNode>,
         isCurrent: () -> Boolean,
-        probe: suspend (List<CdnNode>) -> Map<String, Long>,
-    ): Map<String, Long>? {
+        onProgress: (Map<String, Long>) -> Unit = {},
+        probe: suspend (CdnNode) -> Long,
+    ): Map<String, Long>? = coroutineScope {
         val results = mutableMapOf<String, Long>()
-        for (batch in candidates.chunked(STARTUP_PROBE_CONCURRENCY)) {
-            if (!isCurrent()) return null
-            results.putAll(probe(batch))
+        val pending = mutableMapOf<CdnNode, Deferred<Long>>()
+        val remaining = candidates.iterator()
+        try {
+            while (isCurrent()) {
+                while (pending.size < STARTUP_PROBE_CONCURRENCY && remaining.hasNext()) {
+                    val node = remaining.next()
+                    pending[node] = async { probe(node) }
+                }
+                if (pending.isEmpty()) return@coroutineScope results.takeIf { it.values.any { score -> score >= 0 } }
+                val (node, timing) = select<Pair<CdnNode, Long>> {
+                    pending.forEach { (candidate, task) -> task.onAwait { candidate to it } }
+                }
+                pending.remove(node)
+                if (!isCurrent()) break
+                results[node.id] = timing
+                if (timing >= 0) onProgress(results.toMap())
+            }
+            null
+        } finally {
+            pending.values.forEach { it.cancel() }
         }
-        return results.takeIf { isCurrent() && it.values.any { score -> score >= 0 } }
     }
 
     fun speedTestAsync() {
@@ -924,7 +1037,7 @@ object Net {
         }
     }
 
-    private fun saveProbeResults(candidates: List<CdnNode>, results: Map<String, Long>, automatic: Boolean) {
+    private fun selectProbeResults(candidates: List<CdnNode>, results: Map<String, Long>, automatic: Boolean) {
         val bestRaw = candidates.filter { (results[it.id] ?: -1) >= 0 }.minByOrNull { results.getValue(it.id) }
         val direct = results[DIRECT.id] ?: -1
         bestRawId = when {
@@ -936,6 +1049,10 @@ object Net {
         if (!automatic || candidates.any { it.type != NodeType.JsDelivr && (results[it.id] ?: -1) >= 0 }) {
             bestDlId = selectAutoDownloadNode(candidates, results)
         }
+    }
+
+    private fun saveProbeResults(candidates: List<CdnNode>, results: Map<String, Long>, automatic: Boolean) {
+        selectProbeResults(candidates, results, automatic)
         latency.clear()
         latency.putAll(results)
         lastTest = System.currentTimeMillis()

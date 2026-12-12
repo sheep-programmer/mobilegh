@@ -112,7 +112,6 @@ object Session {
         private set
     internal var forkSort by mutableStateOf(ForkSort.Newest)
         private set
-    var rateRemaining by mutableStateOf<String?>(null)
     val accounts = mutableStateListOf<Account>()
 
     /** 每次切换账号自增，用于重置界面状态 */

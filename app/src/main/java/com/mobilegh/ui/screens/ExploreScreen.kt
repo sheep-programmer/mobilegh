@@ -462,7 +462,7 @@ private fun rememberRepoPreviewSnippet(owner: String, name: String, visible: Boo
                 return@withPermit SnippetState(text = cached.text, resolved = true)
             }
             val text = try {
-                GitHub.readme(owner, name, null)?.let { html ->
+                defaultReadmeHtml(owner, name)?.let { html ->
                     withContext(Dispatchers.Default) { repoPreviewText(html) }
                 }
             } catch (error: CancellationException) {

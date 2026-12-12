@@ -69,7 +69,7 @@ class Loader<T>(private val scope: CoroutineScope, private val block: suspend (f
     private fun request(force: Boolean, silent: Boolean) {
         if (Session.generation != generation) return
         val slot = cache
-        val restore = !force && !populated && slot != null
+        val restore = !force && !populated && slot != null && slot.mayHaveSnapshot()
         val memory = if (restore) slot.peek() else null
         val id = ++operation
         job?.cancel()
@@ -140,7 +140,10 @@ class Loader<T>(private val scope: CoroutineScope, private val block: suspend (f
         silentRefreshing = false
     }
 
-    fun refresh() = load(true)
+    fun refresh(fromPull: Boolean = false) {
+        if (!fromPull) load(true)
+        else if (!refreshing) request(force = true, silent = false)
+    }
 
     /**
      * 静默刷新：强制取最新数据，但不切换 loading / refreshing，界面没有加载态（按钮不变灰、下拉圈不出现）。
@@ -260,7 +263,7 @@ class Pager<T>(
     /** Advances when a network page commits, even if a later page in the scan fails. */
     internal var successVersion by mutableIntStateOf(0)
         private set
-    private enum class Request { More, Refresh, SilentRefresh, All, Chunked }
+    private enum class Request { More, Refresh, RefreshWindow, SilentRefresh, All, Chunked }
     private var failed: Request? = null
     /** 最近一次请求的类型，供 [cancelLoadAll] 判断当前是否在全量加载 */
     private var active: Request? = null
@@ -351,6 +354,8 @@ class Pager<T>(
         val memory = slot.peek()
         if (memory != null) {
             if (restore(snapshotOf(memory)) && stale) refreshSilently()
+        } else if (fallback == null && !slot.mayHaveSnapshot()) {
+            loadMore()
         } else {
             loadInitial({
                 slot.read()?.let(::snapshotOf) ?: fallback?.invoke()?.also { stale = true }
@@ -365,6 +370,12 @@ class Pager<T>(
     internal val canLoadMore get() = !loading && !silentRefreshing && !end
 
     fun refresh() = request(if (cache != null && page > 0) Request.SilentRefresh else Request.Refresh)
+
+    fun pullRefresh(keepPages: Boolean = false, onRefreshed: () -> Unit = {}) {
+        if (refreshing) return
+        val kind = if (keepPages && cache != null && page > 1) Request.RefreshWindow else Request.Refresh
+        request(kind, onRefreshed)
+    }
 
     /** Refresh an already populated pager without showing the pull-to-refresh indicator or clearing its rows. */
     fun refreshSilently() {
@@ -417,8 +428,8 @@ class Pager<T>(
 
     fun retry() {
         if (loading || silentRefreshing) return
-        when (failed) {
-            Request.Refresh -> refresh()
+        when (val kind = failed) {
+            Request.Refresh, Request.RefreshWindow -> request(kind)
             Request.All -> loadAll(allLimit)
             Request.Chunked -> loadChunked(allLimit, chunkPages, chunkPauseMs)
             else -> loadMore()
@@ -430,14 +441,14 @@ class Pager<T>(
     private fun current(id: Int, version: Long?, firstPage: Boolean = false) =
         id == operation && Session.generation == generation && (firstPage || cache?.version() == version)
 
-    private fun request(kind: Request) {
+    private fun request(kind: Request, onRefreshed: (() -> Unit)? = null) {
         if (Session.generation != generation) return
         val id = ++operation
         job?.cancel()
         silentRefreshing = kind == Request.SilentRefresh
         if (kind == Request.SilentRefresh) silentRefreshSucceeded = false
         loading = !silentRefreshing
-        refreshing = kind == Request.Refresh
+        refreshing = kind == Request.Refresh || kind == Request.RefreshWindow
         error = null
         failed = null
         truncated = false
@@ -445,11 +456,13 @@ class Pager<T>(
         job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val version = cache?.version()
             try {
-                if (kind == Request.SilentRefresh && version != null && page > 1) {
+                val before = successVersion
+                if ((kind == Request.SilentRefresh || kind == Request.RefreshWindow) && version != null && page > 1) {
                     refreshWindow(id, version)
                 } else {
                     loadPages(id, version, kind)
                 }
+                if (id == operation && successVersion != before) onRefreshed?.invoke()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -500,7 +513,7 @@ class Pager<T>(
     }
 
     private suspend fun loadPages(id: Int, version: Long?, kind: Request) {
-        val refresh = kind == Request.Refresh || kind == Request.SilentRefresh
+        val refresh = kind == Request.Refresh || kind == Request.RefreshWindow || kind == Request.SilentRefresh
         val scan = isFullScan(kind)
         var stepEnd = 0
         do {

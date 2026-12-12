@@ -17,6 +17,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
@@ -58,20 +59,22 @@ private val listWidths = listOf(0.52f, 0.78f, 0.61f, 0.43f, 0.67f, 0.50f)
 
 /** One highlight travels across the whole placeholder, and only the canvas updates per frame. */
 @Composable
-internal fun LoadingSkeleton(modifier: Modifier = Modifier, list: Boolean = false) {
+internal fun LoadingSkeleton(modifier: Modifier = Modifier, list: Boolean = false, animated: Boolean = true) {
     val colors = Gh.c
     val base = colors.borderMuted
     val highlight = colors.canvas
-    val phase = rememberInfiniteTransition(label = "Loading skeleton").animateFloat(
+    val phase = if (animated) rememberInfiniteTransition(label = "Loading skeleton").animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(1600, easing = LinearEasing)),
         label = "Highlight position",
-    )
+    ) else null
     Canvas(modifier.fillMaxWidth().height(if (list) 148.dp else 120.dp).loadingProgress()) {
         val band = size.width * 0.38f
-        val x = (size.width + band) * phase.value - band
-        val brush = Brush.horizontalGradient(listOf(base, highlight, base), startX = x, endX = x + band)
+        val brush = if (phase == null) SolidColor(base) else {
+            val start = (size.width + band) * phase.value - band
+            Brush.horizontalGradient(listOf(base, highlight, base), startX = start, endX = start + band)
+        }
         val radius = CornerRadius(4.dp.toPx())
         val widths = if (list) listWidths else paragraphWidths
         for ((index, width) in widths.withIndex()) {

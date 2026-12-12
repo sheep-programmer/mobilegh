@@ -2,6 +2,8 @@ package com.mobilegh.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.ExperimentalFoundationApi
 import com.mobilegh.ui.components.verticalScrollWithBar
 import com.mobilegh.ui.components.ScrollbarLazyColumn
@@ -35,6 +37,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import com.mobilegh.ui.components.groupItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,10 +58,13 @@ import com.mobilegh.data.BrowseCache
 import com.mobilegh.data.Net
 import com.mobilegh.data.BrowseCodec
 import com.mobilegh.data.Commit
+import com.mobilegh.data.Content
+import com.mobilegh.data.DirectoryCommits
 import com.mobilegh.data.browseKey
 import com.mobilegh.data.repoGroup
 import com.mobilegh.data.Session
 import com.mobilegh.nav.LocalEntry
+import com.mobilegh.nav.Entry
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.act
 import com.mobilegh.ui.components.GhDialog
@@ -66,13 +72,13 @@ import com.mobilegh.ui.components.TypeToConfirmDialog
 import com.mobilegh.ui.components.GhField
 import com.mobilegh.ui.components.toast
 import com.mobilegh.nav.Screen
-import com.mobilegh.nav.rememberBrowseLoader
 import com.mobilegh.nav.rememberBrowsePager
 import com.mobilegh.nav.OnRepoChanged
 import com.mobilegh.data.RepoWrite
 import com.mobilegh.data.repoFileDownloadUrl
 import androidx.compose.runtime.remember
 import com.mobilegh.ui.components.Avatar
+import com.mobilegh.ui.components.LoadingSkeleton
 import com.mobilegh.ui.components.ErrorState
 import com.mobilegh.ui.components.Chips
 import com.mobilegh.ui.components.CodeView
@@ -172,36 +178,106 @@ private fun FileEntryDetailsDialog(
             if (content.type == "file") Text(trf("大小：{0}", fileEntrySize(content)), fontSize = 13.sp, color = Gh.c.fgMuted)
             if (content.sha.isNotBlank()) Text(trf("SHA：{0}", content.sha.take(12)), fontSize = 12.sp, color = Gh.c.fgMuted)
             if (commitMessage.isNotBlank()) Text(trf("最近提交：{0}", commitMessage), fontSize = 13.sp, color = Gh.c.fg)
-            commit?.author?.login?.takeIf { it.isNotBlank() }?.let { Text(trf("提交人：{0}", it), fontSize = 13.sp, color = Gh.c.fgMuted) }
+            (commit?.author?.login ?: commit?.commit?.author?.name)?.takeIf { it.isNotBlank() }?.let {
+                Text(trf("提交人：{0}", it), fontSize = 13.sp, color = Gh.c.fgMuted)
+            }
             commitDate?.let { Text(trf("提交时间：{0}", fileEntryCommitTime(it)), fontSize = 13.sp, color = Gh.c.fgMuted) }
         }
     }
 }
 
+internal class DirectoryListing(
+    private val entry: Entry,
+    private val owner: String,
+    private val name: String,
+    private val path: String,
+    private val ref: String?,
+) {
+    private val group = repoGroup(owner, name)
+    private val slot = BrowseCache.slot<List<Content>>(group, browseKey("dir", ref, path), 20_000)
+    private val version = slot?.version()
+    private val opened = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val pageSize = if (Session.token == null) DirectoryCommits.GUEST_BATCH_SIZE else DirectoryCommits.BATCH_SIZE
+    private val pages = mutableMapOf<Int, Pair<List<Content>, Loader<Map<String, Commit>>>>()
+    val items = Loader(entry.scope) { force ->
+        GitHub.contents(owner, name, path, ref, force)
+            .sortedWith(compareBy<Content> { it.type != "dir" }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+    }.cached(slot).also { it.load() }
+
+    init {
+        entry.scope.launch {
+            val rows = items.data ?: snapshotFlow { items.data to items.loading }
+                .first { it.first != null || !it.second }.first
+            if (!rows.isNullOrEmpty() && entry.generation == Session.generation && slot?.current() != false) {
+                page(rows, 0)
+            }
+        }
+    }
+
+    fun reusable(): Boolean = items.error == null && entry.generation == Session.generation &&
+        slot?.current() == true && slot.version() == version &&
+        (items.loading || items.silentRefreshing || slot.peek()?.let { !slot.stale(it) && it.data == items.data } == true)
+
+    fun open() {
+        opened.complete(Unit)
+        pages.values.forEach { (_, loader) -> if (loader.error != null) loader.refresh() }
+    }
+
+    fun page(list: List<Content>, number: Int): Loader<Map<String, Commit>> {
+        val start = number * pageSize
+        val rows = list.subList(start, minOf(start + pageSize, list.size))
+        val previous = pages[number]
+        if (previous?.first == rows) return previous.second
+        val paths = buildList {
+            if (number == 0) add(path)
+            rows.forEach { add(it.path) }
+        }
+        val cacheKey = browseKey("directory-commits", ref, path, number, rows.joinToString("") { browseKey(it.path, it.sha) })
+        val cache = BrowseCache.slot<Map<String, Commit>>(group, cacheKey, 20_000)
+        val retained = previous?.let { (oldRows, oldLoader) ->
+            DirectoryCommits.unchanged(oldRows, rows, oldLoader.data.orEmpty())
+        }.orEmpty()
+        val loader = Loader(entry.scope) { force ->
+            DirectoryCommits.load(owner, name, ref, paths, force, opened, retained + cache?.peek()?.data.orEmpty())
+        }.cached(cache).also {
+            if (retained.isNotEmpty()) it.data = retained
+            it.load()
+        }
+        pages[number] = rows to loader
+        return loader
+    }
+
+    fun refresh(fromPull: Boolean = false) {
+        items.refresh(fromPull)
+        pages.values.forEach { it.second.refresh() }
+    }
+}
+
+internal fun directoryKey(owner: String, name: String, path: String, ref: String?) =
+    browseKey("directory", owner, name, path, ref, Api.BASE)
+
 @Composable
 fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
     val nav = LocalNav.current
+    val current = LocalEntry.current
     val g = Gh.c
     val ctx = rememberCtx()
-    val group = repoGroup(owner, name)
-    val items = rememberBrowseLoader("dir", group, browseKey("dir", ref, path)) { force ->
-        GitHub.contents(owner, name, path, ref, force).sortedWith(compareBy({ it.type != "dir" }, { it.name.lowercase() }))
+    val directory = retain("directory") { entry ->
+        val parent = nav.stack.getOrNull(nav.stack.indexOf(entry) - 1)
+        val warm = parent?.bag?.get(directoryKey(owner, name, path, ref)) as? DirectoryListing
+        val listing = warm?.takeIf { it.reusable() } ?: DirectoryListing(entry, owner, name, path, ref)
+        listing.apply { open() }
     }
-    val last = rememberBrowseLoader("last", group, browseKey("last", ref, path)) { force ->
-        GitHub.lastCommit(owner, name, ref, path, force)
-    }
+    val items = directory.items
     val repo = rememberRepoInfo(owner, name)
-    var refreshTime by retain("dir:refresh") { mutableStateOf(0L) }
-    fun refreshDirectory() {
-        refreshTime = System.currentTimeMillis()
-        items.refresh()
-        last.refresh()
+    fun refreshDirectory(fromPull: Boolean = false) {
+        directory.refresh(fromPull)
         repo.refresh()
     }
     OnRepoChanged(owner, name) { refreshDirectory() }
     Page(
         if (path.isEmpty()) name else path.substringAfterLast('/'),
-        subtitle = listOfNotNull(ref, path.takeIf { it.isNotEmpty() }?.let { "/$it" }).joinToString(" · ").ifEmpty { "$owner/$name" },
+        subtitle = listOfNotNull(ref, path.takeIf { it.isNotEmpty() }?.let { "/$it" }).joinToString("  ").ifEmpty { "$owner/$name" },
         actions = {
             OcButton(R.drawable.oc_history, { nav.push(Screen.Commits(owner, name, ref, path.ifEmpty { null })) })
             MoreMenu(buildList {
@@ -217,20 +293,50 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
             })
         },
     ) { pad ->
-        LoadBox(items, Modifier.padding(pad).fillMaxSize(), ::refreshDirectory) { list ->
-            var details by remember { mutableStateOf<Pair<com.mobilegh.data.Content, com.mobilegh.data.Commit?>?>(null) }
-            val hasLast = last.data != null || (last.loading && list.isNotEmpty())
+        if (items.data == null && items.error == null) {
+            LoadingSkeleton(Modifier.padding(pad).padding(16.dp), list = true, animated = false)
+            return@Page
+        }
+        LoadBox(items, Modifier.padding(pad).fillMaxSize(), { refreshDirectory(fromPull = true) }) { list ->
+            var details by remember { mutableStateOf<Content?>(null) }
+            val first = directory.page(list, 0)
+            val last = first.data?.get(path)
+            val hasLast = last != null || (first.loading && list.isNotEmpty())
             val hasUp = path.isNotEmpty()
             val total = (if (hasLast) 1 else 0) + (if (hasUp) 1 else 0) + list.size
             val upIdx = if (hasLast) 1 else 0
             val base = upIdx + if (hasUp) 1 else 0
             fun box(i: Int) = Modifier.groupItem(i == 0, i == total - 1, g.border, if (i == 0 && hasLast) g.canvasSubtle else g.canvas)
             val listState = rememberEntryLazyListState(readingPositionKey("DIRECTORY", owner, name, "${readingPositionRef(ref)}:$path"))
+            LaunchedEffect(directory, list, first, base) {
+                if (Session.token == null || list.none { it.type == "dir" }) return@LaunchedEffect
+                snapshotFlow { first.data != null || !first.loading }.first { it }
+                delay(250)
+                if (nav.top !== current || current.generation != Session.generation || listState.isScrollInProgress) return@LaunchedEffect
+                listState.layoutInfo.visibleItemsInfo.asSequence()
+                    .mapNotNull { list.getOrNull(it.index - base) }
+                    .filter { it.type == "dir" }
+                    .take(2)
+                    .forEach { child ->
+                        val key = directoryKey(owner, name, child.path, ref)
+                        if (key !in current.bag && RepoPrefetch.allowNetwork(ctx, directory = true)) {
+                            current.bag[key] = DirectoryListing(current, owner, name, child.path, ref)
+                        }
+                    }
+            }
+            LaunchedEffect(list, listState, base) {
+                if (Session.token == null) return@LaunchedEffect
+                androidx.compose.runtime.snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
+                    .collect { index ->
+                        val next = ((index ?: return@collect) - base + directory.pageSize * 2 / 5) / directory.pageSize
+                        if (next > 0 && next * directory.pageSize < list.size) directory.page(list, next)
+                    }
+            }
             ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)) {
-                if (hasLast && last.data == null) item {
+                if (hasLast && last == null) item {
                     Spacer(box(0).fillMaxWidth().height(40.dp))
                 }
-                last.data?.let { c ->
+                last?.let { c ->
                     item {
                         Row(
                             box(0).fillMaxWidth().clickable { nav.push(Screen.CommitDetail(owner, name, c.sha)) }.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -254,20 +360,8 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                     }
                 }
                 itemsIndexed(list, key = { _, it -> it.path }) { idx, c ->
-                    val scope = androidx.compose.runtime.rememberCoroutineScope()
-                    val slot = remember(group, ref, c.path, c.sha) {
-                        BrowseCache.slot<Commit?>(group, browseKey("entry", ref, c.path, c.sha), 30 * 60_000L)
-                    }
-                    val recent = remember(slot, group, ref, c.path) {
-                        Loader(scope) { force -> GitHub.lastCommit(owner, name, ref, c.path, force) }
-                            .cached(slot).also { it.load() }
-                    }
-                    LaunchedEffect(recent, refreshTime, recent.loading) {
-                        if (refreshTime > 0 && !recent.loading && !recent.silentRefreshing &&
-                            slot?.peek()?.savedAt?.let { it < refreshTime } == true
-                        ) recent.refresh()
-                    }
-                    val commit = recent.data
+                    val recent = if (idx < directory.pageSize) first else directory.page(list, idx / directory.pageSize)
+                    val commit = recent.data?.get(c.path)
                     Row(
                         box(base + idx).fillMaxWidth().combinedClickable(
                             onClick = {
@@ -281,7 +375,7 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                                 else -> nav.push(Screen.FileView(owner, name, c.path, ref))
                             }
                             },
-                            onLongClick = { details = c to commit },
+                            onLongClick = { details = c },
                         ).padding(horizontal = 12.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -318,7 +412,9 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                 }
                 if (list.isEmpty()) emptyItem(listState, tr("空目录"), R.drawable.oc_file_directory)
             }
-            details?.let { (content, commit) ->
+            details?.let { content ->
+                val index = list.indexOf(content)
+                val commit = if (index < 0) null else directory.page(list, index / directory.pageSize).data?.get(content.path)
                 FileEntryDetailsDialog(
                     content = content,
                     commit = commit,
@@ -413,7 +509,11 @@ fun FileViewScreen(owner: String, name: String, path: String, ref: String?, line
     // github.com/…/raw/… 带 Token 实测 404，公开的正常 302，所以私有只能走 raw 主机带凭据），
     // defaultBranch 则在未选分支时给出确定的 ref，而不是赌 raw 主机能不能解析 HEAD
     val canPush = repo.data?.let { it.permissions?.push == true && !it.archived } == true
-    fun refreshFile() { body.refresh(); if (mdSource) source.refresh(); repo.refresh() }
+    fun refreshFile(fromPull: Boolean = false) {
+        body.refresh(fromPull)
+        if (mdSource) source.refresh(fromPull)
+        repo.refresh()
+    }
     OnRepoChanged(owner, name) { refreshFile() }
     var deleting by remember { mutableStateOf(false) }
     if (deleting) DeleteFileDialog(owner, name, path, ref) { deleting = false }
@@ -526,7 +626,10 @@ fun FileViewScreen(owner: String, name: String, path: String, ref: String?, line
             })
         },
     ) { pad ->
-        LoadBox(body, Modifier.padding(pad).fillMaxSize(), ::refreshFile) { b ->
+        LoadBox(
+            body, Modifier.padding(pad).fillMaxSize(), { refreshFile(fromPull = true) },
+            alsoRefreshing = mdSource && source.refreshing,
+        ) { b ->
             val searchMatches = remember(b, source.data, mdSource, searchQuery) {
                 if (searchQuery.isBlank()) emptyList<SearchMatch>()
                 else {

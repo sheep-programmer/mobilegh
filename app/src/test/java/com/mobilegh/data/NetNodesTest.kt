@@ -29,19 +29,22 @@ class NetNodesTest {
         assertTrue(nodes.count { it.type == NodeType.JsDelivr } >= 3)
     }
 
-    @Test fun newlyAddedProxiesArePresentAndGhproxyNetIsLast() {
-        // 这批节点实测通过（Range、完整下载、clone 入口）；ghproxy.net 速度波动大，排在最后做后备
-        listOf("sixyin", "chjina", "dpik", "noki", "gh-proxy-hk", "gh-proxy-cdn", "gh-proxy-edge").forEach { id ->
+    @Test fun workingProxiesKeepTheirIdsAndUseDirectEndpoints() {
+        listOf("sixyin", "dpik", "noki").forEach { id ->
             assertTrue("缺少节点 $id", nodes.any { it.id == id && it.type == NodeType.Prefix })
         }
-        assertEquals("ghproxy-net", nodes.last().id)
+        val proxies = nodes.filter { it.type == NodeType.Prefix }.associate { it.id to it.base }
+        assertEquals("https://ghgo.de5.net/", proxies["ghgo"])
+        assertEquals("https://gh.acmsz.top/", proxies["acmsz"])
+        assertEquals("https://api.gitproxy.dev/", proxies["gitproxy-dev"])
+        assertEquals("https://cdn.gh-proxy.org/", proxies["gh-proxy-cdn"])
+        assertEquals("https://edgeone.gh-proxy.org/", proxies["gh-proxy-edge"])
+        assertEquals("https://hk.gh-proxy.org/", proxies["gh-proxy-hk"])
     }
 
-    @Test fun rangeVerifiedDdlcProxyIsAvailableForDownloads() {
-        assertEquals(
-            "https://gh.ddlc.top/",
-            nodes.first { it.id == "gh-ddlc" && it.type == NodeType.Prefix }.base,
-        )
+    @Test fun unavailableEndpointsAreNotProbedOnStartup() {
+        val retired = setOf("gh.ddlc.top", "gh.chjina.com", "gh.llkk.cc", "ghproxy.net")
+        assertTrue(nodes.none { it.base.removePrefix("https://").trimEnd('/') in retired })
     }
 
     @Test fun nodesFailingRealDownloadsStayOut() {
@@ -67,9 +70,9 @@ class NetNodesTest {
     @Test fun fastMeasuredNodeComesFirstEvenWhenListedLater() {
         val url = "https://github.com/o/r/releases/download/v1/a.apk"
         val proxies = nodes.filter { it.type == NodeType.Prefix }
-        val speeds = mapOf("ghproxy-net" to 9_000_000L, "gh-proxy" to 1_000_000L)
+        val speeds = mapOf("ghm" to 9_000_000L, "gh-proxy" to 1_000_000L)
         val t = orderDownloadTargets(proxies, url, emptyMap(), emptySet(), "gh-proxy", speeds = speeds, maxProxies = 3)
-        assertEquals(listOf("ghproxy-net", "gh-proxy"), t.take(2).map { it.nodeId })
+        assertEquals(listOf("ghm", "gh-proxy"), t.take(2).map { it.nodeId })
         assertEquals(3 + 1, t.size)
     }
 }

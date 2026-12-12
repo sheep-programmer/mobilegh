@@ -14,9 +14,11 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import com.mobilegh.i18n.tr
 
 /**
@@ -186,7 +188,7 @@ object ImageFetch {
     }
 
     /** 地址 → 失败时间；只保留最近一小段时间，网络恢复后自动重试 */
-    private data class Failure(val at: Long, val missing: Boolean)
+    private data class Failure(val at: Long, val missing: Boolean, val route: Deferred<Unit> = AppNetwork.routeChange)
     private val failed = LruCache<String, Failure>(256)
 
     /** 这张图上次是从哪个节点拿到的。字节缓存被淘汰后重下时直接命中正确的节点 */
@@ -312,7 +314,13 @@ object ImageFetch {
                 cached(version)?.let { own.result = it; return it }
                 if (recentFailure(key) != null) return null
             }
-            val network = fetchNetwork(version, force || refresh, background && !refresh)
+            var route = AppNetwork.routeChange
+            var network = fetchNetwork(version, force || refresh, background && !refresh, route)
+            if (route.isCompleted && network.result == null && !network.missing && (!background || refresh)) {
+                runBlocking { AppNetwork.awaitReconnect() }
+                route = AppNetwork.routeChange
+                network = fetchNetwork(version, force || refresh, background && !refresh, route)
+            }
             val r = network.result
             val accepted = version.ifCurrent {
                 if (Thread.currentThread().isInterrupted) return@ifCurrent false
@@ -326,7 +334,7 @@ object ImageFetch {
                     failed.remove(key)
                     cache.put(key, r)
                 } else if (!background || refresh) {
-                    failed.put(key, Failure(SystemClock.elapsedRealtime(), network.missing))
+                    failed.put(key, Failure(SystemClock.elapsedRealtime(), network.missing, route))
                 }
                 true
             }
@@ -351,7 +359,7 @@ object ImageFetch {
 
     private fun recentFailure(key: String): Failure? {
         val failure = failed.get(key) ?: return null
-        if (SystemClock.elapsedRealtime() - failure.at > FAIL_TTL_MS) {
+        if ((!failure.missing && failure.route.isCompleted) || SystemClock.elapsedRealtime() - failure.at > FAIL_TTL_MS) {
             failed.remove(key)
             return null
         }
@@ -381,7 +389,7 @@ object ImageFetch {
         return if (extra.isEmpty()) base else base + extra
     }
 
-    private fun fetchNetwork(version: Version, force: Boolean, background: Boolean): Outcome {
+    private fun fetchNetwork(version: Version, force: Boolean, background: Boolean, route: Deferred<Unit>): Outcome {
         val target = version.entry.target
         val key = version.key
         val token = Session.token
@@ -394,10 +402,10 @@ object ImageFetch {
         val winner = retryImageLoad(
             maxAttempts = if (background || candidates.size <= 1) 1 else 2,
             retryDelayMs = 300,
-            isMissing = { sourceMissing() || version.ifCurrent { true } != true },
+            isMissing = { route.isCompleted || sourceMissing() || version.ifCurrent { true } != true },
         ) { attempt ->
-            if (attempt == 0) race(target, candidates, force, outcomes, mirrorGeneration)
-            else race(target, candidates.filter { outcomes[it.first]?.missing != true }, force = true, outcomes, mirrorGeneration)
+            val remaining = if (attempt == 0) candidates else candidates.filter { outcomes[it.first]?.missing != true }
+            race(target, remaining, force || attempt != 0, outcomes, mirrorGeneration, route)
         }
         if (token != Session.token || version.ifCurrent { true } != true) return Outcome(null, false)
         if (winner == null) {
@@ -507,6 +515,7 @@ object ImageFetch {
         force: Boolean,
         outcomes: ConcurrentHashMap<String, Outcome>,
         mirrorGeneration: Long,
+        route: Deferred<Unit>,
     ): Pair<String, Outcome>? {
         if (candidates.isEmpty()) return null
         val winner = java.util.concurrent.atomic.AtomicReference<Pair<String, Outcome>?>(null)
@@ -520,7 +529,7 @@ object ImageFetch {
         val launch = object : Runnable {
             override fun run() {
                 val (node, url) = synchronized(calls) {
-                    if (stopped || winner.get() != null) return
+                    if (stopped || route.isCompleted || winner.get() != null) return
                     var candidate = candidates.getOrNull(next++) ?: return
                     while (!Net.isNodeEnabled(candidate.first)) {
                         if (remaining.decrementAndGet() == 0) done.countDown()
@@ -558,7 +567,7 @@ object ImageFetch {
         }
 
         settle = settle@{ node, outcome ->
-            synchronized(calls) { if (stopped || winner.get() != null) return@settle }
+            synchronized(calls) { if (stopped || route.isCompleted || winner.get() != null) return@settle }
             outcomes[node] = outcome
             if (outcome.result != null) {
                 if (winner.compareAndSet(null, node to outcome)) {
@@ -576,11 +585,13 @@ object ImageFetch {
             if (remaining.decrementAndGet() == 0) done.countDown() else launch.run()
         }
 
+        val registration = route.invokeOnCompletion { done.countDown() }
         try {
             repeat(minOf(RACE_WINDOW, candidates.size)) { launch.run() }
             done.await(25, TimeUnit.SECONDS)
             return winner.get()
         } finally {
+            registration.dispose()
             synchronized(calls) {
                 stopped = true
                 calls.forEach { it.cancel() }

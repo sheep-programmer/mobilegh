@@ -589,7 +589,17 @@ private data class ReadmeImage(
     val svg: Images.AnimatedSvgData? = null,
     val failed: Boolean = false,
     val missing: Boolean = false,
-)
+) {
+    fun openPreview(src: String, viewSrc: String?, alt: String, link: String?) {
+        if (viewSrc != null && drawable != null &&
+            ImageFetch.mimeOf(viewSrc) in setOf("image/png", "image/jpeg", "image/bmp")
+        ) {
+            ImageViewer.open(src, alt, viewSrc)
+        } else {
+            ImageViewer.open(viewSrc ?: src, alt, link)
+        }
+    }
+}
 
 @Composable
 private fun rememberReadmeImage(src: String, requestKey: String, visible: Boolean, attempt: Int): ReadmeImage {
@@ -630,7 +640,8 @@ private fun BlockImage(block: HtmlBlock.Image) {
     val requestKey = ImageFetch.cacheKey(src)
     var visible by remember { mutableStateOf(false) }
     var attempt by remember(requestKey, LocalReadmeImageRefresh.current) { mutableIntStateOf(0) }
-    val (loaded, animDrawable, svgData, failed, missing) = rememberReadmeImage(src, requestKey, visible, attempt)
+    val image = rememberReadmeImage(src, requestKey, visible, attempt)
+    val (loaded, animDrawable, svgData, failed, missing) = image
     val w = block.width
     val h = block.height
     val ratio = if (w != null && h != null && w > 0 && h > 0) w.toFloat() / h else null
@@ -638,7 +649,7 @@ private fun BlockImage(block: HtmlBlock.Image) {
     val link = block.link
     val openLink = htmlLinkOpener()
     val openOnTap = imageLinkOnTap(link, LocalLinkedImagesOpenLink.current, badge = false)
-    val preview = { ImageViewer.open(block.viewSrc ?: src, alt, link) }
+    val preview = { image.openPreview(src, block.viewSrc, alt, link) }
     // 按 HTML 的 width 属性显示（如 logo 写了 width="104"），没写才铺满；超过可用宽度时自动收窄
     val viewport = (if (w != null && w > 0) Modifier.width(w.dp) else Modifier.fillMaxWidth())
         .onImageVisibilityChanged { visible = it }
@@ -667,7 +678,7 @@ private fun BlockImage(block: HtmlBlock.Image) {
             val animAspect = animDrawable.intrinsicWidth.toFloat() / animDrawable.intrinsicHeight.coerceAtLeast(1)
             AnimatedImageBox(
                 drawable = animDrawable,
-                playing = visible,
+                playing = visible && ImageViewer.url == null,
                 contentDescription = alt.ifBlank { null },
                 modifier = base.aspectRatio(animAspect.coerceAtLeast(0.1f)).graphicsLayer { alpha = imageAlpha },
             )
@@ -783,12 +794,13 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp = Dp.Unspecified) {
     var visible by remember { mutableStateOf(false) }
     val viewport = Modifier.widthIn(max = maxWidth).onImageVisibilityChanged { visible = it }
     var retry by remember(requestKey, LocalReadmeImageRefresh.current) { mutableIntStateOf(0) }
-    val (loaded, animDrawable, svgData, failed, missing) = rememberReadmeImage(effectiveSrc, requestKey, visible, retry)
+    val image = rememberReadmeImage(effectiveSrc, requestKey, visible, retry)
+    val (loaded, animDrawable, svgData, failed, missing) = image
     val link = img.link
     val isBadge = HtmlParser.isInlineImage(img)
     val openLink = htmlLinkOpener()
     val openOnTap = imageLinkOnTap(link, LocalLinkedImagesOpenLink.current, isBadge)
-    val preview = { ImageViewer.open(img.viewSrc ?: effectiveSrc, img.alt, link) }
+    val preview = { image.openPreview(effectiveSrc, img.viewSrc, img.alt, link) }
     val click = Modifier.clip(RoundedCornerShape(3.dp))
         .combinedClickable(
             onClick = { if (openOnTap != null) openLink(openOnTap, img.alt) else preview() },
@@ -897,7 +909,7 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp = Dp.Unspecified) {
             if (animDrawable != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
                 AnimatedImageBox(
                     drawable = animDrawable,
-                    playing = visible,
+                    playing = visible && ImageViewer.url == null,
                     contentDescription = img.alt.ifBlank { null },
                     modifier = click.width(w.dp).aspectRatio(aspect.coerceAtLeast(0.1f)).graphicsLayer { alpha = rowAlpha },
                 )

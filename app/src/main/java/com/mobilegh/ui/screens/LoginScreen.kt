@@ -398,7 +398,7 @@ private fun LoginMenuPage(
 ) {
     val g = Gh.c
     Page(tr("更多"), onBack = onBack) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize().verticalScrollWithBar()) {
+        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState(), flingBehavior = rememberDampedFlingBehavior())) {
             SectionTitle(tr("应用"))
             MenuGroup {
                 MenuRow(

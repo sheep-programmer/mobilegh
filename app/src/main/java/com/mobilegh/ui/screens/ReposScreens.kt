@@ -29,7 +29,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -99,6 +98,7 @@ import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.OcButton
 import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.PagedList
+import com.mobilegh.ui.components.RefreshBox
 import com.mobilegh.ui.components.relTime
 import com.mobilegh.ui.components.parseInstant
 import com.mobilegh.ui.components.rememberCtx
@@ -196,7 +196,8 @@ fun ReposTab() {
     com.mobilegh.nav.OnTabReselect(Tab.Repos) { state.animateScrollToItem(0) }
     // 离开页面或切到组织视图时停掉全量加载；个人/公开/私有/Fork 列表初次加载即边获取边分块展示，输入搜索词时不打断已有加载
     DisposableEffect(pager) { onDispose { pager.cancelLoadAll() } }
-    LaunchedEffect(pager, filter) {
+    LaunchedEffect(pager, filter, pager.refreshing) {
+        if (pager.refreshing) return@LaunchedEffect
         if (filter != 3) {
             snapshotFlow { !pager.loading && !pager.silentRefreshing }.first { it }
             if (!pager.end && pager.error == null) pager.loadChunked(REPO_FILTER_LOAD_LIMIT)
@@ -398,14 +399,21 @@ private fun OrganizationReposPanel(
     val grouped = remember(filtered) {
         filtered.groupBy { it.owner.login }.toSortedMap(String.CASE_INSENSITIVE_ORDER)
     }
-    PullToRefreshBox(repos.refreshing || events.refreshing, { refreshDirectory(); repos.refresh(); events.refresh() }, modifier.fillMaxWidth()) {
+    RefreshBox(
+        repos.refreshing || events.refreshing,
+        {
+            refreshDirectory()
+            repos.refresh(fromPull = true)
+            events.refresh(fromPull = true)
+        },
+        modifier.fillMaxWidth(),
+        if (tab == 0) repos.error else events.error,
+    ) {
         ScrollbarLazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
             if (tab == 0) {
                 item {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(trf("{0} 个组织仓库", filtered.size), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = g.fg)
-                        // 刷新时只在标题旁放一个小圈，不再占出一大块空白
-                        if (repos.loading && repos.data != null) androidx.compose.material3.CircularProgressIndicator(Modifier.size(14.dp), color = g.fgMuted, strokeWidth = 2.dp)
                     }
                 }
                 // 第一次加载时才显示整块加载状态
@@ -422,7 +430,6 @@ private fun OrganizationReposPanel(
                 item {
                     SectionTitle(tr("组织动态"), trailing = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (events.loading && events.data != null) androidx.compose.material3.CircularProgressIndicator(Modifier.size(14.dp), color = g.fgMuted, strokeWidth = 2.dp)
                             Dropdown(
                                 label = category.label,
                                 options = EventCat.filterOptions.map { it.label },
@@ -831,7 +838,15 @@ fun InvitationsScreen() {
         when {
             list == null && repoInv.error != null -> ErrorState(repoInv.error!!, Modifier.padding(pad).fillMaxSize()) { repoInv.load(true) }
             list == null -> Loading(Modifier.padding(pad).fillMaxSize())
-            else -> PullToRefreshBox(repoInv.refreshing, { repoInv.refresh(); orgInv.refresh() }, Modifier.padding(pad)) {
+            else -> RefreshBox(
+                repoInv.refreshing || orgInv.refreshing,
+                {
+                    repoInv.refresh(fromPull = true)
+                    orgInv.refresh(fromPull = true)
+                },
+                Modifier.padding(pad),
+                repoInv.error ?: orgInv.error,
+            ) {
                 ScrollbarLazyColumn(Modifier.fillMaxSize()) {
                     val orgs = orgInv.data.orEmpty().filterNot { InvitationChanges.isHidden(hidden, generation, "o", it.organization.login) }
                     if (orgs.isNotEmpty()) {

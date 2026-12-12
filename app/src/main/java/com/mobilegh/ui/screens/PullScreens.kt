@@ -575,16 +575,16 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
     var restored by rememberSaveable { mutableStateOf(false) }
     var updating by remember { mutableStateOf(false) }
 
-    fun refreshReview() {
-        files.load(true)
+    fun refreshReview(fromPull: Boolean = false) {
+        files.refresh(fromPull)
         pr.load(true)
         review.load(true)
     }
 
-    fun refreshChanges() {
+    fun refreshChanges(fromPull: Boolean = false) {
         if (updating) return
-        refreshReview()
-        comments.refresh()
+        refreshReview(fromPull)
+        comments.refresh(fromPull)
         prCommits.refresh()
         selectedCommit?.refresh()
         pending.refreshSilently()
@@ -703,7 +703,11 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
     Page(tr("文件变更"), subtitle = "$owner/$name #$number", translationInMenu = true, actions = {
         TranslationMoreMenu(listOf(MenuAction(tr("刷新文件与已阅进度")) { refreshChanges() }))
     }) { pad ->
-        LoadBox(files, Modifier.padding(pad).fillMaxSize(), ::refreshChanges) { snapshot ->
+        LoadBox(
+            files, Modifier.padding(pad).fillMaxSize(), { refreshChanges(fromPull = true) },
+            alsoRefreshing = comments.refreshing,
+            refreshError = files.error ?: comments.error,
+        ) { snapshot ->
             val list = displayedFiles ?: snapshot.files
             // 文件内容变了（sha 不同）就不再算已查看
             val current = list.mapNotNull { pf -> pf.file.sha?.let { pf.file.filename to it } }.toMap()

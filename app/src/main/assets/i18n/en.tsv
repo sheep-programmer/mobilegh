@@ -2213,6 +2213,7 @@ owner/name，可留空搜索全站	owner/name, leave empty to search everywhere
 这是你拥有的仓库，可以直接加入列表。	This is a repository you own, it can be added to a list directly.
 请先 Star 仓库再添加；仍可移除已有分类。	Star the repository first to add it; existing categories can still be removed.
 列表刷新失败：{0}	Failed to refresh lists: {0}
+刷新失败：{0}	Refresh failed: {0}
 列表读取失败：{0}	Failed to read lists: {0}
 列表归属读取失败：{0}	Failed to read list membership: {0}
 还没有 GitHub 列表，新建一个后即可加入。	No GitHub lists yet, create one to add repositories to it.
@@ -3575,7 +3576,7 @@ GitHub 已停用旧版计费接口（410），登录网页会话即可直接在�
 登录 GitHub 网页以删除编辑记录	Sign in to GitHub Web to delete edit history
 正在保存文件…	Saving file…
 检测到网络或 VPN 变化（{0}），已重置连接池并重新选优	Network or VPN change detected ({0}); connection pools reset and mirrors re-evaluating
-检测到连接异常，已重置连接池并自动重试：{0}	Connection error detected; connection pools reset and retrying: {0}
+连接中断，正在自动重试：{0}	Connection interrupted, retrying automatically: {0}
 自定义 API 代理异常，已临时自动切换至官方 API	Custom API proxy failed; temporarily switched to official GitHub API
 自定义 API 代理返回网关错误，已临时自动切换至官方 API	Custom API proxy returned a gateway error; temporarily switched to official GitHub API
 显示行号	Show line numbers

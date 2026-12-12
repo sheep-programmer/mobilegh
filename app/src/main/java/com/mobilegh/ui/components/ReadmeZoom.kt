@@ -1,36 +1,44 @@
 package com.mobilegh.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.center
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.toSize
 import com.mobilegh.R
 import com.mobilegh.i18n.tr
 import com.mobilegh.ui.theme.Gh
 import kotlin.math.abs
-import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sign
 
 /**
  * 约束缩放后的偏移量，防止内容被拖拽移出可视区域。
@@ -55,125 +63,164 @@ fun clampReadmeOffset(newOffset: Offset, currentScale: Float, size: IntSize): Of
     return Offset(clampedX, clampedY)
 }
 
-/**
- * README 页面内直接双指捏合缩放与拖动平移手势检测器：
- * - 当 scale == 1.0f 时：单指滑动完全不拦截、不消费，父级列表垂直滚动与文字/链接点击 100% 顺畅工作；
- * - 只有检测到双指同时按下时才触发缩放，并拦截父级列表滚动；
- * - 当 scale > 1.05f 处于缩放状态时：支持单指全向拖动平移、双指继续缩放；
- * - 双指捏合缩小至 <= 1.02f 时自动归位重置。
- */
-@Composable
-fun Modifier.readmeInlineZoom(
-    scale: Float,
-    offset: Offset,
-    contentSize: IntSize,
-    onTransform: (newScale: Float, newOffset: Offset) -> Unit,
-    horizontalOnly: Boolean = false,
-): Modifier {
-    val currentScale by rememberUpdatedState(scale)
-    val currentOffset by rememberUpdatedState(offset)
-    val currentContentSize by rememberUpdatedState(contentSize)
-    val currentOnTransform by rememberUpdatedState(onTransform)
+internal class ReadmePinch(
+    private var span: Float,
+    private var scale: Float,
+    private val slop: Float,
+    private val padding: Float,
+) {
+    private var active = false
 
-    return pointerInput(horizontalOnly) {
-        fun clamp(offset: Offset, scale: Float): Offset {
-            val bounded = clampReadmeOffset(offset, scale, currentContentSize)
-            return if (horizontalOnly) Offset(bounded.x, 0f) else bounded
+    fun scaleAt(distance: Float): Float {
+        if (!active) {
+            val change = distance - span
+            if (abs(change) <= slop) return scale
+            span += sign(change) * slop
+            active = true
         }
-        val touchSlop = viewConfiguration.touchSlop
+        val target = scale * (distance + padding) / (span + padding)
+        if (target < 1f || target > 4f) {
+            span = distance
+            scale = target.coerceIn(1f, 4f)
+        }
+        return if (target <= 1.02f) 1f else target.coerceAtMost(4f)
+    }
+}
+
+internal class ReadmeFocus(
+    val scale: Float,
+    val start: Offset,
+    origin: Offset,
+    private val apply: (Float, Offset) -> Unit,
+) {
+    private val point = (start - origin) / scale
+
+    fun move(center: Offset, target: Float) = apply(target, center - point * target)
+}
+
+@Composable
+private fun Modifier.readmeGestures(
+    inList: Boolean,
+    zoomed: () -> Boolean,
+    focus: (Offset) -> ReadmeFocus?,
+): Modifier {
+    val canPan by rememberUpdatedState(zoomed)
+    val locate by rememberUpdatedState(focus)
+    return pointerInput(inList) {
+        val slop = viewConfiguration.touchSlop
+        val padding = 24.dp.toPx()
         awaitEachGesture {
-            val firstDown = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-
-            var isZooming = false
-            var isPanning = false
-            var prevDist = 0f
-            var prevCentroid = firstDown.position
-            var downPos = firstDown.position
-            var localScale = currentScale
-            var localOffset = currentOffset
-
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (down.isConsumed) return@awaitEachGesture
+            var anchor = if (canPan()) locate(down.position) else null
+            var firstId = down.id
+            var secondId: PointerId? = null
+            var pinch: ReadmePinch? = null
+            var captured = false
+            var allowPan = anchor != null
             do {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (!allowPan && !captured && event.changes.size == 1) continue
                 val pressed = event.changes.filter { it.pressed }
-
                 if (pressed.size >= 2) {
-                    val p0 = pressed[0].position
-                    val p1 = pressed[1].position
-                    val dist = hypot(p0.x - p1.x, p0.y - p1.y)
-                    val centroid = Offset((p0.x + p1.x) / 2f, (p0.y + p1.y) / 2f)
-
-                    if (!isZooming) {
-                        isZooming = true
-                        isPanning = false
-                        prevDist = dist
-                        prevCentroid = centroid
+                    val first = pressed[0]
+                    val second = pressed[1]
+                    val center = (first.position + second.position) / 2f
+                    val span = (first.position - second.position).getDistance()
+                    val currentPinch = pinch
+                    val initial = anchor
+                    if (currentPinch == null || initial == null || first.id != firstId || second.id != secondId) {
+                        anchor = locate(center) ?: return@awaitEachGesture
+                        firstId = first.id
+                        secondId = second.id
+                        pinch = ReadmePinch(span, anchor.scale, slop, padding)
+                        captured = true
                     } else {
-                        if (prevDist > 0f && dist > 0f) {
-                            val zoomRatio = dist / prevDist
-                            val pan = centroid - prevCentroid
-                            val oldScale = localScale
-                            val targetScale = (oldScale * zoomRatio).coerceIn(1.0f, 4.0f)
-                            val anchored = centroid - (centroid - localOffset) * (targetScale / oldScale)
-                            val targetOffset = clamp(anchored + pan, targetScale)
-
-                            if (targetScale <= 1.02f) {
-                                localScale = 1.0f
-                                localOffset = Offset.Zero
-                                currentOnTransform(1.0f, Offset.Zero)
-                            } else {
-                                localScale = targetScale
-                                localOffset = targetOffset
-                                currentOnTransform(targetScale, targetOffset)
-                            }
-                        }
-                        prevDist = dist
-                        prevCentroid = centroid
+                        val target = currentPinch.scaleAt(span)
+                        if (target > 1f || initial.scale > 1f || canPan()) initial.move(center, target)
                     }
-                    event.changes.forEach { it.consume() }
-                } else if (pressed.size == 1 && localScale > 1.05f) {
-                    val p = pressed[0]
-                    if (isZooming) {
-                        isZooming = false
-                        isPanning = true
-                        prevCentroid = p.position
-                        downPos = p.position
-                    } else {
-                        if (!isPanning) {
-                            val moved = p.position - downPos
-                            if (hypot(moved.x, moved.y) > touchSlop) {
-                                isPanning = true
-                                prevCentroid = downPos
-                            }
+                } else if (pressed.size == 1) {
+                    val position = pressed.first().position
+                    if (secondId != null) {
+                        secondId = null
+                        anchor = if (canPan()) locate(position) else null
+                        allowPan = anchor != null
+                    } else if (allowPan && anchor != null) {
+                        val initial = anchor
+                        val change = position - initial.start
+                        if (!captured && change.getDistance() > slop) {
+                            allowPan = !inList || abs(change.x) >= abs(change.y)
+                            captured = allowPan
                         }
-                        if (isPanning) {
-                            val pan = p.position - prevCentroid
-                            val targetOffset = clamp(localOffset + pan, localScale)
-                            val dx = targetOffset.x - localOffset.x
-                            val dy = targetOffset.y - localOffset.y
-                            val horizontalDominant = abs(pan.x) >= abs(pan.y)
-                            // 横向拖动或纵向仍在缩放范围内移动时拦截，避免子级表格横向滚动抢走平移；
-                            // 纵向已顶到缩放边界时放行给外层 LazyColumn 继续上下滚页面。
-                            if (horizontalDominant || abs(dx) > 0.5f || abs(dy) > 0.5f) {
-                                localOffset = targetOffset
-                                currentOnTransform(localScale, targetOffset)
-                                p.consume()
-                            }
-                        }
+                        if (captured) initial.move(position, initial.scale)
                     }
-                    prevCentroid = p.position
-                } else {
-                    isZooming = false
-                    isPanning = false
-                    prevDist = 0f
                 }
+                if (captured) event.changes.forEach { it.consume() }
             } while (event.changes.any { it.pressed })
-
-            if (localScale <= 1.02f && (currentScale != 1.0f || currentOffset != Offset.Zero)) {
-                currentOnTransform(1.0f, Offset.Zero)
-            }
         }
     }
 }
+
+@Stable
+internal class ReadmeZoomState(
+    private val list: LazyListState,
+    scale: Float = 1f,
+    shift: Float = 0f,
+) {
+    var scale by mutableFloatStateOf(scale)
+        private set
+    var shift by mutableFloatStateOf(shift)
+        private set
+    var viewport: LayoutCoordinates? = null
+    val sections = mutableMapOf<String, LayoutCoordinates>()
+
+    private fun bounds(key: String): Rect? {
+        val parent = viewport?.takeIf { it.isAttached } ?: return null
+        val section = sections[key]?.takeIf { it.isAttached && it.size.width > 0 } ?: return null
+        return Rect(parent.localPositionOf(section, Offset.Zero), section.size.toSize())
+    }
+
+    fun focus(center: Offset): ReadmeFocus? {
+        for (item in list.layoutInfo.visibleItemsInfo) {
+            val key = item.key as? String ?: continue
+            val bounds = bounds(key) ?: continue
+            if (center !in bounds) continue
+            val origin = bounds.topLeft + Offset(shift * bounds.width, 0f)
+            val inset = bounds.top - item.offset
+            return ReadmeFocus(scale, center, origin) { target, position ->
+                val current = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }
+                val resized = scale != target
+                scale = target
+                shift = ((position.x - bounds.left) / bounds.width).coerceIn(1f - target, 0f)
+                val offset = (inset - position.y).roundToInt()
+                if (resized || current?.offset != -offset) list.requestScrollToItem(current?.index ?: item.index, offset)
+            }
+        }
+        return null
+    }
+
+    fun reset() {
+        val center = viewport?.size?.toSize()?.center
+        val anchor = center?.let(::focus)
+        if (anchor != null) anchor.move(anchor.start, 1f)
+        scale = 1f
+        shift = 0f
+    }
+}
+
+@Composable
+internal fun rememberReadmeZoom(list: LazyListState): ReadmeZoomState = rememberSaveable(
+    list,
+    saver = listSaver(
+        save = { listOf(it.scale, it.shift) },
+        restore = { ReadmeZoomState(list, it[0], it[1]) },
+    ),
+) { ReadmeZoomState(list) }
+
+@Composable
+internal fun Modifier.readmeZoomViewport(zoom: ReadmeZoomState): Modifier =
+    onGloballyPositioned { zoom.viewport = it }
+        .readmeGestures(inList = true, zoomed = { zoom.scale > 1f }, focus = zoom::focus)
 
 /**
  * 页面内 README 原位缩放容器：
@@ -188,58 +235,49 @@ fun ReadmeInlineZoomBox(
     content: @Composable () -> Unit,
 ) {
     var contentSize by remember { mutableStateOf(IntSize.Zero) }
-
     Box(
-        modifier = modifier
-            .clipToBounds()
-            .readmeInlineZoom(
-                scale = scale,
-                offset = offset,
-                contentSize = contentSize,
-                onTransform = onTransform,
-            ),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    transformOrigin = TransformOrigin(0f, 0f)
-                    translationX = offset.x
-                    translationY = offset.y
+        modifier.clipToBounds().onSizeChanged { contentSize = it }
+            .readmeGestures(inList = false, zoomed = { scale > 1f }) { center ->
+                ReadmeFocus(scale, center, offset) { target, position ->
+                    onTransform(target, clampReadmeOffset(position, target, contentSize))
                 }
-                .onSizeChanged { contentSize = it },
-        ) {
-            content()
-        }
+            }
+    ) {
+        Box(Modifier.fillMaxSize().graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+            transformOrigin = TransformOrigin(0f, 0f)
+            translationX = offset.x
+            translationY = offset.y
+        }) { content() }
     }
 }
 
 /** Each lazy item takes up its scaled height; vertical gestures still scroll the outer list. */
 @Composable
 internal fun ReadmeChunkZoomBox(
-    scale: Float,
-    offset: Offset,
-    onTransform: (Float, Offset) -> Unit,
+    zoom: ReadmeZoomState,
+    itemKey: String,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    var size by remember { mutableStateOf(IntSize.Zero) }
-    Box(
-        Modifier.fillMaxWidth().clipToBounds().onSizeChanged { size = it }
-            .readmeInlineZoom(scale, offset, size, onTransform, horizontalOnly = true),
-    ) {
+    DisposableEffect(zoom, itemKey) {
+        onDispose { zoom.sections.remove(itemKey) }
+    }
+    Box(modifier.fillMaxWidth().clipToBounds().onGloballyPositioned { zoom.sections[itemKey] = it }) {
         Box(
-            Modifier.layout { measurable, constraints ->
-                val content = measurable.measure(constraints)
-                layout(content.width, (content.height * scale).roundToInt().coerceIn(constraints.minHeight, constraints.maxHeight)) {
-                    content.place(0, 0)
+            Modifier.fillMaxWidth().layout { measurable, constraints ->
+                val body = measurable.measure(constraints)
+                val factor = zoom.scale
+                val height = (body.height * factor).roundToInt().coerceIn(constraints.minHeight, constraints.maxHeight)
+                layout(body.width, height) {
+                    body.placeWithLayer(0, 0) {
+                        scaleX = factor
+                        scaleY = factor
+                        transformOrigin = TransformOrigin(0f, 0f)
+                        translationX = zoom.shift * body.width
+                    }
                 }
-            }.graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                transformOrigin = TransformOrigin(0f, 0f)
-                translationX = offset.x.coerceIn(size.width * (1f - scale), 0f)
             },
         ) { content() }
     }
@@ -247,7 +285,7 @@ internal fun ReadmeChunkZoomBox(
 
 /**
  * 缩放状态下显示的“瞬间还原”悬浮胶囊按钮。
- * 当 scale <= 1.05f 时完全不显示，不占空间、无多余按钮。
+ * 当 scale <= 1.02f 时完全不显示，不占空间、无多余按钮。
  */
 @Composable
 fun ReadmeZoomResetPill(
@@ -255,7 +293,7 @@ fun ReadmeZoomResetPill(
     onReset: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (scale <= 1.05f) return
+    if (scale <= 1.02f) return
     val g = Gh.c
     Surface(
         modifier = modifier
@@ -273,7 +311,7 @@ fun ReadmeZoomResetPill(
         ) {
             Oc(R.drawable.oc_sync, g.accent, 16.dp)
             Text(
-                text = "${(scale * 100).toInt()}% · " + tr("还原"),
+                text = "${(scale * 100).toInt()}%  " + tr("还原"),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = g.fg,

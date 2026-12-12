@@ -115,6 +115,8 @@ internal class DiscussionCursorPager<T>(
         private set
     var loading by mutableStateOf(false)
         private set
+    var refreshing by mutableStateOf(false)
+        private set
     var loaded by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
@@ -129,6 +131,7 @@ internal class DiscussionCursorPager<T>(
     private var fetch: (suspend (String?) -> DiscussionPage<T>)? = null
     private var job: Job? = null
     private var generation = 0
+    private enum class Trigger { Default, Pull, Retry }
     private var replaceOnRetry = false
     private val account = Session.generation
     private var cache: BrowseSlot<List<DiscussionPage<T>>>? = null
@@ -189,7 +192,7 @@ internal class DiscussionCursorPager<T>(
                 loadMore()
             }
         }
-        if (memory != null) restore(memory)
+        if (memory != null || !slot.mayHaveSnapshot()) restore(memory)
         else {
             loading = seed == null
             job = scope.launch { restore(slot.read()) }
@@ -202,6 +205,7 @@ internal class DiscussionCursorPager<T>(
         job = null
         moreRequested = false
         loading = false
+        refreshing = false
     }
 
     fun loadMore() {
@@ -210,26 +214,28 @@ internal class DiscussionCursorPager<T>(
         if (!moreRequested) request(replace = false)
     }
 
-    fun refresh() {
+    fun refresh(fromPull: Boolean = false) {
+        if (fromPull && refreshing) return
         stop()
-        request(replace = true)
+        request(replace = true, trigger = if (fromPull) Trigger.Pull else Trigger.Default)
     }
 
     fun retry() {
-        if (!loading) request(replaceOnRetry)
+        if (!loading && !refreshing) request(replaceOnRetry, trigger = Trigger.Retry)
     }
 
-    private fun request(replace: Boolean, first: DiscussionPage<T>? = null) {
+    private fun request(replace: Boolean, first: DiscussionPage<T>? = null, trigger: Trigger = Trigger.Default) {
         if (account != Session.generation) return
         val source = fetch ?: return
         val cursor = if (replace) null else window.endCursor
         val version = ++generation
         val slot = cache
         val revision = slot?.version()
-        val silent = slot != null && replace && pages.isNotEmpty()
+        val silent = trigger == Trigger.Default && slot != null && replace && pages.isNotEmpty()
         val depth = if (replace) pages.size.coerceAtLeast(1) else 1
         replaceOnRetry = replace
-        loading = !silent
+        refreshing = trigger == Trigger.Pull
+        loading = !silent && !refreshing
         error = null
         job = scope.launch {
             try {
@@ -264,6 +270,7 @@ internal class DiscussionCursorPager<T>(
                 if (version == generation) {
                     job = null
                     loading = false
+                    refreshing = false
                     loaded = true
                     if (moreRequested && error == null) loadMore()
                 }
@@ -304,15 +311,19 @@ fun DiscussionsScreen(
     val discussions = retain("discussions:list") { current ->
         DiscussionCursorPager<Discussion>(current.scope, DiscussionsClient.MAX_DISCUSSIONS) { it.id }
     }
-    fun refreshAll() {
-        repository.refresh()
-        categories.refresh()
-        discussions.refresh()
+    fun refreshAll(fromPull: Boolean = false) {
+        repository.refresh(fromPull)
+        categories.refresh(fromPull)
+        discussions.refresh(fromPull)
     }
     Page("Discussions", subtitle = "$owner/$name", actions = {
         MoreMenu(listOf(MenuAction(tr("刷新")) { refreshAll() }))
     }) { padding ->
-        LoadBox(repository, Modifier.padding(padding).fillMaxSize(), ::refreshAll) { repo ->
+        LoadBox(
+            repository, Modifier.padding(padding).fillMaxSize(), { refreshAll(fromPull = true) },
+            alsoRefreshing = categories.refreshing || discussions.refreshing,
+            refreshError = repository.error ?: discussions.error ?: categories.error,
+        ) { repo ->
             if (!repo.enabled) {
                 EmptyState(tr("此仓库未启用 Discussions"), R.drawable.oc_comment_discussion)
             } else {
@@ -451,9 +462,9 @@ fun DiscussionDetailScreen(
     }
     val url = t?.discussion?.url ?: "https://github.com/$owner/$name/discussions/$number"
 
-    fun reload() {
-        thread.refresh()
-        if (expanded != null) replies.refresh()
+    fun reload(fromPull: Boolean = false) {
+        thread.refresh(fromPull)
+        if (expanded != null) replies.refresh(fromPull)
     }
 
     fun afterWrite() {
@@ -510,7 +521,11 @@ fun DiscussionDetailScreen(
             if (d != null && d.viewerCanDelete) add(MenuAction(tr("删除讨论"), danger = true) { deletingDiscussion = true })
         })
     }) { padding ->
-        LoadBox(thread, Modifier.padding(padding).fillMaxSize(), ::reload) { data ->
+        LoadBox(
+            thread, Modifier.padding(padding).fillMaxSize(), { reload(fromPull = true) },
+            alsoRefreshing = replies.refreshing,
+            refreshError = thread.error ?: replies.error?.takeIf { expanded != null },
+        ) { data ->
             val discussion = data.discussion
             val allowed = discussion.canReply(data.repository, canWrite && Session.token != null && !Session.authExpired)
             val answerable = discussion.category.isAnswerable

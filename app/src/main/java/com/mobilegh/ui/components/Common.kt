@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -391,9 +392,40 @@ private fun remainingHeight(state: LazyListState, key: Any): Dp {
     return with(LocalDensity.current) { px.toDp() }
 }
 
+@Composable
+internal fun RefreshBox(
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier,
+    error: String?,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val context = rememberCtx()
+    var pulled by remember { mutableStateOf(false) }
+    LaunchedEffect(pulled, isRefreshing) {
+        if (pulled && !isRefreshing) {
+            pulled = false
+            if (error != null) context.toast(trf("刷新失败：{0}", error))
+        }
+    }
+    PullToRefreshBox(isRefreshing, {
+        if (!isRefreshing) {
+            pulled = true
+            onRefresh()
+        }
+    }, modifier, content = content)
+}
+
 /** 加载容器：加载中/错误/内容 + 下拉刷新，切换时平滑淡入过渡 */
 @Composable
-fun <T> LoadBox(loader: Loader<T>, modifier: Modifier = Modifier.fillMaxSize(), onRefresh: () -> Unit = loader::refresh, content: @Composable (T) -> Unit) {
+fun <T> LoadBox(
+    loader: Loader<T>,
+    modifier: Modifier = Modifier.fillMaxSize(),
+    onRefresh: () -> Unit = { loader.refresh(fromPull = true) },
+    alsoRefreshing: Boolean = false,
+    refreshError: String? = loader.error,
+    content: @Composable (T) -> Unit,
+) {
     val state = when {
         loader.data != null -> 2
         loader.error != null -> 1
@@ -407,7 +439,7 @@ fun <T> LoadBox(loader: Loader<T>, modifier: Modifier = Modifier.fillMaxSize(), 
     ) { s ->
         when (s) {
             2 -> loader.data?.let { d ->
-                PullToRefreshBox(loader.refreshing, onRefresh = onRefresh, Modifier.fillMaxSize()) { content(d) }
+                RefreshBox(loader.refreshing || alsoRefreshing, onRefresh, Modifier.fillMaxSize(), refreshError) { content(d) }
             }
             1 -> ErrorState(loader.error ?: tr("加载失败"), Modifier.fillMaxSize()) { loader.load(true) }
             else -> Loading(Modifier.fillMaxSize())
@@ -457,8 +489,13 @@ fun <T> PagedList(
         snapshotFlow { autoLoad && near && pager.canLoadMore && pager.error == null }
             .collect { if (it) pager.loadMore() }
     }
-    val refresh = { onRefresh(); pager.refresh() }
-    PullToRefreshBox(pager.refreshing, onRefresh = refresh, modifier.clipToBounds()) {
+    val refresh = {
+        onRefresh()
+        pager.pullRefresh(keepPages = !autoLoad) {
+            if (!state.canScrollBackward) state.requestScrollToItem(0)
+        }
+    }
+    RefreshBox(pager.refreshing, refresh, modifier.clipToBounds(), pager.error.takeIf { pager.items.isNotEmpty() }) {
         ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = contentPadding) {
             header()
             val combined = pager.items + extraItems

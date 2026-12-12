@@ -81,7 +81,7 @@ fun SecurityAlertsScreen(owner: String, name: String) {
     val all = listOf<Loader<*>>(dependabot, code, secret)
     val ctx = rememberCtx()
     Page(tr("安全告警"), subtitle = "$owner/$name") { pad ->
-        PullToRefreshBox(all.any { it.refreshing }, { all.forEach { it.refresh() } }, Modifier.padding(pad)) {
+        PullToRefreshBox(all.any { it.refreshing }, { all.forEach { it.refresh(fromPull = true) } }, Modifier.padding(pad)) {
             Column(Modifier.fillMaxSize().verticalScrollWithBar().padding(bottom = 24.dp)) {
                 AlertSection(tr("依赖漏洞（Dependabot）"), dependabot, tr("没有开放的依赖漏洞")) { a: DependabotAlert ->
                     val pkg = a.dependency?.pkg
@@ -130,7 +130,7 @@ fun BranchRulesScreen(owner: String, name: String) {
     val rulesets = rememberLoader("rulesets") { RepoGovernance.rulesets(owner, name, it) }
     val all = listOf<Loader<*>>(protection, rulesets)
     Page(tr("分支规则"), subtitle = "$owner/$name") { pad ->
-        PullToRefreshBox(all.any { it.refreshing }, { all.forEach { it.refresh() } }, Modifier.padding(pad)) {
+        PullToRefreshBox(all.any { it.refreshing }, { all.forEach { it.refresh(fromPull = true) } }, Modifier.padding(pad)) {
             Column(Modifier.fillMaxSize().verticalScrollWithBar().padding(bottom = 24.dp)) {
                 SectionTitle(tr("默认分支保护"))
                 val state = protection.data

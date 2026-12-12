@@ -7,6 +7,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.graphics.drawable.Drawable
 import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
@@ -20,10 +22,14 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -77,6 +83,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.mobilegh.R
 import com.mobilegh.data.AppLog
+import com.mobilegh.data.ImageContent
 import com.mobilegh.data.ImageFetch
 import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.CancellationException
@@ -129,10 +136,31 @@ fun ImageViewerHost() {
 private data class ViewerImage(
     val data: ImageFetch.Result,
     val mime: String?,
-    val bitmap: ImageBitmap?,
-    val html: String?,
+    val bitmap: ImageBitmap? = null,
+    val html: String? = null,
     val animatedSvg: Images.AnimatedSvgData? = null,
+    val drawable: Drawable? = null,
+    val webAspect: Float? = null,
 )
+
+private fun decodeViewerImage(data: ImageFetch.Result): ViewerImage {
+    val bytes = data.bytes
+    val mime = ImageContent.mimeOf("", bytes) ?: data.mime
+    if (mime == "image/svg+xml") {
+        Images.animatedSvg(bytes)?.let { return ViewerImage(data, mime, animatedSvg = it) }
+    }
+    if (ImageContent.isAnimatedImage(bytes)) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            Images.decodeAnimatedDrawable(bytes, 2048)?.let { return ViewerImage(data, mime, drawable = it) }
+        }
+    } else if (mime != "image/avif") {
+        Images.decode(bytes, 4096)?.let { return ViewerImage(data, mime, bitmap = it) }
+    }
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    val aspect = if (bounds.outWidth > 0 && bounds.outHeight > 0) bounds.outWidth.toFloat() / bounds.outHeight else null
+    return ViewerImage(data, mime, html = webImageHtml(bytes, mime), webAspect = aspect)
+}
 
 private data class ImageLoadState(val image: ViewerImage? = null, val complete: Boolean = false)
 
@@ -165,18 +193,7 @@ private fun ImageViewerContent(url: String, title: String) {
         produceState(ImageLoadState(), url) {
             val image = try {
                 val data = withContext(Dispatchers.IO) { ImageFetch.fetchResilient(url, force = reload > 0) }
-                data?.let {
-                    withContext(Dispatchers.Default) {
-                        val mime = it.mime ?: ImageFetch.mimeOf(url, it.bytes)
-                        if (mime == "image/svg+xml") {
-                            val svg = Images.animatedSvg(it.bytes)
-                            if (svg != null) return@withContext ViewerImage(it, mime, null, null, svg)
-                        }
-                        val bitmap = it.takeIf { mime !in setOf("image/gif", "image/avif") }
-                            ?.let { Images.decode(it.bytes, 4096) }
-                        ViewerImage(it, mime, bitmap, if (bitmap == null) webImageHtml(it.bytes, mime) else null)
-                    }
-                } ?: remoteGif(url)
+                if (data != null) withContext(Dispatchers.Default) { decodeViewerImage(data) } else remoteGif(url)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -215,6 +232,8 @@ private fun ImageViewerContent(url: String, title: String) {
         }
     }
 
+    var topHeight by remember { mutableIntStateOf(0) }
+    var bottomHeight by remember { mutableIntStateOf(0) }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (image == null || failed) {
             Box(
@@ -234,6 +253,8 @@ private fun ImageViewerContent(url: String, title: String) {
         } else {
             ZoomableImage(
                 image,
+                topInset = if (showBars) topHeight else 0,
+                bottomInset = if (showBars) bottomHeight else 0,
                 onFailure = { renderFailed = true; showBars = true },
                 onLongPress = { showBars = !showBars },
             )
@@ -242,7 +263,7 @@ private fun ImageViewerContent(url: String, title: String) {
         if (showBars) {
             val link = ImageViewer.linkUrl
             Row(
-                Modifier.fillMaxWidth().background(Color(0x99000000)).statusBarsPadding().padding(horizontal = 4.dp, vertical = 4.dp),
+                Modifier.fillMaxWidth().onSizeChanged { topHeight = it.height }.background(Color(0x99000000)).statusBarsPadding().padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 OcButton(R.drawable.oc_x, ImageViewer::close, Color.White)
@@ -278,7 +299,7 @@ private fun ImageViewerContent(url: String, title: String) {
             }
             if (data != null) {
                 ButtonRowAdaptive(
-                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0x99000000)).navigationBarsPadding()
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { bottomHeight = it.height }.background(Color(0x99000000)).navigationBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     spacing = 12.dp,
                 ) {
@@ -325,71 +346,107 @@ private fun ImageViewerContent(url: String, title: String) {
     }
 }
 
+internal fun clampImageOffset(offset: Offset, scale: Float, viewport: IntSize, fitted: IntSize): Offset {
+    if (scale <= 1f || viewport.width == 0 || viewport.height == 0) return Offset.Zero
+    val horizontal = (fitted.width * scale - viewport.width).coerceAtLeast(0f) / 2f
+    val vertical = (fitted.height * scale - viewport.height).coerceAtLeast(0f) / 2f
+    return Offset(offset.x.coerceIn(-horizontal, horizontal), offset.y.coerceIn(-vertical, vertical))
+}
+
 @Composable
-private fun ZoomableImage(image: ViewerImage, onFailure: () -> Unit, onLongPress: () -> Unit) {
+private fun ZoomableImage(image: ViewerImage, topInset: Int, bottomInset: Int, onFailure: () -> Unit, onLongPress: () -> Unit) {
     val bitmap = image.bitmap
     val svg = image.animatedSvg
-    val aspectRatio = svg?.aspectRatio ?: bitmap?.takeIf { image.mime == "image/svg+xml" }
-        ?.let { it.width.toFloat() / it.height }
+    val drawable = image.drawable
+    val aspectRatio = svg?.aspectRatio
+        ?: drawable?.let { it.intrinsicWidth.toFloat() / it.intrinsicHeight.coerceAtLeast(1) }
+        ?: bitmap?.let { it.width.toFloat() / it.height }
+        ?: image.webAspect
+    ImageZoomFrame(image, aspectRatio, Modifier, ImageViewer::close, onLongPress, topInset, bottomInset) {
+        if (svg != null) {
+            AnimatedSvgBox(svg, playing = true, modifier = Modifier.fillMaxSize().background(Gh.c.canvas))
+        } else if (drawable != null) {
+            AnimatedImageBox(drawable, playing = true, contentDescription = null, modifier = Modifier.fillMaxSize())
+        } else if (bitmap != null) {
+            val background = if (image.mime == "image/svg+xml") Modifier.background(Color.White) else Modifier
+            Image(bitmap, null, background.fillMaxSize(), contentScale = ContentScale.Fit)
+        } else if (image.html != null) {
+            WebImage(image.html, onFailure)
+        }
+    }
+}
+
+@Composable
+internal fun ImageZoomFrame(
+    image: Any,
+    aspectRatio: Float?,
+    modifier: Modifier,
+    onTap: () -> Unit,
+    onLongPress: (() -> Unit)? = null,
+    topInset: Int = 0,
+    bottomInset: Int = 0,
+    content: @Composable () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var animation by remember(image) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var scale by remember(image) { mutableFloatStateOf(1f) }
     var offset by remember(image) { mutableStateOf(Offset.Zero) }
     var box by remember { mutableStateOf(IntSize.Zero) }
-    val toggleBars by rememberUpdatedState(onLongPress)
+    var fitted by remember { mutableStateOf(IntSize.Zero) }
+    val tap by rememberUpdatedState(onTap)
+    val longPress by rememberUpdatedState(onLongPress)
+    val center by rememberUpdatedState(Offset(box.width / 2f, topInset + box.height / 2f))
+    val density = LocalDensity.current
 
-    fun clamp(o: Offset, s: Float): Offset {
-        val mx = box.width * (s - 1f) / 2f
-        val my = box.height * (s - 1f) / 2f
-        return Offset(o.x.coerceIn(-mx, mx), o.y.coerceIn(-my, my))
-    }
+    fun clamp(value: Offset, factor: Float) = clampImageOffset(value, factor, box, fitted)
 
     Box(
-        Modifier.fillMaxSize()
-            .onSizeChanged { box = it; offset = clamp(offset, scale) }
+        modifier.fillMaxSize()
             .pointerInput(image) {
                 detectTapGestures(
-                    onTap = { ImageViewer.close() },
-                    onLongPress = { toggleBars() },
-                    onDoubleTap = { p ->
-                        if (scale > 1.05f) {
-                            scale = 1f; offset = Offset.Zero
-                        } else {
-                            val s = 2.5f
-                            val center = Offset(box.width / 2f, box.height / 2f)
-                            scale = s
-                            offset = clamp((center - p) * (s - 1f), s)
+                    onTap = { tap() },
+                    onLongPress = if (onLongPress == null) null else { _ -> longPress?.invoke() },
+                    onDoubleTap = { point ->
+                        animation?.cancel()
+                        val from = scale
+                        val start = offset
+                        val target = if (from > 1.05f) 1f else
+                            (box.width.toFloat() / fitted.width.coerceAtLeast(1)).coerceIn(2.5f, 8f)
+                        val end = clamp((start + center - point) * (target / from) + point - center, target)
+                        animation = scope.launch {
+                            animate(0f, 1f, animationSpec = tween(200)) { fraction, _ ->
+                                scale = from + (target - from) * fraction
+                                offset = clamp(start + (end - start) * fraction, scale)
+                            }
                         }
                     },
                 )
             }
             .pointerInput(image) {
                 detectTransformGestures { centroid, pan, zoom, _ ->
+                    animation?.cancel()
                     val ns = (scale * zoom).coerceIn(1f, 8f)
-                    val center = Offset(box.width / 2f, box.height / 2f)
                     // 以双指中心为锚点缩放，再叠加拖动
                     val anchored = (offset - (centroid - center)) * (ns / scale) + (centroid - center)
                     offset = clamp(anchored + pan, ns)
                     scale = ns
                 }
-            },
+            }
+            .padding(top = with(density) { topInset.toDp() }, bottom = with(density) { bottomInset.toDp() })
+            .clipToBounds()
+            .onSizeChanged { animation?.cancel(); box = it; offset = clamp(offset, scale) },
     ) {
         Box(
-            Modifier.align(Alignment.Center).graphicsLayer {
+            Modifier.align(Alignment.Center).onSizeChanged { fitted = it; offset = clamp(offset, scale) }.graphicsLayer {
                 scaleX = scale; scaleY = scale
                 translationX = offset.x; translationY = offset.y
-            }.let { m ->
-                if (aspectRatio != null) {
-                    m.fillMaxWidth().aspectRatio(aspectRatio).background(if (svg != null) Gh.c.canvas else Color.White)
-                } else m.fillMaxSize()
+            }.let { layer ->
+                if (aspectRatio != null && aspectRatio.isFinite() && aspectRatio > 0f) layer.aspectRatio(aspectRatio)
+                    else layer.fillMaxSize()
             },
             contentAlignment = Alignment.Center,
         ) {
-            if (svg != null) {
-                AnimatedSvgBox(svg, playing = true, modifier = Modifier.fillMaxSize())
-            } else if (bitmap != null) {
-                Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-            } else if (image.html != null) {
-                WebImage(image.html, onFailure)
-            }
+            content()
         }
     }
 }
@@ -505,8 +562,8 @@ private fun webImageHtml(bytes: ByteArray, mime: String?): String {
     val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
     val type = mime?.takeIf { Regex("image/[a-zA-Z0-9.+-]+").matches(it) } ?: "image/png"
     return """<html><head><meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=8,user-scalable=yes">
-        <style>html,body{margin:0;height:100%;background:#000;display:flex;align-items:center;justify-content:center}
-        img{${if (type == "image/svg+xml") "width:100vw;height:100vh;" else "max-width:100%;max-height:100%;"}object-fit:contain;background:${if (type == "image/svg+xml") "#fff" else "transparent"}}</style></head>
+        <style>html,body{margin:0;width:100%;height:100%;background:#000}
+        img{width:100%;height:100%;object-fit:contain;background:${if (type == "image/svg+xml") "#fff" else "transparent"}}</style></head>
         <body><img onerror="ImageEvents.failed()" src="data:$type;base64,$b64"></body></html>"""
 }
 

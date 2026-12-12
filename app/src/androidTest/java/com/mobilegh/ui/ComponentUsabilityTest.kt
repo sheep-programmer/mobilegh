@@ -1,7 +1,9 @@
 package com.mobilegh.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -17,9 +19,11 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.data.Reactions
+import com.mobilegh.ui.components.CardDropdownMenu
 import com.mobilegh.ui.components.DropdownButton
 import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.Loading
+import com.mobilegh.ui.components.MenuAction
 import com.mobilegh.ui.components.RadioRow
 import com.mobilegh.ui.components.Segmented
 import com.mobilegh.ui.components.SwitchRow
@@ -35,6 +39,42 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ComponentUsabilityTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun repositoryMenuShowsAllElevenActionsWhenTheyFit() {
+        val labels = listOf("刷新", "复制链接", "分享", "在浏览器打开", "克隆地址…", "下载源码 zip",
+            "加入 Star 列表…", "保存到稍后阅读", "加入收藏", "生成仓库名片图", "仓库设置")
+        compose.setContent {
+            MobileGhTheme {
+                Box {
+                    CardDropdownMenu(true, {}, labels.map { MenuAction(it) {} })
+                }
+            }
+        }
+        labels.forEach { compose.onNodeWithText(it).assertIsDisplayed() }
+        compose.onAllNodes(hasScrollAction()).assertCountEquals(1)
+    }
+
+    @Test fun shortMenuViewportScrollsToLastActionAndReopensAtTop() {
+        val expanded = mutableStateOf(true)
+        var selected = -1
+        compose.setContent {
+            MobileGhTheme {
+                Box {
+                    CardDropdownMenu(
+                        expanded.value, { expanded.value = false },
+                        List(18) { index -> MenuAction("Action $index") { selected = index } },
+                        Modifier.heightIn(max = 180.dp),
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("Action 17").assertIsNotDisplayed().performScrollTo().assertIsDisplayed().performClick()
+        compose.runOnIdle {
+            assertEquals(17, selected)
+            expanded.value = true
+        }
+        compose.onNodeWithText("Action 0").assertIsDisplayed()
+    }
 
     @Test fun longPressButtonHasButtonRoleAndDisabledInteraction() {
         val enabled = mutableStateOf(true)

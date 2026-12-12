@@ -83,6 +83,7 @@ fun RepoItem(
     extra: String? = null,
     longPressActions: List<MenuAction> = emptyList(),
 ) {
+    com.mobilegh.ui.screens.RepoPrefetch.Readme(repo.owner.login, repo.name, repo.defaultBranch)
     val nav = LocalNav.current
     val g = Gh.c
     var menu by remember { mutableStateOf(false) }

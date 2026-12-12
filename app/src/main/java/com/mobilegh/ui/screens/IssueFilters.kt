@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -93,7 +92,7 @@ import com.mobilegh.ui.components.PullItem
 import com.mobilegh.ui.components.Segmented
 import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.components.rememberTick
-import com.mobilegh.ui.components.verticalScrollWithBar
+import com.mobilegh.ui.components.menuScrollbar
 import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.delay
 import com.mobilegh.i18n.tr
@@ -307,20 +306,19 @@ private fun FilterMenuChip(
         description = description,
         selected = selected,
         menu = {
+            val scrollState = rememberScrollState()
             DropdownMenu(
                 expanded = open,
                 onDismissRequest = { open = false },
-                modifier = Modifier.widthIn(min = 160.dp, max = 260.dp).heightIn(max = 320.dp),
+                scrollState = scrollState,
+                modifier = Modifier.widthIn(min = 160.dp, max = 260.dp).menuScrollbar(open, scrollState),
                 shape = RoundedCornerShape(12.dp),
                 containerColor = g.canvas,
                 border = BorderStroke(1.dp, g.borderMuted.copy(alpha = 0.5f)),
                 shadowElevation = 0.dp,
             ) {
                 Column(
-                    modifier = Modifier
-                        .heightIn(max = 320.dp)
-                        .verticalScrollWithBar()
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     options.forEachIndexed { i, s ->

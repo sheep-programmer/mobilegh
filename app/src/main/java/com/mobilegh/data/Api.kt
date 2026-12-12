@@ -1,8 +1,19 @@
 package com.mobilegh.data
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -21,6 +32,7 @@ import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.Headers
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -44,6 +56,72 @@ class ApiException(val code: Int, override val message: String) : Exception(mess
 
 class Resp(val code: Int, val body: String, val headers: Headers)
 
+internal class SharedApiReads(private val scope: CoroutineScope) {
+    private data class Key(val url: HttpUrl, val headers: Headers, val account: Int, val route: Long)
+    private class Pending(val result: Deferred<Resp>, var readers: Int = 0)
+    private val pending = mutableMapOf<Key, Pending>()
+
+    @Synchronized
+    fun forget(matches: (HttpUrl) -> Boolean = { true }) {
+        pending.keys.removeAll { matches(it.url) }
+    }
+
+    suspend fun read(request: Request, fetch: suspend () -> Resp): Resp {
+        if (request.method != "GET") return fetch()
+        if (request.cacheControl.noCache) {
+            forget { it == request.url }
+            return fetch()
+        }
+        val key = Key(request.url, request.headers, Session.generation, Net.mirrorGeneration)
+        val shared = synchronized(this) {
+            val current = pending[key]?.takeUnless { it.result.isCompleted }
+            val read = current ?: Pending(scope.async(start = CoroutineStart.LAZY) { fetch() }).also { pending[key] = it }
+            read.readers++
+            read
+        }
+        try {
+            return shared.result.await()
+        } finally {
+            val last = synchronized(this) {
+                shared.readers--
+                if (shared.readers == 0 && pending[key] === shared) pending.remove(key)
+                shared.readers == 0
+            }
+            if (last) shared.result.cancel()
+        }
+    }
+}
+
+internal suspend fun <T : Any> firstAvailableRead(
+    delayMs: Long,
+    primary: suspend () -> T?,
+    alternative: suspend () -> T?,
+): T? = coroutineScope {
+    val first = async { primary() }
+    withTimeoutOrNull(delayMs) { first.await() }?.let { return@coroutineScope it }
+    if (first.isCompleted) return@coroutineScope first.await() ?: alternative()
+    val second = async { alternative() }
+    try {
+        select {
+            first.onAwait { it ?: second.await() }
+            second.onAwait { it ?: first.await() }
+        }
+    } finally {
+        first.cancel()
+        second.cancel()
+    }
+}
+
+internal suspend fun <T> Call.readResponse(read: (Response) -> T): T = suspendCancellableCoroutine { continuation ->
+    continuation.invokeOnCancellation { cancel() }
+    enqueue(object : Callback {
+        override fun onFailure(call: Call, failure: IOException) = continuation.resumeWithException(failure)
+        override fun onResponse(call: Call, response: Response) {
+            continuation.resumeWith(runCatching { response.use(read) })
+        }
+    })
+}
+
 object Api {
     /** 官方地址或用户自建的 API 反向代理 */
     val BASE: String get() = Net.apiBase
@@ -58,6 +136,8 @@ object Api {
 
     private const val JSON_ACCEPT = "application/vnd.github+json"
     private object BoundAccount
+    private object GraphqlQuery
+    private val queryStart = Regex("""^\s*(?:query\b|\{)""")
 
     /** GraphQL：camelCase */
     val plain = Json {
@@ -76,6 +156,13 @@ object Api {
 
     /** 当用户配置的自定义 API 代理超时/5xx 不可用且直连官方成功时，短时自动绕过坏代理，网络切换或改设置立即清零。 */
     @Volatile private var apiProxyBypassUntil = 0L
+    private data class PrefetchLimit(val account: Int, val base: String, val until: Long)
+    @Volatile private var prefetchLimit: PrefetchLimit? = null
+
+    internal fun prefetchLimited(now: Long = System.currentTimeMillis()): Boolean {
+        val limit = prefetchLimit ?: return false
+        return limit.account == Session.generation && limit.base == BASE && now < limit.until
+    }
 
     fun clearProxyBypass() {
         apiProxyBypassUntil = 0L
@@ -129,8 +216,16 @@ object Api {
                     AppLog.warn("auth", tr("GitHub 返回 401：") + req.url.encodedPath)
                     Session.authExpired = true
                 }
-                resp.header("x-ratelimit-remaining")?.let { rem ->
-                    Session.rateRemaining = "$rem/${resp.header("x-ratelimit-limit") ?: "?"}"
+                if (token != null && generation == Session.generation && Session.token == token &&
+                    resp.request.header("Authorization") == "Bearer $token" && resp.cacheResponse == null &&
+                    (resp.request.url.host == "api.github.com" || resp.request.url.host == Net.apiHost) &&
+                    resp.header("x-ratelimit-resource") == "core"
+                ) {
+                    resp.header("x-ratelimit-remaining")?.toIntOrNull()?.let { remaining ->
+                        val now = System.currentTimeMillis()
+                        val reset = resp.header("x-ratelimit-reset")?.toLongOrNull()?.times(1000L) ?: (now + 60_000)
+                        prefetchLimit = if (remaining < 50) PrefetchLimit(generation, BASE, reset) else null
+                    }
                 }
                 // 旧会话可能没记录授权范围（grantedScopes 为 null 时启动提示不会弹）。
                 // 任意一次 API 响应的 X-OAuth-Scopes 头都能补齐；细粒度 PAT 无此头，保持「未知」不误报。
@@ -145,9 +240,18 @@ object Api {
             .build()
     }
 
-    fun clearCache() = runCatching { cache.evictAll() }
+    private val reads = SharedApiReads(CoroutineScope(SupervisorJob() + Dispatchers.IO))
+    private val firstRepositoryRead by lazy {
+        http.newBuilder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(6, TimeUnit.SECONDS).build()
+    }
+
+    fun clearCache() = runCatching {
+        reads.forget()
+        cache.evictAll()
+    }
 
     internal suspend fun invalidate(vararg fragments: String) = withContext(Dispatchers.IO) {
+        reads.forget { url -> fragments.any { url.toString().contains(it, ignoreCase = true) } }
         runCatching {
             val urls = cache.urls()
             while (urls.hasNext()) {
@@ -160,6 +264,9 @@ object Api {
     fun url(path: String) = if (path.startsWith("http")) path else effectiveBase() + path
 
     internal fun isRetryableNetworkFailure(e: IOException): Boolean = when (e) {
+        is javax.net.ssl.SSLPeerUnverifiedException -> false
+        is javax.net.ssl.SSLHandshakeException -> e.cause !is java.security.cert.CertificateException
+        is java.net.UnknownHostException,
         is java.net.SocketTimeoutException,
         is java.net.ConnectException,
         is java.net.SocketException,
@@ -194,54 +301,145 @@ object Api {
         return builder.build()
     }
 
-    internal suspend fun connect(
+    private fun Request.readOnly() = method == "GET" || method == "HEAD" || tag(GraphqlQuery::class.java) != null
+
+    private suspend fun <T> sendRequest(request: Request, client: OkHttpClient = http, read: (Response) -> T): T {
+        val call = client.routed().newCall(request)
+        val route = if (request.readOnly()) AppNetwork.routeChange else null
+        val registration = route?.invokeOnCompletion { call.cancel() }
+        try {
+            return call.readResponse(read)
+        } catch (failure: IOException) {
+            currentCoroutineContext().ensureActive()
+            if (route?.isCompleted == true && call.isCanceled()) throw java.net.SocketException("Route changed").apply { initCause(failure) }
+            throw failure
+        } finally {
+            registration?.dispose()
+        }
+    }
+
+    internal suspend fun <T> connect(
         path: String,
         request: Request,
-        send: suspend (Request) -> Response = { http.routed().newCall(it).await() },
-    ): Response {
-        val read = request.method == "GET" || request.method == "HEAD"
-        val proxy = read && !path.startsWith("http") && BASE != OFFICIAL_API_BASE &&
-            request.url.toString().startsWith(BASE)
-        suspend fun retry(reason: String): Response {
-            val next = if (proxy) request.newBuilder().url(OFFICIAL_API_BASE + path).build() else request
-            val response = send(next)
-            if (proxy && response.isSuccessful) {
+        send: suspend (Request) -> Pair<Int, T>,
+    ): T {
+        if (!request.readOnly()) return send(request).second
+        val base = BASE
+        val generation = Session.generation
+        val route = Net.mirrorGeneration
+        val routeChange = AppNetwork.routeChange
+        val proxy = request.method != "POST" && request.url.isHttps && !path.startsWith("http") &&
+            base != OFFICIAL_API_BASE && request.url.toString().startsWith("$base/")
+        suspend fun retry(reason: String): T {
+            AppNetwork.awaitReconnect()
+            currentCoroutineContext().ensureActive()
+            if (generation != Session.generation || base != BASE) throw IOException("Session changed")
+            val fallback = proxy && !routeChange.isCompleted
+            val next = if (fallback) request.newBuilder().url(OFFICIAL_API_BASE + path).build() else request
+            val (code, result) = send(next)
+            if (fallback && code in 200..299 && base == BASE && route == Net.mirrorGeneration && !routeChange.isCompleted) {
                 apiProxyBypassUntil = System.currentTimeMillis() + API_PROXY_BYPASS_MS
                 AppLog.info("network", reason)
             }
-            return response
+            return result
         }
-        val first = try {
+        val (code, result) = try {
             send(request)
         } catch (failure: IOException) {
-            if (!read || !isRetryableNetworkFailure(failure)) throw failure
-            AppNetwork.evictAllConnections()
-            AppLog.info("network", trf("检测到连接异常，已重置连接池并自动重试：{0}", path.take(140)))
+            if (!isRetryableNetworkFailure(failure)) throw failure
+            if (!proxy && failure is java.net.UnknownHostException) delay(150)
+            AppLog.info("network", trf("连接中断，正在自动重试：{0}", path.substringBefore('?').take(140)))
             return retry(tr("自定义 API 代理异常，已临时自动切换至官方 API"))
+        } catch (failure: ApiException) {
+            if (!proxy || !isProxyGatewayFailure(failure.code)) throw failure
+            return retry(tr("自定义 API 代理返回网关错误，已临时自动切换至官方 API"))
         }
-        if (!proxy || !isProxyGatewayFailure(first.code)) return first
+        if (!proxy || !isProxyGatewayFailure(code)) return result
         return try {
-            retry(tr("自定义 API 代理返回网关错误，已临时自动切换至官方 API")).also { first.close() }
+            retry(tr("自定义 API 代理返回网关错误，已临时自动切换至官方 API"))
         } catch (_: IOException) {
-            first
-        } catch (failure: Throwable) {
-            first.close()
-            throw failure
+            result
         }
     }
 
     private suspend fun <T> execute(path: String, request: Request, upload: Boolean = false, read: (Response) -> T): T {
-        val response = try {
-            connect(path, request)
+        var initial = request.method == "GET" && repositoryRead.matches(path)
+        return try {
+            connect(path, request) { target ->
+                val client = if (initial) firstRepositoryRead else http
+                initial = false
+                sendRequest(target, client) { response -> response.code to read(response) }
+            }
         } catch (failure: IOException) {
             val message = if (upload) tr("附件上传失败：") + path.take(120) else tr("请求连接失败：") + path.take(180)
             AppLog.warn("network", message, failure)
             throw ApiException(-1, failure.networkHint() ?: tr("网络连接失败，请稍后重试"))
         }
-        return response.use { withContext(Dispatchers.IO) { read(it) } }
     }
 
-    private fun Response.asText() = Resp(code, body.string(), headers)
+    private fun Response.asText(): Resp {
+        val text = try {
+            body.string()
+        } catch (failure: IOException) {
+            if (isSuccessful) throw failure
+            ""
+        }
+        return Resp(code, text, headers)
+    }
+
+    private val repositoryRead = Regex("""/repos/[^/?]+/[^/?]+(?:/readme|/contents/[^?]*|/commits(?:/[^?]*)?)?(?:\?.*)?""")
+
+    internal suspend fun proxyRepositoryRead(
+        path: String,
+        request: Request,
+        send: suspend (Request) -> Resp = { target -> sendRequest(target) { it.asText() } },
+    ): Resp {
+        val base = BASE
+        val route = Net.mirrorGeneration
+        val routeChange = AppNetwork.routeChange
+        val account = Session.generation
+        fun current() = base == BASE && account == Session.generation
+        var gateway: Resp? = null
+        var directError: Resp? = null
+        var failure: IOException? = null
+        val result = firstAvailableRead(if (request.header("Accept") == HTML) 400 else 850, {
+            try {
+                val response = send(request)
+                if (isProxyGatewayFailure(response.code)) {
+                    gateway = response
+                    null
+                } else response
+            } catch (error: IOException) {
+                if (!isRetryableNetworkFailure(error)) throw error
+                failure = error
+                null
+            }
+        }, {
+            try {
+                if (routeChange.isCompleted || !current()) return@firstAvailableRead null
+                val direct = send(request.newBuilder().url(OFFICIAL_API_BASE + path).build())
+                if (direct.code in 200..299) {
+                    if (current() && route == Net.mirrorGeneration && !routeChange.isCompleted)
+                        apiProxyBypassUntil = System.currentTimeMillis() + API_PROXY_BYPASS_MS
+                    direct
+                } else {
+                    directError = direct
+                    null
+                }
+            } catch (_: IOException) {
+                null
+            }
+        })
+        if (result == null && directError == null && routeChange.isCompleted && current()) {
+            AppNetwork.awaitReconnect()
+            if (current()) try {
+                return send(request)
+            } catch (error: IOException) {
+                failure = error
+            }
+        }
+        return result ?: directError ?: gateway ?: throw ApiException(-1, failure?.networkHint() ?: tr("网络连接失败，请稍后重试"))
+    }
 
     internal fun jsonBody(value: JsonElement) = value.toString().toRequestBody(JSON_TYPE)
 
@@ -259,11 +457,21 @@ object Api {
             method == "POST" || method == "PUT" || method == "PATCH" -> ByteArray(0).toRequestBody(null)
             else -> null
         }
-        val request = buildApiRequest(method, path, reqBody, accept, force, headers, callToken)
+        val original = buildApiRequest(method, path, reqBody, accept, force, headers, callToken)
+        val request = if (method == "POST" && path == "/graphql" && queryStart.containsMatchIn(body?.str("query").orEmpty())) {
+            original.newBuilder().tag(GraphqlQuery::class.java, GraphqlQuery).build()
+        } else original
+        return reads.read(request) { requestText(path, request) }
+    }
+
+    private suspend fun requestText(path: String, request: Request): Resp {
+        if (request.method == "GET" && BASE != OFFICIAL_API_BASE && request.url.isHttps &&
+            request.url.toString().startsWith(BASE) && repositoryRead.matches(path)
+        ) return proxyRepositoryRead(path, request)
         return execute(path, request) { response ->
             val result = response.asText()
             if (result.code >= 400) {
-                AppLog.warn("network", trf("请求失败：{0} {1} → HTTP {2}", method, path.take(160), result.code), null, result.body.take(600))
+                AppLog.warn("network", trf("请求失败：{0} {1} → HTTP {2}", request.method, path.take(160), result.code), null, result.body.take(600))
             }
             result
         }

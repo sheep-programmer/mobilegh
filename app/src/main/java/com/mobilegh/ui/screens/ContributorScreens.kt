@@ -191,7 +191,7 @@ fun ContributorsScreen(owner: String, name: String) {
                 Text(tr("GitHub 首次计算可能需要一些时间"), Modifier.padding(16.dp), color = g.fgMuted, fontSize = 12.sp)
             }
             else -> PullToRefreshBox(
-                isRefreshing = loader.refreshing, onRefresh = { loader.refresh() },
+                isRefreshing = loader.refreshing, onRefresh = { loader.refresh(fromPull = true) },
                 modifier = Modifier.padding(pad).fillMaxSize(),
             ) {
                 ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState) {

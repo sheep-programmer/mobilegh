@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,6 +33,7 @@ import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.Page
+import com.mobilegh.ui.components.RefreshBox
 import com.mobilegh.ui.components.Pill
 import com.mobilegh.ui.components.relTime
 import com.mobilegh.ui.theme.Gh
@@ -49,10 +49,10 @@ fun MergeQueueScreen(owner: String, name: String) {
     val info = queue.data
     val error = queue.error
     Page(tr("合并队列"), subtitle = "$owner/$name") { pad ->
-        PullToRefreshBox(queue.refreshing, { queue.refresh() }, Modifier.padding(pad)) {
+        RefreshBox(queue.refreshing, { queue.refresh(fromPull = true) }, Modifier.padding(pad), error) {
             Column(Modifier.fillMaxSize().verticalScrollWithBar().padding(bottom = 24.dp)) {
                 when {
-                    error != null -> Text(error, Modifier.padding(16.dp), fontSize = 13.sp, color = g.danger)
+                    info == null && error != null -> Text(error, Modifier.padding(16.dp), fontSize = 13.sp, color = g.danger)
                     info == null -> Loading(Modifier.fillMaxWidth().heightIn(min = 200.dp))
                     !info.enabled -> Text(
                         tr("这个仓库的默认分支没有启用合并队列。"),

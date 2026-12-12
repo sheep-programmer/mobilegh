@@ -1,6 +1,9 @@
 package com.mobilegh.data
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -9,7 +12,150 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class NetSelectionTest {
+    @Test fun readmeSkipsFailedProbesAndReplacesASlowMirrorWithAVerifiedCopy() = runTest {
+        val repo = Repo(owner = User(login = "public-fixture"), name = "docs", visibility = "public")
+        val bytes = "# Fast\n".encodeToByteArray()
+        val file = Content("README.md", "README.md", GitUpload.blobSha(bytes), bytes.size.toLong())
+        Net.rawMode = 0
+        Net.bestRawId = "jsd-mirror"
+        Net.latency.clear()
+        Net.latency.putAll(mapOf("jsd-mirror" to -1L, "ghfast" to 30L, "gh-proxy" to 60L))
+        val sources = Net.readmeSources(repo, "main", file)
+        assertEquals(listOf("ghfast", "gh-proxy"), sources.take(2).map { it.first })
+        assertFalse(sources.any { it.first == "jsd-mirror" })
+        var cancelled = false
+        try {
+            val text = Net.readmeMarkdown(repo, "main", file) { url, limit ->
+                assertEquals(bytes.size, limit)
+                if (url == sources.first().second) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        cancelled = true
+                    }
+                }
+                assertEquals(sources[1].second, url)
+                bytes
+            }
+            assertEquals("# Fast\n", text)
+            assertEquals(150L, testScheduler.currentTime)
+            assertTrue(cancelled)
+            assertEquals("gh-proxy", Net.readmeSources(repo, "main", file).first().first)
+            Net.onNetworkRouteChanged()
+            val valid = Net.readmeMarkdown(repo, "main", file) { url, _ ->
+                if (url == sources.first().second) "# Fake\n".encodeToByteArray() else bytes
+            }
+            assertEquals("# Fast\n", valid)
+            assertEquals(150L, testScheduler.currentTime)
+        } finally {
+            Net.onNetworkRouteChanged()
+        }
+    }
+
+    @Test fun readmeThirdRouteWinsWithoutWaitingForTwoTimeoutsAndIsReusedUntilRouteChange() = runTest {
+        val repo = Repo(owner = User(login = "public-fixture"), name = "fallback", visibility = "public")
+        val bytes = "# Hello".encodeToByteArray()
+        val file = Content("README.md", "README.md", GitUpload.blobSha(bytes), bytes.size.toLong())
+        Net.onNetworkRouteChanged()
+        Net.rawMode = 0
+        Net.bestRawId = "ghfast"
+        Net.latency.clear()
+        Net.latency.putAll(mapOf("ghfast" to 15L, "gh-proxy" to 30L, "direct" to 45L))
+        try {
+            val starts = mutableListOf<Long>()
+            var cancelled = 0
+            val text = Net.readmeMarkdown(repo, "main", file) { url, _ ->
+                starts.add(testScheduler.currentTime)
+                if (url.startsWith("https://raw.githubusercontent.com/")) bytes
+                else try { awaitCancellation() } finally { cancelled++ }
+            }
+            assertEquals("# Hello", text)
+            assertEquals(listOf(0L, 150L, 400L), starts)
+            assertEquals(2, cancelled)
+            assertEquals("direct", Net.readmeSources(repo, "main", file).first().first)
+            Net.onNetworkRouteChanged()
+            val beforeTimeout = Net.readmeSources(repo, "main", file)
+            assertTrue(Net.latency.isEmpty())
+            assertEquals(0L, Net.lastTest)
+            assertEquals("jsd-mirror", beforeTimeout.first().first)
+            assertNull(Net.readmeMarkdown(repo, "main", file) { _, _ -> awaitCancellation() })
+            assertEquals(3400L, testScheduler.currentTime)
+            val rotated = Net.readmeSources(repo, "main", file)
+            assertTrue(rotated.isNotEmpty())
+            assertTrue(rotated.none { it in beforeTimeout })
+            Net.rawMode = 1
+            Net.manualRawId = beforeTimeout.first().first
+            assertEquals(listOf(beforeTimeout.first()), Net.readmeSources(repo, "main", file))
+        } finally {
+            Net.onNetworkRouteChanged()
+        }
+    }
+
+    @Test fun verifiedReadmeInFlightSurvivesNewSpeedRankings() = runTest {
+        val repo = Repo(owner = User(login = "public-fixture"), name = "docs", visibility = "public")
+        val bytes = "# Ready".encodeToByteArray()
+        val file = Content("README.md", "README.md", GitUpload.blobSha(bytes), bytes.size.toLong())
+        Net.onNetworkRouteChanged()
+        Net.rawMode = 0
+        var requests = 0
+        try {
+            val text = Net.readmeMarkdown(repo, "main", file) { _, _ ->
+                requests++
+                Net.latency.putAll(mapOf("direct" to 2L, "ghfast" to 5L, "gh-proxy" to 10L))
+                bytes
+            }
+            assertEquals("# Ready", text)
+            assertEquals(1, requests)
+        } finally {
+            Net.onNetworkRouteChanged()
+        }
+    }
+
+    @Test fun aRemovedCustomMirrorCannotSupplyAnInFlightPreview() = runTest {
+        val repo = Repo(owner = User(login = "public-fixture"), name = "docs", visibility = "public")
+        val bytes = "# Ready".encodeToByteArray()
+        val file = Content("README.md", "README.md", GitUpload.blobSha(bytes), bytes.size.toLong())
+        val node = CdnNode("c987654", "temporary", NodeType.Prefix, "https://mirror.example/", custom = true)
+        Net.onNetworkRouteChanged()
+        Net.custom.add(node)
+        Net.bestRawId = node.id
+        Net.rawMode = 0
+        val hosts = mutableListOf<String>()
+        try {
+            assertEquals("# Ready", Net.readmeMarkdown(repo, "main", file) { url, _ ->
+                hosts += url
+                Net.custom.remove(node)
+                bytes
+            })
+            assertTrue(hosts.first().startsWith(node.base))
+            assertEquals(2, hosts.size)
+        } finally {
+            Net.custom.remove(node)
+            Net.onNetworkRouteChanged()
+        }
+    }
+
+    @Test fun readmeMirrorsRequirePublicMetadataAndExactGitBlob() {
+        val repo = Repo(owner = User(login = "public-fixture"), name = "docs", visibility = "public")
+        val bytes = "# Readme\n".encodeToByteArray()
+        val file = Content("README.md", "README.md", GitUpload.blobSha(bytes), bytes.size.toLong())
+        Net.rawMode = 1
+        Net.manualRawId = "ghfast"
+        assertEquals(listOf("ghfast" to "https://ghfast.top/https://raw.githubusercontent.com/public-fixture/docs/topic/demo/README.md"),
+            Net.readmeSources(repo, "topic/demo", file))
+        assertEquals("# Readme\n", Net.verifiedReadme(bytes, file))
+        assertNull(Net.verifiedReadme("# Bad md\n".encodeToByteArray(), file))
+        assertNull(Net.verifiedReadme(bytes, file.copy(size = 1)))
+        assertTrue(Net.readmeSources(repo.copy(visibility = null), "main", file).isEmpty())
+        assertTrue(Net.readmeSources(repo.copy(visibility = "internal"), "main", file).isEmpty())
+        assertTrue(Net.readmeSources(repo.copy(isPrivate = true), "main", file).isEmpty())
+        assertTrue(Net.readmeSources(repo, "main", file.copy(path = "other/README.md")).isEmpty())
+        Net.rawMode = 2
+        assertTrue(Net.readmeSources(repo, "main", file).isEmpty())
+    }
+
     private lateinit var previous: SelectionSnapshot
 
     @Before fun saveSelection() {
@@ -86,49 +232,63 @@ class NetSelectionTest {
         assertTrue(Net.shouldSpeedTestOnLaunch(NOW))
     }
 
-    @Test fun launchProbeBatchesCoverEveryNodeWithoutUnboundedFanout() = runBlocking {
+    @Test fun launchProbesUseTheFirstGoodResultAndKeepFourSlotsBusyWithoutWaitingForStragglers() = runTest {
         val candidates = Net.builtins.take(10)
-        val batches = mutableListOf<List<CdnNode>>()
-
-        val results = Net.probeForStartup(candidates, isCurrent = { true }) { batch ->
-            batches.add(batch)
-            batch.associate { it.id to 100L }
+        val started = mutableMapOf<String, Long>()
+        var active = 0
+        var peak = 0
+        var firstSuccess: Long? = null
+        val results = Net.probeForStartup(candidates, isCurrent = { true }, onProgress = { scores ->
+            assertTrue(scores.values.any { it >= 0 })
+            if (firstSuccess == null) firstSuccess = testScheduler.currentTime
+        }) { node ->
+            started[node.id] = testScheduler.currentTime
+            active++
+            peak = maxOf(peak, active)
+            val slow = node == candidates.first()
+            delay(if (slow) 6_000 else 50)
+            active--
+            if (slow) -1L else 50L
         }
 
-        assertEquals(listOf(4, 4, 2), batches.map { it.size })
-        assertEquals(candidates, batches.flatten())
+        assertEquals(4, peak)
+        assertEquals(50L, firstSuccess)
+        assertEquals(50L, started[candidates[4].id])
+        assertTrue(started.values.all { it <= 100L })
         assertEquals(candidates.map { it.id }.toSet(), results?.keys)
     }
 
-    @Test fun launchProbeDiscardsResultsAndStopsProbingWhenRouteChanges() = runBlocking {
+    @Test fun launchProbeDiscardsResultsAndStopsProbingWhenRouteChanges() = runTest {
         var current = true
         var attempted = 0
+        var cancelled = 0
 
-        val results = Net.probeForStartup(Net.builtins, isCurrent = { current }) { batch ->
-            attempted += batch.size
+        val results = Net.probeForStartup(Net.builtins, isCurrent = { current }, onProgress = { error("old network") }) { node ->
+            attempted++
+            if (node != Net.DIRECT) try { awaitCancellation() } finally { cancelled++ }
+            delay(50)
             current = false
-            batch.associate { it.id to 100L }
+            100L
         }
 
         assertEquals(4, attempted)
+        assertEquals(3, cancelled)
         assertNull(results)
     }
 
     @Test fun launchProbeDiscardsResultsWhenRouteChangesDuringFinalBatch() = runBlocking {
         var current = true
 
-        val results = Net.probeForStartup(listOf(Net.DIRECT), isCurrent = { current }) { batch ->
+        val results = Net.probeForStartup(listOf(Net.DIRECT), isCurrent = { current }) {
             current = false
-            batch.associate { it.id to 100L }
+            100L
         }
 
         assertNull(results)
     }
 
     @Test fun launchProbeKeepsSavedRankingsWhenEveryCandidateFails() = runBlocking {
-        val results = Net.probeForStartup(Net.builtins, isCurrent = { true }) { batch ->
-            batch.associate { it.id to -1L }
-        }
+        val results = Net.probeForStartup(Net.builtins, isCurrent = { true }, onProgress = { error("no healthy routes") }) { -1L }
 
         assertNull(results)
     }

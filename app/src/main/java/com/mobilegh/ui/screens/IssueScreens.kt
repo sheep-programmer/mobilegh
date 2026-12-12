@@ -290,14 +290,14 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
     var childPicker by remember { mutableStateOf(false) }
     var parentPicker by remember { mutableStateOf(false) }
 
-    fun reload() {
-        issueLoader.load(true)
+    fun reload(fromPull: Boolean = false) {
+        issueLoader.refresh(fromPull)
         if (isPull) {
-            pullLoader.load(true)
+            pullLoader.refresh(fromPull)
             reviewsLoader.load(true)
             if (!pullLoader.data?.head?.sha.isNullOrBlank()) checksLoader.load(true)
         }
-        commentsLoader.refresh()
+        if (fromPull) commentsLoader.pullRefresh(keepPages = true) else commentsLoader.refresh()
         related.refresh()
         pinned.refresh()
         issueType.load(true)
@@ -557,7 +557,11 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
         },
 
     ) { pad ->
-        LoadBox(issueLoader, Modifier.padding(pad).fillMaxSize(), ::reload) { loadedIssue ->
+        LoadBox(
+            issueLoader, Modifier.padding(pad).fillMaxSize(), { reload(fromPull = true) },
+            alsoRefreshing = pullLoader.refreshing || commentsLoader.refreshing,
+            refreshError = issueLoader.error ?: pullLoader.error ?: commentsLoader.error,
+        ) { loadedIssue ->
             val th = IssueThread(
                 issue = loadedIssue,
                 pull = pullLoader.data,

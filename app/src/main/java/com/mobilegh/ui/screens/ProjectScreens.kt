@@ -29,7 +29,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -100,6 +99,7 @@ import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.OcButton
 import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.PagedList
+import com.mobilegh.ui.components.RefreshBox
 import com.mobilegh.ui.components.Pill
 import com.mobilegh.ui.components.RadioRow
 import com.mobilegh.ui.components.Segmented
@@ -234,7 +234,9 @@ fun ProjectDetailScreen(id: String, title: String) {
             d == null && project.error != null -> ProjectErrorState(project.error!!, Modifier.padding(pad).fillMaxSize()) { project.load(true) }
             d == null -> Loading(Modifier.padding(pad).fillMaxSize())
             else -> Box(Modifier.padding(pad)) {
-                ProjectBody(d, applyProjectEdits(items.items, edits, added), items, edits, added, refreshing = project.refreshing) { project.refresh() }
+                ProjectBody(d, applyProjectEdits(items.items, edits, added), items, edits, added, project.refreshing, project.error) {
+                    project.refresh(fromPull = true)
+                }
             }
         }
     }
@@ -249,6 +251,7 @@ private fun ProjectBody(
     edits: MutableMap<String, ProjectItem?>,
     added: MutableList<ProjectItem>,
     refreshing: Boolean,
+    refreshError: String?,
     onRefresh: () -> Unit,
 ) {
     val g = Gh.c
@@ -350,7 +353,7 @@ private fun ProjectBody(
             pager.error?.let { InlineError(it, retry = pager::retry) }
         }
         HDivider()
-        PullToRefreshBox(refreshing, onRefresh, Modifier.fillMaxSize()) {
+        RefreshBox(refreshing, onRefresh, Modifier.fillMaxSize(), refreshError) {
             if (board) {
                 LazyRow(
                     Modifier.fillMaxSize(),

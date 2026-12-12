@@ -20,6 +20,8 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -36,6 +38,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.data.Net
 import com.mobilegh.data.BrowseCache
+import com.mobilegh.data.browseKey
+import com.mobilegh.data.repoGroup
 import com.mobilegh.data.ContribDay
 import com.mobilegh.data.ContribCalendar
 import com.mobilegh.data.ContribWeek
@@ -53,6 +57,8 @@ import com.mobilegh.nav.Screen
 import com.mobilegh.ui.components.ContributionWeekdayScreen
 import com.mobilegh.ui.components.RepoItem
 import com.mobilegh.ui.screens.ExploreScreen
+import com.mobilegh.ui.screens.FeedScreen
+import com.mobilegh.ui.screens.defaultReadmeHtml
 import com.mobilegh.ui.screens.ContribState
 import com.mobilegh.ui.screens.ContributionBody
 import com.mobilegh.ui.screens.DiscussionDetailScreen
@@ -62,6 +68,7 @@ import com.mobilegh.ui.screens.FileViewScreen
 import com.mobilegh.ui.screens.IssueDetailScreen
 import com.mobilegh.ui.screens.HomeScreen
 import com.mobilegh.ui.screens.RepoScreen
+import com.mobilegh.ui.screens.RepoPrefetch
 import com.mobilegh.ui.theme.MobileGhTheme
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -78,6 +85,7 @@ import org.junit.runner.RunWith
 class BrowseLoadingOrderTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val nav = Navigator()
+    private val progress = SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo.Indeterminate)
     private val fixtureLogin = "mobilegh-browse-fixture"
     private var previousProxy = ""
     private var previousAccount: String? = null
@@ -318,17 +326,95 @@ class BrowseLoadingOrderTest {
                     start1 = Offset(centerX + 20f, centerY), end1 = Offset(centerX + 38f, centerY),
                 )
             }
-            val resets = compose.onAllNodesWithText("% · 还原", substring = true)
+            val resets = compose.onAllNodesWithText("%  还原", substring = true)
             resets.onFirst().assertIsDisplayed()
             assertTrue(jump.fetchSemanticsNode().boundsInRoot.height > originalHeight)
             resets.onFirst().performClick()
-            compose.onNodeWithText("% · 还原", substring = true).assertDoesNotExist()
+            compose.onNodeWithText("%  还原", substring = true).assertDoesNotExist()
             assertEquals(originalHeight, jump.fetchSemanticsNode().boundsInRoot.height, 1f)
             jump.performClick()
             compose.waitUntil(10_000) {
                 compose.onAllNodesWithText("Final section heading").fetchSemanticsNodes().isNotEmpty()
             }
             compose.onNodeWithText("Final section heading").assertIsDisplayed()
+        }
+    }
+
+    @Test fun pullingCachedFeedShowsProgressAndRevealsNewEventsAboveTheOldFirstKey() {
+        val release = CountDownLatch(1)
+        val requests = AtomicInteger()
+        fun events(start: Int) = (start..20).joinToString(",", "[", "]") { number ->
+            """{"id":"event-$number","type":"WatchEvent","actor":{"login":"reader"},"repo":{"name":"feed/repo-$number-main"}}"""
+        }
+        LoopbackApi { _, path, _ ->
+            if (path.startsWith("/users/$fixtureLogin/received_events?")) {
+                if (requests.incrementAndGet() == 1) 200 to events(1) else {
+                    check(release.await(20, TimeUnit.SECONDS))
+                    200 to events(0)
+                }
+            } else 404 to "{}"
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+            }
+            mount { FeedScreen() }
+            val first = compose.onNodeWithText("feed/repo-1-main", substring = true)
+            val latest = compose.onNodeWithText("feed/repo-0-main", substring = true)
+            try {
+                compose.waitUntil(10_000) { first.isDisplayed() }
+                compose.onNode(progress).assertDoesNotExist()
+                compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performTouchInput { swipeDown() }
+                compose.waitUntil(5_000) { requests.get() >= 2 }
+                compose.onNode(progress).assertIsDisplayed()
+                first.assertIsDisplayed()
+                latest.assertDoesNotExist()
+            } finally {
+                release.countDown()
+            }
+            compose.waitUntil(5_000) { latest.isDisplayed() }
+            compose.onNode(progress).assertDoesNotExist()
+            assertEquals(2, requests.get())
+        }
+    }
+
+    @Test fun repositoryPullWaitsForReadmeAndKeepsTheOldDocumentWhileMetadataUpdates() {
+        val repository = "/repos/loading-fixture/pull"
+        val metadata = AtomicInteger()
+        val documents = AtomicInteger()
+        val release = CountDownLatch(1)
+        LoopbackApi { _, path, _ ->
+            when (path.substringBefore('?')) {
+                repository -> 200 to """{"id":7028,"name":"pull","owner":{"login":"loading-fixture"},"description":"Revision ${metadata.incrementAndGet()}"}"""
+                "$repository/readme" -> {
+                    val version = documents.incrementAndGet()
+                    if (version > 1) check(release.await(20, TimeUnit.SECONDS))
+                    200 to "<p>Document $version</p>"
+                }
+                "$repository/languages" -> 200 to "{}"
+                else -> 200 to "[]"
+            }
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base }
+            mount { RepoScreen("loading-fixture", "pull") }
+            val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
+            try {
+                compose.waitUntil(10_000) { compose.onNodeWithText("Revision 1").isDisplayed() }
+                list.performScrollToIndex(4)
+                compose.waitUntil(10_000) { compose.onNodeWithText("Document 1").isDisplayed() }
+                list.performScrollToIndex(0)
+                list.performTouchInput { swipeDown() }
+                compose.waitUntil(5_000) { documents.get() >= 2 && compose.onNodeWithText("Revision 2").isDisplayed() }
+                compose.onNode(progress).assertIsDisplayed()
+                list.performScrollToIndex(4)
+                compose.onNodeWithText("Document 1").assertIsDisplayed()
+            } finally {
+                release.countDown()
+            }
+            compose.waitUntil(5_000) { compose.onNodeWithText("Document 2").isDisplayed() }
+            compose.onNode(progress).assertDoesNotExist()
+            assertEquals(2, metadata.get())
+            assertEquals(2, documents.get())
         }
     }
 
@@ -359,6 +445,63 @@ class BrowseLoadingOrderTest {
             list.performScrollToIndex(5)
             compose.waitUntil(10_000) { compose.onNodeWithText("32 次累计提交").isDisplayed() }
             compose.onNodeWithText("17 次累计提交").assertDoesNotExist()
+        }
+    }
+
+    @Test fun repositoryKeepsTheDarkModeCellUnderThePinchAcrossFrames() {
+        val repository = "/repos/loading-fixture/table-zoom"
+        val thumbnail = solidPng(android.graphics.Color.BLUE)
+        var baseUrl = ""
+        fun response(body: String) = LoopbackApi.Response(200, "application/json", body.toByteArray())
+        LoopbackApi.media { path ->
+            when (path.substringBefore('?')) {
+                repository -> response("""{"id":7038,"name":"table-zoom","owner":{"login":"loading-fixture"},"permissions":{"admin":true}}""")
+                "$repository/readme" -> response(buildString {
+                    append("<h1>Table reader</h1>")
+                    repeat(4) { append("<p>Introduction before the screenshots.</p>") }
+                    append("<table><thead><tr><th>亮色模式</th><th>暗色模式</th></tr></thead><tbody><tr>")
+                    append("""<td>Light</td><td><img src="$baseUrl/dark.png" width="80" height="60" alt="Dark preview"></td>""")
+                    append("</tr></tbody></table>")
+                    repeat(40) { append("<p>Download and setup</p>") }
+                })
+                "$repository/languages" -> response("{}")
+                "/dark.png" -> LoopbackApi.Response(200, "image/png", thumbnail)
+                else -> response("[]")
+            }
+        }.use { server ->
+            baseUrl = server.base
+            compose.runOnUiThread { Net.apiProxy = baseUrl }
+            mount { RepoScreen("loading-fixture", "table-zoom") }
+            compose.waitUntil(15_000) { "GET $repository/languages" in server.requests }
+            val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
+            list.performScrollToIndex(4)
+            val image = compose.onNodeWithContentDescription("Dark preview")
+            compose.waitUntil(15_000) { image.isDisplayed() }
+            list.performScrollToIndex(4)
+            val original = image.fetchSemanticsNode().boundsInRoot
+            val focus = original.center - list.fetchSemanticsNode().boundsInRoot.topLeft
+            val span = Offset(0f, original.height * 0.5f)
+            list.performTouchInput {
+                down(0, focus - span)
+                down(1, focus + span)
+            }
+            for (factor in listOf(1.4f, 2f, 2.5f, 3f, 2.1f, 1.5f, 1f)) {
+                list.performTouchInput {
+                    updatePointerTo(0, focus - span * factor)
+                    updatePointerTo(1, focus + span * factor)
+                    move()
+                }
+                compose.waitForIdle()
+                val current = image.fetchSemanticsNode().boundsInRoot
+                assertEquals(original.center.x, current.center.x, 2f)
+                assertEquals(original.center.y, current.center.y, 2f)
+                if (factor == 3f) assertTrue(current.height > original.height * 2)
+            }
+            list.performTouchInput { up(1); up(0) }
+            compose.onNodeWithText("%  还原", substring = true).assertDoesNotExist()
+            compose.onNodeWithContentDescription("更多").performClick()
+            compose.onNodeWithText("在浏览器打开").assertIsDisplayed()
+            compose.onNodeWithText("仓库设置").assertIsDisplayed()
         }
     }
 
@@ -422,10 +565,13 @@ class BrowseLoadingOrderTest {
     }
 
     @Test fun exploreOnlyLoadsTheSelectedFeedAndRefreshesOnce() {
+        val feedRequests = AtomicInteger()
         LoopbackApi { _, path, _ ->
             when {
                 path.startsWith("/search/repositories?") -> 200 to """{"total_count":1,"items":[{"id":8021,"name":"fixture","full_name":"loopback/fixture","owner":{"login":"loopback"},"description":"Visible recommendation"}]}"""
-                path.contains("/received_events?") -> 200 to "[]"
+                path.contains("/received_events?") -> if (feedRequests.incrementAndGet() == 1) 200 to "[]" else {
+                    200 to """[{"id":"explore-event","type":"WatchEvent","actor":{"login":"fresh-reader"},"repo":{"name":"loopback/fixture"}}]"""
+                }
                 else -> 404 to "{}"
             }
         }.use { server ->
@@ -441,8 +587,258 @@ class BrowseLoadingOrderTest {
             compose.onNodeWithText("换一批").performClick()
             compose.waitUntil(10_000) { server.requests.count { it.startsWith("GET /search/repositories?") } >= 2 }
             compose.onNodeWithText("动态").performClick()
-            compose.waitUntil(10_000) { server.requests.any { it.contains("/received_events?") } }
+            compose.waitUntil(10_000) { compose.onNodeWithText("关注一些开发者", substring = true).isDisplayed() }
+            compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performTouchInput { swipeDown() }
+            compose.waitUntil(5_000) { compose.onNodeWithText("fresh-reader", substring = true).isDisplayed() }
+            assertEquals(2, feedRequests.get())
             assertEquals(2, server.requests.count { it.startsWith("GET /search/repositories?") })
+        }
+    }
+
+    @Test fun openingARepositoryReusesTheReadmeFetchedForItsPreview() {
+        val root = "/repos/overview/project"
+        LoopbackApi { _, path, _ ->
+            when (path.substringBefore('?')) {
+                root -> 200 to """{"name":"project","full_name":"overview/project","owner":{"login":"overview"}}"""
+                "$root/readme" -> 200 to "<p>Already fetched</p>"
+                "$root/languages" -> 200 to "{}"
+                else -> 200 to "[]"
+            }
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base }
+            val preview = kotlinx.coroutines.runBlocking { defaultReadmeHtml("overview", "project") }
+            assertEquals("<p>Already fetched</p>", preview)
+            compose.runOnUiThread { nav.push(Screen.Repo("overview", "project")) }
+            mount { RepoScreen("overview", "project") }
+            val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
+            compose.waitUntil(8_000) { "GET $root/languages" in server.requests }
+            list.performScrollToIndex(4)
+            compose.waitUntil(5_000) { compose.onNodeWithText("Already fetched").isDisplayed() }
+            assertEquals(1, server.requests.count { it == "GET $root/readme" })
+        }
+    }
+
+    @Test fun expiredMediaDoesNotBlockTheReadmeWhileItsLinksAreRenewed() {
+        val root = "/repos/primed/media"
+        val release = CountDownLatch(1)
+        val requests = AtomicInteger()
+        LoopbackApi { _, path, _ ->
+            when {
+                path == root -> 200 to """{"name":"media","full_name":"primed/media","owner":{"login":"primed"}}"""
+                path == "$root/readme" && requests.incrementAndGet() == 1 ->
+                    200 to """<p data-src="https://example.org/video?jwt=a.eyJleHAiOjF9.c">Readable immediately</p>"""
+                path == "$root/readme" -> {
+                    check(release.await(15, TimeUnit.SECONDS))
+                    200 to "<p>Links renewed</p>"
+                }
+                path.startsWith("$root/pulls") -> 200 to "[]"
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                nav.push(Screen.Repo("primed", "media"))
+            }
+            mount { RepoScreen("primed", "media") }
+            try {
+                compose.waitUntil(8_000) { requests.get() >= 2 }
+                compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(4)
+                compose.waitUntil(5_000) { compose.onNodeWithText("Readable immediately").isDisplayed() }
+                release.countDown()
+                compose.waitUntil(5_000) { compose.onNodeWithText("Links renewed").isDisplayed() }
+                assertEquals(2, requests.get())
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    @Test fun verifiedPreviewDisplaysWhileOfficialReadmeIsBlocked() {
+        val root = "/repos/primed/manual"
+        val response = CountDownLatch(1)
+        val sha = "a".repeat(40)
+        LoopbackApi { _, path, _ ->
+            when {
+                path == root -> 200 to """{"name":"manual","full_name":"primed/manual","visibility":"public","owner":{"login":"primed"}}"""
+                path == "$root/readme" -> {
+                    check(response.await(15, TimeUnit.SECONDS))
+                    200 to "<p>Official rendering</p>"
+                }
+                path == "$root/contents/" -> 200 to """[{"name":"README.md","path":"README.md","size":24,"sha":"$sha"}]"""
+                path.startsWith("$root/pulls") -> 200 to "[]"
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                BrowseCache.slot<String>(repoGroup("primed", "manual"), browseKey("readme-preview", "main", sha))!!
+                    .save("<p>Cached rendering</p>")
+                nav.push(Screen.Repo("primed", "manual"))
+            }
+            mount { RepoScreen("primed", "manual") }
+            try {
+                val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
+                compose.waitUntil(8_000) { "GET $root/contents/" in server.requests }
+                list.performScrollToIndex(4)
+                compose.waitUntil(5_000) { compose.onNodeWithText("Cached rendering").isDisplayed() }
+                response.countDown()
+                compose.waitUntil(5_000) { compose.onNodeWithText("Official rendering").isDisplayed() }
+                assertEquals(1, server.requests.count { it == "GET $root/readme" })
+            } finally {
+                response.countDown()
+            }
+        }
+    }
+
+    @Test fun idleRepoRowAndDirectoryPrepareContentBeforeNavigation() {
+        val connectivity = compose.activity.getSystemService(android.net.ConnectivityManager::class.java)
+        org.junit.Assume.assumeTrue(connectivity.activeNetwork != null && !connectivity.isActiveNetworkMetered)
+        val root = "/repos/ready/sample"
+        val html = "<p>Prepared before tapping</p>"
+        val preview = Repo(name = "sample", owner = User(login = "ready"), defaultBranch = "main")
+        val batches = AtomicInteger()
+        LoopbackApi { _, path, body ->
+            when {
+                path == root -> 200 to """{"name":"sample","full_name":"ready/sample","owner":{"login":"ready"}}"""
+                path == "$root/readme" -> 200 to html
+                path == "$root/contents/" -> 200 to """[{"name":"src","path":"src","type":"dir","sha":"dir"}]"""
+                path == "$root/contents/src" -> 200 to """[{"name":"App.kt","path":"src/App.kt","sha":"file"}]"""
+                path == "/graphql" && "DirectoryCommits" in body -> {
+                    batches.incrementAndGet()
+                    200 to """{"data":{"repository":{"object":{"oid":"head","message":"Current head","f0":{"nodes":[{"oid":"dir","message":"Updated src"}]},"f1":{"nodes":[{"oid":"file","message":"Prepared commit"}]}}}}}"""
+                }
+                path.startsWith("$root/pulls") -> 200 to "[]"
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("previous-session", User(login = fixtureLogin))
+                repeat(8) { RepoPrefetch.allowNetwork(compose.activity, directory = true) }
+                assertFalse(RepoPrefetch.allowNetwork(compose.activity, directory = true))
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+            }
+            mount {
+                when (val screen = nav.top.screen) {
+                    is Screen.Repo -> RepoScreen(screen.owner, screen.name)
+                    is Screen.Files -> FilesScreen(screen.owner, screen.name, screen.path, screen.ref)
+                    else -> RepoItem(preview)
+                }
+            }
+            compose.waitUntil(8_000) {
+                com.mobilegh.ui.components.HtmlParser.cached(html, "https://github.com/ready/sample/blob/main/README.md") != null
+            }
+            assertEquals(listOf("GET $root/readme"), server.requests)
+            compose.onNodeWithText("sample", substring = true).performClick()
+            compose.waitUntil(5_000) { batches.get() == 1 }
+            compose.onNodeWithText("浏览代码").performClick()
+            compose.waitUntil(8_000) { batches.get() == 2 }
+            compose.waitForIdle()
+            compose.onNodeWithText("src").performClick()
+            compose.onNodeWithText("App.kt").assertIsDisplayed()
+            compose.onNodeWithText("Prepared commit").assertIsDisplayed()
+            assertEquals(1, server.requests.count { it == "GET $root/readme" })
+            assertEquals(1, server.requests.count { it == "GET $root/contents/src" })
+            assertEquals(2, batches.get())
+        }
+    }
+
+    @Test fun coldFileNamesAreUsableWhileCommitRequestIsBlocked() {
+        val release = CountDownLatch(1)
+        val root = "/repos/ready/blocked"
+        LoopbackApi { _, path, body ->
+            when {
+                path == root -> 200 to """{"name":"blocked","owner":{"login":"ready"}}"""
+                path == "$root/contents/" -> 200 to """[{"name":"index.kt","path":"index.kt","sha":"a"}]"""
+                path == "/graphql" && "DirectoryCommits" in body -> {
+                    check(release.await(15, TimeUnit.SECONDS))
+                    200 to """{"data":{"repository":{"object":{"oid":"head","message":"Current head","f1":{"nodes":[{"oid":"a","message":"Added index"}]}}}}}"""
+                }
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+                nav.push(Screen.Files("ready", "blocked", "", null))
+            }
+            mount { FilesScreen("ready", "blocked", "", null) }
+            try {
+                compose.waitUntil(8_000) { "POST /graphql" in server.requests }
+                compose.onNodeWithText("index.kt").assertIsDisplayed()
+                compose.onNode(progress).assertDoesNotExist()
+                release.countDown()
+                compose.waitUntil(5_000) { compose.onNodeWithText("Added index").isDisplayed() }
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    @Test fun repositoryPrimesOneCommitBatchBeforeOpeningFiles() {
+        val root = "/repos/primed/directory"
+        val metadata = CountDownLatch(1)
+        val refresh = CountDownLatch(1)
+        val batches = AtomicInteger()
+        LoopbackApi { method, path, body ->
+            when {
+                path == root -> {
+                    check(metadata.await(15, TimeUnit.SECONDS))
+                    200 to """{"name":"directory","full_name":"primed/directory","owner":{"login":"primed"}}"""
+                }
+                path == "$root/readme" -> 200 to "<p>Project</p>"
+                path == "$root/contents/" -> 200 to """[{"name":"A","path":"A","sha":"a"},{"name":"B","path":"B","sha":"b"}]"""
+                method == "POST" && path == "/graphql" && "DirectoryCommits" in body -> {
+                    val number = batches.incrementAndGet()
+                    if (number > 1) check(refresh.await(15, TimeUnit.SECONDS))
+                    if (number == 3) return@LoopbackApi 200 to """{"data":{"repository":{"object":{"oid":"head","message":"Head 3","f1":{"nodes":[{"oid":"a","message":"First 3"}]},"f2":null}}}}"""
+                    200 to """{"data":{"repository":{"object":{"oid":"head","message":"Head $number","f1":{"nodes":[{"oid":"a","message":"First $number"}]},"f2":{"nodes":[{"oid":"b","message":"Second $number"}]}}}}}"""
+                }
+                path.startsWith("$root/commits") -> 500 to "{}"
+                path.startsWith("$root/pulls") -> 200 to "[]"
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+                nav.push(Screen.Repo("primed", "directory"))
+            }
+            mount {
+                when (val screen = nav.top.screen) {
+                    is Screen.Files -> FilesScreen("primed", "directory", "", screen.ref)
+                    else -> RepoScreen("primed", "directory")
+                }
+            }
+            try {
+                compose.waitUntil(10_000) { batches.get() == 1 }
+                metadata.countDown()
+                compose.waitUntil(5_000) { compose.onNodeWithText("浏览代码").isDisplayed() }
+                compose.onNodeWithText("浏览代码").performClick()
+                compose.onNodeWithText("Head 1").assertIsDisplayed()
+                compose.onNodeWithText("First 1").assertIsDisplayed()
+                compose.onNodeWithText("Second 1").assertIsDisplayed()
+                assertEquals(1, server.requests.count { it == "GET $root/contents/" })
+                assertEquals(1, batches.get())
+                compose.onNodeWithContentDescription("更多").performClick()
+                compose.onNodeWithText("刷新").performClick()
+                compose.waitUntil(5_000) { batches.get() == 2 }
+                compose.onNodeWithText("First 1").assertIsDisplayed()
+                compose.onNodeWithText("Second 1").assertIsDisplayed()
+                refresh.countDown()
+                compose.waitUntil(5_000) { compose.onNodeWithText("First 2").isDisplayed() }
+                compose.onNodeWithText("Second 2").assertIsDisplayed()
+                assertFalse(server.requests.any { it.startsWith("GET $root/commits") })
+                compose.onNodeWithContentDescription("更多").performClick()
+                compose.onNodeWithText("刷新").performClick()
+                compose.waitUntil(5_000) { compose.onNodeWithText("First 3").isDisplayed() }
+                compose.onNodeWithText("Second 2").assertIsDisplayed()
+                val fallback = server.requests.filter { it.startsWith("GET $root/commits") }
+                assertTrue(fallback.single().endsWith("&path=B"))
+            } finally {
+                metadata.countDown()
+                refresh.countDown()
+            }
         }
     }
 
@@ -482,6 +878,7 @@ class BrowseLoadingOrderTest {
                 compose.onNodeWithContentDescription("更多").performClick()
                 compose.onNodeWithText("刷新").performClick()
                 compose.waitUntil(5_000) { requests.get() == 2 }
+                compose.onNode(progress).assertDoesNotExist()
                 compose.onNodeWithText("before.txt").assertIsDisplayed()
                 compose.onNodeWithText("File commit").assertIsDisplayed()
                 release.countDown()

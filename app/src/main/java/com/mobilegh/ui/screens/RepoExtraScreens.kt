@@ -184,6 +184,10 @@ fun ReleasesScreen(owner: String, name: String, tag: String? = null, releaseId: 
             pager, Modifier.padding(pad), empty = tr("还没有发布版本"), divider = false, boxed = false,
             emptyAction = if (canPush) tr("新建 Release") else tr("刷新"),
             onEmptyAction = if (canPush) ({ nav.push(Screen.EditRelease(owner, name)) }) else null,
+            onRefresh = {
+                latest.refresh()
+                target.refresh()
+            },
             // 指定版本已经放在顶部，列表里不再重复出现
             itemFilter = targetRelease?.let { t -> { r: Release -> r.id != t.id } },
             header = {
@@ -611,7 +615,7 @@ fun InsightsScreen(owner: String, name: String) {
     val contributors = rememberBrowseLoader("contrib", group) { GitHub.contributors(owner, name, 1, it).take(10) }
     val all = listOf<Loader<*>>(views, clones, refs, paths, activity, langs, contributors)
     Page(tr("洞察"), subtitle = "$owner/$name") { pad ->
-        PullToRefreshBox(all.any { it.refreshing }, { all.forEach { it.refresh() } }, Modifier.padding(pad)) {
+        PullToRefreshBox(all.any { it.refreshing }, { all.forEach { it.refresh(fromPull = true) } }, Modifier.padding(pad)) {
             Column(Modifier.fillMaxSize().verticalScrollWithBar()) {
                 SectionTitle(tr("访问量（最近 14 天）"))
                 TrafficCard(views, tr("浏览"), tr("独立访客")) { it.views.orEmpty() }

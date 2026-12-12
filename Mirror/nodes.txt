@@ -6,22 +6,21 @@
 
 jsd-mirror | JsDelivr | jsDelivr · jsdmirror.com | https://cdn.jsdmirror.com
 jsd-mirror-cn | JsDelivr | jsDelivr · jsdmirror.cn | https://cdn.jsdmirror.cn
-ghfast | Prefix | ghfast.top | https://ghfast.top/
-gh-ddlc | Prefix | gh.ddlc.top | https://gh.ddlc.top/
 gh-proxy | Prefix | gh-proxy.com | https://gh-proxy.com/
-gh-proxy-cdn | Prefix | gh-proxy.com · CDN | https://cdn.gh-proxy.com/
-gh-proxy-edge | Prefix | gh-proxy.com · EdgeOne | https://edgeone.gh-proxy.com/
+ghgo | Prefix | ghgo.de5.net | https://ghgo.de5.net/
+acmsz | Prefix | gh.acmsz.top | https://gh.acmsz.top/
+gitproxy-dev | Prefix | api.gitproxy.dev | https://api.gitproxy.dev/
+ghfast | Prefix | ghfast.top | https://ghfast.top/
+gh-proxy-cdn | Prefix | cdn.gh-proxy.org | https://cdn.gh-proxy.org/
+gh-proxy-edge | Prefix | edgeone.gh-proxy.org | https://edgeone.gh-proxy.org/
 gh-proxy-org | Prefix | gh-proxy.org | https://gh-proxy.org/
 monlor | Prefix | gh.monlor.com | https://gh.monlor.com/
 sixyin | Prefix | gh.sixyin.com | https://gh.sixyin.com/
-chjina | Prefix | gh.chjina.com | https://gh.chjina.com/
 dpik | Prefix | gh.dpik.top | https://gh.dpik.top/
 noki | Prefix | gh.noki.icu | https://gh.noki.icu/
-gh-proxy-hk | Prefix | gh-proxy.com · 香港 | https://hk.gh-proxy.com/
-llkk | Prefix | gh.llkk.cc | https://gh.llkk.cc/
+gh-proxy-hk | Prefix | hk.gh-proxy.org | https://hk.gh-proxy.org/
 ghm | Prefix | ghm.078465.xyz | https://ghm.078465.xyz/
 jsd-cf | JsDelivr | jsDelivr · Cloudflare | https://testingcf.jsdelivr.net
 jsd-fastly | JsDelivr | jsDelivr · Fastly | https://fastly.jsdelivr.net
 jsd-gcore | JsDelivr | jsDelivr · Gcore | https://gcore.jsdelivr.net
 jsd | JsDelivr | jsDelivr | https://cdn.jsdelivr.net
-ghproxy-net | Prefix | ghproxy.net | https://ghproxy.net/

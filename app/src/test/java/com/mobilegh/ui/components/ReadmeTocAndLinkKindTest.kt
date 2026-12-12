@@ -6,6 +6,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReadmeTocAndLinkKindTest {
+    @Test fun mirrorPreviewKeepsHeadingLinksAndTables() {
+        val html = renderReadmePreview("# Demo\n\n## Demo\n\n[more](doc.md)\n\n|File|\n|---|\n|A|\n\n<script>bad()</script>")
+        assertEquals(listOf("demo", "demo-1"), readmeHeadings(html).map { it.anchor })
+        assertTrue("<table>" in html && "href=\"doc.md\"" in html && "bad()" !in html)
+    }
+
     @Test fun readmeHeadingsComeFromAnchoredHeadingTagsOnly() {
         val html = """
             <h1 tabindex="-1" dir="auto"><a id="user-content-demo" class="anchor" aria-hidden="true" href="#demo"><svg></svg></a>Demo</h1>

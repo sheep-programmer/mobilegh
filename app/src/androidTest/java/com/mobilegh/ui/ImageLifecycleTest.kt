@@ -5,6 +5,7 @@ import android.util.Base64
 import android.util.LruCache
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -16,9 +17,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.data.ImageFetch
 import com.mobilegh.i18n.tr
+import com.mobilegh.nav.LocalNav
+import com.mobilegh.nav.Navigator
+import com.mobilegh.ui.components.HtmlView
 import com.mobilegh.ui.components.ImageViewerHost
 import com.mobilegh.ui.components.Images
 import com.mobilegh.ui.components.NetImage
@@ -28,6 +33,7 @@ import com.mobilegh.ui.theme.MobileGhTheme
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 import org.junit.Assert.assertEquals
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -35,9 +41,59 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ImageLifecycleTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private val animatedGif = "R0lGODlhDAAIAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAHgAAACwAAAAADAAIAAAIEgABCBxIsKDBgwgTKlzIsGHBgAAh+QQBHgABACwAAAAADAAIAIEAAP8AAAAAAAAAAAAIEgABCBxIsKDBgwgTKlzIsGHBgAA7"
+    private val stillGif = Base64.decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", Base64.DEFAULT)
 
     @Test fun singleTapOpensThenClosesTheFullScreenPhoto() = withViewer {
         closeWithTap()
+    }
+
+    @Test fun widePhotoCannotBeDraggedOffScreenVerticallyAfterZoom() {
+        val photo = Bitmap.createBitmap(600, 100, Bitmap.Config.ARGB_8888)
+        photo.eraseColor(android.graphics.Color.RED)
+        val bytes = ByteArrayOutputStream().use { output ->
+            photo.compress(Bitmap.CompressFormat.PNG, 100, output)
+            photo.recycle()
+            output.toByteArray()
+        }
+        withViewer(bytes = bytes) {
+            val viewer = compose.onNode(isDialog())
+            viewer.performTouchInput { doubleClick() }
+            compose.mainClock.advanceTimeBy(350)
+            viewer.performTouchInput { swipeUp() }
+            compose.waitForIdle()
+            val frame = viewer.captureToImage().toPixelMap()
+            assertEquals(Color.Red, frame[frame.width / 2, frame.height / 2])
+            closeWithTap()
+        }
+    }
+
+    @Test fun bothEndsOfATallPhotoRemainReachableWhenZoomed() {
+        val photo = Bitmap.createBitmap(100, 600, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(photo)
+        val paint = android.graphics.Paint()
+        photo.eraseColor(android.graphics.Color.WHITE)
+        paint.color = android.graphics.Color.RED
+        canvas.drawRect(0f, 0f, 100f, 160f, paint)
+        paint.color = android.graphics.Color.BLUE
+        canvas.drawRect(0f, 440f, 100f, 600f, paint)
+        val bytes = ByteArrayOutputStream().use { output ->
+            photo.compress(Bitmap.CompressFormat.PNG, 100, output)
+            photo.recycle()
+            output.toByteArray()
+        }
+        withViewer(bytes = bytes) {
+            val viewer = compose.onNode(isDialog())
+            viewer.performTouchInput { doubleClick() }
+            compose.mainClock.advanceTimeBy(350)
+            repeat(4) { viewer.performTouchInput { swipeDown() } }
+            val top = viewer.captureToImage().toPixelMap()
+            assertEquals(Color.Red, top[top.width / 2, top.height / 3])
+            repeat(7) { viewer.performTouchInput { swipeUp() } }
+            val bottom = viewer.captureToImage().toPixelMap()
+            assertEquals(Color.Blue, bottom[bottom.width / 2, bottom.height * 2 / 3])
+            closeWithTap()
+        }
     }
 
     @Test fun doubleTapZoomsAndResetsAndPinchingDoesNotDismiss() = withViewer {
@@ -69,12 +125,124 @@ class ImageLifecycleTest {
     }
 
     @Test fun gifRecognizesDoubleTapBeforeClosingOnASingleTap() {
-        val gif = Base64.decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", Base64.DEFAULT)
-        withViewer("gif", gif) {
+        withViewer("gif", stillGif) {
             compose.onNode(isDialog()).performTouchInput { doubleClick() }
             compose.mainClock.advanceTimeBy(500)
             compose.onNode(isDialog()).assertIsDisplayed()
             closeWithTap()
+        }
+    }
+
+    @Test fun extensionlessGifKeepsPlayingWhenZoomedAndReopened() = checkReadmeAnimation("", animatedGif)
+
+    @Test fun linkedPosterDoesNotReplacePlayingGif() {
+        assumeTrue(android.os.Build.VERSION.SDK_INT >= 28)
+        checkReadmeAnimation(".gif", animatedGif, linkedPoster = true)
+    }
+
+    @Test fun singleFrameGifThumbnailStillOpensLinkedPhoto() {
+        LoopbackApi.media { path ->
+            if (path.endsWith(".png")) LoopbackApi.Response(200, "image/png", stripedPhoto())
+            else LoopbackApi.Response(200, "image/gif", stillGif)
+        }.use { server ->
+            val photo = "${server.base}/photo.png"
+            withReadmeThumbnail("${server.base}/thumb.gif", photo) { thumbnail ->
+                openThumbnail(thumbnail)
+                assertEquals(photo, ImageViewer.url)
+                closeWithTap()
+            }
+        }
+    }
+
+    @Test fun filePreviewKeepsPlayingGifAfterClosingViewerAndZooming() {
+        assumeTrue(android.os.Build.VERSION.SDK_INT >= 28)
+        withViewer("gif", Base64.decode(animatedGif, Base64.DEFAULT)) {
+            closeWithTap()
+            val file = compose.onNodeWithTag("thumbnail")
+            assertFramesChange(file)
+            file.performTouchInput { doubleClick() }
+            compose.mainClock.advanceTimeBy(350)
+            assertFramesChange(file)
+        }
+    }
+
+    @Test fun pinchedGifResumesAfterReturningToForeground() {
+        withViewer("gif", Base64.decode(animatedGif, Base64.DEFAULT)) {
+            val viewer = compose.onNode(isDialog())
+            viewer.performTouchInput {
+                val spread = Offset(width * 0.08f, 0f)
+                pinch(center - spread, center + spread, center - spread * 3f, center + spread * 3f)
+            }
+            assertFramesChange(viewer)
+            compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+            compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+            assertFramesChange(viewer)
+            closeWithTap()
+        }
+    }
+
+    @Test fun animatedWebpAtGifUrlKeepsPlayingWhenZoomedAndReopened() = checkReadmeAnimation(
+        ".gif",
+        "UklGRoQAAABXRUJQVlA4WAoAAAACAAAACwAABwAAQU5JTQYAAAAAAAAAAABBTk1GKAAAAAAAAAAAAAsAAAcAACwBAAJWUDhMDwAAAC8LwAEABxD9j/4HIqL/AQBBTk1GKAAAAAAAAAAAAAsAAAcAACwBAABWUDhMDwAAAC8LwAEABxDR//4HIqL/AQA=",
+    )
+
+    private fun checkReadmeAnimation(suffix: String, encoded: String, linkedPoster: Boolean = false) {
+        val bytes = Base64.decode(encoded, Base64.DEFAULT)
+        LoopbackApi.media { path ->
+            if (path.endsWith(".png")) LoopbackApi.Response(200, "image/png", stripedPhoto())
+            else LoopbackApi.Response(200, "image/gif", bytes)
+        }.use { server ->
+            val source = "${server.base}/${UUID.randomUUID()}$suffix"
+            val poster = if (linkedPoster) "${server.base}/poster.png" else null
+            withReadmeThumbnail(source, poster) { thumbnail ->
+                if (android.os.Build.VERSION.SDK_INT >= 28) assertFramesChange(thumbnail)
+                repeat(2) {
+                    openThumbnail(thumbnail)
+                    assertEquals(source, ImageViewer.url)
+                    assertEquals(poster, ImageViewer.linkUrl)
+                    val viewer = compose.onNode(isDialog())
+                    assertFramesChange(viewer)
+                    viewer.performTouchInput { doubleClick() }
+                    compose.mainClock.advanceTimeBy(350)
+                    assertFramesChange(viewer)
+                    closeWithTap()
+                }
+                if (android.os.Build.VERSION.SDK_INT >= 28) assertFramesChange(thumbnail)
+                assertEquals(1, server.requests.size)
+            }
+        }
+    }
+
+    private fun withReadmeThumbnail(source: String, link: String?, check: (SemanticsNodeInteraction) -> Unit) {
+        val nav = Navigator()
+        val image = """<img src="$source" alt="thumbnail" width="100%">"""
+        val html = if (link != null) """<a href="$link">$image</a>""" else image
+        compose.setContent {
+            CompositionLocalProvider(LocalNav provides nav) {
+                MobileGhTheme {
+                    HtmlView(html, Modifier.testTag("readme"), allowTranslation = false)
+                    ImageViewerHost()
+                }
+            }
+        }
+        try {
+            compose.waitUntil(5_000) { Images.cached(source, 1024) != null }
+            compose.waitForIdle()
+            check(compose.onNodeWithTag("readme"))
+        } finally {
+            compose.runOnUiThread {
+                ImageViewer.close()
+                nav.dispose()
+            }
+        }
+    }
+
+    private fun assertFramesChange(node: SemanticsNodeInteraction) {
+        val seen = mutableSetOf<Color>()
+        compose.waitUntil(5_000) {
+            val frame = node.captureToImage().toPixelMap()
+            seen += frame[frame.width / 2, frame.height / 2]
+            Color.Red in seen && Color.Blue in seen
         }
     }
 
@@ -93,6 +261,13 @@ class ImageLifecycleTest {
         compose.onNode(isDialog()).assertDoesNotExist()
     }
 
+    private fun openThumbnail(thumbnail: SemanticsNodeInteraction) {
+        thumbnail.performTouchInput { click() }
+        compose.waitUntil(8_000) {
+            compose.onAllNodesWithText(tr("保存到相册")).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
     private fun withViewer(format: String = "png", bytes: ByteArray = stripedPhoto(), check: () -> Unit) {
         LoopbackApi.media { LoopbackApi.Response(200, "image/$format", bytes) }.use { server ->
             val source = "${server.base}/${UUID.randomUUID()}.$format"
@@ -103,10 +278,7 @@ class ImageLifecycleTest {
                 }
             }
             try {
-                compose.onNodeWithTag("thumbnail").performTouchInput { click() }
-                compose.waitUntil(8_000) {
-                    compose.onAllNodesWithText(tr("保存到相册")).fetchSemanticsNodes().isNotEmpty()
-                }
+                openThumbnail(compose.onNodeWithTag("thumbnail"))
                 assertEquals(source, ImageViewer.url)
                 check()
             } finally {

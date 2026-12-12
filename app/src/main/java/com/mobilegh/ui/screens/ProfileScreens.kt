@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,11 +41,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,7 +53,6 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,7 +61,10 @@ import com.mobilegh.R
 import com.mobilegh.data.Contributions
 import com.mobilegh.data.Event
 import com.mobilegh.ui.components.Oc
-import com.mobilegh.ui.components.ReadmeInlineZoomBox
+import com.mobilegh.ui.components.ReadmeChunkZoomBox
+import com.mobilegh.ui.components.ReadmeZoomState
+import com.mobilegh.ui.components.readmeZoomViewport
+import com.mobilegh.ui.components.rememberReadmeZoom
 import com.mobilegh.ui.components.ReadmeZoomResetPill
 import com.mobilegh.data.GitHub
 import com.mobilegh.data.PinnedRepo
@@ -115,10 +116,10 @@ import com.mobilegh.ui.components.MenuGroup
 import com.mobilegh.ui.components.MoreMenu
 import com.mobilegh.ui.components.TranslationMoreMenu
 import com.mobilegh.ui.components.HtmlView
-import com.mobilegh.ui.components.HtmlParser
 import com.mobilegh.ui.components.OcButton
 import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.PagedList
+import com.mobilegh.ui.components.RefreshBox
 import com.mobilegh.ui.components.Pill
 import com.mobilegh.ui.components.RatioRow
 import com.mobilegh.ui.components.RegisterScrollTop
@@ -302,31 +303,26 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
         OrgScreen(login)
         return
     }
+    val profileReadme = rememberReadmeLoader(login, login)
     val contrib = rememberContrib(login)
     val pinned = rememberBrowseLoader("pinned:$login", RepoWrite.SOCIAL) { GitHub.pinned(login) }
     val orgs = rememberBrowseLoader("orgs:$login", RepoWrite.SOCIAL) { if (isSelf) GitHub.myOrgs(it) else GitHub.userOrgs(login, it) }
-    val profileReadme = rememberBrowseLoader("readme:$login", repoGroup(login, login)) { force ->
-        val html = GitHub.readme(login, login, null, force)
-        if (html != null) {
-            HtmlParser.parseCached(html, readmeBaseUrl(login, login, "HEAD", html))
-        }
-        html
-    }
     val userStatus = rememberBrowseLoader("status:$login", RepoWrite.SOCIAL) { UserStatusApi.getStatus(login, isViewer = isSelf) }
     var showStatusDialog by remember { mutableStateOf(false) }
     val following = if (isSelf) null else rememberBrowseLoader("following:$login", RepoWrite.SOCIAL) { GitHub.isFollowing(login) }
     val followBusy = retain("following-busy:$login") { mutableStateOf(false) }
-    fun refreshProfile() {
-        user.refresh()
+    fun refreshProfile(fromPull: Boolean = false) {
+        user.refresh(fromPull)
         contrib.refresh()
         pinned.refresh()
         orgs.refresh()
-        profileReadme.refresh()
+        profileReadme.refresh(fromPull)
         userStatus.refresh()
         if (!followBusy.value) following?.refresh()
     }
     var showOrgs by remember(login) { mutableStateOf(false) }
     val state = rememberLazyListState()
+    val zoom = rememberReadmeZoom(state)
     if (isSelf) {
         OnRepoChanged(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.SOCIAL) { user.refreshSilently() }
         OnRepoChanged(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.REPOS) { user.refreshSilently() }
@@ -335,7 +331,7 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
 
     Page(
         if (me) tr("我的") else login,
-        translationInMenu = !profileReadme.data.isNullOrBlank(),
+        translationInMenu = !profileReadme.data?.html.isNullOrBlank(),
         back = !me || nav.stack.isNotEmpty(),
         contentWindowInsets = if (me && nav.stack.isEmpty()) WindowInsets(0) else null,
         actions = {
@@ -354,9 +350,14 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
         when {
             u == null && user.error != null -> ErrorState(user.error!!, Modifier.padding(pad).fillMaxSize()) { user.load(true) }
             u == null -> Loading(Modifier.padding(pad).fillMaxSize())
-            else -> PullToRefreshBox(user.refreshing, ::refreshProfile, Modifier.padding(pad)) {
+            else -> RefreshBox(
+                user.refreshing || profileReadme.refreshing,
+                { refreshProfile(fromPull = true) },
+                Modifier.padding(pad),
+                user.error ?: profileReadme.error,
+            ) {
                 RegisterScrollTop(state)
-                ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state) {
+                ScrollbarLazyColumn(Modifier.fillMaxSize().readmeZoomViewport(zoom), state = state) {
                     item { ProfileHeader(
                         u, isSelf, following?.data, following?.error != null,
                         followBusy = followBusy.value,
@@ -383,8 +384,10 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
                             }
                         }
                     }
-                    profileReadme.data?.let { html ->
-                        item { ProfileReadmeCard(login, html) }
+                    profileReadme.data?.let { readme ->
+                        item(key = "profile-readme") {
+                            ProfileReadmeCard(login, readme, zoom)
+                        }
                     }
                     val pins = pinned.data.orEmpty()
                     if (pins.isNotEmpty()) {
@@ -1048,11 +1051,10 @@ fun ActivityScreen(login: String) {
 }
 
 @Composable
-private fun ProfileReadmeCard(login: String, html: String) {
+private fun ProfileReadmeCard(login: String, readme: LoadedReadme, zoom: ReadmeZoomState) {
     val g = Gh.c
+    val baseUrl = remember(login, readme) { readmeBaseUrl(login, login, "HEAD", readme.html, readme.path) }
     var expanded by rememberSaveable(login) { mutableStateOf(true) }
-    var readmeScale by rememberSaveable(login) { mutableFloatStateOf(1f) }
-    var readmeOffset by remember { mutableStateOf(Offset.Zero) }
     Card(
         Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
     ) {
@@ -1060,6 +1062,7 @@ private fun ProfileReadmeCard(login: String, html: String) {
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 46.dp)
                     .clickable { expanded = !expanded }
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1068,27 +1071,26 @@ private fun ProfileReadmeCard(login: String, html: String) {
                 Spacer(Modifier.width(8.dp))
                 Text(
                     "$login / README.md",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 13.sp,
                     color = g.fg,
                     modifier = Modifier.weight(1f),
                 )
-                if (expanded && readmeScale > 1.05f) {
+                if (expanded && zoom.scale > 1.02f) {
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
                             .background(g.accent.copy(alpha = 0.12f))
-                            .clickable {
-                                readmeScale = 1f
-                                readmeOffset = Offset.Zero
-                            }
+                            .clickable(onClick = zoom::reset)
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Oc(R.drawable.oc_sync, g.accent, 12.dp)
                         Text(
-                            text = "${(readmeScale * 100).toInt()}% · " + tr("还原"),
+                            text = "${(zoom.scale * 100).toInt()}%  " + tr("还原"),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = g.accent,
@@ -1101,24 +1103,13 @@ private fun ProfileReadmeCard(login: String, html: String) {
             if (expanded) {
                 HDivider()
                 Box(Modifier.fillMaxWidth()) {
-                    ReadmeInlineZoomBox(
-                        scale = readmeScale,
-                        offset = readmeOffset,
-                        onTransform = { newScale, newOffset ->
-                            readmeScale = newScale
-                            readmeOffset = newOffset
-                        },
-                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    ) {
-                        HtmlView(html, baseUrl = readmeBaseUrl(login, login, "HEAD", html), linkedImagesOpenLink = true)
+                    ReadmeChunkZoomBox(zoom, "profile-readme", Modifier.padding(14.dp)) {
+                        HtmlView(readme.html, baseUrl = baseUrl, linkedImagesOpenLink = true)
                     }
-                    if (readmeScale > 1.05f) {
+                    if (zoom.scale > 1.02f) {
                         ReadmeZoomResetPill(
-                            scale = readmeScale,
-                            onReset = {
-                                readmeScale = 1f
-                                readmeOffset = Offset.Zero
-                            },
+                            scale = zoom.scale,
+                            onReset = zoom::reset,
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(12.dp),

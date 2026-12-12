@@ -11,6 +11,8 @@ import com.mobilegh.ui.screens.DiscussionCursorPager
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -31,6 +33,85 @@ class BrowseCacheTest {
 
     private suspend fun waitFor(condition: () -> Boolean) {
         withTimeout(5000) { while (!condition()) delay(1) }
+    }
+
+    @Test fun newPagesSkipTheDiskQueueWhileAnUnrelatedWriteIsBlocked() = runBlocking {
+        val store = BrowseStore(folder.root)
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val blocked = BrowseCodec<String>({ value ->
+            started.countDown()
+            check(release.await(10, TimeUnit.SECONDS))
+            codec.encode(value)
+        }, codec.decode)
+        store.slot(group, "busy", blocked).save("busy")
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            val readme = Loader(this) { "ready" }.cached(store.slot(group, "readme", codec))
+            val feed = Pager(this) { _, _ -> listOf("new") }
+            val discussions = DiscussionCursorPager<String>(this, 20) { it }
+            readme.load()
+            feed.loadCached(store.slot(group, "feed", BrowseCodec(serializer<BrowsePages<String>>())))
+            discussions.restart(
+                { DiscussionPage(listOf("topic"), null, false, 1) },
+                slot = store.slot(group, "discussions", BrowseCodec(serializer<List<DiscussionPage<String>>>())),
+            )
+            waitFor { readme.data == "ready" && feed.loadedOnce && discussions.loaded }
+            assertEquals(listOf("new"), feed.items.toList())
+            assertEquals(listOf("topic"), discussions.items)
+        } finally {
+            release.countDown()
+        }
+        assertNull(store.slot(group, "barrier", codec).read())
+    }
+
+    @Test fun slowDecodeDoesNotHoldOtherPagesOrReplaceANewerSave() = runBlocking {
+        val store = BrowseStore(folder.root)
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val slow = store.slot(group, "code", BrowseCodec(codec.encode) { value ->
+            started.countDown()
+            check(release.await(10, TimeUnit.SECONDS))
+            codec.decode(value)
+        })
+        val fast = store.slot(group, "readme", codec)
+        slow.save("old")
+        fast.save("document")
+        store.slot(group, "barrier", codec).read()
+        store.dropMemory()
+        val pending = async(start = CoroutineStart.UNDISPATCHED) { slow.read() }
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            assertEquals("document", withTimeout(5000) { fast.read()?.data })
+            slow.save("edited")
+            store.dropMemory()
+        } finally {
+            release.countDown()
+        }
+        assertNull(pending.await())
+        assertEquals("edited", slow.read()?.data)
+    }
+
+    @Test fun diskIndexSurvivesRestartAndTrimmingKeepsTheMemoryHit() = runBlocking {
+        val original = BrowseStore(folder.root)
+        original.slot(group, "readme", codec).save("cached")
+        assertNull(original.slot(group, "barrier", codec).read())
+        val store = BrowseStore(folder.root, maxDiskBytes = 1)
+        val readme = store.slot(group, "readme", codec)
+        val missing = store.slot(group, "missing", codec)
+        assertNull(missing.read())
+        assertFalse(missing.mayHaveSnapshot())
+        assertTrue(readme.mayHaveSnapshot())
+        val loader = Loader<String>(this) { error("already cached") }.cached(readme)
+        loader.load()
+        waitFor { !loader.loading }
+        assertEquals("cached", loader.data)
+        readme.save("fresh")
+        assertNull(missing.read())
+        assertTrue(readme.mayHaveSnapshot())
+        assertEquals("fresh", readme.peek()?.data)
+        store.dropMemory()
+        assertFalse(readme.mayHaveSnapshot())
     }
 
     @Test fun memoryLimitTracksReplacementEvictionAndInvalidation() = runBlocking {
@@ -110,6 +191,105 @@ class BrowseCacheTest {
         waitFor { !loader.silentRefreshing }
         assertEquals("after", slot.peek()?.data)
         assertEquals(1, calls)
+    }
+
+    @Test fun pullRefreshReplacesSilentWorkAndReportsFailureWithoutClearingContent() = runBlocking {
+        val slot = BrowseStore(folder.root).slot(group, "readme", codec)
+        slot.save("cached")
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var calls = 0
+        val loader = Loader(this) { force ->
+            check(force)
+            when (++calls) {
+                1 -> {
+                    started.complete(Unit)
+                    release.await()
+                    "obsolete"
+                }
+                2 -> {
+                    release.await()
+                    throw ApiException(503, "offline")
+                }
+                else -> "updated"
+            }
+        }.cached(slot)
+        loader.load()
+        loader.refreshSilently()
+        withTimeout(5000) { started.await() }
+        loader.refresh(fromPull = true)
+        loader.refresh(fromPull = true)
+        loader.refreshSilently()
+        assertTrue(loader.refreshing)
+        assertFalse(loader.silentRefreshing)
+        assertEquals("cached", loader.data)
+        release.complete(Unit)
+        waitFor { !loader.refreshing }
+        assertEquals(2, calls)
+        assertEquals("offline", loader.error)
+        assertEquals("cached", loader.data)
+        assertEquals("cached", slot.peek()?.data)
+        loader.refresh(fromPull = true)
+        waitFor { !loader.refreshing }
+        assertNull(loader.error)
+        assertEquals("updated", slot.peek()?.data)
+    }
+
+    @Test fun pullOnCachedFeedFetchesOnlyTheNewestPageAndResumesAtItsCursor() = runBlocking {
+        val slot = BrowseStore(folder.root).slot(group, "feed", BrowseCodec(serializer<BrowsePages<String>>()))
+        val saved = BrowsePages(listOf("one", "two"), 2, true, 2, PageMetadata(nextCursor = "old"))
+        slot.save(saved)
+        val release = CompletableDeferred<Unit>()
+        val pager = Pager<String>(this, 1)
+        val requests = mutableListOf<Pair<String?, Boolean>>()
+        pager.loadCached(slot, fetchAfter = { cursor, force ->
+            requests += cursor to force
+            release.await()
+            if (cursor == null) PagerPage(listOf("new"), true, metadata = PageMetadata(nextCursor = "next"))
+            else PagerPage(listOf("one"), false)
+        })
+        var commits = 0
+        pager.pullRefresh { commits++ }
+        pager.pullRefresh { commits++ }
+        pager.refreshSilently()
+        pager.loadMore()
+        assertTrue(pager.refreshing)
+        assertFalse(pager.silentRefreshing)
+        assertEquals(saved.items, pager.items.toList())
+        release.complete(Unit)
+        waitFor { !pager.refreshing }
+        assertEquals(1, commits)
+        assertEquals(listOf(null to true), requests)
+        assertEquals(listOf("new"), pager.items.toList())
+        assertEquals(1, slot.peek()?.data?.pages)
+        pager.loadMore()
+        waitFor { !pager.loading }
+        assertEquals(listOf(null to true, "next" to false), requests)
+        assertEquals(listOf("new", "one"), pager.items.toList())
+    }
+
+    @Test fun failedPullKeepsCachedPagesAndRetryRemainsVisible() = runBlocking {
+        val slot = BrowseStore(folder.root).slot(group, "pages", BrowseCodec(serializer<BrowsePages<String>>()))
+        val saved = BrowsePages(listOf("one", "two"), 2, true, 2)
+        slot.save(saved)
+        var fail = true
+        val pager = Pager(this, 1) { page, force ->
+            check(force)
+            if (fail && page == 2) throw ApiException(503, "offline")
+            listOf("new-$page")
+        }
+        pager.loadCached(slot)
+        pager.pullRefresh(keepPages = true)
+        waitFor { !pager.refreshing }
+        assertEquals("offline", pager.error)
+        assertEquals(saved, slot.peek()?.data)
+        assertEquals(saved.items, pager.items.toList())
+        fail = false
+        pager.retry()
+        assertTrue(pager.refreshing)
+        waitFor { !pager.refreshing }
+        assertNull(pager.error)
+        assertEquals(listOf("new-1", "new-2"), pager.items.toList())
     }
 
     @Test fun diskRestoreSurvivesTimeoutAndCorruptSnapshotsFallBackToNetwork() = runBlocking {
@@ -259,6 +439,35 @@ class BrowseCacheTest {
         assertTrue(reopened.items.isEmpty())
         reopened.restart(source, slot = all)
         assertEquals(listOf("one", "two"), reopened.items)
+    }
+
+    @Test fun discussionPullKeepsCachedRowsAndRetriesFromTheFirstCursor() = runBlocking {
+        val slot = BrowseStore(folder.root).slot(group, "topics", BrowseCodec(serializer<List<DiscussionPage<String>>>()))
+        slot.save(listOf(DiscussionPage(listOf("cached"), "next", true, 2)))
+        val release = CompletableDeferred<Unit>()
+        val list = DiscussionCursorPager<String>(this, 20) { it }
+        var calls = 0
+        list.restart({ cursor ->
+            check(cursor == null)
+            release.await()
+            if (++calls == 1) throw ApiException(503, "offline")
+            DiscussionPage(listOf("updated"), null, false, 1)
+        }, slot = slot)
+        list.refresh(fromPull = true)
+        assertTrue(list.refreshing)
+        assertFalse(list.loading)
+        assertEquals(listOf("cached"), list.items)
+        release.complete(Unit)
+        waitFor { !list.refreshing }
+        assertEquals("offline", list.error)
+        assertEquals(listOf("cached"), list.items)
+        list.retry()
+        assertTrue(list.loading)
+        assertFalse(list.refreshing)
+        waitFor { !list.loading }
+        assertNull(list.error)
+        assertEquals(listOf("updated"), list.items)
+        assertEquals(2, calls)
     }
 
     @Test fun writeExpiresOnlyMatchingDataAndRejectsAnOlderResponse() = runBlocking {

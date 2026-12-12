@@ -1,6 +1,7 @@
 package com.mobilegh.data
 
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -39,6 +40,7 @@ internal class BrowseSlot<T>(
     fun current() = generation == Session.generation && base == Api.BASE
     fun stale(value: BrowseValue<T>) = System.currentTimeMillis() - value.savedAt !in 0..freshMs
     fun peek() = store.peek(this)
+    fun mayHaveSnapshot() = store.mayHaveSnapshot(key)
     suspend fun read() = store.read(this)
     fun version() = store.version(key)
     fun save(value: T, version: Long = version()) = store.save(this, value, version)
@@ -76,7 +78,11 @@ internal class BrowseStore(
     private val maxDiskBytes: Long = 64L * 1024 * 1024,
 ) {
     private val disk = Dispatchers.IO.limitedParallelism(1)
+    private val readers = Dispatchers.IO.limitedParallelism(2)
     private val writer = CoroutineScope(SupervisorJob() + disk)
+    private class Decode(val key: String)
+    private val decoding = mutableSetOf<Decode>()
+    private var snapshotKeys: MutableSet<String>? = null
     private class MemoryEntry(var snapshot: BrowseValue<*>, val bytes: Int)
     private val memory = LinkedHashMap<String, MemoryEntry>(64, 0.75f, true)
     private var memoryBytes = 0
@@ -85,6 +91,21 @@ internal class BrowseStore(
     private var revision = 0L
     private var cleared = 0L
     private var bytesUntilTrim = 0
+
+    init {
+        writer.launch {
+            val keys = runCatching {
+                if (directory.exists()) directory.list()?.toMutableSet() else mutableSetOf()
+            }.getOrNull() ?: return@launch
+            synchronized(this@BrowseStore) {
+                keys.addAll(pending.keys)
+                snapshotKeys = keys
+            }
+        }
+    }
+
+    @Synchronized
+    fun mayHaveSnapshot(key: String) = snapshotKeys?.contains(key) != false || memory.containsKey(key)
 
     fun <T> slot(group: String, key: String, codec: BrowseCodec<T>, freshMs: Long = BrowseCache.FRESH_MS) =
         BrowseSlot(this, group.snapshotDigest() + "-" + key.snapshotDigest(), codec, freshMs)
@@ -116,21 +137,31 @@ internal class BrowseStore(
     suspend fun <T> read(slot: BrowseSlot<T>): BrowseValue<T>? {
         val version = slot.version()
         return withContext(disk) {
-            if (!slot.current()) return@withContext null
-            peek(slot)?.let { return@withContext it }
-            val file = File(directory, slot.key)
-            val size: Long
-            val value = try {
-                size = file.length()
-                if (!file.isFile || size !in 1..MAX_ENTRY_BYTES) return@withContext null
-                BrowseValue(slot.codec.decode(file.readText()), file.lastModified())
-            } catch (_: Exception) {
-                runCatching { file.delete() }
-                return@withContext null
-            }
+            val ticket = Decode(slot.key)
             synchronized(this@BrowseStore) {
-                if (!slot.current() || slot.version() != version) null
-                else peek(slot) ?: value.also { remember(slot.key, MemoryEntry(it, size.toInt())) }
+                if (!slot.current() || slot.version() != version) return@withContext null
+                peek(slot)?.let { return@withContext it }
+                decoding.add(ticket)
+            }
+            val file = File(directory, slot.key)
+            try {
+                val size = file.length()
+                if (size !in 1..MAX_ENTRY_BYTES || !file.isFile) return@withContext null
+                val savedAt = file.lastModified()
+                val value = withContext(readers) { BrowseValue(slot.codec.decode(file.readText()), savedAt) }
+                synchronized(this@BrowseStore) {
+                    if (!slot.current() || slot.version() != version) null
+                    else peek(slot) ?: value.takeIf { ticket in decoding }?.also {
+                        remember(slot.key, MemoryEntry(it, size.toInt()))
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (synchronized(this@BrowseStore) { ticket in decoding }) runCatching { file.delete() }
+                peek(slot)
+            } finally {
+                synchronized(this@BrowseStore) { decoding.remove(ticket) }
             }
         }
     }
@@ -139,6 +170,8 @@ internal class BrowseStore(
     fun <T> save(slot: BrowseSlot<T>, data: T, version: Long) {
         if (!slot.current() || slot.version() != version) return
         val key = slot.key
+        snapshotKeys?.add(key)
+        decoding.removeAll { it.key == key }
         val savedAt = System.currentTimeMillis()
         val entry = MemoryEntry(BrowseValue(data, savedAt), memory[key]?.bytes ?: 4096)
         remember(key, entry)
@@ -175,7 +208,10 @@ internal class BrowseStore(
             cleared = revision
             revisions.clear()
         } else prefixes.forEach { revisions[it] = revision }
-        if (!keepData) pending.keys.removeAll(::matches)
+        if (!keepData) {
+            pending.keys.removeAll(::matches)
+            snapshotKeys?.removeAll(::matches)
+        }
         val entries = memory.entries.iterator()
         while (entries.hasNext()) {
             val entry = entries.next()
@@ -203,10 +239,12 @@ internal class BrowseStore(
         var size = files.sumOf { it.length() }
         if (size > maxDiskBytes || files.size > 2048) {
             var count = files.size
-            for (file in files.sortedBy { it.lastModified() }) {
+            val oldest = files.map { it to it.lastModified() }.sortedBy { it.second }
+            for ((file, _) in oldest) {
                 if (size <= maxDiskBytes * 9 / 10 && count <= 1900) break
                 val bytes = file.length()
                 if (file.delete()) {
+                    synchronized(this) { if (file.name !in pending) snapshotKeys?.remove(file.name) }
                     size -= bytes
                     count--
                 }

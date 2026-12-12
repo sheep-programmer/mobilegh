@@ -72,9 +72,34 @@ internal fun rememberRepoReadme(
             }
             retained.value = result
             rendered = result
+        } else {
+            retained.value = rendered
         }
     }
     return rendered.takeIf { html != null }
+}
+
+private val markdownExtensions = listOf(
+    org.commonmark.ext.gfm.tables.TablesExtension.create(),
+    org.commonmark.ext.gfm.strikethrough.StrikethroughExtension.create(),
+)
+private val readmeParser by lazy { org.commonmark.parser.Parser.builder().extensions(markdownExtensions).build() }
+private val readmeRenderer by lazy {
+    org.commonmark.renderer.html.HtmlRenderer.builder().extensions(markdownExtensions).sanitizeUrls(true).build()
+}
+
+internal fun renderReadmePreview(markdown: String): String {
+    val body = org.jsoup.Jsoup.parseBodyFragment(readmeRenderer.render(readmeParser.parse(markdown))).body()
+    body.select("script,style,iframe,object,embed,base,form").remove()
+    val anchors = mutableSetOf<String>()
+    body.select("h1,h2,h3,h4,h5,h6").forEach { heading ->
+        val slug = headingSlug(heading.text())
+        var anchor = slug
+        var index = 0
+        while (!anchors.add(anchor)) anchor = "$slug-${++index}"
+        heading.attr("id", "user-content-$anchor")
+    }
+    return body.html()
 }
 
 private const val READ_ME_EAGER_LIMIT = 24

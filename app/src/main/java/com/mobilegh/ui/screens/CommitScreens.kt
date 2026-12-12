@@ -1,7 +1,6 @@
 package com.mobilegh.ui.screens
 
 import androidx.compose.foundation.background
-import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.ScrollbarLazyColumn
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,11 +23,8 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.produceState
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -162,10 +158,8 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
         },
     ) { pad ->
         LoadBox(data, Modifier.padding(pad).fillMaxSize()) { c ->
-            val files by produceState<List<ParsedFile>?>(null, c) {
-                value = withContext(Dispatchers.Default) { c.files.orEmpty().map { ParsedFile(it) } }
-            }
-            val fileCount = files?.size ?: c.files?.size ?: 0
+            val files = remember(c) { c.files.orEmpty().map { ParsedFile(it) } }
+            val fileCount = files.size
             val state = rememberLazyListState()
             RegisterScrollTop(state)
             ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state) {
@@ -215,12 +209,7 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
                     HDivider()
                 }
                 item { Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.End) { DiffModeToggle() } }
-                val parsedFiles = files
-                if (parsedFiles == null) {
-                    item(key = "commit-files-loading") { Loading(Modifier.fillMaxWidth().height(72.dp)) }
-                } else {
-                    fileDiffs(parsedFiles, collapsed, g) { f -> nav.push(Screen.FileView(owner, name, f.filename, sha)) }
-                }
+                fileDiffs(files, collapsed, g) { file -> nav.push(Screen.FileView(owner, name, file.filename, sha)) }
                 item { Spacer(Modifier.height(32.dp)) }
             }
         }

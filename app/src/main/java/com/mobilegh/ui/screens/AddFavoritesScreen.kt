@@ -54,13 +54,14 @@ import com.mobilegh.data.FavoriteRepo
 import com.mobilegh.data.GitHub
 import com.mobilegh.data.HomeLayout
 import com.mobilegh.data.HomePrefs
+import com.mobilegh.data.RepoWrite
 import com.mobilegh.data.Session
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.friendly
-import com.mobilegh.nav.rememberLoader
+import com.mobilegh.nav.rememberBrowseLoader
 import kotlinx.coroutines.CancellationException
 import com.mobilegh.ui.components.Avatar
 import com.mobilegh.ui.components.CompactSearchField
@@ -102,11 +103,12 @@ fun AddFavoritesScreen() {
     var version by rememberSaveable { mutableIntStateOf(0) }
     val layout = remember(version) { HomePrefs.layout() }
     val login = Session.login.orEmpty()
-    val pinned = rememberLoader("fav-pinned") { if (login.isBlank()) emptyList() else runCatching { GitHub.pinned(login) }.getOrDefault(emptyList()) }
-    val mine = rememberLoader("fav-mine") { GitHub.myRepos("owner,collaborator,organization_member", "pushed", "all", 1, it) }
-    val starred = rememberLoader("fav-starred") { GitHub.starred(Session.login, 1, it) }
-    val search = rememberLoader("fav-search:$query") { force ->
-        if (query.isBlank()) emptyList() else GitHub.searchRepos(query, null, 1, force).items
+    val pinned = rememberBrowseLoader("fav-pinned", RepoWrite.SOCIAL, "pinned:$login") { if (login.isBlank()) emptyList() else GitHub.pinned(login) }
+    val mine = rememberBrowseLoader("fav-mine", RepoWrite.REPOS) { GitHub.myRepos("owner,collaborator,organization_member", "pushed", "all", 1, it) }
+    val starred = rememberBrowseLoader("fav-starred", RepoWrite.STARS) { GitHub.starred(Session.login, 1, it) }
+    val searchText = query
+    val search = rememberBrowseLoader("fav-search:$searchText", RepoWrite.REPOS) { force ->
+        if (searchText.isBlank()) emptyList() else GitHub.searchRepos(searchText, null, 1, force).items
     }
 
     fun toggle(owner: String, name: String, fullName: String) {
@@ -412,6 +414,7 @@ internal fun FreeDraggableFavoritesList(
     var dragTargetIndex by remember { mutableIntStateOf(-1) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     val rowHeights = remember { mutableStateMapOf<Int, Float>() }
+    var dragHeights by remember { mutableStateOf(emptyList<Float>()) }
 
     // 列表数量变化（删除/同步）时重置拖拽状态
     LaunchedEffect(favorites.size) {
@@ -423,10 +426,8 @@ internal fun FreeDraggableFavoritesList(
         }
     }
 
-    fun measuredHeights(): List<Float> = List(favorites.size) { idx -> rowHeights[idx]?.takeIf { it > 0f } ?: 64f }
-
     fun clampOffset(from: Int, rawOffset: Float): Float {
-        val heights = measuredHeights()
+        val heights = dragHeights
         if (from !in heights.indices) return 0f
         var topBefore = 0f
         for (i in 0 until from) topBefore += heights[i]
@@ -437,6 +438,7 @@ internal fun FreeDraggableFavoritesList(
 
     fun startDrag(index: Int) {
         if (index !in favorites.indices) return
+        dragHeights = List(favorites.size) { rowHeights[it]?.takeIf { height -> height > 0f } ?: 64f }
         dragFromIndex = index
         dragTargetIndex = index
         dragOffsetY = 0f
@@ -449,7 +451,7 @@ internal fun FreeDraggableFavoritesList(
         if (from !in favorites.indices) return
         val nextOffset = clampOffset(from, dragOffsetY + deltaY)
         dragOffsetY = nextOffset
-        val nextTarget = freeDragTargetIndex(from, nextOffset, measuredHeights())
+        val nextTarget = freeDragTargetIndex(from, nextOffset, dragHeights)
         if (nextTarget != dragTargetIndex) {
             dragTargetIndex = nextTarget
             tick()
@@ -475,7 +477,7 @@ internal fun FreeDraggableFavoritesList(
             .background(g.canvas, shape)
             .border(1.dp, g.border, shape),
     ) {
-        val draggedHeight = rowHeights[dragFromIndex]?.takeIf { it > 0f } ?: 64f
+        val draggedHeight = dragHeights.getOrNull(dragFromIndex) ?: 64f
         favorites.forEachIndexed { i, f ->
             val isDragging = dragFromIndex == i
             val targetShift = when {
@@ -484,14 +486,16 @@ internal fun FreeDraggableFavoritesList(
                 dragFromIndex > dragTargetIndex && i in dragTargetIndex until dragFromIndex -> draggedHeight
                 else -> 0f
             }
-            val animatedShift by animateFloatAsState(
-                targetValue = targetShift,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMedium,
-                ),
-                label = "fav_sibling_shift_$i",
-            )
+            val animatedShift by key(i, f.fullName) {
+                animateFloatAsState(
+                    targetValue = targetShift,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMedium,
+                    ),
+                    label = "fav_sibling_shift_$i",
+                )
+            }
             val liftScale by animateFloatAsState(
                 targetValue = if (isDragging) 1.02f else 1f,
                 animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium),
@@ -508,7 +512,7 @@ internal fun FreeDraggableFavoritesList(
                     }
                     .onGloballyPositioned { rowHeights[i] = it.size.height.toFloat() },
             ) {
-                if (i > 0 && !isDragging) HDivider()
+                if (i > 0) HDivider()
                 Row(
                     Modifier
                         .fillMaxWidth()

@@ -6,8 +6,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import com.mobilegh.data.ApiException
 import com.mobilegh.data.GitLinks
+import com.mobilegh.data.repoGroup
 import com.mobilegh.i18n.tr
-import com.mobilegh.nav.rememberLoader
+import com.mobilegh.nav.rememberBrowseLoader
 import com.mobilegh.ui.components.ErrorState
 import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.Page
@@ -18,8 +19,8 @@ import com.mobilegh.ui.components.Page
  */
 @Composable
 fun BlobScreen(owner: String, name: String, rest: String, lines: IntRange?) {
-    val resolved = rememberLoader("blob:$rest") { f ->
-        GitLinks.resolve(owner, name, rest, f)
+    val resolved = rememberBrowseLoader("blob:$rest", repoGroup(owner, name)) { force ->
+        GitLinks.resolve(owner, name, rest, force)
             ?: throw ApiException(404, tr("未找到该路径（可能不存在，或分支名与路径无法区分）"))
     }
     val target = resolved.data

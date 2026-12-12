@@ -1,10 +1,13 @@
 package com.mobilegh.ui
 
+import android.graphics.Bitmap
+import android.util.Base64
 import android.util.LruCache
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -15,11 +18,15 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.data.ImageFetch
+import com.mobilegh.i18n.tr
+import com.mobilegh.ui.components.ImageViewerHost
 import com.mobilegh.ui.components.Images
 import com.mobilegh.ui.components.NetImage
 import com.mobilegh.ui.components.ImageViewer
 import com.mobilegh.ui.components.ZoomImage
 import com.mobilegh.ui.theme.MobileGhTheme
+import java.io.ByteArrayOutputStream
+import java.util.UUID
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -28,6 +35,98 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ImageLifecycleTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun singleTapOpensThenClosesTheFullScreenPhoto() = withViewer {
+        closeWithTap()
+    }
+
+    @Test fun doubleTapZoomsAndResetsAndPinchingDoesNotDismiss() = withViewer {
+        val viewer = compose.onNode(isDialog())
+        fun expectColor(color: Color) {
+            compose.waitUntil(3_000) {
+                val frame = viewer.captureToImage().toPixelMap()
+                val sample = frame.width / 2 + minOf(frame.width, frame.height) / 6
+                frame[sample, frame.height / 2] == color
+            }
+        }
+        expectColor(Color.Blue)
+        viewer.performTouchInput { doubleClick() }
+        expectColor(Color.Red)
+        viewer.performTouchInput { doubleClick() }
+        expectColor(Color.Blue)
+        viewer.performTouchInput {
+            val spread = Offset(width * 0.06f, 0f)
+            pinch(
+                start0 = center - spread,
+                start1 = center + spread,
+                end0 = center - spread * 4f,
+                end1 = center + spread * 4f,
+            )
+        }
+        expectColor(Color.Red)
+        viewer.performTouchInput { swipeLeft() }
+        closeWithTap()
+    }
+
+    @Test fun gifRecognizesDoubleTapBeforeClosingOnASingleTap() {
+        val gif = Base64.decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", Base64.DEFAULT)
+        withViewer("gif", gif) {
+            compose.onNode(isDialog()).performTouchInput { doubleClick() }
+            compose.mainClock.advanceTimeBy(500)
+            compose.onNode(isDialog()).assertIsDisplayed()
+            closeWithTap()
+        }
+    }
+
+    @Test fun longPressTogglesControlsWithoutDismissing() = withViewer {
+        val viewer = compose.onNode(isDialog())
+        viewer.performTouchInput { longClick() }
+        compose.onNodeWithText(tr("保存到相册")).assertDoesNotExist()
+        viewer.performTouchInput { longClick() }
+        compose.onNodeWithText(tr("保存到相册")).assertIsDisplayed()
+        closeWithTap()
+    }
+
+    private fun closeWithTap() {
+        compose.onNode(isDialog()).performTouchInput { click() }
+        compose.waitUntil(2_000) { ImageViewer.url == null }
+        compose.onNode(isDialog()).assertDoesNotExist()
+    }
+
+    private fun withViewer(format: String = "png", bytes: ByteArray = stripedPhoto(), check: () -> Unit) {
+        LoopbackApi.media { LoopbackApi.Response(200, "image/$format", bytes) }.use { server ->
+            val source = "${server.base}/${UUID.randomUUID()}.$format"
+            compose.setContent {
+                MobileGhTheme {
+                    ZoomImage(source, Modifier.size(80.dp).testTag("thumbnail"))
+                    ImageViewerHost()
+                }
+            }
+            try {
+                compose.onNodeWithTag("thumbnail").performTouchInput { click() }
+                compose.waitUntil(8_000) {
+                    compose.onAllNodesWithText(tr("保存到相册")).fetchSemanticsNodes().isNotEmpty()
+                }
+                assertEquals(source, ImageViewer.url)
+                check()
+            } finally {
+                compose.runOnUiThread { ImageViewer.close() }
+            }
+        }
+    }
+
+    private fun stripedPhoto(): ByteArray {
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(android.graphics.Color.BLUE)
+        android.graphics.Canvas(bitmap).drawRect(40f, 0f, 60f, 100f, android.graphics.Paint().apply {
+            color = android.graphics.Color.RED
+        })
+        return ByteArrayOutputStream().use { output ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+            bitmap.recycle()
+            output.toByteArray()
+        }
+    }
 
     @Test fun changingUrlReplacesTheBitmapAndNullClearsIt() {
         val first = "https://example.invalid/first.png"

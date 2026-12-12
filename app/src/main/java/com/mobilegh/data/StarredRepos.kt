@@ -2,11 +2,9 @@ package com.mobilegh.data
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -17,6 +15,8 @@ import com.mobilegh.i18n.trf
 
 /** 星标页的一页结果。[truncated] 对应 GitHub 的 isOverLimit：Star 太多时服务端只返回一部分。 */
 data class StarredPage(val repos: List<Repo>, val nextCursor: String?, val truncated: Boolean)
+
+internal class StarConnection(val data: JsonObject?, val nextCursor: String?, val truncated: Boolean)
 
 /** 服务端不接受 `starredRepositories(query:)` 时抛出；界面随即改为只过滤已加载的 Star。 */
 class StarSearchUnavailable : Exception(tr("当前账号无法在服务端搜索 Star"))
@@ -32,8 +32,13 @@ class StarredReposClient internal constructor(
     companion object {
         const val PAGE_SIZE = 100
         const val MAX_QUERY = 256
-        internal const val NODE_FIELDS = "id databaseId name nameWithOwner isPrivate description stargazerCount forkCount " +
-            "isFork isArchived primaryLanguage { name } pushedAt updatedAt owner { __typename login avatarUrl }"
+        internal const val NODE_FIELDS = "id databaseId name nameWithOwner isPrivate isFork isArchived description " +
+            "stargazerCount forkCount primaryLanguage { name } pushedAt updatedAt owner { __typename login avatarUrl }"
+        private const val SEARCH = "query MobileGHStarredRepositories(\$login:String!,\$query:String,\$first:Int!,\$after:String,\$order:StarOrder) {" +
+            " viewer { login }" +
+            " repositoryOwner(login:\$login) { __typename ... on User {" +
+            " starredRepositories(first:\$first, after:\$after, query:\$query, orderBy:\$order) {" +
+            " isOverLimit pageInfo { hasNextPage endCursor } nodes { $NODE_FIELDS } } } } }"
         private val LOGIN = Regex("[A-Za-z0-9-]{1,39}")
         private val QUERY_ARG = Regex("""(unknown argument|doesn't accept argument|does not accept argument)[^\n]*query""", RegexOption.IGNORE_CASE)
 
@@ -46,8 +51,7 @@ class StarredReposClient internal constructor(
     }
 
     private fun checkAccount(account: StarListAccount) {
-        val active = activeAccount()
-        check(active != null && active.generation == account.generation && active.login.equals(account.login, true)) {
+        check(account.matches(activeAccount())) {
             tr("账号已切换或退出，请重新打开 Star 页")
         }
     }
@@ -63,48 +67,51 @@ class StarredReposClient internal constructor(
         cursor: String? = null,
         direction: String = "DESC",
     ): StarredPage {
-        require(LOGIN.matches(login)) { tr("无效的 GitHub 用户名") }
-        require(direction == "ASC" || direction == "DESC") { tr("无效的排序方向") }
         val keyword = query.trim()
         require(keyword.length <= MAX_QUERY) { trf("搜索关键词最多 {0} 个字符", MAX_QUERY) }
-        checkAccount(account)
-        val gql = "query MobileGHStarredRepositories(\$login:String!,\$query:String,\$first:Int!,\$after:String,\$order:StarOrder) {" +
-            " viewer { login }" +
-            " repositoryOwner(login:\$login) { __typename ... on User {" +
-            " starredRepositories(first:\$first, after:\$after, query:\$query, orderBy:\$order) {" +
-            " isOverLimit pageInfo { hasNextPage endCursor } nodes { $NODE_FIELDS } } } } }"
-        val variables = buildJsonObject {
-            put("login", login)
-            put("query", if (keyword.isEmpty()) JsonNull else JsonPrimitive(keyword))
-            put("first", PAGE_SIZE)
-            put("after", cursor?.let(::JsonPrimitive) ?: JsonNull)
-            put("order", buildJsonObject { put("field", "STARRED_AT"); put("direction", direction) })
-        }
-        val data = try {
-            request(account, gql, variables)
+        val connection = try {
+            connection(account, login, cursor, direction, SEARCH, keyword)
         } catch (failure: ApiException) {
             if (keyword.isNotEmpty() && queryRejected(failure.message)) throw StarSearchUnavailable() else throw failure
         }
-        checkAccount(account)
-        val viewer = data.requiredObject("viewer").requiredString("login")
-        require(viewer.equals(account.login, true)) { tr("Star 列表返回了其他账号的数据") }
-        val owner = data["repositoryOwner"] as? JsonObject ?: error(tr("GitHub 没有返回这个用户"))
-        // 组织不能 Star；返回空页而不是报错，页面仍能显示“没有 Star 任何仓库”
-        if (owner.stringOrEmpty("__typename") != "User") return StarredPage(emptyList(), null, false)
-        val connection = owner["starredRepositories"] as? JsonObject ?: error(tr("GitHub 没有返回 Star 列表"))
-        val nodes = (connection["nodes"] as? JsonArray).orEmpty()
-        val info = connection.requiredObject("pageInfo")
-        val next = if (info.requiredBoolean("hasNextPage")) info.requiredString("endCursor") else null
-        return StarredPage(
-            repos = nodes.mapNotNull { node ->
-                (node as? JsonObject)?.let { parseRepo(it) }
-            },
-            nextCursor = next,
-            truncated = (connection["isOverLimit"] as? JsonPrimitive)?.booleanOrNull == true,
-        )
+        val repos = connection.data.arr("nodes").orEmpty().mapNotNull { (it as? JsonObject)?.let(::parseRepo) }
+        return StarredPage(repos, connection.nextCursor, connection.truncated)
     }
 
-    private fun parseRepo(node: JsonObject): Repo {
+    internal suspend fun connection(
+        account: StarListAccount,
+        login: String,
+        cursor: String?,
+        direction: String,
+        query: String,
+        keyword: String? = null,
+    ): StarConnection {
+        require(LOGIN.matches(login)) { tr("无效的 GitHub 用户名") }
+        require(direction == "ASC" || direction == "DESC") { tr("无效的排序方向") }
+        checkAccount(account)
+        val data = request(account, query, buildJsonObject {
+            put("login", login)
+            if (keyword != null) put("query", if (keyword.isEmpty()) JsonNull else JsonPrimitive(keyword))
+            put("first", PAGE_SIZE)
+            put("after", cursor?.let(::JsonPrimitive) ?: JsonNull)
+            put("order", buildJsonObject { put("field", "STARRED_AT"); put("direction", direction) })
+        })
+        checkAccount(account)
+        val viewer = data.obj("viewer") ?: error(tr("GitHub 没有返回当前账号"))
+        require(viewer.str("login").equals(account.login, true)) { tr("Star 列表返回了其他账号的数据") }
+        val owner = data.obj("repositoryOwner") ?: error(trf("GitHub 没有返回 {0}", login))
+        // 组织不能 Star；返回空页而不是报错，页面仍能显示“没有 Star 任何仓库”
+        if (owner.str("__typename") != "User") return StarConnection(null, null, false)
+        if (keyword == null || "login" in owner) {
+            require(owner.str("login").equals(login, true)) { tr("Star 列表返回了其他账号的数据") }
+        }
+        val connection = owner.obj("starredRepositories") ?: error(tr("GitHub 没有返回 Star 列表"))
+        val info = connection.requiredObject("pageInfo")
+        val next = if (info.requiredBoolean("hasNextPage")) info.requiredString("endCursor") else null
+        return StarConnection(connection, next, connection.bool("isOverLimit") == true)
+    }
+
+    internal fun parseRepo(node: JsonObject): Repo {
         val owner = node.requiredObject("owner")
         return Repo(
             id = (node["databaseId"] as? JsonPrimitive)?.longOrNull ?: 0L,
@@ -117,8 +124,8 @@ class StarredReposClient internal constructor(
             ),
             isPrivate = node.requiredBoolean("isPrivate"),
             description = node.stringOrEmpty("description").takeIf { it.isNotEmpty() },
-            fork = (node["isFork"] as? JsonPrimitive)?.booleanOrNull == true,
-            archived = (node["isArchived"] as? JsonPrimitive)?.booleanOrNull == true,
+            fork = node.bool("isFork") == true,
+            archived = node.bool("isArchived") == true,
             language = (node["primaryLanguage"] as? JsonObject)?.stringOrEmpty("name")?.takeIf { it.isNotEmpty() },
             stargazersCount = (node["stargazerCount"] as? JsonPrimitive)?.intOrNull ?: 0,
             forksCount = (node["forkCount"] as? JsonPrimitive)?.intOrNull ?: 0,
@@ -132,7 +139,7 @@ private fun JsonObject.requiredObject(name: String) = this[name] as? JsonObject 
 private fun JsonObject.requiredString(name: String) = (this[name] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
     ?: error(trf("Star 列表字段 {0} 不完整，请刷新", name))
 private fun JsonObject.stringOrEmpty(name: String) = (this[name] as? JsonPrimitive)?.contentOrNull.orEmpty()
-private fun JsonObject.requiredBoolean(name: String) = (this[name] as? JsonPrimitive)?.booleanOrNull
+private fun JsonObject.requiredBoolean(name: String) = bool(name)
     ?: error(trf("Star 列表字段 {0} 不完整，请刷新", name))
 
 /** 本地过滤：名称、坐标或描述命中即可；空白关键词视为全部命中。 */
@@ -151,14 +158,10 @@ object StarredRepos {
     /** 服务端拒绝 query 参数后为 false；Star 页改用本地过滤并提示。 */
     val searchSupported: StateFlow<Boolean> = _searchSupported
 
-    internal var client = StarredReposClient({ currentAccount() }, { _, query, variables ->
-        Api.graphql(query, variables)
-    })
-
-    private fun currentAccount() = Session.login?.takeIf { Session.token != null }?.let { StarListAccount(it, Session.generation) }
+    internal var client = StarredReposClient(StarListAccount::current) { _, query, variables -> Api.graphql(query, variables) }
 
     suspend fun page(login: String, query: String = "", cursor: String? = null, direction: String = "DESC"): StarredPage {
-        val account = currentAccount() ?: throw ApiException(401, tr("搜索全部 Star 需要先登录 GitHub"))
+        val account = StarListAccount.current() ?: throw ApiException(401, tr("搜索全部 Star 需要先登录 GitHub"))
         return try {
             client.page(account, login, query, cursor, direction)
         } catch (unavailable: StarSearchUnavailable) {

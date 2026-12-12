@@ -2,6 +2,9 @@ package com.mobilegh.ui.components
 
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -24,45 +27,63 @@ val ChartBubbleSpace = 48.dp
  * 让图表响应手指：点按、长按都会选中手指下的那一列。再次点按已选中的列可取消选中。双击可触发 [onDoubleTap]。
  * [count] 是列数；每一列等宽，按横坐标换算出下标，并通过 [onSelect] 回调。
  */
+@Composable
 fun Modifier.chartSelect(
     count: Int,
-    selected: Int = -1,
+    selected: () -> Int,
     onDoubleTap: ((Int) -> Unit)? = null,
     onSelect: (Int) -> Unit,
-): Modifier = this
-    .pointerInput(count, selected, onDoubleTap) {
+): Modifier {
+    val selection by rememberUpdatedState(selected)
+    val select by rememberUpdatedState(onSelect)
+    val open by rememberUpdatedState(onDoubleTap)
+    return pointerInput(count, onDoubleTap != null) {
+        var previousIndex = -1
+        var previousTime = 0L
+        fun toggle(point: Offset) {
+            if (count <= 0) return
+            val index = columnAt(point.x, size.width, count)
+            select(if (index == selection()) -1 else index)
+        }
         detectTapGestures(
-            onTap = { o ->
-                if (count > 0) {
-                    val idx = columnAt(o.x, size.width, count)
-                    if (idx == selected) onSelect(-1) else onSelect(idx)
+            onTap = { point ->
+                if (count <= 0) return@detectTapGestures
+                val index = columnAt(point.x, size.width, count)
+                val now = android.os.SystemClock.uptimeMillis()
+                if (open != null && index == previousIndex && now - previousTime <= viewConfiguration.doubleTapTimeoutMillis) {
+                    previousIndex = -1
+                    select(index)
+                    open?.invoke(index)
+                } else {
+                    previousIndex = index
+                    previousTime = now
+                    toggle(point)
                 }
             },
-            onDoubleTap = if (onDoubleTap != null) { o ->
-                if (count > 0) {
-                    val idx = columnAt(o.x, size.width, count)
-                    onSelect(idx)
-                    onDoubleTap(idx)
-                }
-            } else null,
-            onLongPress = { o ->
-                if (count > 0) {
-                    val idx = columnAt(o.x, size.width, count)
-                    if (idx == selected) onSelect(-1) else onSelect(idx)
-                }
-            },
+            onLongPress = ::toggle,
         )
+    }.pointerInput(count) {
+        if (count > 0) detectHorizontalDragGestures { change, _ ->
+            select(columnAt(change.position.x, size.width, count))
+        }
     }
+}
 
 /** 折线图版本：数据点从 [leftInset] 起等距排布到右边缘，手指落在哪个点附近就选哪个点 */
-fun Modifier.chartSelectPoints(count: Int, leftInset: androidx.compose.ui.unit.Dp, onSelect: (Int) -> Unit): Modifier = this
-    .pointerInput(count) {
+@Composable
+fun Modifier.chartSelectPoints(count: Int, leftInset: androidx.compose.ui.unit.Dp, onSelect: (Int) -> Unit): Modifier {
+    val select by rememberUpdatedState(onSelect)
+    return pointerInput(count, leftInset) {
+        if (count <= 0) return@pointerInput
         val inset = leftInset.toPx()
-        detectTapGestures(
-            onTap = { o -> if (count > 0) onSelect(nearestPoint(o.x, inset, size.width.toFloat(), count)) },
-            onLongPress = { o -> if (count > 0) onSelect(nearestPoint(o.x, inset, size.width.toFloat(), count)) },
-        )
+        fun pick(point: Offset) = select(nearestPoint(point.x, inset, size.width.toFloat(), count))
+        detectTapGestures(onTap = ::pick, onLongPress = ::pick)
+    }.pointerInput(count, leftInset) {
+        if (count > 0) detectHorizontalDragGestures { change, _ ->
+            select(nearestPoint(change.position.x, leftInset.toPx(), size.width.toFloat(), count))
+        }
     }
+}
 
 internal fun nearestPoint(x: Float, inset: Float, width: Float, count: Int): Int {
     if (count <= 1) return 0

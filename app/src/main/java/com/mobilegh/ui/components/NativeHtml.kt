@@ -44,11 +44,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LocalTextStyle
@@ -65,7 +60,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Color
@@ -589,56 +583,54 @@ private fun Modifier.onImageVisibilityChanged(onChanged: (Boolean) -> Unit): Mod
         onChanged(bounds.width > 0f && bounds.height > 0f)
     }
 
+private data class ReadmeImage(
+    val bitmap: ImageBitmap? = null,
+    val drawable: android.graphics.drawable.Drawable? = null,
+    val svg: Images.AnimatedSvgData? = null,
+    val failed: Boolean = false,
+    val missing: Boolean = false,
+)
+
 @Composable
-private fun Modifier.imageLoadingBackground(color: Color): Modifier {
-    val transition = rememberInfiniteTransition(label = "image-loading")
-    val alpha = transition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "image-shimmer-alpha",
-    )
-    return drawBehind { drawRect(color.copy(alpha = alpha.value)) }
+private fun rememberReadmeImage(src: String, requestKey: String, visible: Boolean, attempt: Int): ReadmeImage {
+    val refresh = LocalReadmeImageRefresh.current
+    var image by remember(requestKey) { mutableStateOf(ReadmeImage(Images.cached(src, 1024))) }
+    var everVisible by remember(requestKey) { mutableStateOf(false) }
+    if (visible) everVisible = true
+    LaunchedEffect(requestKey, attempt, everVisible, refresh) {
+        if (!everVisible) return@LaunchedEffect
+        val revalidate = refresh != null && attempt == 0
+        if (image.failed) image = ReadmeImage()
+        val bitmap = when {
+            revalidate -> Images.refreshReadme(src, 1024, refresh)
+            image.bitmap != null -> image.bitmap
+            else -> Images.loadWithRecovery(src, 1024, force = attempt > 0)
+        }
+        if (bitmap == null) {
+            val missing = ImageFetch.isMissing(src)
+            val svg = if (missing) null else Images.loadAnimatedSvg(src)
+            if (svg != null) image = ReadmeImage(svg = svg)
+            else if (image.bitmap == null && image.svg == null) image = ReadmeImage(failed = true, missing = missing)
+            return@LaunchedEffect
+        }
+        if (image.bitmap == null && image.svg == null) image = ReadmeImage(bitmap)
+        image = when (Images.animationKind(bitmap)) {
+            Images.AnimationKind.Svg -> ReadmeImage(bitmap, svg = Images.loadAnimatedSvg(src))
+            Images.AnimationKind.Raster -> ReadmeImage(bitmap, drawable = Images.loadAnimatedDrawable(src, 1024))
+            null -> ReadmeImage(bitmap)
+        }
+    }
+    return image
 }
 
-/** 块级图片：缓存里有就直接显示；否则先占位（按宽高属性保留比例），加载完成后替换。 */
 @Composable
 private fun BlockImage(block: HtmlBlock.Image) {
     val g = Gh.c
     val src = if (g.dark && !block.darkSrc.isNullOrBlank()) block.darkSrc else block.src
     val requestKey = ImageFetch.cacheKey(src)
     var visible by remember { mutableStateOf(false) }
-    var everVisible by remember(requestKey) { mutableStateOf(false) }
-    if (visible) everVisible = true
-    val refresh = LocalReadmeImageRefresh.current
-    var bmp by remember(requestKey) { mutableStateOf(Images.cached(src, 1024)) }
-    var anim by remember(requestKey, refresh) { mutableStateOf<android.graphics.drawable.AnimatedImageDrawable?>(null) }
-    var animSvg by remember(requestKey, refresh) { mutableStateOf<Images.AnimatedSvgData?>(null) }
-    // 加载失败：显示提示，点按重试（以前失败后一直是灰块，不知道发生了什么）
-    var failed by remember(requestKey) { mutableStateOf(false) }
-    var missing by remember(requestKey) { mutableStateOf(false) }
-    var attempt by remember(requestKey, refresh) { mutableIntStateOf(0) }
-    LaunchedEffect(requestKey, attempt, everVisible, refresh) {
-        val revalidate = refresh != null && attempt == 0
-        if (everVisible && (revalidate || (bmp == null && animSvg == null && !missing))) {
-            failed = false
-            val loaded = if (revalidate) Images.refreshReadme(src, 1024, refresh)
-            else Images.loadWithRecovery(src, 1024, force = attempt > 0)
-            if (loaded != null) bmp = loaded
-            // 动图 SVG（SMIL <animate> / CSS @keyframes / var(--...)）即使 AndroidSVG 解码失败也可直接播
-            if (animSvg == null) {
-                animSvg = Images.loadAnimatedSvg(src)
-            }
-            missing = bmp == null && animSvg == null && ImageFetch.isMissing(src)
-            failed = bmp == null && animSvg == null
-        }
-        if (everVisible && bmp != null && anim == null && animSvg == null) {
-            anim = Images.loadAnimatedDrawable(src, 1024)
-        }
-    }
+    var attempt by remember(requestKey, LocalReadmeImageRefresh.current) { mutableIntStateOf(0) }
+    val (loaded, animDrawable, svgData, failed, missing) = rememberReadmeImage(src, requestKey, visible, attempt)
     val w = block.width
     val h = block.height
     val ratio = if (w != null && h != null && w > 0 && h > 0) w.toFloat() / h else null
@@ -655,9 +647,6 @@ private fun BlockImage(block: HtmlBlock.Image) {
             onClick = { if (openOnTap != null) openLink(openOnTap, alt) else preview() },
             onLongClick = if (link == null) null else if (openOnTap != null) preview else ({ openLink(link, alt) }),
         )
-    val loaded = bmp
-    val animDrawable = anim
-    val svgData = animSvg
     val hasVisual = loaded != null || animDrawable != null || svgData != null
     val initiallyCached = remember(requestKey) { hasVisual }
     val imageAlpha by androidx.compose.animation.core.animateFloatAsState(
@@ -671,6 +660,7 @@ private fun BlockImage(block: HtmlBlock.Image) {
             AnimatedSvgBox(
                 data = svgData,
                 playing = visible,
+                contentDescription = alt.ifBlank { null },
                 modifier = base.aspectRatio(ratio ?: svgData.aspectRatio).graphicsLayer { alpha = imageAlpha },
             )
         } else if (animDrawable != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
@@ -690,7 +680,7 @@ private fun BlockImage(block: HtmlBlock.Image) {
                     .clip(shape)
                     .background(g.canvasSubtle)
                     .border(1.dp, g.borderMuted, shape)
-                    .clickable(enabled = !missing) { failed = false; attempt++ }
+                    .clickable(enabled = !missing) { attempt++ }
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -735,11 +725,11 @@ private fun BlockImage(block: HtmlBlock.Image) {
             Box(
                 sized
                     .clip(shape)
-                    .imageLoadingBackground(g.canvasSubtle)
+                    .background(g.canvasSubtle)
                     .border(1.dp, if (retrying) g.accent.copy(alpha = 0.55f) else g.borderMuted, shape),
                 contentAlignment = Alignment.Center,
             ) {
-                Row(
+                if (visible) Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -791,33 +781,9 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp = Dp.Unspecified) {
     val effectiveSrc = if (g.dark && !img.darkSrc.isNullOrBlank()) img.darkSrc else img.src
     val requestKey = ImageFetch.cacheKey(effectiveSrc)
     var visible by remember { mutableStateOf(false) }
-    var everVisible by remember(requestKey) { mutableStateOf(false) }
-    if (visible) everVisible = true
     val viewport = Modifier.widthIn(max = maxWidth).onImageVisibilityChanged { visible = it }
-    val refresh = LocalReadmeImageRefresh.current
-    var retry by remember(requestKey, refresh) { mutableIntStateOf(0) }
-    var bmp by remember(requestKey) { mutableStateOf(Images.cached(effectiveSrc, 1024)) }
-    var anim by remember(requestKey, refresh) { mutableStateOf<android.graphics.drawable.AnimatedImageDrawable?>(null) }
-    var animSvg by remember(requestKey, refresh) { mutableStateOf<Images.AnimatedSvgData?>(null) }
-    var failed by remember(requestKey) { mutableStateOf(false) }
-    var missing by remember(requestKey) { mutableStateOf(false) }
-    LaunchedEffect(requestKey, retry, everVisible, refresh) {
-        val revalidate = refresh != null && retry == 0
-        if (everVisible && (revalidate || (bmp == null && animSvg == null && !missing))) {
-            failed = false
-            val loaded = if (revalidate) Images.refreshReadme(effectiveSrc, 1024, refresh)
-            else Images.loadWithRecovery(effectiveSrc, 1024, force = retry > 0)
-            if (loaded != null) bmp = loaded
-            if (animSvg == null) {
-                animSvg = Images.loadAnimatedSvg(effectiveSrc)
-            }
-            missing = bmp == null && animSvg == null && ImageFetch.isMissing(effectiveSrc)
-            failed = bmp == null && animSvg == null
-        }
-        if (everVisible && bmp != null && anim == null && animSvg == null) {
-            anim = Images.loadAnimatedDrawable(effectiveSrc, 1024)
-        }
-    }
+    var retry by remember(requestKey, LocalReadmeImageRefresh.current) { mutableIntStateOf(0) }
+    val (loaded, animDrawable, svgData, failed, missing) = rememberReadmeImage(effectiveSrc, requestKey, visible, retry)
     val link = img.link
     val isBadge = HtmlParser.isInlineImage(img)
     val openLink = htmlLinkOpener()
@@ -828,8 +794,6 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp = Dp.Unspecified) {
             onClick = { if (openOnTap != null) openLink(openOnTap, img.alt) else preview() },
             onLongClick = if (link == null) null else if (openOnTap != null) preview else ({ openLink(link, img.alt) }),
         )
-    val loaded = bmp
-    val svgData = animSvg
     val hasVisual = loaded != null || svgData != null
     val rowInitiallyCached = remember(requestKey) { hasVisual }
     val rowAlpha by androidx.compose.animation.core.animateFloatAsState(
@@ -848,6 +812,7 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp = Dp.Unspecified) {
             AnimatedSvgBox(
                 data = svgData,
                 playing = visible,
+                contentDescription = img.alt.ifBlank { null },
                 modifier = targetMod.graphicsLayer { alpha = rowAlpha },
             )
         } else if (loaded == null) {
@@ -866,7 +831,6 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp = Dp.Unspecified) {
                         .background(g.canvasSubtle)
                         .border(1.dp, g.borderMuted, shape)
                         .clickable(enabled = !missing, onClickLabel = tr("重试加载")) {
-                            failed = false
                             retry++
                         }
                         .padding(horizontal = 8.dp),
@@ -893,10 +857,11 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp = Dp.Unspecified) {
                     Modifier
                         .size((img.width ?: 72).dp, placeholderH)
                         .clip(shape)
-                        .imageLoadingBackground(g.canvasSubtle)
+                        .background(g.canvasSubtle)
                         .border(1.dp, if (retrying) g.accent.copy(alpha = 0.55f) else g.borderMuted, shape),
                     contentAlignment = Alignment.Center,
-                ) {
+                ) placeholder@{
+                    if (!visible) return@placeholder
                     if (placeholderH >= 48.dp) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -929,7 +894,6 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp = Dp.Unspecified) {
                 img.height != null -> img.height * aspect
                 else -> naturalW
             }
-            val animDrawable = anim
             if (animDrawable != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
                 AnimatedImageBox(
                     drawable = animDrawable,

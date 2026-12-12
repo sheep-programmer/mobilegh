@@ -2,8 +2,14 @@ package com.mobilegh.ui.components
 
 import android.graphics.BitmapFactory
 import android.graphics.Bitmap
+import android.graphics.drawable.Animatable
+import android.graphics.drawable.Drawable
+import android.util.Base64
 import android.util.LruCache
 import android.util.Xml
+import android.view.MotionEvent
+import android.view.ViewGroup.LayoutParams
+import android.webkit.WebView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -341,10 +347,21 @@ object Images {
         }
     }
 
-    /** 采样解码，避免大图直接撑爆内存 */
+    internal enum class AnimationKind { Svg, Raster }
+    private val animatedBitmaps = java.util.WeakHashMap<ImageBitmap, AnimationKind>()
+
+    internal fun animationKind(bitmap: ImageBitmap) = synchronized(animatedBitmaps) { animatedBitmaps[bitmap] }
+
     fun decode(bytes: ByteArray, maxDim: Int): ImageBitmap? {
-        if (ImageContent.mimeOf("", bytes) == "image/svg+xml") return decodeSvg(bytes, maxDim)
-        return decodeRaster(bytes, maxDim)
+        val mime = ImageContent.mimeOf("", bytes)
+        val bitmap = (if (mime == "image/svg+xml") decodeSvg(bytes, maxDim) else decodeRaster(bytes, maxDim)) ?: return null
+        val kind = when {
+            mime == "image/svg+xml" && ImageContent.isAnimatedSvg(bytes) -> AnimationKind.Svg
+            (mime == "image/gif" || mime == "image/webp") && ImageContent.isAnimatedImage(bytes) -> AnimationKind.Raster
+            else -> return bitmap
+        }
+        synchronized(animatedBitmaps) { animatedBitmaps[bitmap] = kind }
+        return bitmap
     }
 
     /**
@@ -354,20 +371,21 @@ object Images {
     suspend fun loadAnimatedDrawable(
         url: String,
         maxDim: Int = 1024,
-    ): android.graphics.drawable.AnimatedImageDrawable? {
+    ): Drawable? {
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) return null
         val version = ImageFetch.version(url)
         val bytes = kotlinx.coroutines.withContext(Dispatchers.IO) {
-            ImageFetch.cached(url)?.bytes ?: ImageFetch.fetchResilient(url)?.bytes
+            ImageFetch.cached(version)?.bytes ?: ImageFetch.fetchResilient(version)?.bytes
         } ?: return null
-        if (!ImageContent.isAnimatedImage(bytes)) return null
         return kotlinx.coroutines.withContext(Dispatchers.Default) {
-            version.ifCurrent { decodeAnimatedDrawable(bytes, maxDim) }
+            if (!ImageContent.isAnimatedImage(bytes)) return@withContext null
+            val drawable = decodeAnimatedDrawable(bytes, maxDim)
+            version.ifCurrent { drawable }
         }
     }
 
     @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.P)
-    private fun decodeAnimatedDrawable(bytes: ByteArray, maxDim: Int): android.graphics.drawable.AnimatedImageDrawable? = try {
+    private fun decodeAnimatedDrawable(bytes: ByteArray, maxDim: Int): Drawable? = try {
         val source = android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))
         val drawable = android.graphics.ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
             val w = info.size.width
@@ -384,7 +402,17 @@ object Images {
     }
 
     /** 动图 SVG（SMIL `<animate>` / CSS `@keyframes` / `var(--...)`）数据。 */
-    data class AnimatedSvgData(val svgMarkup: String, val aspectRatio: Float)
+    data class AnimatedSvgData(val html: String, val aspectRatio: Float)
+
+    internal fun animatedSvg(bytes: ByteArray): AnimatedSvgData? {
+        if (!ImageContent.isAnimatedSvg(bytes)) return null
+        val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        val html = """<!doctype html><html><head>
+            <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+            <style>html,body,img{margin:0;width:100%;height:100%;overflow:hidden}img{display:block;object-fit:contain}</style>
+            </head><body><img src="data:image/svg+xml;base64,$encoded"></body></html>"""
+        return AnimatedSvgData(html, ImageContent.svgAspectRatio(bytes) ?: 2.4f)
+    }
 
     /** 若该图片字节是动图/现代 CSS 变量 SVG，直接复用已缓存字节返回供沙盒 WebView 流畅播放。 */
     suspend fun loadAnimatedSvg(url: String): AnimatedSvgData? {
@@ -392,13 +420,9 @@ object Images {
         val bytes = kotlinx.coroutines.withContext(Dispatchers.IO) {
             ImageFetch.cached(version)?.bytes ?: ImageFetch.fetchResilient(version)?.bytes
         } ?: return null
-        if (!ImageContent.isAnimatedSvg(bytes)) return null
         return kotlinx.coroutines.withContext(Dispatchers.Default) {
-            version.ifCurrent {
-                val markup = String(bytes, Charsets.UTF_8)
-                val ratio = ImageContent.svgAspectRatio(bytes) ?: 2.4f
-                AnimatedSvgData(markup, ratio)
-            }
+            val data = animatedSvg(bytes)
+            version.ifCurrent { data }
         }
     }
 
@@ -421,65 +445,56 @@ internal fun AnimatedSvgBox(
     data: Images.AnimatedSvgData,
     playing: Boolean,
     modifier: Modifier = Modifier,
+    contentDescription: String? = null,
 ) {
-    val html = remember(data.svgMarkup) {
-        """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;display:flex;align-items:center;justify-content:center}svg{width:100%!important;height:100%!important;max-width:100%!important;display:block}</style></head><body>${data.svgMarkup}</body></html>"""
-    }
-    var viewRef by remember { mutableStateOf<android.webkit.WebView?>(null) }
-    androidx.compose.runtime.DisposableEffect(data.svgMarkup) {
-        onDispose {
-            viewRef?.let { wv ->
-                runCatching {
-                    wv.stopLoading()
-                    wv.loadUrl("about:blank")
-                    wv.destroy()
-                }
-            }
-            viewRef = null
-        }
-    }
     androidx.compose.ui.viewinterop.AndroidView(
-        modifier = modifier,
+        modifier = if (contentDescription == null) modifier else modifier.semantics {
+            this.contentDescription = contentDescription
+        },
         factory = { context ->
-            android.webkit.WebView(context).apply {
+            object : WebView(context) {
+                override fun onTouchEvent(event: MotionEvent) = false
+            }.apply {
+                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
                 isVerticalScrollBarEnabled = false
                 isHorizontalScrollBarEnabled = false
                 overScrollMode = android.view.View.OVER_SCROLL_NEVER
-                setOnTouchListener { _, _ -> false }
+                isFocusable = false
+                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                 settings.apply {
                     javaScriptEnabled = false
                     allowFileAccess = false
                     allowContentAccess = false
+                    blockNetworkLoads = true
                     displayZoomControls = false
                     builtInZoomControls = false
-                    loadWithOverviewMode = true
-                    useWideViewPort = false
                     cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
                 }
-                tag = data.svgMarkup
-                loadDataWithBaseURL("https://github.com/", html, "text/html", "utf-8", null)
-                viewRef = this
             }
         },
         update = { wv ->
-            if (wv.tag !== data.svgMarkup) {
-                wv.tag = data.svgMarkup
-                wv.loadDataWithBaseURL("https://github.com/", html, "text/html", "utf-8", null)
+            if (wv.tag != data.html) {
+                wv.tag = data.html
+                wv.loadDataWithBaseURL(null, data.html, "text/html", "utf-8", null)
             }
             if (playing) wv.onResume() else wv.onPause()
+        },
+        onRelease = { view ->
+            view.stopLoading()
+            view.destroy()
         },
     )
 }
 
 @Composable
 internal fun AnimatedImageBox(
-    drawable: android.graphics.drawable.AnimatedImageDrawable,
+    drawable: Drawable,
     playing: Boolean,
     contentDescription: String?,
     modifier: Modifier = Modifier,
 ) {
-    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) return
+    if (drawable !is Animatable) return
     androidx.compose.ui.viewinterop.AndroidView(
         modifier = modifier,
         factory = { ctx ->
@@ -488,13 +503,14 @@ internal fun AnimatedImageBox(
                 isClickable = false
                 isFocusable = false
                 this.contentDescription = contentDescription
-                setImageDrawable(drawable)
-                if (playing) drawable.start()
             }
         },
         update = { view ->
             view.contentDescription = contentDescription
-            if (view.drawable !== drawable) view.setImageDrawable(drawable)
+            if (view.drawable !== drawable) {
+                (view.drawable as? Animatable)?.stop()
+                view.setImageDrawable(drawable)
+            }
             if (playing) {
                 if (!drawable.isRunning) drawable.start()
             } else if (drawable.isRunning) {
@@ -502,7 +518,7 @@ internal fun AnimatedImageBox(
             }
         },
         onRelease = { view ->
-            drawable.stop()
+            (view.drawable as? Animatable)?.stop()
             view.setImageDrawable(null)
         },
     )

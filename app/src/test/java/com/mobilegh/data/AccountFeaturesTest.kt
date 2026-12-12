@@ -31,4 +31,14 @@ class AccountFeaturesTest {
         assertThrows(IllegalArgumentException::class.java) { ProfileFields(website = "javascript://example.com").patch(ProfileFields()) }
         assertThrows(IllegalArgumentException::class.java) { ProfileFields(bio = "x".repeat(161)).patch(ProfileFields()) }
     }
+
+    @Test fun organizationEditsKeepTheirOwnClearingAndMultilineRules() {
+        val original = OrgFields(twitter = "octo")
+        val body = OrgFields(description = "line one\nline two", website = " example.org ").patch(original)
+        assertEquals(JsonPrimitive(""), body["twitter_username"])
+        assertEquals("https://example.org", body.str("blog"))
+        assertEquals("line one\nline two", body.str("description"))
+        assertThrows(IllegalArgumentException::class.java) { OrgFields(name = "two\nlines").patch(original) }
+        assertThrows(IllegalArgumentException::class.java) { OrgFields(website = "https://user@example.org").patch(original) }
+    }
 }

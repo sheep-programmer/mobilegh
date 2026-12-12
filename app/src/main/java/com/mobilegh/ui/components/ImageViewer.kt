@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
+import android.view.MotionEvent
 import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
@@ -77,6 +78,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.mobilegh.R
 import com.mobilegh.data.AppLog
 import com.mobilegh.data.ImageFetch
+import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -129,6 +131,7 @@ private data class ViewerImage(
     val mime: String?,
     val bitmap: ImageBitmap?,
     val html: String?,
+    val animatedSvg: Images.AnimatedSvgData? = null,
 )
 
 private data class ImageLoadState(val image: ViewerImage? = null, val complete: Boolean = false)
@@ -165,6 +168,10 @@ private fun ImageViewerContent(url: String, title: String) {
                 data?.let {
                     withContext(Dispatchers.Default) {
                         val mime = it.mime ?: ImageFetch.mimeOf(url, it.bytes)
+                        if (mime == "image/svg+xml") {
+                            val svg = Images.animatedSvg(it.bytes)
+                            if (svg != null) return@withContext ViewerImage(it, mime, null, null, svg)
+                        }
                         val bitmap = it.takeIf { mime !in setOf("image/gif", "image/avif") }
                             ?.let { Images.decode(it.bytes, 4096) }
                         ViewerImage(it, mime, bitmap, if (bitmap == null) webImageHtml(it.bytes, mime) else null)
@@ -209,15 +216,27 @@ private fun ImageViewerContent(url: String, title: String) {
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        when {
-            image == null && !failed -> CircularProgressIndicator(Modifier.align(Alignment.Center).size(36.dp), color = Color.White)
-            failed -> Column(Modifier.align(Alignment.Center).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(tr("图片加载失败"), color = Color.White, fontSize = 16.sp)
-                Spacer(Modifier.height(16.dp))
-                GhButton(tr("重试"), icon = R.drawable.oc_sync) { reload++ }
+        if (image == null || failed) {
+            Box(
+                Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { ImageViewer.close() }) },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (failed) {
+                    Column(Modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(tr("图片加载失败"), color = Color.White, fontSize = 16.sp)
+                        Spacer(Modifier.height(16.dp))
+                        GhButton(tr("重试"), icon = R.drawable.oc_sync) { reload++ }
+                    }
+                } else {
+                    CircularProgressIndicator(Modifier.size(36.dp), color = Color.White)
+                }
             }
-            image?.bitmap != null -> ZoomableBitmap(image.bitmap, svg = mime == "image/svg+xml") { showBars = !showBars }
-            image?.html != null -> WebImage(image.html, onFailure = { renderFailed = true; showBars = true }) { showBars = !showBars }
+        } else {
+            ZoomableImage(
+                image,
+                onFailure = { renderFailed = true; showBars = true },
+                onLongPress = { showBars = !showBars },
+            )
         }
 
         if (showBars) {
@@ -306,13 +325,16 @@ private fun ImageViewerContent(url: String, title: String) {
     }
 }
 
-/** 双指缩放（1~8 倍）、拖动、双击放大 / 还原；单击切换顶部和底部工具栏 */
 @Composable
-private fun ZoomableBitmap(bitmap: ImageBitmap, svg: Boolean = false, onTap: () -> Unit) {
-    var scale by remember(bitmap) { mutableFloatStateOf(1f) }
-    var offset by remember(bitmap) { mutableStateOf(Offset.Zero) }
+private fun ZoomableImage(image: ViewerImage, onFailure: () -> Unit, onLongPress: () -> Unit) {
+    val bitmap = image.bitmap
+    val svg = image.animatedSvg
+    val aspectRatio = svg?.aspectRatio ?: bitmap?.takeIf { image.mime == "image/svg+xml" }
+        ?.let { it.width.toFloat() / it.height }
+    var scale by remember(image) { mutableFloatStateOf(1f) }
+    var offset by remember(image) { mutableStateOf(Offset.Zero) }
     var box by remember { mutableStateOf(IntSize.Zero) }
-    val tap by rememberUpdatedState(onTap)
+    val toggleBars by rememberUpdatedState(onLongPress)
 
     fun clamp(o: Offset, s: Float): Offset {
         val mx = box.width * (s - 1f) / 2f
@@ -323,9 +345,10 @@ private fun ZoomableBitmap(bitmap: ImageBitmap, svg: Boolean = false, onTap: () 
     Box(
         Modifier.fillMaxSize()
             .onSizeChanged { box = it; offset = clamp(offset, scale) }
-            .pointerInput(bitmap) {
+            .pointerInput(image) {
                 detectTapGestures(
-                    onTap = { tap() },
+                    onTap = { ImageViewer.close() },
+                    onLongPress = { toggleBars() },
                     onDoubleTap = { p ->
                         if (scale > 1.05f) {
                             scale = 1f; offset = Offset.Zero
@@ -338,7 +361,7 @@ private fun ZoomableBitmap(bitmap: ImageBitmap, svg: Boolean = false, onTap: () 
                     },
                 )
             }
-            .pointerInput(bitmap) {
+            .pointerInput(image) {
                 detectTransformGestures { centroid, pan, zoom, _ ->
                     val ns = (scale * zoom).coerceIn(1f, 8f)
                     val center = Offset(box.width / 2f, box.height / 2f)
@@ -354,27 +377,27 @@ private fun ZoomableBitmap(bitmap: ImageBitmap, svg: Boolean = false, onTap: () 
                 scaleX = scale; scaleY = scale
                 translationX = offset.x; translationY = offset.y
             }.let { m ->
-                if (svg && bitmap.width > 0 && bitmap.height > 0) {
-                    m.fillMaxWidth().aspectRatio(bitmap.width.toFloat() / bitmap.height.toFloat()).background(Color.White)
+                if (aspectRatio != null) {
+                    m.fillMaxWidth().aspectRatio(aspectRatio).background(if (svg != null) Gh.c.canvas else Color.White)
                 } else m.fillMaxSize()
             },
             contentAlignment = Alignment.Center,
         ) {
-            Image(
-                bitmap, null,
-                Modifier.fillMaxSize(),
-                contentScale = ContentScale.Fit,
-            )
+            if (svg != null) {
+                AnimatedSvgBox(svg, playing = true, modifier = Modifier.fillMaxSize())
+            } else if (bitmap != null) {
+                Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            } else if (image.html != null) {
+                WebImage(image.html, onFailure)
+            }
         }
     }
 }
 
-/** GIF / SVG / AVIF：交给 WebView 显示（保留动画与矢量），开启内置缩放 */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun WebImage(html: String, onFailure: () -> Unit, onTap: () -> Unit) {
+private fun WebImage(html: String, onFailure: () -> Unit) {
     val lifecycleOwner = LocalLifecycleOwner.current
-    val tap by rememberUpdatedState(onTap)
     val failure by rememberUpdatedState(onFailure)
     val webRef = remember { arrayOfNulls<ViewerWebView>(1) }
     DisposableEffect(Unit) {
@@ -414,7 +437,7 @@ private fun WebImage(html: String, onFailure: () -> Unit, onTap: () -> Unit) {
                     view.apply {
                         setBackgroundColor(android.graphics.Color.BLACK)
                         settings.javaScriptEnabled = true
-                        settings.builtInZoomControls = true
+                        settings.setSupportZoom(false)
                         settings.displayZoomControls = false
                         settings.useWideViewPort = true
                         settings.loadWithOverviewMode = true
@@ -423,11 +446,8 @@ private fun WebImage(html: String, onFailure: () -> Unit, onTap: () -> Unit) {
                         settings.blockNetworkLoads = true
                         addJavascriptInterface(object {
                             @android.webkit.JavascriptInterface
-                            fun t() { post { if (!released) tap() } }
-
-                            @android.webkit.JavascriptInterface
                             fun failed() { post { if (!released) failure() } }
-                        }, "Tap")
+                        }, "ImageEvents")
                         webViewClient = object : WebViewClient() {
                             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                                 // 已退出的渲染器不能复用；只清理此回调给出的实例。
@@ -466,13 +486,15 @@ private class ViewerWebView(context: Context) : WebView(context) {
     var released = false
         private set
 
+    override fun onTouchEvent(event: MotionEvent) = false
+
     fun release() {
         if (released) return
         released = true
         runCatching { (parent as? ViewGroup)?.removeView(this) }
         // 渲染器崩溃后个别调用也可能失败，不能因此跳过后续销毁。
         runCatching { stopLoading() }
-        runCatching { removeJavascriptInterface("Tap") }
+        runCatching { removeJavascriptInterface("ImageEvents") }
         runCatching { removeAllViews() }
         runCatching { destroy() }
     }
@@ -485,7 +507,7 @@ private fun webImageHtml(bytes: ByteArray, mime: String?): String {
     return """<html><head><meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=8,user-scalable=yes">
         <style>html,body{margin:0;height:100%;background:#000;display:flex;align-items:center;justify-content:center}
         img{${if (type == "image/svg+xml") "width:100vw;height:100vh;" else "max-width:100%;max-height:100%;"}object-fit:contain;background:${if (type == "image/svg+xml") "#fff" else "transparent"}}</style></head>
-        <body onclick="Tap.t()"><img onerror="Tap.failed()" src="data:$type;base64,$b64"></body></html>"""
+        <body><img onerror="ImageEvents.failed()" src="data:$type;base64,$b64"></body></html>"""
 }
 
 private fun saveName(url: String, title: String, mime: String?): String {

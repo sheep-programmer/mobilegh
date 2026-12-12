@@ -6,6 +6,7 @@ import java.net.URI
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 
+@Serializable
 enum class SubscriptionMode(private val titleZh: String, private val descriptionZh: String) {
     Participating("参与及 @我", "接收参与的讨论和提及你的通知"),
     Watching("关注全部", "接收这个仓库的所有活动通知"),
@@ -35,6 +36,37 @@ object SubscriptionSettings {
     }
 }
 
+private val twitterName = Regex("[A-Za-z0-9_]{1,15}")
+
+private fun JsonObjectBuilder.changed(key: String, value: String, old: String, max: Int) {
+    if (value == old) return
+    val label = when (key) {
+        "bio" -> tr("个人简介")
+        "description" -> tr("组织简介")
+        else -> null
+    }
+    require(value.length <= max && (label != null || value.none(Char::isISOControl))) {
+        trf("{0} 的内容过长或格式无效", label ?: key)
+    }
+    put(key, value.trim())
+}
+
+private fun websiteAddress(input: String): String {
+    val value = input.trim()
+    require(value.length <= 2048) { tr("网站地址过长") }
+    if (value.isEmpty()) return ""
+    val address = if ("://" in value) value else "https://$value"
+    val uri = runCatching { URI(address) }.getOrNull()
+    require(uri != null && (uri.scheme == "http" || uri.scheme == "https") && !uri.host.isNullOrBlank() && uri.userInfo == null) {
+        tr("请输入有效的 http 或 https 网站地址")
+    }
+    return address
+}
+
+private fun twitterUsername(input: String) = input.trim().removePrefix("@").also {
+    require(it.isEmpty() || twitterName.matches(it)) { tr("Twitter 用户名格式无效") }
+}
+
 data class ProfileFields(
     val name: String = "", val bio: String = "", val company: String = "", val location: String = "",
     val website: String = "", val twitter: String = "", val email: String = "", val hireable: Boolean = false,
@@ -44,34 +76,13 @@ data class ProfileFields(
             user.blog.orEmpty(), user.twitterUsername.orEmpty(), user.email.orEmpty(), user.hireable == true)
     }
     fun patch(original: ProfileFields): JsonObject = buildJsonObject {
-        fun changed(key: String, value: String, old: String, max: Int) {
-            if (value != old) {
-                require(value.length <= max && (key == "bio" || value.none(Char::isISOControl))) {
-                    trf("{0} 的内容过长或格式无效", if (key == "bio") tr("个人简介") else key)
-                }
-                put(key, value.trim())
-            }
-        }
         changed("name", name, original.name, 255)
         changed("bio", bio, original.bio, 160)
         changed("company", company, original.company, 255)
         changed("location", location, original.location, 255)
         changed("email", email, original.email, 254)
-        if (website != original.website) {
-            var value = website.trim()
-            require(value.length <= 2048) { tr("网站地址过长") }
-            if (value.isNotBlank()) {
-                if (!value.contains("://")) value = "https://$value"
-                val uri = runCatching { URI(value) }.getOrNull()
-                require(uri?.scheme in setOf("http", "https") && !uri?.host.isNullOrBlank() && uri?.userInfo == null) { tr("请输入有效的 http 或 https 网站地址") }
-            }
-            put("blog", value)
-        }
-        if (twitter != original.twitter) {
-            val clean = twitter.trim().removePrefix("@")
-            require(clean.isEmpty() || clean.matches(Regex("[A-Za-z0-9_]{1,15}"))) { tr("Twitter 用户名格式无效") }
-            put("twitter_username", if (clean.isEmpty()) JsonNull else JsonPrimitive(clean))
-        }
+        if (website != original.website) put("blog", websiteAddress(website))
+        if (twitter != original.twitter) put("twitter_username", JsonPrimitive(twitterUsername(twitter).ifEmpty { null }))
         if (hireable != original.hireable) put("hireable", hireable)
     }
 }
@@ -112,37 +123,14 @@ data class OrgFields(
     }
 
     fun patch(original: OrgFields): JsonObject = buildJsonObject {
-        fun changed(key: String, value: String, old: String, max: Int) {
-            if (value != old) {
-                require(value.length <= max && (key == "description" || value.none(Char::isISOControl))) {
-                    trf("{0} 的内容过长或格式无效", if (key == "description") tr("组织简介") else key)
-                }
-                put(key, value.trim())
-            }
-        }
         changed("name", name, original.name, 255)
         changed("description", description, original.description, 160)
         changed("company", company, original.company, 255)
         changed("location", location, original.location, 255)
         changed("email", email, original.email, 254)
         changed("billing_email", billingEmail, original.billingEmail, 254)
-        if (website != original.website) {
-            var value = website.trim()
-            require(value.length <= 2048) { tr("网站地址过长") }
-            if (value.isNotBlank()) {
-                if (!value.contains("://")) value = "https://$value"
-                val uri = runCatching { URI(value) }.getOrNull()
-                require(uri?.scheme in setOf("http", "https") && !uri?.host.isNullOrBlank() && uri?.userInfo == null) {
-                    tr("请输入有效的 http 或 https 网站地址")
-                }
-            }
-            put("blog", value)
-        }
-        if (twitter != original.twitter) {
-            val clean = twitter.trim().removePrefix("@")
-            require(clean.isEmpty() || clean.matches(Regex("[A-Za-z0-9_]{1,15}"))) { tr("Twitter 用户名格式无效") }
-            put("twitter_username", clean)
-        }
+        if (website != original.website) put("blog", websiteAddress(website))
+        if (twitter != original.twitter) put("twitter_username", twitterUsername(twitter))
     }
 }
 

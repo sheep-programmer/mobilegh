@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -21,7 +20,8 @@ import com.mobilegh.R
 import com.mobilegh.data.ForkSort
 import com.mobilegh.data.GitHub
 import com.mobilegh.data.Api
-import com.mobilegh.data.ProcessRefreshClaims
+import com.mobilegh.data.BrowseCache
+import com.mobilegh.data.RepoWrite
 import com.mobilegh.data.Repo
 import com.mobilegh.data.RepoFeedCache
 import com.mobilegh.data.Session
@@ -29,7 +29,10 @@ import com.mobilegh.nav.Pager
 import com.mobilegh.nav.PagerPage
 import com.mobilegh.nav.PagerRestore
 import com.mobilegh.nav.RepoKind
-import com.mobilegh.nav.rememberPager
+import com.mobilegh.nav.BrowsePages
+import com.mobilegh.nav.rememberBrowsePager
+import com.mobilegh.nav.PageMetadata
+import com.mobilegh.data.repoGroup
 import com.mobilegh.nav.retain
 import com.mobilegh.ui.components.Dropdown
 import com.mobilegh.ui.components.HDivider
@@ -40,8 +43,6 @@ import com.mobilegh.ui.components.relTime
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import java.io.File
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 /** 用户仓库与组织仓库：排序下拉 + 正序/倒序 + 分页列表 */
 @Composable
@@ -92,23 +93,11 @@ internal fun RepoFeedScreen(kind: RepoKind, login: String, name: String) {
 /** 读取旧列表时不阻塞首帧，也不更新磁盘时间戳。 */
 @Composable
 internal fun rememberCachedRepoPager(key: String, fetch: suspend (Int, Boolean) -> List<Repo>): Pager<Repo> {
-    val claimed = retain("$key:refresh-claim") { ProcessRefreshClaims.claim(key) }
-    val pager = rememberPager(
-        key,
-        readCache = { readRepoFeed(key) },
-        onRestored = { if (claimed) it.refreshSilently() },
-        fetch = fetch,
-    )
-    val saved = retain("$key:saved-version") { IntArray(1) }
-    LaunchedEffect(pager) {
-        androidx.compose.runtime.snapshotFlow { pager.successVersion.takeUnless { pager.loading } }.collect { version ->
-            if (version != null && version > saved[0]) {
-                saveRepoFeed(key, pager)
-                saved[0] = version
-            }
+    return retain(key) { entry ->
+        Pager(entry.scope, fetch = fetch).also { pager ->
+            pager.loadCached(BrowseCache.slot<BrowsePages<Repo>>(RepoWrite.REPOS, key), fallback = { readRepoFeed(key) })
         }
     }
-    return pager
 }
 
 internal fun readRepoFeed(key: String, restoreCursors: (Map<Int, String?>) -> Unit = {}): PagerRestore<Repo>? =
@@ -116,31 +105,19 @@ internal fun readRepoFeed(key: String, restoreCursors: (Map<Int, String?>) -> Un
         PagerRestore(cached.items, cached.pages, cached.ended) { restoreCursors(cached.cursors) }
     }
 
-private suspend fun saveRepoFeed(key: String, pager: Pager<Repo>) {
-    val items = pager.items.toList()
-    val pages = pager.committedPages
-    val end = pager.end
-    withContext(Dispatchers.IO) { RepoFeedCache(File(Api.cacheDir, "repo-feeds")).write(key, items, pages, end) }
-}
-
 @Composable
 internal fun ForkListScreen(login: String, name: String) {
     val sort = Session.forkSort
     val labels = listOf(tr("最新创建"), tr("最早创建"), tr("Star 数"), tr("订阅人数"), tr("名称"))
     val pagerKey = "rl:forks:$login:$name:${sort.name}"
+    val group = repoGroup(login, name)
     val pager = if (sort == ForkSort.Name) {
-        val cursors = retain("$pagerKey:cursors") { mutableMapOf<Int, String>() }
-        rememberPager(pagerKey, fetchPage = { page, force ->
-            val cursor = if (page == 1) null else cursors[page]
-                ?: return@rememberPager PagerPage(emptyList(), hasMore = false)
+        rememberBrowsePager(pagerKey, group, fetchAfter = { cursor, force ->
             val result = GitHub.forksByName(login, name, cursor, force)
-            PagerPage(result.repos, hasMore = result.nextCursor != null) {
-                if (page == 1) cursors.clear()
-                result.nextCursor?.let { cursors[page + 1] = it }
-            }
+            PagerPage(result.repos, hasMore = result.nextCursor != null, metadata = PageMetadata(nextCursor = result.nextCursor))
         })
     } else {
-        rememberPager(pagerKey) { page, force -> GitHub.forks(login, name, sort, page, force) }
+        rememberBrowsePager(pagerKey, group) { page, force -> GitHub.forks(login, name, sort, page, force) }
     }
     Page("Fork", subtitle = repoPageSubtitle(login, name)) { pad ->
         Column(Modifier.padding(pad)) {

@@ -13,7 +13,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -76,6 +75,7 @@ object InvitationChanges {
     }
 
     fun bump() {
+        BrowseCache.invalidate("invitations")
         _version.value += 1
     }
 }
@@ -130,17 +130,10 @@ object GitHub {
         Api.get<List<Repo>>("/orgs/$org/repos?type=all&sort=$sort&per_page=$PER&page=$page", force).track()
 
     /** 一次读取一个组织可访问的全部仓库，专门用于移动端的组织筛选页。 */
-    private suspend fun orgReposAll(org: String, sort: String, force: Boolean): List<Repo> {
-        val result = ArrayList<Repo>()
-        var page = 1
-        while (page <= 20) {
-            val list = Api.get<List<Repo>>("/orgs/${Api.encodePath(org)}/repos?type=all&sort=$sort&per_page=100&page=$page", force).track()
-            result += list
-            if (list.size < 100) break
-            page++
+    private suspend fun orgReposAll(org: String, sort: String, force: Boolean): List<Repo> =
+        collectPages(100, 20) { page ->
+            Api.get<List<Repo>>("/orgs/${Api.encodePath(org)}/repos?type=all&sort=$sort&per_page=100&page=$page", force).track()
         }
-        return result
-    }
 
     /**
      * 汇总用户加入的组织仓库，去重后按最近推送或名称排序。
@@ -222,6 +215,7 @@ object GitHub {
     // ---------------- 组织 ----------------
     suspend fun myOrgs(force: Boolean): List<Org> = orgAccess(force).orgs
 
+    @kotlinx.serialization.Serializable
     data class OrgAccess(
         val orgs: List<Org>,
         val restricted: List<String> = emptyList(),
@@ -259,19 +253,20 @@ object GitHub {
     suspend fun repoInvitations(force: Boolean) = Api.get<List<Invitation>>("/user/repository_invitations?per_page=100", force)
     suspend fun acceptInvitation(id: Long) {
         Api.exec("PATCH", "/user/repository_invitations/$id")
-        withContext(Dispatchers.IO) { Api.invalidate("/user/repository_invitations") }
-        RepoChanges.bump(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.REPOS)
+        Api.invalidate("/user/repository_invitations")
+        RepoWrite.reposChanged()
         InvitationChanges.bump()
     }
     suspend fun declineInvitation(id: Long) {
         Api.exec("DELETE", "/user/repository_invitations/$id")
-        withContext(Dispatchers.IO) { Api.invalidate("/user/repository_invitations") }
+        Api.invalidate("/user/repository_invitations")
         InvitationChanges.bump()
     }
     suspend fun orgInvitations(force: Boolean) = Api.get<List<OrgMembership>>("/user/memberships/orgs?state=pending&per_page=100", force)
     suspend fun acceptOrg(org: String) {
         Api.exec("PATCH", "/user/memberships/orgs/$org", buildJsonObject { put("state", "active") })
-        withContext(Dispatchers.IO) { Api.invalidate("/user/memberships/orgs") }
+        Api.invalidate("/user/memberships/orgs")
+        RepoWrite.reposChanged()
         InvitationChanges.bump()
     }
 
@@ -397,13 +392,6 @@ object GitHub {
 
     suspend fun branch(o: String, n: String, branch: String, force: Boolean = true) = Api.get<Branch>("${r(o, n)}/branches/${Api.encodePath(branch)}", force)
 
-    /** 该名称是否为现有分支（标签或 SHA 返回 false） */
-    suspend fun isBranch(o: String, n: String, ref: String): Boolean = try {
-        branch(o, n, ref); true
-    } catch (e: ApiException) {
-        if (e.code == 404) false else throw e
-    }
-
     suspend fun createBranch(o: String, n: String, branch: String, sha: String) =
         Api.send<GitRef>("POST", "${r(o, n)}/git/refs", buildJsonObject {
             put("ref", "refs/heads/$branch")
@@ -424,7 +412,7 @@ object GitHub {
         Api.get<List<Branch>>("${r(o, n)}/branches?per_page=100&page=$page", force, headers = headers)
     suspend fun tags(o: String, n: String, page: Int, force: Boolean, headers: Map<String, String> = emptyMap()) =
         Api.get<List<Tag>>("${r(o, n)}/tags?per_page=100&page=$page", force, headers = headers)
-    suspend fun languages(o: String, n: String) = Api.get<Map<String, Long>>("${r(o, n)}/languages")
+    suspend fun languages(o: String, n: String, force: Boolean = false) = Api.get<Map<String, Long>>("${r(o, n)}/languages", force)
     suspend fun contributors(o: String, n: String, page: Int, force: Boolean) = Api.get<List<User>>("${r(o, n)}/contributors?per_page=$PER&page=$page", force)
     internal suspend fun stargazers(owner: String, name: String, page: Int, force: Boolean): StargazerPage {
         val users = try {
@@ -482,14 +470,7 @@ object GitHub {
         StarListCache.onStarChanged()
         RepoWrite.starsChanged(o, n)
     }
-    suspend fun isWatching(o: String, n: String): Boolean = try {
-        Api.get<JsonObject>("${r(o, n)}/subscription", force = true)["subscribed"]?.let { (it as JsonPrimitive).content == "true" } ?: false
-    } catch (e: ApiException) {
-        if (e.code == 404) false else throw e
-    }
-    suspend fun watch(o: String, n: String, on: Boolean) =
-        if (on) Api.exec("PUT", "${r(o, n)}/subscription", buildJsonObject { put("subscribed", true) })
-        else Api.exec("DELETE", "${r(o, n)}/subscription")
+
     /**
      * Fork 仓库。
      *
@@ -528,7 +509,12 @@ object GitHub {
             (sha?.let { "&sha=${Api.q(it)}" } ?: "") + (path?.let { "&path=${Api.q(it)}" } ?: "") +
             (author?.let { "&author=${Api.q(it)}" } ?: "") + (since?.let { "&since=${Api.q(it)}" } ?: "") +
             (until?.let { "&until=${Api.q(it)}" } ?: ""), force)
-    suspend fun commit(o: String, n: String, sha: String) = Api.get<Commit>("${r(o, n)}/commits/$sha")
+    suspend fun lastCommit(o: String, n: String, ref: String?, path: String, force: Boolean) =
+        Api.get<List<Commit>>("${r(o, n)}/commits?per_page=1&page=1" +
+            (ref?.let { "&sha=${Api.q(it)}" } ?: "") +
+            (if (path.isEmpty()) "" else "&path=${Api.q(path)}"), force).firstOrNull()
+
+    suspend fun commit(o: String, n: String, sha: String, force: Boolean = false) = Api.get<Commit>("${r(o, n)}/commits/$sha", force)
 
     // ---------------- Issue / PR ----------------
     /**
@@ -537,19 +523,6 @@ object GitHub {
      */
     suspend fun issues(o: String, n: String, state: String, page: Int, force: Boolean, sort: String = "created", direction: String = "desc") =
         Api.get<List<Issue>>("${r(o, n)}/issues?state=$state&sort=$sort&direction=$direction&per_page=$PER&page=$page", force)
-    /**
-     * 开放中的 Issue 数（不含 PR）。用搜索接口统计，与网页上 Issues 页的 Open 计数一致。
-     * 仓库的 open_issues_count 与此常差 1，所以不用它直接减 PR 得出 Issue 数。
-     */
-    /**
-     * 开放中的 Issue 数：仓库的 open_issues_count（包含 PR）减去开放 PR 数。
-     * 两个值都是实时的；搜索接口的 total_count 要等索引更新，新建后马上刷新可能还是旧数。
-     */
-    suspend fun openIssueCount(o: String, n: String, force: Boolean = false): Int = coroutineScope {
-        val all = async { repo(o, n, force).openIssuesCount }
-        val pulls = async { openPullCount(o, n, force) }
-        (all.await() - pulls.await()).coerceAtLeast(0)
-    }
 
     /**
      * 开放中的 PR 数量。GitHub 的 open_issues_count 把 PR 也算在内，真正的 Issue 数要减掉它。
@@ -568,23 +541,15 @@ object GitHub {
 
     /** 讨论功能是否开启及开放中的讨论数。未开启讨论或未授权时返回 false 与 0。 */
     suspend fun discussionInfo(o: String, n: String, force: Boolean = false): Pair<Boolean, Int> {
-        return try {
-            val data = Api.graphql(
-                "query(\$o: String!, \$n: String!) { repository(owner: \$o, name: \$n) { hasDiscussionsEnabled discussions(states: [OPEN], first: 1) { totalCount } } }",
-                mapOf("o" to o, "n" to n),
-            )
-            val repo = (data["repository"] as? JsonObject)
-            val enabled = repo?.get("hasDiscussionsEnabled")?.jsonPrimitive?.booleanOrNull ?: false
-            val count = (repo?.get("discussions") as? JsonObject)?.get("totalCount")?.jsonPrimitive?.intOrNull ?: 0
-            Pair(enabled, count)
-        } catch (_: Exception) {
-            Pair(false, 0)
-        }
+        val data = Api.graphql(
+            "query(\$o: String!, \$n: String!) { repository(owner: \$o, name: \$n) { hasDiscussionsEnabled discussions(states: [OPEN], first: 1) { totalCount } } }",
+            mapOf("o" to o, "n" to n), force,
+        )
+        val repo = data["repository"] as? JsonObject
+        val enabled = repo?.get("hasDiscussionsEnabled")?.jsonPrimitive?.booleanOrNull ?: false
+        val count = (repo?.get("discussions") as? JsonObject)?.get("totalCount")?.jsonPrimitive?.intOrNull ?: 0
+        return enabled to count
     }
-
-    /** 开放中的讨论数。讨论只能用 GraphQL 统计；未开启讨论时返回 0。 */
-    suspend fun discussionCount(o: String, n: String, force: Boolean = false): Int =
-        discussionInfo(o, n, force).second
 
     /** 列表接口发一次 per_page=1 的请求，取总数（见 [listTotal]）。 */
     private suspend fun countList(path: String, force: Boolean): Int {
@@ -607,16 +572,6 @@ object GitHub {
     suspend fun issueCommentsPage(o: String, n: String, num: Int, page: Int, force: Boolean): List<Comment> =
         Api.get<List<Comment>>("${r(o, n)}/issues/$num/comments?per_page=$COMMENT_PAGE_SIZE&page=$page", force, Api.FULL)
 
-    /** 一次读完全部评论（最多 [MAX_COMMENT_PAGES] 页）：从 #issuecomment-N 链接进来需要定位到具体评论时使用 */
-    suspend fun issueComments(o: String, n: String, num: Int, force: Boolean): List<Comment> {
-        val all = mutableListOf<Comment>()
-        for (page in 1..MAX_COMMENT_PAGES) {
-            val part = issueCommentsPage(o, n, num, page, force && page == 1)
-            all += part
-            if (part.size < COMMENT_PAGE_SIZE) break
-        }
-        return all
-    }
     suspend fun pull(o: String, n: String, num: Int, force: Boolean) = Api.get<Pull>("${r(o, n)}/pulls/$num", force, Api.FULL)
 
     /**
@@ -638,7 +593,8 @@ object GitHub {
         Api.exec("DELETE", "${r(o, n)}/issues/$num/relates_to/$issueId", headers = RELATED_API)
             .also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
     suspend fun pullFiles(o: String, n: String, num: Int, page: Int, force: Boolean = false) = Api.get<List<CommitFile>>("${r(o, n)}/pulls/$num/files?per_page=50&page=$page", force)
-    suspend fun pullCommits(o: String, n: String, num: Int) = Api.get<List<Commit>>("${r(o, n)}/pulls/$num/commits?per_page=100")
+    suspend fun pullCommits(o: String, n: String, num: Int, force: Boolean = false) =
+        Api.get<List<Commit>>("${r(o, n)}/pulls/$num/commits?per_page=100", force)
     suspend fun pullReviews(o: String, n: String, num: Int, force: Boolean) = Api.get<List<Review>>("${r(o, n)}/pulls/$num/reviews?per_page=100", force, Api.FULL)
     suspend fun addComment(o: String, n: String, num: Int, body: String) =
         Api.send<Comment>("POST", "${r(o, n)}/issues/$num/comments", buildJsonObject { put("body", body) })
@@ -744,11 +700,8 @@ object GitHub {
 
     // ---------------- PR 审查意见（行内评论） ----------------
     suspend fun reviewComments(o: String, n: String, num: Int, force: Boolean): List<ReviewComment> {
-        val all = ArrayList<ReviewComment>()
-        for (page in 1..10) {
-            val l = Api.get<List<ReviewComment>>("${r(o, n)}/pulls/$num/comments?per_page=100&page=$page", force, Api.FULL)
-            all += l
-            if (l.size < 100) break
+        val all = collectPages(COMMENT_PAGE_SIZE, MAX_COMMENT_PAGES) { page ->
+            Api.get<List<ReviewComment>>("${r(o, n)}/pulls/$num/comments?per_page=$COMMENT_PAGE_SIZE&page=$page", force, Api.FULL)
         }
         // 「已解决」与精确的「已过时」状态只有 GraphQL 提供；拿不到时退回 REST 的行号判断
         val threads = try { reviewThreads(o, n, num) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
@@ -806,6 +759,7 @@ object GitHub {
     }
 
     /** 置顶到仓库 Issue 列表顶部的 Issue（网页版的 Pin issue，每个仓库最多 3 个） */
+    @kotlinx.serialization.Serializable
     data class PinnedIssue(val number: Int, val title: String, val open: Boolean)
 
     suspend fun pinnedIssues(o: String, n: String): List<PinnedIssue> {
@@ -965,14 +919,13 @@ object GitHub {
     suspend fun toggleReaction(o: String, n: String, num: Int, commentId: Long?, content: String): Boolean {
         val base = if (commentId == null) "${r(o, n)}/issues/$num/reactions" else "${r(o, n)}/issues/comments/$commentId/reactions"
         val resp = Api.ensureOk(Api.call("POST", base, buildJsonObject { put("content", content) }))
-        if (resp.code == 201) {
-            withContext(Dispatchers.IO) { Api.invalidate("${r(o, n)}/issues") }
-            return true
+        val added = resp.code == 201
+        if (!added) {
+            val id = Api.json.decodeFromString(ReactionResp.serializer(), resp.body).id
+            Api.exec("DELETE", "$base/$id")
         }
-        val id = Api.json.decodeFromString(ReactionResp.serializer(), resp.body).id
-        Api.exec("DELETE", "$base/$id")
-        withContext(Dispatchers.IO) { Api.invalidate("${r(o, n)}/issues") }
-        return false
+        Api.invalidate("${r(o, n)}/issues")
+        return added
     }
 
     /** 候选项每页 100 条，最多读 [CANDIDATE_MAX_PAGES] 页；超出部分由界面上的筛选框找到 */
@@ -1197,23 +1150,6 @@ object GitHub {
     suspend fun referrers(o: String, n: String, force: Boolean) = Api.get<List<Referrer>>("${r(o, n)}/traffic/popular/referrers", force)
     suspend fun popularPaths(o: String, n: String, force: Boolean) = Api.get<List<PopularPath>>("${r(o, n)}/traffic/popular/paths", force)
 
-    /**
-     * 贡献者统计（官方 App 只给一个头像列表，这里给出每人的提交数与增删行数）。
-     * 与 commit_activity 一样，首次计算会返回 202，需要轮询重试；空仓库返回 204。
-     */
-    suspend fun contributorStats(o: String, n: String, force: Boolean): List<ContributorStat> {
-        repeat(5) { attempt ->
-            val resp = Api.call("GET", "${r(o, n)}/stats/contributors?per_page=100", force = force || attempt > 0)
-            when {
-                resp.code == 200 -> return Api.json.decodeFromString(ListSerializer(ContributorStat.serializer()), resp.body)
-                resp.code == 204 -> return emptyList()
-                resp.code != 202 -> Api.ensureOk(resp)
-            }
-            delay(1500L * (attempt + 1))
-        }
-        throw ApiException(202, tr("GitHub 正在计算贡献者统计，请稍后刷新"))
-    }
-
     /** 统计接口在首次计算时返回 202，需要稍后重试 */
     suspend fun commitActivity(o: String, n: String, force: Boolean): List<WeekActivity> {
         repeat(4) { attempt ->
@@ -1245,6 +1181,8 @@ object GitHub {
     suspend fun deleteRepo(o: String, n: String) {
         Api.exec("DELETE", r(o, n))
         RepoWrite.changed(o, n)
+        val kinds = listOf(RepoWrite.CODE, RepoWrite.REPOS, RepoWrite.DISCUSSIONS, RepoWrite.ISSUES, RepoWrite.STARS, RepoWrite.ACTIONS)
+        BrowseCache.invalidate(*kinds.map { repoGroup(o, n, it) }.toTypedArray())
         RepoWrite.reposChanged()
     }
     /**
@@ -1294,8 +1232,6 @@ object GitHub {
 
     // ---------------- 动态 ----------------
     suspend fun received(login: String, page: Int, force: Boolean) = Api.get<List<Event>>("/users/$login/received_events?per_page=$PER&page=$page", force)
-    /** 仓库事件（含 PushEvent），用于查看最近推送到哪些分支、由谁推送。 */
-    suspend fun repoEvents(o: String, n: String, page: Int, force: Boolean) = Api.get<List<Event>>("${r(o, n)}/events?per_page=$PER&page=$page", force)
 
     /**
      * 最近推送（按提交历史还原）：事件接口 /repos/{o}/{n}/events 对大仓库不完整，最近推送经常不显示；
@@ -1432,15 +1368,10 @@ object GitHub {
     suspend fun forkGist(id: String) = Api.send<Gist>("POST", "/gists/$id/forks").also { RepoWrite.invalidateGists() }
 
     /** full+json 带回 body_html；个别情况下缺失时由调用方用 /markdown 补渲染 */
-    suspend fun gistComments(id: String, force: Boolean): List<Comment> {
-        val all = mutableListOf<Comment>()
-        for (page in 1..MAX_COMMENT_PAGES) {
-            val part = Api.get<List<Comment>>("/gists/$id/comments?per_page=100&page=$page", force && page == 1, Api.FULL)
-            all += part
-            if (part.size < 100) break
+    suspend fun gistComments(id: String, force: Boolean): List<Comment> =
+        collectPages(COMMENT_PAGE_SIZE, MAX_COMMENT_PAGES) { page ->
+            Api.get<List<Comment>>("/gists/$id/comments?per_page=$COMMENT_PAGE_SIZE&page=$page", force && page == 1, Api.FULL)
         }
-        return all
-    }
 
     suspend fun addGistComment(id: String, body: String) =
         Api.send<Comment>("POST", "/gists/$id/comments", buildJsonObject { put("body", body) }).also { RepoWrite.invalidateGists() }
@@ -1536,23 +1467,22 @@ object GitHub {
 
     /** year == null 表示最近一年（与 GitHub 个人主页一致） */
     suspend fun contributions(login: String, year: Int?): Contributions {
-        val vars = if (year == null) mapOf("login" to login)
-        else mapOf("login" to login, "from" to "$year-01-01T00:00:00Z", "to" to "$year-12-31T23:59:59Z")
-        val data = Api.graphql(CONTRIB_Q, vars)
-        val c = data.obj("user")?.get("contributionsCollection") ?: throw ApiException(404, tr("用户不存在"))
-        val result: Contributions = Api.plain.decodeFromJsonElement(c)
+        if (year != null) return contributionsRange(login, "$year-01-01", "$year-12-31")
+        val result = readContributions(mapOf("login" to login))
         // 自己最近一年的数据同步给桌面贡献图小组件
-        if (year == null && login.equals(Session.login, true)) WidgetStore.saveContributions(login, result.contributionCalendar)
+        if (login.equals(Session.login, true)) WidgetStore.saveContributions(login, result.contributionCalendar)
         return result
     }
 
     /** 查询指定时间范围内的贡献详情（如单日、单周），返回具体的提交、PR、Review、Issue 等分类构成和仓库分布 */
-    suspend fun contributionsRange(login: String, fromDate: String, toDate: String): Contributions {
-        val vars = mapOf(
+    suspend fun contributionsRange(login: String, fromDate: String, toDate: String): Contributions =
+        readContributions(mapOf(
             "login" to login,
             "from" to "${fromDate}T00:00:00Z",
             "to" to "${toDate}T23:59:59Z",
-        )
+        ))
+
+    private suspend fun readContributions(vars: Map<String, String>): Contributions {
         val data = Api.graphql(CONTRIB_Q, vars)
         val c = data.obj("user")?.get("contributionsCollection") ?: throw ApiException(404, tr("用户不存在"))
         return Api.plain.decodeFromJsonElement(c)

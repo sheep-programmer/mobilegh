@@ -29,7 +29,14 @@ data class LocalStarList(
 )
 
 /** Captured when opening the screen; old jobs cannot read/write after logout/account switch. */
-data class StarListAccount(val login: String, val generation: Int)
+data class StarListAccount(val login: String, val generation: Int) {
+    internal fun matches(active: StarListAccount?) =
+        active != null && active.generation == generation && active.login.equals(login, true)
+
+    companion object {
+        internal fun current() = Session.login?.takeIf { Session.token != null }?.let { StarListAccount(it, Session.generation) }
+    }
+}
 
 internal interface StarListStorage {
     fun read(key: String): String?
@@ -144,9 +151,7 @@ class LocalStarListsStore internal constructor(
     }
 
     private fun checkAccount(account: StarListAccount) {
-        val active = activeAccount()
-        check(LOGIN.matches(account.login) && active != null && active.generation == account.generation &&
-            active.login.equals(account.login, true)) { tr("账号已切换或退出，请重新打开本机列表") }
+        check(LOGIN.matches(account.login) && account.matches(activeAccount())) { tr("账号已切换或退出，请重新打开本机列表") }
     }
 
     private fun key(account: StarListAccount) = "account:${account.login.lowercase(Locale.ROOT)}"
@@ -189,8 +194,6 @@ object StarLists {
         return LocalStarListsStore(object : StarListStorage {
             override fun read(key: String) = prefs.getString(key, null)
             override fun write(key: String, value: String) = prefs.edit().putString(key, value).commit()
-        }) {
-            Session.login?.takeIf { Session.token != null }?.let { StarListAccount(it, Session.generation) }
-        }
+        }, StarListAccount::current)
     }
 }

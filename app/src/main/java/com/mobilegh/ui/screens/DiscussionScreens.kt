@@ -61,13 +61,18 @@ import com.mobilegh.data.DiscussionWindow
 import com.mobilegh.data.Discussions
 import com.mobilegh.data.DiscussionsClient
 import com.mobilegh.data.Session
+import com.mobilegh.data.BrowseCache
+import com.mobilegh.data.BrowseSlot
+import com.mobilegh.data.RepoWrite
+import com.mobilegh.data.browseKey
+import com.mobilegh.data.repoGroup
 import com.mobilegh.data.DraftValue
 import com.mobilegh.ui.components.rememberDraft
 import com.mobilegh.ui.components.DraftBinding
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.friendly
-import com.mobilegh.nav.rememberLoader
+import com.mobilegh.nav.rememberBrowseLoader
 import com.mobilegh.nav.retain
 import com.mobilegh.ui.components.InlineError
 import com.mobilegh.ui.components.Chips
@@ -82,6 +87,7 @@ import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.LoadBox
 import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.MenuAction
+import com.mobilegh.ui.components.MoreMenu
 import com.mobilegh.ui.components.TranslationMoreMenu
 import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.openBrowser
@@ -124,10 +130,39 @@ internal class DiscussionCursorPager<T>(
     private var job: Job? = null
     private var generation = 0
     private var replaceOnRetry = false
+    private val account = Session.generation
+    private var cache: BrowseSlot<List<DiscussionPage<T>>>? = null
+    private var pages = emptyList<DiscussionPage<T>>()
+    private var initial: DiscussionPage<T>? = null
+    private var moreRequested = false
 
-    fun restart(source: suspend (String?) -> DiscussionPage<T>, seed: DiscussionPage<T>? = null) {
+    fun restart(
+        source: suspend (String?) -> DiscussionPage<T>,
+        seed: DiscussionPage<T>? = null,
+        slot: BrowseSlot<List<DiscussionPage<T>>>? = null,
+        expand: Boolean = false,
+        refreshSeed: Boolean = false,
+    ) {
+        if (account != Session.generation) return
+        if (slot != null && cache?.key == slot.key && initial == seed && (loaded || loading)) {
+            if (refreshSeed && pages.size > 1) {
+                stop()
+                request(replace = true, first = seed)
+            } else if (expand && pages.size <= 1) loadMore()
+            return
+        }
+        if (slot != null && cache?.key == slot.key && seed != null && pages.size > 1) {
+            stop()
+            fetch = source
+            initial = seed
+            request(replace = true, first = seed)
+            return
+        }
         stop()
         fetch = source
+        initial = seed
+        cache = slot
+        pages = emptyList()
         window = DiscussionWindow(limit, id)
         items = emptyList()
         loaded = false
@@ -135,18 +170,44 @@ internal class DiscussionCursorPager<T>(
         limited = false
         hasMore = true
         totalCount = 0
-        if (seed == null) loadMore() else publish(seed, replace = true)
+        if (seed != null) publish(listOf(seed))
+        if (slot == null) {
+            if (seed == null || expand) loadMore()
+            return
+        }
+        val version = generation
+        val memory = slot.peek()
+        fun restore(saved: com.mobilegh.data.BrowseValue<List<DiscussionPage<T>>>?) {
+            if (version != generation || account != Session.generation) return
+            loading = false
+            job = null
+            if (saved != null && saved.data.isNotEmpty() && (seed == null || saved.data.first() == seed)) {
+                publish(saved.data)
+                if (slot.stale(saved)) request(replace = true, first = seed)
+                else if (moreRequested) loadMore()
+            } else if (seed == null || expand || moreRequested) {
+                loadMore()
+            }
+        }
+        if (memory != null) restore(memory)
+        else {
+            loading = seed == null
+            job = scope.launch { restore(slot.read()) }
+        }
     }
 
     fun stop() {
         generation++
         job?.cancel()
         job = null
+        moreRequested = false
         loading = false
     }
 
     fun loadMore() {
-        if (!loading && hasMore) request(replace = false)
+        if (loading || !hasMore) return
+        moreRequested = job?.isActive == true
+        if (!moreRequested) request(replace = false)
     }
 
     fun refresh() {
@@ -158,33 +219,61 @@ internal class DiscussionCursorPager<T>(
         if (!loading) request(replaceOnRetry)
     }
 
-    private fun request(replace: Boolean) {
+    private fun request(replace: Boolean, first: DiscussionPage<T>? = null) {
+        if (account != Session.generation) return
         val source = fetch ?: return
         val cursor = if (replace) null else window.endCursor
         val version = ++generation
+        val slot = cache
+        val revision = slot?.version()
+        val silent = slot != null && replace && pages.isNotEmpty()
+        val depth = if (replace) pages.size.coerceAtLeast(1) else 1
         replaceOnRetry = replace
-        loading = true
+        loading = !silent
         error = null
         job = scope.launch {
             try {
-                val page = withContext(Dispatchers.Default) { source(cursor) }
-                if (version == generation) publish(page, replace)
+                val result = withContext(Dispatchers.Default) {
+                    val fetched = mutableListOf<DiscussionPage<T>>()
+                    var after = cursor
+                    for (index in 0 until depth) {
+                        if (account != Session.generation) throw CancellationException("Account changed")
+                        val page = if (index == 0 && first != null) first else source(after)
+                        fetched += page
+                        if (!page.hasNextPage || page.endCursor == null || page.endCursor == after) break
+                        after = page.endCursor
+                    }
+                    fetched
+                }
+                if (version != generation || account != Session.generation || (loaded && revision != slot?.version())) return@launch
+                publish(result, replace)
+                if (revision != null) slot.save(pages, revision)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (version == generation) error = e.friendly()
+                if (version == generation && account == Session.generation && slot?.version() == revision) {
+                    val removed = slot?.discardIfGone(e) == true
+                    if (removed) {
+                        publish(listOf(DiscussionPage(emptyList(), null, false, 0)))
+                        replaceOnRetry = true
+                    }
+                    if (!silent || removed) error = e.friendly()
+                }
             } finally {
                 // An older cancelled request must never clear a newer request's loading state.
                 if (version == generation) {
+                    job = null
                     loading = false
                     loaded = true
+                    if (moreRequested && error == null) loadMore()
                 }
             }
         }
     }
 
-    private fun publish(page: DiscussionPage<T>, replace: Boolean) {
-        window.accept(page, replace)
+    private fun publish(result: List<DiscussionPage<T>>, replace: Boolean = true) {
+        pages = if (replace) result else pages + result
+        result.forEachIndexed { index, page -> window.accept(page, replace = replace && index == 0) }
         items = window.items
         hasMore = window.hasNextPage
         limited = window.limited
@@ -202,27 +291,40 @@ fun DiscussionsScreen(
     val nav = LocalNav.current
     val entry = LocalEntry.current
     val g = Gh.c
-    val repository = rememberLoader("discussions:repository") { Discussions.repository(owner, name) }
+    val group = repoGroup(owner, name, RepoWrite.DISCUSSIONS)
+    val repository = rememberBrowseLoader("discussions:repository", group) { Discussions.repository(owner, name) }
     var categoryId by rememberSaveable { mutableStateOf<String?>(null) }
     var answeredFilter by rememberSaveable { mutableIntStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
     var composing by rememberSaveable { mutableStateOf(false) }
 
-    Page("Discussions", subtitle = "$owner/$name") { padding ->
-        LoadBox(repository, Modifier.padding(padding).fillMaxSize()) { repo ->
+    val categories = retain("discussions:categories") { current ->
+        DiscussionCursorPager<DiscussionCategory>(current.scope, DiscussionsClient.MAX_CATEGORIES) { it.id }
+    }
+    val discussions = retain("discussions:list") { current ->
+        DiscussionCursorPager<Discussion>(current.scope, DiscussionsClient.MAX_DISCUSSIONS) { it.id }
+    }
+    fun refreshAll() {
+        repository.refresh()
+        categories.refresh()
+        discussions.refresh()
+    }
+    Page("Discussions", subtitle = "$owner/$name", actions = {
+        MoreMenu(listOf(MenuAction(tr("刷新")) { refreshAll() }))
+    }) { padding ->
+        LoadBox(repository, Modifier.padding(padding).fillMaxSize(), ::refreshAll) { repo ->
             if (!repo.enabled) {
                 EmptyState(tr("此仓库未启用 Discussions"), R.drawable.oc_comment_discussion)
             } else {
-                val categories = retain("discussions:categories") { entry ->
-                    DiscussionCursorPager<DiscussionCategory>(entry.scope, DiscussionsClient.MAX_CATEGORIES) { it.id }
-                        .also { it.restart({ cursor -> Discussions.categories(owner, name, cursor) }) }
-                }
-                val discussions = retain("discussions:list") { entry ->
-                    DiscussionCursorPager<Discussion>(entry.scope, DiscussionsClient.MAX_DISCUSSIONS) { it.id }
+                LaunchedEffect(categories) {
+                    categories.restart({ cursor -> Discussions.categories(owner, name, cursor) },
+                        slot = BrowseCache.slot<List<DiscussionPage<DiscussionCategory>>>(group, "categories"))
                 }
                 LaunchedEffect(categoryId, answeredFilter) {
                     val answered = when (answeredFilter) { 1 -> false; 2 -> true; else -> null }
-                    discussions.restart({ cursor -> Discussions.list(owner, name, cursor, categoryId, answered) })
+                    val category = categoryId
+                    discussions.restart({ cursor -> Discussions.list(owner, name, cursor, category, answered) },
+                        slot = BrowseCache.slot<List<DiscussionPage<Discussion>>>(group, browseKey("list", category, answered)))
                 }
                 val allowed = repo.canWrite(canWrite && Session.token != null && !Session.authExpired)
                 val shown = discussions.items.filter { it.matches(query) }
@@ -246,11 +348,6 @@ fun DiscussionsScreen(
                             if (!allowed) Text(if (repo.archived) tr("仓库已归档，仅可阅读") else tr("当前账号仅可阅读讨论"), color = g.fgMuted, fontSize = 12.sp)
                         }
                         Chips(listOf(tr("全部"), tr("未解答"), tr("已解答")), answeredFilter) { answeredFilter = it }
-                        GhButton(tr("刷新"), Modifier.padding(horizontal = 12.dp), enabled = !discussions.loading) {
-                            repository.refresh()
-                            categories.refresh()
-                            discussions.refresh()
-                        }
                         HDivider(Modifier.padding(top = 8.dp))
                     }
                     items(shown, key = { it.id }) { discussion ->
@@ -315,7 +412,8 @@ fun DiscussionDetailScreen(
     val ctx = rememberCtx()
     val nav = LocalNav.current
     val entry = LocalEntry.current
-    val thread = rememberLoader("discussion:thread") { Discussions.detail(owner, name, number) }
+    val group = repoGroup(owner, name, RepoWrite.DISCUSSIONS)
+    val thread = rememberBrowseLoader("discussion:thread", group, "thread:$number") { Discussions.detail(owner, name, number) }
     val comments = retain("discussion:comments") { e ->
         DiscussionCursorPager<DiscussionComment>(e.scope, DiscussionsClient.MAX_COMMENTS) { it.id }
     }
@@ -335,17 +433,34 @@ fun DiscussionDetailScreen(
     var deletingDiscussion by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     val t = thread.data
-    LaunchedEffect(t) {
-        t?.let {
-            comments.restart({ cursor -> Discussions.comments(owner, name, number, cursor) }, it.comments)
-            replies.stop()
-            expanded = null
-            upvotes.clear()
-        }
+    val seenThread = retain("discussion:seen") { intArrayOf(thread.successVersion) }
+    var repliesFor by remember(replies) { mutableStateOf<String?>(null) }
+    LaunchedEffect(t?.comments, thread.successVersion) {
+        val first = t?.comments ?: return@LaunchedEffect
+        val refreshed = seenThread[0] != thread.successVersion
+        seenThread[0] = thread.successVersion
+        comments.restart({ cursor -> Discussions.comments(owner, name, number, cursor) }, first,
+            BrowseCache.slot<List<DiscussionPage<DiscussionComment>>>(group, "comments:$number"), refreshSeed = refreshed)
+        if (refreshed) upvotes.keys.toList().filterNot { upvoting[it] == true }.forEach { upvotes.remove(it) }
+    }
+    LaunchedEffect(expanded, comments.items) {
+        val comment = comments.items.firstOrNull { it.id == expanded } ?: return@LaunchedEffect
+        replies.restart({ cursor -> Discussions.replies(comment.id, cursor) }, comment.replies,
+            BrowseCache.slot<List<DiscussionPage<DiscussionComment>>>(group, "replies:${comment.id}"), expand = true)
+        repliesFor = comment.id
     }
     val url = t?.discussion?.url ?: "https://github.com/$owner/$name/discussions/$number"
 
-    fun reload() = thread.refresh()
+    fun reload() {
+        thread.refresh()
+        if (expanded != null) replies.refresh()
+    }
+
+    fun afterWrite() {
+        BrowseCache.expire(group)
+        reload()
+        nav.refreshDiscussionList(owner, name)
+    }
 
     fun toggleUpvote(id: String, count: Int, on: Boolean) {
         if (upvoting[id] == true) return
@@ -355,6 +470,7 @@ fun DiscussionDetailScreen(
         entry.write<Pair<Int, Boolean>>({ upvotes[id] = count to on; upvoting.remove(id); ctx.toast(it) }, { confirmed ->
             upvotes[id] = confirmed
             upvoting.remove(id)
+            afterWrite()
         }) { Discussions.upvote(id, target) }
     }
 
@@ -364,8 +480,7 @@ fun DiscussionDetailScreen(
         entry.write<Boolean>({ busy = false; ctx.toast(it) }, {
             busy = false
             ctx.toast(if (on) tr("已采纳为答案") else tr("已取消采纳"))
-            reload()
-            nav.refreshDiscussionList(owner, name)
+            afterWrite()
         }) { Discussions.markAnswer(comment.id, on) }
     }
 
@@ -395,7 +510,7 @@ fun DiscussionDetailScreen(
             if (d != null && d.viewerCanDelete) add(MenuAction(tr("删除讨论"), danger = true) { deletingDiscussion = true })
         })
     }) { padding ->
-        LoadBox(thread, Modifier.padding(padding).fillMaxSize()) { data ->
+        LoadBox(thread, Modifier.padding(padding).fillMaxSize(), ::reload) { data ->
             val discussion = data.discussion
             val allowed = discussion.canReply(data.repository, canWrite && Session.token != null && !Session.authExpired)
             val answerable = discussion.category.isAnswerable
@@ -488,7 +603,7 @@ fun DiscussionDetailScreen(
                 }
                 comments.items.forEach { comment ->
                     item(key = comment.id) { Comment(comment, topLevel = true) }
-                    val full = expanded == comment.id
+                    val full = expanded == comment.id && repliesFor == comment.id
                     val shown = if (full) replies.items else comment.replies?.items.orEmpty()
                     items(shown, key = { "reply:${comment.id}:${it.id}" }) { reply ->
                         Comment(reply, topLevel = false, modifier = Modifier.padding(start = 24.dp))
@@ -504,8 +619,6 @@ fun DiscussionDetailScreen(
                                     if (full) replies.loadMore()
                                     else {
                                         expanded = comment.id
-                                        replies.restart({ cursor -> Discussions.replies(comment.id, cursor) }, comment.replies)
-                                        if (comment.replies != null) replies.loadMore()
                                     }
                                 }
                                 else -> SectionActionChip(tr("收起回复")) {
@@ -537,8 +650,7 @@ fun DiscussionDetailScreen(
                             Discussions.reply(data.repository, discussion, body, allowed && Session.token != null && !Session.authExpired, replyTo?.id)
                         }
                         composing = false
-                        reload()
-                        nav.refreshDiscussionList(owner, name)
+                        afterWrite()
                     },
                 )
             }
@@ -553,8 +665,7 @@ fun DiscussionDetailScreen(
                 busy = false
                 editingDiscussion = false
                 ctx.toast(tr("已保存"))
-                reload()
-                nav.refreshDiscussionList(owner, name)
+                afterWrite()
             }) { Discussions.update(d.id, title, body) }
         }
     }
@@ -565,7 +676,7 @@ fun DiscussionDetailScreen(
                 busy = false
                 editingComment = null
                 ctx.toast(tr("已保存"))
-                reload()
+                afterWrite()
             }) { Discussions.updateComment(c.id, body) }
         }
     }
@@ -578,8 +689,7 @@ fun DiscussionDetailScreen(
                     busy = false
                     deletingComment = null
                     ctx.toast(tr("已删除"))
-                    reload()
-                    nav.refreshDiscussionList(owner, name)
+                    afterWrite()
                 }) { Discussions.deleteComment(c.id) }
             },
         ) { Text(if (c.replyCount > 0) trf("评论及其 {0} 条回复将被删除，无法恢复。", c.replyCount) else tr("删除后无法恢复。"), color = g.fg) }
@@ -598,6 +708,7 @@ fun DiscussionDetailScreen(
                 }) {
                     Discussions.delete(d.id)
                     com.mobilegh.data.RepoWrite.changed(owner, name, com.mobilegh.data.RepoWrite.DISCUSSIONS)
+                    BrowseCache.invalidate(group)
                 }
             },
         ) { Text(trf("「{0}」及其全部评论将被永久删除，无法恢复。", d.title), color = g.fg) }

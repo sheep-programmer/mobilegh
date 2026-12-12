@@ -19,6 +19,7 @@ import com.mobilegh.data.GitHubStarList
 import com.mobilegh.data.Event
 import com.mobilegh.data.EventActor
 import com.mobilegh.data.EventRepo
+import com.mobilegh.data.FavoriteRepo
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
@@ -33,6 +34,7 @@ import com.mobilegh.ui.screens.HomeAchievementsRow
 import com.mobilegh.ui.screens.HomeCustomizeScreen
 import com.mobilegh.ui.screens.HomeScreen
 import com.mobilegh.ui.screens.ExploreScreen
+import com.mobilegh.ui.screens.FreeDraggableFavoritesList
 import com.mobilegh.ui.screens.NewShortcutScreen
 import com.mobilegh.ui.screens.HomeLists
 import com.mobilegh.ui.screens.HomeShortcuts
@@ -52,6 +54,32 @@ class HomePartsTest {
     private val nav = Navigator()
     private val list = GitHubStarList("list-1", "Learning", "", false, "learning", "mona", 8)
     @After fun dispose() { compose.runOnUiThread { nav.dispose() } }
+
+    @Test fun favoriteCanBeDraggedAcrossSeveralSlotsAndBackWithoutExtraMoves() {
+        val favorites = androidx.compose.runtime.mutableStateOf(List(5) { FavoriteRepo("octo", "repo-$it") })
+        val moves = mutableListOf<Pair<Int, Int>>()
+        compose.setContent {
+            MobileGhTheme {
+                FreeDraggableFavoritesList(
+                    favorites.value,
+                    onDragActiveChange = {},
+                    onMove = { from, to ->
+                        moves.add(from to to)
+                        favorites.value = favorites.value.toMutableList().apply { add(to, removeAt(from)) }
+                    },
+                    onRemove = { _, _ -> },
+                )
+            }
+        }
+        val first = compose.onNodeWithContentDescription("调整收藏 octo/repo-0")
+        val last = compose.onNodeWithContentDescription("调整收藏 octo/repo-4")
+        val distance = last.fetchSemanticsNode().boundsInRoot.center - first.fetchSemanticsNode().boundsInRoot.center
+        first.performTouchInput { swipe(center, center + distance, 480) }
+        compose.runOnIdle { assertEquals(listOf(0 to 4), moves) }
+        first.performTouchInput { swipe(center, center - distance, 480) }
+        compose.runOnIdle { assertEquals(listOf(0 to 4, 4 to 0), moves) }
+    }
+
     private fun show(error: Boolean = false) {
         compose.setContent {
             MobileGhTheme {

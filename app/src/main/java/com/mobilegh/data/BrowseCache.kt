@@ -1,0 +1,221 @@
+package com.mobilegh.data
+
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.serializer
+
+internal fun browseKey(vararg parts: Any?): String = buildString {
+    for (part in parts) {
+        val text = part?.toString()
+        append(text?.length ?: -1).append(':').append(text.orEmpty())
+    }
+}
+
+internal fun repoGroup(owner: String, name: String, kind: String = RepoWrite.CODE) =
+    browseKey(owner.lowercase(), name.lowercase(), kind)
+
+internal class BrowseCodec<T>(val encode: (T) -> String, val decode: (String) -> T) {
+    constructor(serializer: KSerializer<T>) : this(
+        { Api.plain.encodeToString(serializer, it) },
+        { Api.plain.decodeFromString(serializer, it) },
+    )
+}
+
+internal class BrowseValue<T>(val data: T, val savedAt: Long)
+
+internal class BrowseSlot<T>(
+    private val store: BrowseStore,
+    val key: String,
+    val codec: BrowseCodec<T>,
+    private val freshMs: Long,
+    private val generation: Int = Session.generation,
+    private val base: String = Api.BASE,
+) {
+    fun current() = generation == Session.generation && base == Api.BASE
+    fun stale(value: BrowseValue<T>) = System.currentTimeMillis() - value.savedAt !in 0..freshMs
+    fun peek() = store.peek(this)
+    suspend fun read() = store.read(this)
+    fun version() = store.version(key)
+    fun save(value: T, version: Long = version()) = store.save(this, value, version)
+    fun discardIfGone(failure: Throwable): Boolean {
+        val code = (failure as? ApiException)?.code ?: return false
+        if (code != 404 && code != 410 && !(code == 401 && Session.authExpired)) return false
+        store.invalidate(key)
+        return true
+    }
+}
+
+internal object BrowseCache {
+    const val FRESH_MS = 120_000L
+    private var store: BrowseStore? = null
+
+    fun init(root: File) {
+        store = BrowseStore(File(root, "browse-v1"))
+    }
+
+    fun <T> slot(group: String, key: String, codec: BrowseCodec<T>, freshMs: Long = FRESH_MS) =
+        store?.slot(group, browseKey(Session.login?.lowercase(), Api.BASE, key), codec, freshMs)
+
+    inline fun <reified T> slot(group: String, key: String, freshMs: Long = FRESH_MS) =
+        slot(group, key, BrowseCodec(serializer<T>()), freshMs)
+
+    fun invalidate(vararg groups: String) = store?.invalidate(groups.map(String::snapshotDigest), keepData = false)
+    fun expire(vararg groups: String) = store?.invalidate(groups.map(String::snapshotDigest), keepData = true)
+    fun dropMemory() = store?.dropMemory()
+    fun clear() = store?.invalidate("")
+}
+
+internal class BrowseStore(
+    private val directory: File,
+    private val maxMemoryBytes: Int = 6 * 1024 * 1024,
+    private val maxDiskBytes: Long = 64L * 1024 * 1024,
+) {
+    private val disk = Dispatchers.IO.limitedParallelism(1)
+    private val writer = CoroutineScope(SupervisorJob() + disk)
+    private class MemoryEntry(var snapshot: BrowseValue<*>, val bytes: Int)
+    private val memory = LinkedHashMap<String, MemoryEntry>(64, 0.75f, true)
+    private var memoryBytes = 0
+    private val pending = mutableMapOf<String, MemoryEntry>()
+    private val revisions = mutableMapOf<String, Long>()
+    private var revision = 0L
+    private var cleared = 0L
+    private var bytesUntilTrim = 0
+
+    fun <T> slot(group: String, key: String, codec: BrowseCodec<T>, freshMs: Long = BrowseCache.FRESH_MS) =
+        BrowseSlot(this, group.snapshotDigest() + "-" + key.snapshotDigest(), codec, freshMs)
+
+    @Synchronized
+    fun version(key: String) = maxOf(cleared, revisions[key.substringBefore('-')] ?: 0L, revisions[key] ?: 0L)
+
+    @Synchronized
+    fun dropMemory() {
+        memory.clear()
+        memoryBytes = 0
+    }
+
+    @Synchronized
+    @Suppress("UNCHECKED_CAST")
+    fun <T> peek(slot: BrowseSlot<T>): BrowseValue<T>? =
+        if (slot.current()) memory[slot.key]?.snapshot as BrowseValue<T>? else null
+
+    private fun remember(key: String, value: MemoryEntry) {
+        memoryBytes -= memory.remove(key)?.bytes ?: 0
+        if (value.bytes > maxMemoryBytes || value.bytes > MAX_ENTRY_BYTES) return
+        memory[key] = value
+        memoryBytes += value.bytes
+        while (memory.size > 384 || memoryBytes > maxMemoryBytes) {
+            memoryBytes -= memory.remove(memory.keys.first())!!.bytes
+        }
+    }
+
+    suspend fun <T> read(slot: BrowseSlot<T>): BrowseValue<T>? {
+        val version = slot.version()
+        return withContext(disk) {
+            if (!slot.current()) return@withContext null
+            peek(slot)?.let { return@withContext it }
+            val file = File(directory, slot.key)
+            val size: Long
+            val value = try {
+                size = file.length()
+                if (!file.isFile || size !in 1..MAX_ENTRY_BYTES) return@withContext null
+                BrowseValue(slot.codec.decode(file.readText()), file.lastModified())
+            } catch (_: Exception) {
+                runCatching { file.delete() }
+                return@withContext null
+            }
+            synchronized(this@BrowseStore) {
+                if (!slot.current() || slot.version() != version) null
+                else peek(slot) ?: value.also { remember(slot.key, MemoryEntry(it, size.toInt())) }
+            }
+        }
+    }
+
+    @Synchronized
+    fun <T> save(slot: BrowseSlot<T>, data: T, version: Long) {
+        if (!slot.current() || slot.version() != version) return
+        val key = slot.key
+        val savedAt = System.currentTimeMillis()
+        val entry = MemoryEntry(BrowseValue(data, savedAt), memory[key]?.bytes ?: 4096)
+        remember(key, entry)
+        pending[key] = entry
+        writer.launch {
+            runCatching {
+                synchronized(this@BrowseStore) {
+                    if (pending[key] !== entry) return@launch
+                    pending.remove(key)
+                }
+                val bytes = slot.codec.encode(data).encodeToByteArray()
+                synchronized(this@BrowseStore) {
+                    if (memory[key] === entry) remember(key, MemoryEntry(entry.snapshot, bytes.size))
+                }
+                val target = File(directory, key)
+                if (bytes.size > MAX_ENTRY_BYTES) {
+                    target.delete()
+                    return@launch
+                }
+                target.replaceSnapshot(bytes, savedAt)
+                bytesUntilTrim -= bytes.size
+                if (bytesUntilTrim <= 0) trim()
+            }
+        }
+    }
+
+    fun invalidate(prefix: String, keepData: Boolean = false) = invalidate(listOf(prefix), keepData)
+
+    @Synchronized
+    fun invalidate(prefixes: List<String>, keepData: Boolean) {
+        fun matches(key: String) = prefixes.any { key.startsWith(it) }
+        revision++
+        if ("" in prefixes) {
+            cleared = revision
+            revisions.clear()
+        } else prefixes.forEach { revisions[it] = revision }
+        if (!keepData) pending.keys.removeAll(::matches)
+        val entries = memory.entries.iterator()
+        while (entries.hasNext()) {
+            val entry = entries.next()
+            if (!matches(entry.key)) continue
+            val value = entry.value
+            if (keepData) value.snapshot = BrowseValue(value.snapshot.data, 0)
+            else {
+                memoryBytes -= value.bytes
+                entries.remove()
+            }
+        }
+        writer.launch {
+            runCatching {
+                directory.listFiles()?.forEach {
+                    if (matches(it.name)) {
+                        if (keepData) it.setLastModified(1L) else it.delete()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun trim() {
+        val files = directory.listFiles() ?: return
+        var size = files.sumOf { it.length() }
+        if (size > maxDiskBytes || files.size > 2048) {
+            var count = files.size
+            for (file in files.sortedBy { it.lastModified() }) {
+                if (size <= maxDiskBytes * 9 / 10 && count <= 1900) break
+                val bytes = file.length()
+                if (file.delete()) {
+                    size -= bytes
+                    count--
+                }
+            }
+        }
+        bytesUntilTrim = minOf(1024 * 1024L, maxDiskBytes - size).coerceAtLeast(0).toInt()
+    }
+
+    private companion object {
+        const val MAX_ENTRY_BYTES = 4L * 1024 * 1024
+    }
+}

@@ -7,7 +7,7 @@ MobileGH 是一款原生 Android GitHub 客户端，使用 Kotlin 与 Jetpack Co
 ## 核心亮点
 
 - **原生阅读**：README、Issue、PR、Diff 与 Actions 日志均由原生界面呈现，支持目录跳转、代码高亮、图片与表格缩放、视频、公式和 SVG 图表；可选独立组件提供端侧离线翻译。
-- **缓存优先**：首页收藏、Star、仓库列表与探索推荐优先显示已有内容，冷启动无需白屏等待；数据在后台静默更新，失败时保留旧内容。
+- **优先显示缓存**。除首页收藏、Star、仓库列表和探索推荐外，重新打开 README、代码、讨论和 Issue 时也能先看本机保存的内容。讨论和评论会恢复已加载的分页。后台更新或从菜单刷新时，原来的内容仍能阅读。
 - **完整协作**：覆盖 Issue / PR / Discussions、YAML 表单、父子 Issue、依赖关系、Saved Replies、附件预览、行内审查、代码建议、单个 Commit Diff 与已阅状态同步。
 - **Actions 全链路**：定位失败步骤、搜索与导出日志、触发或重跑工作流、审批部署，并管理权限、Secrets、Variables、Runners 与 Caches；可直接查看 Actions 和存储配额。
 - **仓库与组织管理**：源码阅读、Blame、符号大纲、分支比较、Release 管理、多文件与 Git LFS 提交、仓库导入，以及原生组织资料与头像维护。
@@ -78,7 +78,7 @@ MobileGH 是一款原生 Android GitHub 客户端，使用 Kotlin 与 Jetpack Co
 
 ## 下载与登录
 
-支持 **Android 8.0（API 26）及以上**。当前版本为 **v0.41.4**，ARM64 主安装包和各架构校验值见最新 Release。 [Release 说明](docs/RELEASE_v0.41.4.md)
+支持 **Android 8.0（API 26）及以上**。当前版本为 **v0.41.5**，ARM64 主安装包和各架构校验值见最新 Release。 [Release 说明](docs/RELEASE_v0.41.5.md)
 
 | 设备 | 安装包 |
 | --- | --- |

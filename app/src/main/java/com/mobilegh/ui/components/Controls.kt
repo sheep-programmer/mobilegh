@@ -59,7 +59,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -75,6 +74,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -1198,8 +1198,8 @@ fun GhTopTabBar(
         ) {
             tabs.forEachIndexed { index, title ->
                 val isSelected = index == selected
-                val indicatorWidth by animateDpAsState(
-                    if (isSelected) 36.dp else 0.dp,
+                val indicatorScale by animateFloatAsState(
+                    if (isSelected) 1f else 0f,
                     androidx.compose.animation.core.spring(
                         dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
                         stiffness = androidx.compose.animation.core.Spring.StiffnessMedium,
@@ -1219,7 +1219,7 @@ fun GhTopTabBar(
                     Text(
                         text = title,
                         fontSize = 14.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        fontWeight = FontWeight.Medium,
                         color = if (isSelected) g.accent else g.fgMuted,
                         modifier = Modifier.padding(bottom = 8.dp).semantics {
                             if (aliases.isNotEmpty()) {
@@ -1230,9 +1230,10 @@ fun GhTopTabBar(
                     Box(
                         Modifier
                             .height(2.5.dp)
-                            .width(indicatorWidth)
+                            .width(36.dp)
+                            .graphicsLayer { scaleX = indicatorScale }
                             .clip(RoundedCornerShape(1.dp))
-                            .background(if (isSelected) g.accent else Color.Transparent)
+                            .background(g.accent)
                     )
                 }
             }

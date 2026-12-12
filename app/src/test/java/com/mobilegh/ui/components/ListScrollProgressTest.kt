@@ -15,6 +15,23 @@ class ListScrollProgressTest {
     // 10 项：前 4 项各 100px，第 4 项是 2000px 的 README，其余 5 项未见过（估算为中位数 100px）
     private val known = mapOf(0 to 100, 1 to 100, 2 to 100, 3 to 100, 4 to 2000)
 
+    @Test fun sparseMeasurementsMapBackToTheirOriginalPositionWithoutScanningUnseenRows() {
+        val sizes = ScrollMeasurements(mapOf(1 to 80, 4 to 1250, 100 to 80, 20_000 to 0))
+        for (fraction in listOf(0f, 0.03f, 0.5f, 0.937f, 1f)) {
+            val (index, offset) = sizes.target(10_000_000, 800f, fraction)
+            val progress = sizes.progress(10_000_000, 800f, index, offset, atEnd = false)!!
+            assertEquals(fraction, progress.offset, 0.000001f)
+        }
+    }
+
+    @Test fun dragKeepsItsInitialMeasurementsUntilRelease() {
+        val heights = known.toMutableMap()
+        val frozen = ScrollMeasurements(heights)
+        heights[4] = 100
+        assertEquals(4 to 800, frozen.target(10, 500f, 0.5f))
+        assertEquals(2 to 50, ScrollMeasurements(heights).target(10, 500f, 0.5f))
+    }
+
     @Test fun noKnownItemsOrContentThatFitsShowsNoBar() {
         assertNull(estimateScrollProgress(10, 500f, 0, 0, emptyMap(), atEnd = false))
         // 两项共 200px，一屏 500px 放得下，不需要滚动条

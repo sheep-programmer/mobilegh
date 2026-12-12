@@ -74,11 +74,12 @@ object RepoWrite {
      * 同时记一次「任意仓库」的变化（[ANY]），跨仓库的列表（我的 Issues、仓库列表）据此刷新。
      */
     suspend fun changed(owner: String, name: String, kind: String = CODE) {
-        withContext(Dispatchers.IO) {
-            Api.invalidate("/repos/$owner/$name")
-            // Issue / PR 也出现在搜索结果里（我的 Issues、仓库页的 Issue 数），一并丢弃
-            if (kind == ISSUES) Api.invalidate("/search/issues")
-        }
+        val group = repoGroup(owner, name, kind)
+        val repo = repoGroup(owner, name, REPOS)
+        if (kind == ISSUES || kind == CODE) BrowseCache.expire(group, repo, kind)
+        else BrowseCache.expire(group, repo)
+        val path = "/repos/$owner/$name"
+        if (kind == ISSUES) Api.invalidate(path, "/search/issues") else Api.invalidate(path)
         bumpChanges {
             RepoChanges.bump(owner, name, kind)
             RepoChanges.bump(ANY, ANY, kind)
@@ -87,21 +88,16 @@ object RepoWrite {
 
     /** 新建、编辑、删除或 Fork 仓库后：丢弃仓库列表的缓存，通知仓库列表刷新 */
     suspend fun reposChanged() {
-        withContext(Dispatchers.IO) {
-            Api.invalidate("/user/repos")
-            Api.invalidate("/users/")
-            Api.invalidate("/orgs/")
-        }
+        BrowseCache.expire(REPOS)
+        Api.invalidate("/user/repos", "/users/", "/orgs/")
         bumpChanges { RepoChanges.bump(ANY, ANY, REPOS) }
     }
 
     /** Star / 取消 Star 后：丢弃星标列表缓存并通知「已 Star」与仓库页刷新 */
     suspend fun starsChanged(owner: String, name: String) {
-        withContext(Dispatchers.IO) {
-            Api.invalidate("/user/starred")
-            Api.invalidate("/starred")
-            Api.invalidate("/repos/$owner/$name")
-        }
+        BrowseCache.expire(STARS, repoGroup(owner, name, REPOS))
+        BrowseCache.invalidate(repoGroup(owner, name, STARS))
+        Api.invalidate("/starred", "/repos/$owner/$name")
         bumpChanges {
             RepoChanges.bump(owner, name, STARS)
             RepoChanges.bump(ANY, ANY, STARS)
@@ -110,20 +106,15 @@ object RepoWrite {
 
     /** 关注 / 取消关注后：丢弃用户与关注列表缓存并通知相关页面静默刷新 */
     suspend fun socialChanged(login: String) {
-        withContext(Dispatchers.IO) {
-            Api.invalidate("/users/$login")
-            Api.invalidate("/user/following")
-            Api.invalidate("/user")
-        }
+        BrowseCache.expire(SOCIAL)
+        Api.invalidate("/users/$login", "/user")
         bumpChanges { RepoChanges.bump(ANY, ANY, SOCIAL) }
     }
 
     /** 编辑组织资料后：丢弃组织缓存并通知组织页静默刷新 */
     suspend fun orgChanged(login: String) {
-        withContext(Dispatchers.IO) {
-            Api.invalidate("/orgs/$login")
-            Api.invalidate("/user/orgs")
-        }
+        BrowseCache.expire(REPOS)
+        Api.invalidate("/orgs/$login", "/user/orgs")
         bumpChanges {
             RepoChanges.bump(login, ANY, REPOS)
             RepoChanges.bump(ANY, ANY, REPOS)
@@ -131,11 +122,13 @@ object RepoWrite {
     }
 
     suspend fun invalidateNotifications() {
-        withContext(Dispatchers.IO) { Api.invalidate("/notifications") }
+        BrowseCache.invalidate("notifications")
+        Api.invalidate("/notifications")
     }
 
     suspend fun invalidateGists() {
-        withContext(Dispatchers.IO) { Api.invalidate("/gists") }
+        BrowseCache.invalidate("gists")
+        Api.invalidate("/gists")
     }
 
     const val CODE = "code"

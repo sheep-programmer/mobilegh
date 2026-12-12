@@ -21,9 +21,12 @@ data class CodeSearchPage(val totalCount: Int = 0, val incompleteResults: Boolea
 data class RepositoryTreeEntry(val path: String, val type: String, val sha: String = "", val size: Long = 0, val mode: String = "")
 @Serializable
 data class RepositoryTree(val tree: List<RepositoryTreeEntry> = emptyList(), val truncated: Boolean = false)
+@Serializable
 data class RepositoryFileIndex(val commit: String, val entries: List<RepositoryTreeEntry>, val truncated: Boolean)
 data class FileMatches(val entries: List<RepositoryTreeEntry>, val count: Int)
+@Serializable
 data class BlameRange(val start: Int, val end: Int, val commit: String, val message: String, val author: String, val avatar: String?, val date: String)
+@Serializable
 data class BlameSnapshot(val commit: String, val ranges: List<BlameRange>, val lines: List<String> = emptyList(), val sourceNote: String? = null) {
     fun rangeFor(line: Int): BlameRange? = ranges.firstOrNull { line in it.start..it.end }
 }

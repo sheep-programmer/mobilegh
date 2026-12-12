@@ -2,11 +2,13 @@ package com.mobilegh.data
 
 import com.mobilegh.i18n.tr
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 
 private typealias HierarchyGraphQL = suspend (String, Map<String, Any?>, Boolean) -> JsonObject
 
 /** 只保留跳转与状态展示需要的 Issue 身份，不把 REST 数字 ID 当作 GraphQL Node ID。 */
+@Serializable
 data class IssueRef(
     val nodeId: String,
     val number: Int,
@@ -16,8 +18,10 @@ data class IssueRef(
     val name: String,
 )
 
+@Serializable
 data class SubIssuesSummary(val total: Int, val completed: Int, val percentCompleted: Int)
 
+@Serializable
 data class IssueHierarchy(
     val issueType: IssueType? = null,
     val parent: IssueRef? = null,

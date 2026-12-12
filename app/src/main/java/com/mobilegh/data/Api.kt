@@ -10,8 +10,8 @@ import kotlinx.serialization.json.JsonNamingStrategy
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Cache
@@ -21,7 +21,7 @@ import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.Headers
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -56,14 +56,8 @@ object Api {
 
     lateinit var cacheDir: File
 
-    /** REST：GitHub 使用 snake_case */
-    val json = Json {
-        ignoreUnknownKeys = true
-        explicitNulls = false
-        coerceInputValues = true
-        isLenient = true
-        namingStrategy = JsonNamingStrategy.SnakeCase
-    }
+    private const val JSON_ACCEPT = "application/vnd.github+json"
+    private object BoundAccount
 
     /** GraphQL：camelCase */
     val plain = Json {
@@ -72,6 +66,9 @@ object Api {
         coerceInputValues = true
         isLenient = true
     }
+
+    /** REST：GitHub 使用 snake_case */
+    val json = Json(plain) { namingStrategy = JsonNamingStrategy.SnakeCase }
 
     private val cache by lazy { Cache(File(cacheDir, "http"), 64L * 1024 * 1024) }
     private const val OFFICIAL_API_BASE = "https://api.github.com"
@@ -114,20 +111,20 @@ object Api {
                 val generation = Session.generation
                 // 只向 GitHub 自己的域名发送 Token，避免泄露给第三方图片/CDN
                 val apiHost = Net.apiHost
-                if (token != null && req.header("Authorization") == null && (req.url.host in AUTH_HOSTS || req.url.host == apiHost)) {
+                val trusted = req.url.host in AUTH_HOSTS || req.url.host == apiHost
+                if (trusted && token != null && req.tag(BoundAccount::class.java) == null && req.header("Authorization") == null) {
                     b.header("Authorization", "Bearer $token")
                 }
                 if (req.url.host == apiHost || req.url.host == "api.github.com") {
                     // 个别新接口（如相关议题）需要更新的版本，请求自己指定时以它为准
                     if (req.header("X-GitHub-Api-Version") == null) b.header("X-GitHub-Api-Version", "2022-11-28")
-                    if (req.header("Accept") == null) b.header("Accept", "application/vnd.github+json")
+                    if (req.header("Accept") == null) b.header("Accept", JSON_ACCEPT)
                 }
                 val authenticatedReq = b.build()
                 val resp = chain.proceed(authenticatedReq)
                 // 验证其他 Token、或切换账号前发出的旧请求，不应使当前账号失效。
-                if (resp.code == 401 && token != null && Session.token == token &&
-                    authenticatedReq.header("Authorization") == "Bearer $token" &&
-                    (req.url.host in AUTH_HOSTS || req.url.host == apiHost)
+                if (resp.code == 401 && trusted && token != null && Session.token == token &&
+                    Session.generation == generation && authenticatedReq.header("Authorization") == "Bearer $token"
                 ) {
                     AppLog.warn("auth", tr("GitHub 返回 401：") + req.url.encodedPath)
                     Session.authExpired = true
@@ -150,10 +147,14 @@ object Api {
 
     fun clearCache() = runCatching { cache.evictAll() }
 
-    /** 只丢弃路径中包含 [fragment] 的缓存条目（写入仓库后使用，需在 IO 线程调用） */
-    fun invalidate(fragment: String) = runCatching {
-        val it = cache.urls()
-        while (it.hasNext()) if (it.next().contains(fragment, ignoreCase = true)) it.remove()
+    internal suspend fun invalidate(vararg fragments: String) = withContext(Dispatchers.IO) {
+        runCatching {
+            val urls = cache.urls()
+            while (urls.hasNext()) {
+                val url = urls.next()
+                if (fragments.any { url.contains(it, ignoreCase = true) }) urls.remove()
+            }
+        }
     }
 
     fun url(path: String) = if (path.startsWith("http")) path else effectiveBase() + path
@@ -173,29 +174,76 @@ object Api {
     internal fun isProxyGatewayFailure(code: Int): Boolean =
         code == 502 || code == 503 || code == 504 || code in 520..526
 
-    private fun buildApiRequest(
+    internal fun buildApiRequest(
         method: String,
-        resolvedUrl: String,
-        reqBody: okhttp3.RequestBody?,
-        accept: String?,
-        force: Boolean,
-        headers: Map<String, String>,
-        callToken: String?,
+        path: String,
+        reqBody: RequestBody? = null,
+        accept: String? = null,
+        force: Boolean = false,
+        headers: Map<String, String> = emptyMap(),
+        callToken: String? = Session.token,
     ): Request {
-        val rb = Request.Builder().url(resolvedUrl)
-        headers.forEach { (k, v) -> rb.header(k, v) }
-        val requestHost = resolvedUrl.toHttpUrlOrNull()?.host
-        val hasAuthHeader = headers.keys.any { it.equals("Authorization", ignoreCase = true) }
-        if (callToken != null && !hasAuthHeader &&
-            (requestHost in AUTH_HOSTS || requestHost == Net.apiHost)
-        ) {
-            rb.header("Authorization", "Bearer $callToken")
+        val target = url(path).toHttpUrl()
+        val builder = Request.Builder().url(target).method(method, reqBody).tag(BoundAccount::class.java, BoundAccount)
+        if (callToken != null && (target.host in AUTH_HOSTS || target.host == Net.apiHost)) {
+            builder.header("Authorization", "Bearer $callToken")
         }
-        accept?.let { rb.header("Accept", it) }
-        if (force) rb.cacheControl(CacheControl.Builder().noCache().build())
-        rb.method(method, reqBody)
-        return rb.build()
+        headers.forEach { (name, value) -> builder.header(name, value) }
+        accept?.let { builder.header("Accept", it) }
+        if (force) builder.cacheControl(CacheControl.Builder().noCache().build())
+        return builder.build()
     }
+
+    internal suspend fun connect(
+        path: String,
+        request: Request,
+        send: suspend (Request) -> Response = { http.routed().newCall(it).await() },
+    ): Response {
+        val read = request.method == "GET" || request.method == "HEAD"
+        val proxy = read && !path.startsWith("http") && BASE != OFFICIAL_API_BASE &&
+            request.url.toString().startsWith(BASE)
+        suspend fun retry(reason: String): Response {
+            val next = if (proxy) request.newBuilder().url(OFFICIAL_API_BASE + path).build() else request
+            val response = send(next)
+            if (proxy && response.isSuccessful) {
+                apiProxyBypassUntil = System.currentTimeMillis() + API_PROXY_BYPASS_MS
+                AppLog.info("network", reason)
+            }
+            return response
+        }
+        val first = try {
+            send(request)
+        } catch (failure: IOException) {
+            if (!read || !isRetryableNetworkFailure(failure)) throw failure
+            AppNetwork.evictAllConnections()
+            AppLog.info("network", trf("检测到连接异常，已重置连接池并自动重试：{0}", path.take(140)))
+            return retry(tr("自定义 API 代理异常，已临时自动切换至官方 API"))
+        }
+        if (!proxy || !isProxyGatewayFailure(first.code)) return first
+        return try {
+            retry(tr("自定义 API 代理返回网关错误，已临时自动切换至官方 API")).also { first.close() }
+        } catch (_: IOException) {
+            first
+        } catch (failure: Throwable) {
+            first.close()
+            throw failure
+        }
+    }
+
+    private suspend fun <T> execute(path: String, request: Request, upload: Boolean = false, read: (Response) -> T): T {
+        val response = try {
+            connect(path, request)
+        } catch (failure: IOException) {
+            val message = if (upload) tr("附件上传失败：") + path.take(120) else tr("请求连接失败：") + path.take(180)
+            AppLog.warn("network", message, failure)
+            throw ApiException(-1, failure.networkHint() ?: tr("网络连接失败，请稍后重试"))
+        }
+        return response.use { withContext(Dispatchers.IO) { read(it) } }
+    }
+
+    private fun Response.asText() = Resp(code, body.string(), headers)
+
+    internal fun jsonBody(value: JsonElement) = value.toString().toRequestBody(JSON_TYPE)
 
     suspend fun call(
         method: String,
@@ -205,74 +253,19 @@ object Api {
         force: Boolean = false,
         headers: Map<String, String> = emptyMap(),
     ): Resp {
-        val isRelative = !path.startsWith("http")
-        val idempotent = method == "GET" || method == "HEAD"
-        val resolvedUrl = url(path)
-        val usingCustomProxy = isRelative && Net.apiProxy.isNotBlank() && resolvedUrl.startsWith(BASE) && BASE != OFFICIAL_API_BASE
-        // Bind this operation to its initiating account, before OkHttp queues the request.
-        // A long-running import supplies its captured account explicitly; never overwrite it.
         val callToken = Session.token
         val reqBody = when {
-            body != null -> body.toString().toRequestBody(JSON_TYPE)
+            body != null -> jsonBody(body)
             method == "POST" || method == "PUT" || method == "PATCH" -> ByteArray(0).toRequestBody(null)
             else -> null
         }
-        val firstReq = buildApiRequest(method, resolvedUrl, reqBody, accept, force, headers, callToken)
-        var response = try {
-            http.routed().newCall(firstReq).await()
-        } catch (e: IOException) {
-            if (idempotent && isRetryableNetworkFailure(e)) {
-                // 切 VPN 或网络抖动常留下半开僵尸 HTTP/2 连接：立刻清池并用新连接自动重试一次；
-                // 若当前配置了自定义 API 代理，则安全回退到官方 api.github.com。
-                AppNetwork.evictAllConnections()
-                val retryUrl = if (usingCustomProxy) OFFICIAL_API_BASE + path else resolvedUrl
-                AppLog.info("network", trf("检测到连接异常，已重置连接池并自动重试：{0}", path.take(140)))
-                val retryReq = buildApiRequest(method, retryUrl, reqBody, accept, force, headers, callToken)
-                try {
-                    http.routed().newCall(retryReq).await().also {
-                        if (usingCustomProxy && it.isSuccessful) {
-                            apiProxyBypassUntil = System.currentTimeMillis() + API_PROXY_BYPASS_MS
-                            AppLog.info("network", tr("自定义 API 代理异常，已临时自动切换至官方 API"))
-                        }
-                    }
-                } catch (retryErr: IOException) {
-                    AppLog.warn("network", tr("请求连接失败：") + path.take(180), retryErr)
-                    throw ApiException(-1, retryErr.networkHint() ?: tr("网络连接失败，请稍后重试"))
-                }
-            } else {
-                AppLog.warn("network", tr("请求连接失败：") + path.take(180), e)
-                throw ApiException(-1, e.networkHint() ?: tr("网络连接失败，请稍后重试"))
+        val request = buildApiRequest(method, path, reqBody, accept, force, headers, callToken)
+        return execute(path, request) { response ->
+            val result = response.asText()
+            if (result.code >= 400) {
+                AppLog.warn("network", trf("请求失败：{0} {1} → HTTP {2}", method, path.take(160), result.code), null, result.body.take(600))
             }
-        }
-        if (idempotent && usingCustomProxy && isProxyGatewayFailure(response.code)) {
-            val officialUrl = OFFICIAL_API_BASE + path
-            val fallbackReq = buildApiRequest(method, officialUrl, reqBody, accept, force, headers, callToken)
-            val fallback = runCatching { http.routed().newCall(fallbackReq).await() }.getOrNull()
-            if (fallback != null) {
-                response.close()
-                response = fallback
-                if (fallback.isSuccessful) {
-                    apiProxyBypassUntil = System.currentTimeMillis() + API_PROXY_BYPASS_MS
-                    AppLog.info("network", tr("自定义 API 代理返回网关错误，已临时自动切换至官方 API"))
-                }
-            }
-        }
-        try {
-            return withContext(Dispatchers.IO) {
-                val body = response.body.string()
-                // 非 2xx 记录路径、状态码与响应摘要：崩溃报告里常看到「解析失败」，需要知道服务器到底返回了什么
-                if (response.code >= 400) {
-                    AppLog.warn(
-                        "network",
-                        trf("请求失败：{0} {1} → HTTP {2}", method, path.take(160), response.code),
-                        null,
-                        body.take(600),
-                    )
-                }
-                Resp(response.code, body, response.headers)
-            }
-        } finally {
-            response.close()
+            result
         }
     }
 
@@ -281,29 +274,14 @@ object Api {
      * 204 返回 null；202（GitHub 仍在计算）和其他非 2xx 抛出 [ApiException]。
      */
     suspend fun <T : Any> streamJson(path: String, force: Boolean = false, parse: (InputStream) -> T): T? {
-        val rb = Request.Builder().url(url(path)).get()
-        val callToken = Session.token
-        val requestHost = rb.build().url.host
-        if (callToken != null && (requestHost in AUTH_HOSTS || requestHost == Net.apiHost)) {
-            rb.header("Authorization", "Bearer $callToken")
-        }
-        if (force) rb.cacheControl(CacheControl.Builder().noCache().build())
-        val response = try {
-            http.routed().newCall(rb.build()).await()
-        } catch (e: IOException) {
-            AppLog.warn("network", tr("请求连接失败：") + path.take(180), e)
-            throw ApiException(-1, e.networkHint() ?: tr("网络连接失败，请稍后重试"))
-        }
-        return withContext(Dispatchers.IO) {
-            response.use { r ->
-                when (r.code) {
-                    204 -> null
-                    202 -> throw ApiException(202, tr("GitHub 仍在计算，请稍后重试"))
-                    in 200..299 -> parse(r.body.byteStream())
-                    else -> {
-                        ensureOk(Resp(r.code, r.body.string(), r.headers))
-                        null
-                    }
+        return execute(path, buildApiRequest("GET", path, force = force)) { response ->
+            when (response.code) {
+                204 -> null
+                202 -> throw ApiException(202, tr("GitHub 仍在计算，请稍后重试"))
+                in 200..299 -> parse(response.body.byteStream())
+                else -> {
+                    ensureOk(response.asText())
+                    null
                 }
             }
         }
@@ -322,22 +300,8 @@ object Api {
                 open().use { sink.writeAll(it.source()) }
             }
         }
-        val rb = Request.Builder().url(url(target)).post(body)
-        val callToken = Session.token
-        val requestHost = rb.build().url.host
-        if (callToken != null && (requestHost in AUTH_HOSTS || requestHost == Net.apiHost)) {
-            rb.header("Authorization", "Bearer $callToken")
-        }
-        rb.header("Accept", "application/vnd.github+json")
-        val response = try {
-            http.routed().newCall(rb.build()).await()
-        } catch (e: IOException) {
-            AppLog.warn("network", tr("附件上传失败：") + target.take(120), e)
-            throw ApiException(-1, e.networkHint() ?: tr("网络连接失败，请稍后重试"))
-        }
-        return withContext(Dispatchers.IO) {
-            response.use { Resp(it.code, it.body.string(), it.headers) }
-        }
+        val request = buildApiRequest("POST", target, body, JSON_ACCEPT)
+        return execute(target, request, upload = true) { it.asText() }
     }
 
     fun ensureOk(r: Resp): Resp {
@@ -354,9 +318,9 @@ object Api {
     internal fun errorMessage(body: String): String? {
         val root = json.parseToJsonElement(body).jsonObject
         val top = root["message"]?.jsonPrimitive?.content
-        val details = (root["errors"] as? kotlinx.serialization.json.JsonArray).orEmpty().mapNotNull { e ->
+        val details = (root["errors"] as? JsonArray).orEmpty().mapNotNull { e ->
             (e as? JsonObject)?.get("message")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-                ?: (e as? kotlinx.serialization.json.JsonPrimitive)?.content
+                ?: (e as? JsonPrimitive)?.content
         }
         return when {
             details.isEmpty() -> top
@@ -482,7 +446,7 @@ object Api {
             }))
         }
         val r = ensureOk(call("POST", "/graphql", body, force = force))
-        return plain.parseToJsonElement(r.body).jsonObject
+        return withContext(Dispatchers.Default) { plain.parseToJsonElement(r.body).jsonObject }
     }
 
     fun encodePath(path: String) = path.split('/').joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
@@ -523,7 +487,6 @@ fun JsonElement?.arr(key: String): JsonArray? = ((this as? JsonObject)?.get(key)
 
 fun JsonElement?.int(key: String): Int? = str(key)?.toIntOrNull()
 
-fun JsonArray.objects(): List<JsonObject> = mapNotNull { it as? JsonObject }
+internal fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
 
-@Suppress("unused")
-private fun JsonElement.asArr() = jsonArray
+fun JsonArray.objects(): List<JsonObject> = mapNotNull { it as? JsonObject }

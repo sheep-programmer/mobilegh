@@ -3,7 +3,6 @@ package com.mobilegh.ui.screens
 import android.os.SystemClock
 import android.util.LruCache
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -286,7 +285,7 @@ fun ExploreScreen() {
                     }
                 }
             } else {
-                val feed = rememberPager("explore-activity:${login ?: "none"}") { p, f ->
+                val feed = com.mobilegh.nav.rememberBrowsePager("explore-activity:${login ?: "none"}", "events", cacheKey = "feed:$login") { p, f ->
                     if (login != null) GitHub.received(login, p, f) else emptyList()
                 }
                 PagedList(
@@ -373,26 +372,8 @@ private fun BottomScrollGlow(listState: LazyListState, minContentIndex: Int, mod
         animationSpec = tween(220),
         label = "bottom-scroll-glow",
     )
-    if (alpha <= 0.01f) return
-    val pulse = androidx.compose.animation.core.rememberInfiniteTransition(label = "scroll-pill-pulse")
-    val shift by pulse.animateFloat(
-        initialValue = 0f,
-        targetValue = 3.5f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = tween(1200, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
-        ),
-        label = "scroll-chevron-shift",
-    )
-    val glowAlpha by pulse.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 0.65f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = tween(1400, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
-        ),
-        label = "scroll-pill-glow",
-    )
+    val rendered by remember { derivedStateOf { alpha > 0.01f } }
+    if (!rendered) return
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val pressScale by androidx.compose.animation.core.animateFloatAsState(
@@ -409,7 +390,7 @@ private fun BottomScrollGlow(listState: LazyListState, minContentIndex: Int, mod
             .padding(bottom = 12.dp)
             .graphicsLayer {
                 this.alpha = alpha
-                translationY = shift
+                translationY = (1f - alpha) * 8.dp.toPx()
                 scaleX = pressScale
                 scaleY = pressScale
             },
@@ -418,15 +399,14 @@ private fun BottomScrollGlow(listState: LazyListState, minContentIndex: Int, mod
         Row(
             Modifier
                 .shadow(
-                    elevation = 10.dp,
+                    elevation = 4.dp,
                     shape = pillShape,
-                    ambientColor = g.accent.copy(alpha = glowAlpha),
-                    spotColor = g.accent.copy(alpha = glowAlpha),
                 )
                 .clip(pillShape)
                 .background(g.canvas.copy(alpha = 0.95f), pillShape)
-                .border(1.dp, g.accent.copy(alpha = glowAlpha), pillShape)
+                .border(1.dp, g.accent.copy(alpha = 0.35f), pillShape)
                 .clickable(
+                    enabled = canScrollDown,
                     interactionSource = interactionSource,
                     indication = null,
                 ) {

@@ -18,6 +18,7 @@ data class MergeQueueEntry(
 data class MergeQueuePull(val number: Int = 0, val title: String = "", val url: String? = null)
 
 /** 仓库的合并队列：[enabled] 为 false 表示默认分支没有启用合并队列 */
+@Serializable
 data class MergeQueueInfo(val enabled: Boolean, val entries: List<MergeQueueEntry>)
 
 object MergeQueues {

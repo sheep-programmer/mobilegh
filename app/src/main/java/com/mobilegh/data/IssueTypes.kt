@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 private typealias IssueTypeGraphQL = suspend (String, Map<String, Any?>) -> JsonObject
 
 /** GitHub Issue Type 是 GraphQL 数据，不能与 REST 的 label 混用。 */
+@kotlinx.serialization.Serializable
 data class IssueType(
     val id: String,
     val name: String,

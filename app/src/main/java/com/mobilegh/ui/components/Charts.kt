@@ -1,5 +1,7 @@
 package com.mobilegh.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -24,7 +26,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.pointerInput
 import com.mobilegh.R
 import androidx.compose.ui.Alignment
@@ -50,8 +53,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.ui.theme.Gh
 import com.mobilegh.ui.theme.langColor
+import com.mobilegh.i18n.I18n
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
+import kotlin.math.abs
+import kotlin.math.atan2
 
 @Composable
 fun LangDot(name: String?, hex: String? = null, size: Dp = 10.dp) {
@@ -105,12 +111,12 @@ fun LineChart(
     val style = TextStyle(fontSize = 9.sp, color = g.fgMuted)
     var selected by remember(a, b) { mutableIntStateOf(-1) }
     val leftInset = 28.dp
-    val summary = lineChartSummary(labels, a, b, nameA, nameB)
+    val summary = remember(labels, a, b, nameA, nameB, I18n.isEnglish) { lineChartSummary(labels, a, b, nameA, nameB) }
+    val peak = remember(a, b) { maxOf(a.maxOrNull() ?: 0, b.maxOrNull() ?: 0) }
     Canvas(modifier.fillMaxWidth().height(160.dp + ChartBubbleSpace).testTag("chart").semantics { contentDescription = summary }.chartSelectPoints(a.size, leftInset) { selected = it }) {
         if (a.isEmpty()) return@Canvas
         // 刻度取 3 的倍数，避免出现 1/0/0/0 这样的重复刻度
-        val raw = (a + b).maxOrNull() ?: 0
-        val max = ((raw + 2) / 3 * 3).coerceAtLeast(3)
+        val max = ((peak + 2) / 3 * 3).coerceAtLeast(3)
         val leftPad = leftInset.toPx()
         val bottomPad = 16.dp.toPx()
         val top = ChartBubbleSpace.toPx()
@@ -168,19 +174,19 @@ fun BarChart(
     val g = Gh.c
     val measurer = rememberTextMeasurer()
     var selected by remember(values) { mutableIntStateOf(-1) }
-    val summary = barChartSummary(values, labels, unit)
+    val summary = remember(values, labels, unit, I18n.isEnglish) { barChartSummary(values, labels, unit) }
+    val max = remember(values) { values.maxOrNull()?.coerceAtLeast(1) ?: 1 }
     Canvas(
         modifier
             .fillMaxWidth()
             .height(height + ChartBubbleSpace)
             .testTag("chart")
             .semantics { contentDescription = summary }
-            .chartSelect(values.size, selected = selected, onDoubleTap = onDoubleTap) { selected = it }
+            .chartSelect(values.size, selected = { selected }, onDoubleTap = onDoubleTap) { selected = it }
     ) {
         if (values.isEmpty()) return@Canvas
         val top = ChartBubbleSpace.toPx()
         val chartH = size.height - top
-        val max = values.maxOrNull()?.coerceAtLeast(1) ?: 1
         val slot = size.width / values.size
         val bw = (slot * 0.7f).coerceAtLeast(1f)
         fun barH(v: Int) = chartH * v / max
@@ -198,7 +204,10 @@ fun BarChart(
                 (selected + 0.5f) * slot, size.height - barH(v),
                 background = g.canvas, foreground = g.fg, borderColor = g.border,
             )
-        } else drawText(measurer, tr("点按柱子查看数值，再次点按取消"), Offset(0f, 4.dp.toPx()), TextStyle(fontSize = 10.sp, color = g.fgMuted))
+        } else {
+            val hint = if (onDoubleTap != null) tr("点按查看数值，双击查看明细") else tr("点按或长按柱子查看数值")
+            drawText(measurer, hint, Offset(0f, 4.dp.toPx()), TextStyle(fontSize = 10.sp, color = g.fgMuted))
+        }
     }
 }
 
@@ -253,6 +262,26 @@ data class PieSlice(
     val description: String = "",
 )
 
+internal data class PieArc(val index: Int, val start: Float, val sweep: Float)
+
+internal fun pieArcs(values: List<Int>): List<PieArc> {
+    val total = values.sumOf { it.coerceAtLeast(0).toLong() }
+    if (total == 0L) return emptyList()
+    var start = 0f
+    return values.mapIndexedNotNull { index, value ->
+        if (value <= 0) return@mapIndexedNotNull null
+        val sweep = 360f * value / total
+        val gap = if (value.toLong() == total) 0f else minOf(1.4f, sweep * 0.1f)
+        PieArc(index, start + gap / 2, sweep - gap).also { start += sweep }
+    }
+}
+
+internal fun pieSliceAt(arcs: List<PieArc>, relative: Offset, radius: Float, stroke: Float): Int? {
+    if (radius <= 0 || abs(relative.getDistance() - radius) > stroke / 2) return null
+    val angle = (Math.toDegrees(atan2(relative.y, relative.x).toDouble()).toFloat() + 450f) % 360f
+    return arcs.firstOrNull { angle >= it.start && angle < it.start + it.sweep }?.index
+}
+
 /**
  * 环形饼状图：展示各成分比例，中间可放置总数或选中项信息，支持扇区轻触选中。
  */
@@ -264,46 +293,44 @@ fun PieChart(
     onSelectSlice: ((Int) -> Unit)? = null,
     centerContent: (@Composable () -> Unit)? = null,
 ) {
-    val total = slices.sumOf { it.value }
     val g = Gh.c
-    val currentSlices by rememberUpdatedState(slices)
+    val arcs = remember(slices) { pieArcs(slices.map { it.value }) }
+    val opacity = arcs.map { arc ->
+        animateFloatAsState(
+            if (selectedSlice < 0 || selectedSlice == arc.index) 1f else 0.32f,
+            tween(140), label = "pie-sector",
+        )
+    }
+    val stroke = 28.dp
+    val inset = 4.dp
     val currentOnSelect by rememberUpdatedState(onSelectSlice)
 
     Box(modifier, contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize().pointerInput(Unit) {
-            detectTapGestures { offset ->
-                val onSelect = currentOnSelect ?: return@detectTapGestures
-                val list = currentSlices
-                val tot = list.sumOf { it.value }
-                if (tot <= 0) return@detectTapGestures
-                val cx = size.width / 2f
-                val cy = size.height / 2f
-                val dx = offset.x - cx
-                val dy = offset.y - cy
-                val dist = Math.sqrt((dx * dx + dy * dy).toDouble())
-                val outerR = minOf(size.width, size.height) / 2f
-                val strokeW = 32.dp.toPx()
-                val innerR = outerR - strokeW
-                if (dist in (innerR * 0.7f)..(outerR * 1.2f)) {
-                    val angle = Math.toDegrees(Math.atan2(dy.toDouble(), dx.toDouble())).toFloat()
-                    var norm = (angle + 90f) % 360f
-                    if (norm < 0f) norm += 360f
-                    var acc = 0f
-                    for (i in list.indices) {
-                        val sweep = 360f * list[i].value / tot
-                        if (norm >= acc && norm <= acc + sweep) {
-                            onSelect(i)
-                            break
+        Canvas(Modifier.fillMaxSize().pointerInput(arcs) {
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val radius = minOf(center.x, center.y) - stroke.toPx() / 2 - inset.toPx()
+                val index = pieSliceAt(arcs, down.position - center, radius, stroke.toPx()) ?: return@awaitEachGesture
+                while (true) {
+                    val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                    if (change.id != down.id || change.isConsumed ||
+                        (change.position - down.position).getDistance() > viewConfiguration.touchSlop
+                    ) break
+                    if (!change.pressed) {
+                        if (pieSliceAt(arcs, change.position - center, radius, stroke.toPx()) == index) {
+                            change.consume()
+                            currentOnSelect?.invoke(index)
                         }
-                        acc += sweep
+                        break
                     }
                 }
             }
         }) {
-            val strokeWidth = 28.dp.toPx()
-            val radius = (size.minDimension - strokeWidth - 8.dp.toPx()) / 2
-            val center = Offset(size.width / 2, size.height / 2)
-            if (total == 0) {
+            val strokeWidth = stroke.toPx()
+            val radius = (size.minDimension - strokeWidth) / 2 - inset.toPx()
+            if (radius <= 0f) return@Canvas
+            if (arcs.isEmpty()) {
                 drawCircle(
                     color = g.neutralMuted,
                     radius = radius,
@@ -311,24 +338,17 @@ fun PieChart(
                 )
                 return@Canvas
             }
-            var startAngle = -90f
-            slices.forEachIndexed { idx, s ->
-                val sweep = 360f * s.value / total
-                if (s.value > 0) {
-                    val isSelected = idx == selectedSlice
-                    val sw = if (isSelected) strokeWidth + 6.dp.toPx() else strokeWidth
-                    val col = if (selectedSlice < 0 || isSelected) s.color else s.color.copy(alpha = 0.45f)
-                    drawArc(
-                        color = col,
-                        startAngle = startAngle + if (sweep > 3f) 1.5f else 0f,
-                        sweepAngle = if (sweep > 3f) sweep - 3f else sweep,
-                        useCenter = false,
-                        topLeft = Offset(center.x - radius, center.y - radius),
-                        size = Size(radius * 2, radius * 2),
-                        style = Stroke(width = sw, cap = StrokeCap.Round),
-                    )
-                }
-                startAngle += sweep
+            arcs.forEachIndexed { index, arc ->
+                drawArc(
+                    color = slices[arc.index].color,
+                    alpha = opacity[index].value,
+                    startAngle = arc.start - 90f,
+                    sweepAngle = arc.sweep,
+                    useCenter = false,
+                    topLeft = Offset(center.x - radius, center.y - radius),
+                    size = Size(radius * 2, radius * 2),
+                    style = Stroke(width = strokeWidth, cap = StrokeCap.Butt),
+                )
             }
         }
         if (centerContent != null) {

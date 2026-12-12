@@ -14,14 +14,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,9 +73,17 @@ fun Heatmap(
     val top = 16.dp
     val measurer = rememberTextMeasurer()
     val labelStyle = TextStyle(fontSize = 10.sp, color = g.fgMuted)
-    var selected by remember(cal) { mutableStateOf<ContribDay?>(null) }
-    val scroll = rememberScrollState()
-    LaunchedEffect(cal, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
+    val startDate = weeks.firstOrNull()?.contributionDays?.firstOrNull()?.date
+    var selectedDate by rememberSaveable(startDate) { mutableStateOf<String?>(null) }
+    val scroll = rememberSaveable(startDate, saver = ScrollState.Saver) { ScrollState(Int.MAX_VALUE) }
+    val openDay by rememberUpdatedState(onDoubleTapDay)
+    val selectedWeek = remember(weeks, selectedDate) {
+        if (selectedDate == null) null else weeks.firstOrNull { week -> week.contributionDays.any { it.date == selectedDate } }
+    }
+    val selected = selectedWeek?.contributionDays?.firstOrNull { it.date == selectedDate }
+    val months = remember(weeks) {
+        weeks.map { week -> week.contributionDays.firstOrNull()?.date?.drop(5)?.take(2)?.toIntOrNull() }
+    }
     val summary = remember(cal) { heatmapSummary(cal) }
 
     Column(modifier) {
@@ -85,24 +94,26 @@ fun Heatmap(
                 Modifier
                     .size(width, height)
                     .semantics { contentDescription = summary }
-                    .pointerInput(cal, onDoubleTapDay) {
-                        detectTapGestures(
-                            onTap = { p ->
-                                val col = ((p.x - left.toPx()) / (cell + gap).toPx()).toInt()
-                                val row = ((p.y - top.toPx()) / (cell + gap).toPx()).toInt()
-                                selected = weeks.getOrNull(col)?.contributionDays?.firstOrNull { it.weekday == row }
-                            },
-                            onDoubleTap = if (onDoubleTapDay != null) { p ->
-                                val col = ((p.x - left.toPx()) / (cell + gap).toPx()).toInt()
-                                val row = ((p.y - top.toPx()) / (cell + gap).toPx()).toInt()
-                                val week = weeks.getOrNull(col)
-                                val day = week?.contributionDays?.firstOrNull { it.weekday == row }
-                                if (day != null && week != null) {
-                                    selected = day
-                                    onDoubleTapDay(day, week)
-                                }
-                            } else null,
-                        )
+                    .pointerInput(cal) {
+                        val pitch = (cell + gap).toPx()
+                        var previousDate: String? = null
+                        var previousTime = 0L
+                        detectTapGestures { point ->
+                            if (point.x < left.toPx() || point.y < top.toPx()) return@detectTapGestures
+                            val column = ((point.x - left.toPx()) / pitch).toInt()
+                            val row = ((point.y - top.toPx()) / pitch).toInt()
+                            val week = weeks.getOrNull(column) ?: return@detectTapGestures
+                            val day = week.contributionDays.firstOrNull { it.weekday == row } ?: return@detectTapGestures
+                            selectedDate = day.date
+                            val now = android.os.SystemClock.uptimeMillis()
+                            if (previousDate == day.date && now - previousTime <= viewConfiguration.doubleTapTimeoutMillis) {
+                                previousDate = null
+                                openDay?.invoke(day, week)
+                            } else {
+                                previousDate = day.date
+                                previousTime = now
+                            }
+                        }
                     },
             ) {
                 val c = cell.toPx()
@@ -117,9 +128,8 @@ fun Heatmap(
                 var lastMonth = -1
                 var lastLabelCol = -10
                 weeks.forEachIndexed { wi, w ->
-                    val first = w.contributionDays.firstOrNull() ?: return@forEachIndexed
-                    val month = runCatching { LocalDate.parse(first.date).monthValue }.getOrDefault(-1)
-                    if (month != lastMonth) {
+                    val month = months[wi]
+                    if (month != null && month != lastMonth) {
                         if (wi - lastLabelCol >= 3 && wi < weeks.size - 1) {
                             drawText(measurer, trf("{0}月", month), Offset(l + wi * (c + gp), 0f), labelStyle)
                             lastLabelCol = wi
@@ -139,13 +149,13 @@ fun Heatmap(
         Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val s = selected
-            val week = remember(s, weeks) { weeks.firstOrNull { w -> w.contributionDays.any { it == s } } }
+            val week = selectedWeek
             Row(
                 Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(4.dp))
                     .then(
-                        if (s != null && week != null && onDoubleTapDay != null) {
+                        if (s != null && onDoubleTapDay != null) {
                             Modifier.clickable { onDoubleTapDay(s, week) }
                         } else Modifier
                     )

@@ -16,6 +16,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import java.util.concurrent.atomic.AtomicLong
 import com.mobilegh.data.AppLog
+import com.mobilegh.data.ContribDay
+import com.mobilegh.data.ContribWeek
 import com.mobilegh.data.History
 import com.mobilegh.data.IssueQuery
 import com.mobilegh.data.Repo
@@ -93,6 +95,21 @@ sealed interface Screen {
     @Serializable data class ProjectDetail(val id: String, val title: String) : Screen
     @Serializable data class Collaborators(val owner: String, val name: String) : Screen
     @Serializable data class Profile(val login: String) : Screen
+    @Serializable data class ContributionDay(val login: String, val day: ContribDay, val week: ContribWeek) : Screen
+    @Serializable data class ContributionWeekday(val login: String, val year: Int?, val weekday: Int) : Screen
+    @Serializable data class ContributionPie(
+        val login: String,
+        val commits: Int,
+        val prs: Int,
+        val reviews: Int,
+        val issues: Int,
+        val repos: Int,
+        val restrictedCount: Int,
+        val year: Int? = null,
+        val fromDate: String? = null,
+        val toDate: String? = null,
+        val selected: Int = -1,
+    ) : Screen
     @Serializable data class Org(val login: String) : Screen
     @Serializable data class EditOrg(val login: String) : Screen
     @Serializable data class Users(val kind: UserKind, val a: String, val b: String = "") : Screen

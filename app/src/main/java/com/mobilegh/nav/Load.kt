@@ -11,6 +11,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import com.mobilegh.data.ApiException
 import com.mobilegh.data.AppLog
+import com.mobilegh.data.BrowseCache
+import com.mobilegh.data.BrowseSlot
+import com.mobilegh.data.BrowseValue
 import com.mobilegh.data.RepoChanges
 import com.mobilegh.data.RepoWrite
 import com.mobilegh.data.Session
@@ -24,8 +27,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import com.mobilegh.i18n.tr
-import com.mobilegh.i18n.trf
 
 fun Throwable.friendly(): String = when (this) {
     is ApiException -> message
@@ -50,41 +53,86 @@ class Loader<T>(private val scope: CoroutineScope, private val block: suspend (f
         private set
     private var job: Job? = null
     private var operation = 0
+    private var cache: BrowseSlot<T>? = null
+    private var populated = false
+    private var verifyCached = false
+
+    internal fun cached(slot: BrowseSlot<T>?, verifyCached: Boolean = false) = apply {
+        cache = slot
+        this.verifyCached = verifyCached
+    }
 
     fun load(force: Boolean = false) {
+        request(force, silent = cache != null && populated)
+    }
+
+    private fun request(force: Boolean, silent: Boolean) {
         if (Session.generation != generation) return
+        val slot = cache
+        val restore = !force && !populated && slot != null
+        val memory = if (restore) slot.peek() else null
         val id = ++operation
         job?.cancel()
-        loading = true
-        refreshing = force
-        silentRefreshing = false
+        loading = !silent && memory == null
+        refreshing = force && loading
+        silentRefreshing = silent
         error = null
         httpErrorCode = null
-        // Enter try/finally even when the owner cancels before the first dispatch.
         job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val version = slot?.version()
+            fun current() = id == operation && Session.generation == generation
+            fun canPublish() = current() && (!populated || slot?.version() == version)
             try {
+                if (restore) {
+                    val snapshot = memory ?: slot.read()
+                    if (!current()) return@launch
+                    if (snapshot != null && slot.version() == version) {
+                        data = snapshot.data
+                        populated = true
+                        loading = false
+                        if (!slot.stale(snapshot) && !verifyCached) return@launch
+                        silentRefreshing = true
+                    }
+                }
+                val refresh = force || silentRefreshing
                 val result = withContext(Dispatchers.Default) {
                     if (Session.generation != generation) throw CancellationException("Account changed")
-                    block(force)
+                    block(refresh)
                 }
-                if (id == operation && Session.generation == generation) { data = result; error = null; successVersion++ }
+                if (canPublish()) {
+                    data = result
+                    populated = true
+                    successVersion++
+                    if (version != null) slot.save(result, version)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                if (id == operation && Session.generation == generation) {
-                    httpErrorCode = (e as? ApiException)?.code
-                    error = e.friendly()
+                if (canPublish()) {
+                    val code = (e as? ApiException)?.code
+                    val removed = slot?.version() == version && slot?.discardIfGone(e) == true
+                    if (removed) {
+                        populated = false
+                        data = null
+                    }
+                    if (!silentRefreshing || removed) {
+                        httpErrorCode = code
+                        error = e.friendly()
+                    }
                 }
             } finally {
-                if (id == operation) { loading = false; refreshing = false }
+                if (id == operation) { loading = false; refreshing = false; silentRefreshing = false }
             }
         }
     }
 
-    fun accept(value: T) {
+    fun accept(value: T, persist: Boolean = true) {
+        if (Session.generation != generation) return
         operation++
         job?.cancel()
         data = value
+        populated = true
+        if (persist) cache?.save(value)
         error = null
         httpErrorCode = null
         loading = false
@@ -99,25 +147,7 @@ class Loader<T>(private val scope: CoroutineScope, private val block: suspend (f
      * 正在加载时跳过，避免和进行中的请求互相覆盖；失败时保留现有数据，不弹错误。
      */
     fun refreshSilently() {
-        if (loading || Session.generation != generation) return
-        val id = ++operation
-        job?.cancel()
-        silentRefreshing = true
-        job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                val result = withContext(Dispatchers.Default) {
-                    if (Session.generation != generation) throw CancellationException("Account changed")
-                    block(true)
-                }
-                if (id == operation && Session.generation == generation) { data = result; successVersion++ }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                // 静默：保留已有数据
-            } finally {
-                if (id == operation) silentRefreshing = false
-            }
-        }
+        if (!loading) request(true, silent = true)
     }
 }
 
@@ -129,7 +159,16 @@ data class PagerPage<T>(
     val items: List<T>,
     val hasMore: Boolean? = null,
     val totalPages: Int? = null,
+    val metadata: PageMetadata = PageMetadata(),
     val onCommit: () -> Unit = {},
+)
+
+@Serializable
+data class PageMetadata(
+    val totalCount: Int = 0,
+    val incomplete: Boolean = false,
+    val nextCursor: String? = null,
+    val restrictedCount: Int? = null,
 )
 
 /** [Pager.loadAll] 默认的条目上限：不限制 */
@@ -184,6 +223,15 @@ internal data class PagerRestore<T>(
     val onRestore: () -> Unit = {},
 )
 
+@Serializable
+internal data class BrowsePages<T>(
+    val items: List<T>,
+    val pages: Int,
+    val ended: Boolean,
+    val totalPages: Int?,
+    val metadata: PageMetadata = PageMetadata(),
+)
+
 /** 分页列表 */
 class Pager<T>(
     private val scope: CoroutineScope,
@@ -223,6 +271,11 @@ class Pager<T>(
     private var chunkPauseMs = CHUNK_PAUSE_MS
     /** 最近一次提交的页所报告的总页数；未知时为 null */
     private var knownTotalPages: Int? = null
+    private var cache: BrowseSlot<BrowsePages<T>>? = null
+    internal val usesBrowseCache get() = cache != null
+    private var fetchAfter: (suspend (String?, Boolean) -> PagerPage<T>)? = null
+    var metadata by mutableStateOf(PageMetadata())
+        private set
 
     /** 全量加载因达到条目上限而停止、后面仍有未读页时为 true；新请求开始时复位 */
     var truncated by mutableStateOf(false)
@@ -246,8 +299,14 @@ class Pager<T>(
         return true
     }
 
+    private fun restore(snapshot: PagerRestore<T>): Boolean {
+        if (!restoreFrom(snapshot.items, snapshot.pages, snapshot.ended)) return false
+        snapshot.onRestore()
+        return true
+    }
+
     internal fun loadInitial(
-        readCache: () -> PagerRestore<T>?,
+        readCache: suspend () -> PagerRestore<T>?,
         restoreMemory: (() -> Boolean)? = null,
         onRestored: () -> Unit = {},
     ) {
@@ -263,15 +322,39 @@ class Pager<T>(
                     }
                 }
                 if (id != operation || Session.generation != generation) return@launch
-                restoreMemory?.invoke() == true || (cached != null &&
-                    restoreFrom(cached.items, cached.pages, cached.ended).also {
-                        if (it) cached.onRestore()
-                    })
+                restoreMemory?.invoke() == true || (cached != null && restore(cached))
             } finally {
                 if (id == operation) loading = false
             }
             job = null
             if (restored) onRestored() else loadMore()
+        }
+    }
+
+    internal fun loadCached(
+        slot: BrowseSlot<BrowsePages<T>>?,
+        fetchAfter: (suspend (String?, Boolean) -> PagerPage<T>)? = null,
+        fallback: (() -> PagerRestore<T>?)? = null,
+    ) {
+        cache = slot
+        this.fetchAfter = fetchAfter
+        if (slot == null) return loadMore()
+        var stale = false
+        fun snapshotOf(snapshot: BrowseValue<BrowsePages<T>>): PagerRestore<T> {
+            val saved = snapshot.data
+            return PagerRestore(saved.items, saved.pages, saved.ended) {
+                knownTotalPages = saved.totalPages
+                metadata = saved.metadata
+                stale = slot.stale(snapshot)
+            }
+        }
+        val memory = slot.peek()
+        if (memory != null) {
+            if (restore(snapshotOf(memory)) && stale) refreshSilently()
+        } else {
+            loadInitial({
+                slot.read()?.let(::snapshotOf) ?: fallback?.invoke()?.also { stale = true }
+            }, onRestored = { if (stale) refreshSilently() })
         }
     }
 
@@ -281,7 +364,7 @@ class Pager<T>(
 
     internal val canLoadMore get() = !loading && !silentRefreshing && !end
 
-    fun refresh() = request(Request.Refresh)
+    fun refresh() = request(if (cache != null && page > 0) Request.SilentRefresh else Request.Refresh)
 
     /** Refresh an already populated pager without showing the pull-to-refresh indicator or clearing its rows. */
     fun refreshSilently() {
@@ -294,7 +377,7 @@ class Pager<T>(
      * 并把 [truncated] 置为 true；已加载的条目与游标保留，之后仍可 [loadMore] 继续。默认不限制。
      */
     fun loadAll(maxItems: Int = PAGER_UNLIMITED) {
-        if (!loading && !silentRefreshing && !end) {
+        if (canLoadMore) {
             allLimit = maxItems
             request(Request.All)
         }
@@ -310,7 +393,7 @@ class Pager<T>(
         pagesPerStep: Int = CHUNK_PAGES_PER_STEP,
         pauseMs: Long = CHUNK_PAUSE_MS,
     ) {
-        if (!loading && !silentRefreshing && !end) {
+        if (canLoadMore) {
             allLimit = maxItems
             chunkPages = pagesPerStep
             chunkPauseMs = pauseMs
@@ -344,6 +427,9 @@ class Pager<T>(
 
     private fun isFullScan(kind: Request?) = kind == Request.All || kind == Request.Chunked
 
+    private fun current(id: Int, version: Long?, firstPage: Boolean = false) =
+        id == operation && Session.generation == generation && (firstPage || cache?.version() == version)
+
     private fun request(kind: Request) {
         if (Session.generation != generation) return
         val id = ++operation
@@ -356,29 +442,30 @@ class Pager<T>(
         failed = null
         truncated = false
         active = kind
-        val limit = if (isFullScan(kind)) allLimit else PAGER_UNLIMITED
         job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val version = cache?.version()
             try {
-                if (kind == Request.Chunked) {
-                    scanChunks(id, limit)
+                if (kind == Request.SilentRefresh && version != null && page > 1) {
+                    refreshWindow(id, version)
                 } else {
-                    do {
-                        // 全量加载达到上限且仍有下一页：停止翻页。不丢弃已加载条目，也不把 end 置位，之后仍可 loadMore。
-                        if (items.size >= limit && !end) {
-                            if (id == operation) truncated = true
-                            break
-                        }
-                        // 刷新：旧条目保持可见，直到新的第一页取回并提交后才替换（失败则保留旧条目）
-                        val next = if (kind == Request.Refresh || kind == Request.SilentRefresh) 1 else page + 1
-                        if (!commitPage(id, next, kind)) return@launch
-                    } while (kind == Request.All && !end)
+                    loadPages(id, version, kind)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                if (id == operation && Session.generation == generation && kind != Request.SilentRefresh) {
-                    error = e.friendly()
-                    failed = kind
+                if (current(id, version)) {
+                    val removed = cache?.discardIfGone(e) == true
+                    if (removed) {
+                        items.clear()
+                        page = 0
+                        end = false
+                        knownTotalPages = null
+                        metadata = PageMetadata()
+                    }
+                    if (kind != Request.SilentRefresh || removed) {
+                        error = e.friendly()
+                        failed = if (removed) Request.Refresh else kind
+                    }
                 }
             } finally {
                 if (id == operation) {
@@ -392,56 +479,68 @@ class Pager<T>(
         }
     }
 
-    /**
-     * 分块加载：每步按 [planChunk] 依次读取最多 [chunkPages] 页，每页取回后立即提交，步与步之间停顿。
-     * 任一页失败会抛出到 [request] 统一处理，此前提交的页保留，[resumePage] 决定从哪一页续读。
-     */
-    private suspend fun scanChunks(id: Int, limit: Int) {
-        val pagesPerStep = chunkPages
-        val pauseMs = chunkPauseMs
-        var stepsDone = 0
-        while (!end) {
-            // 达到条目上限且仍有下一页：停止，已加载的条目与游标保留
-            if (chunkLimitReached(items.size, limit, hasNext = true)) {
-                if (id == operation) truncated = true
-                return
-            }
-            val step = planChunk(resumePage(page), pagesPerStep, knownTotalPages)
-            if (step.isEmpty()) return
-            // 第一步立即开始（重试时也是），之后每步前停顿，让已提交的结果先渲染；取消会在 delay 处生效
-            if (stepsDone++ > 0) delay(pauseMs)
-            for (next in step) {
-                if (!commitPage(id, next, Request.Chunked)) return
-                if (end) return
-                if (chunkLimitReached(items.size, limit, hasNext = true)) {
-                    if (id == operation) truncated = true
-                    return
-                }
-            }
+    private suspend fun refreshWindow(id: Int, version: Long) {
+        val pages = mutableListOf<PagerPage<T>>()
+        var ended = false
+        for (next in 1..page) {
+            val result = fetchResult(next, true, pages.lastOrNull()?.metadata?.nextCursor)
+            if (!current(id, version)) return
+            pages += result
+            ended = isLastPage(result, next)
+            if (ended) break
         }
+        pages.forEach { it.onCommit() }
+        replaceItems(pages.flatMap { it.items })
+        publish(pages.last(), pages.size, ended, version)
     }
 
-    /**
-     * 读取第 [next] 页并提交。请求已过期（被取消、切换账号或被本地写操作覆盖）时返回 false，且不改动任何状态。
-     */
-    private suspend fun commitPage(id: Int, next: Int, kind: Request): Boolean {
-        val result = withContext(Dispatchers.Default) {
-            if (Session.generation != generation) throw CancellationException("Account changed")
-            val force = kind == Request.Refresh || kind == Request.SilentRefresh
-            fetchPage?.invoke(next, force)
-                ?: PagerPage(fetch(next, force))
-        }
-        if (id != operation || Session.generation != generation) return false
-        // 刷新：旧条目保持可见，直到新的第一页取回并提交后才替换（失败则保留旧条目）
-        if (kind == Request.Refresh || kind == Request.SilentRefresh) items.clear()
-        result.onCommit()
-        items.addAll(result.items)
-        page = next
+    private suspend fun fetchResult(next: Int, force: Boolean, cursor: String?) = withContext(Dispatchers.Default) {
+        if (Session.generation != generation) throw CancellationException("Account changed")
+        fetchAfter?.invoke(cursor, force) ?: fetchPage?.invoke(next, force) ?: PagerPage(fetch(next, force))
+    }
+
+    private suspend fun loadPages(id: Int, version: Long?, kind: Request) {
+        val refresh = kind == Request.Refresh || kind == Request.SilentRefresh
+        val scan = isFullScan(kind)
+        var stepEnd = 0
+        do {
+            if (scan && chunkLimitReached(items.size, allLimit, !end)) {
+                truncated = true
+                return
+            }
+            val next = if (refresh) 1 else resumePage(page)
+            if (kind == Request.Chunked && next > stepEnd) {
+                val step = planChunk(next, chunkPages, knownTotalPages)
+                if (step.isEmpty()) return
+                if (stepEnd > 0) delay(chunkPauseMs)
+                stepEnd = step.last
+            }
+            if (!current(id, version)) return
+            val result = fetchResult(next, refresh, if (next == 1) null else metadata.nextCursor)
+            if (!current(id, version, firstPage = page == 0)) return
+            result.onCommit()
+            if (refresh) replaceItems(result.items) else items.addAll(result.items)
+            publish(result, next, isLastPage(result, next), version)
+        } while (scan && !end)
+    }
+
+    private fun isLastPage(result: PagerPage<T>, number: Int): Boolean =
+        result.hasMore?.not() ?: hasMore?.invoke(number)?.not() ?: (result.items.size < pageSize)
+
+    private fun replaceItems(refreshed: List<T>) {
+        if (items == refreshed) return
+        items.clear()
+        items.addAll(refreshed)
+    }
+
+    private fun publish(result: PagerPage<T>, number: Int, ended: Boolean, version: Long?) {
+        page = number
+        end = ended
         knownTotalPages = result.totalPages
-        end = result.hasMore?.not() ?: hasMore?.invoke(next)?.not() ?: (result.items.size < pageSize)
-        if (kind == Request.SilentRefresh) silentRefreshSucceeded = true
+        metadata = result.metadata
+        if (silentRefreshing) silentRefreshSucceeded = true
         successVersion++
-        return true
+        if (version != null) cache?.save(BrowsePages(items.toList(), page, end, knownTotalPages, metadata), version)
     }
 
     /** 已确认的本地写操作会使旧响应失效，避免进行中的刷新把已删除条目加回来。 */
@@ -458,6 +557,32 @@ class Pager<T>(
 @Composable
 fun <T> rememberLoader(key: String, block: suspend (force: Boolean) -> T): Loader<T> =
     retain(key) { e -> Loader(e.scope, block).also { it.load() } }
+
+@Composable
+internal inline fun <reified T> rememberBrowseLoader(
+    key: String,
+    group: String,
+    cacheKey: String = key,
+    freshMs: Long = BrowseCache.FRESH_MS,
+    noinline block: suspend (force: Boolean) -> T,
+): Loader<T> = retain(key) { entry ->
+    Loader(entry.scope, block).cached(BrowseCache.slot<T>(group, cacheKey, freshMs)).also { it.load() }
+}
+
+@Composable
+internal inline fun <reified T> rememberBrowsePager(
+    key: String,
+    group: String,
+    pageSize: Int = 30,
+    cacheKey: String = key,
+    noinline fetchPage: (suspend (page: Int, force: Boolean) -> PagerPage<T>)? = null,
+    noinline fetchAfter: (suspend (cursor: String?, force: Boolean) -> PagerPage<T>)? = null,
+    noinline fetch: suspend (page: Int, force: Boolean) -> List<T> = { _, _ -> error(tr("Pager 缺少数据源")) },
+): Pager<T> = retain(key) { entry ->
+    Pager(entry.scope, pageSize, fetchPage = fetchPage, fetch = fetch).also {
+        it.loadCached(BrowseCache.slot<BrowsePages<T>>(group, cacheKey), fetchAfter)
+    }
+}
 
 @Composable
 internal fun <T> rememberPager(

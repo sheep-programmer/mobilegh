@@ -60,7 +60,9 @@ import com.mobilegh.nav.act
 import com.mobilegh.nav.OnRepoChanged
 import com.mobilegh.data.RepoWrite
 import com.mobilegh.nav.rememberLoader
-import com.mobilegh.nav.rememberPager
+import com.mobilegh.nav.rememberBrowsePager
+import com.mobilegh.nav.rememberBrowseLoader
+import com.mobilegh.data.repoGroup
 import com.mobilegh.ui.components.addLinkActions
 import com.mobilegh.ui.components.Avatar
 import com.mobilegh.ui.components.Card
@@ -134,15 +136,16 @@ fun ActionsScreen(owner: String, name: String) {
     val entry = LocalEntry.current
     val ctx = rememberCtx()
     val g = Gh.c
-    val wfs = rememberLoader("wfs") { GitHub.workflows(owner, name, it) }
-    val repo = rememberLoader("repo") { GitHub.repo(owner, name, it) }
+    val group = repoGroup(owner, name, RepoWrite.ACTIONS)
+    val wfs = rememberBrowseLoader("wfs", group) { GitHub.workflows(owner, name, it) }
+    val repo = rememberRepoInfo(owner, name)
     // 手动触发、重跑、取消都需要写权限；没有时不给入口，免得点了才报 403
     val canRun = repo.data?.let { it.permissions?.push == true && !it.archived } == true
     val canConfigure = repo.data?.let { it.permissions?.admin == true && !it.archived } == true
     var sel by rememberSaveable { mutableIntStateOf(0) }
     val list = wfs.data.orEmpty()
     val wfId = if (sel == 0) null else list.getOrNull(sel - 1)?.id
-    val runs = rememberPager("runs:$wfId") { p, f -> GitHub.runs(owner, name, wfId, p, f) }
+    val runs = rememberBrowsePager("runs:$wfId", group) { p, f -> GitHub.runs(owner, name, wfId, p, f) }
     var choose by remember { mutableStateOf(false) }
     val selected = if (sel == 0) null else list.getOrNull(sel - 1)
     fun run(w: com.mobilegh.data.Workflow) = nav.push(Screen.RunWorkflow(owner, name, w.id, w.path, w.name))
@@ -251,10 +254,11 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
     val entry = LocalEntry.current
     val ctx = rememberCtx()
     val g = Gh.c
-    val run = rememberLoader("run") { GitHub.run(owner, name, runId, it) }
-    val jobs = rememberLoader("jobs") { GitHub.jobs(owner, name, runId, it) }
-    val arts = rememberLoader("arts") { runCatching { GitHub.artifacts(owner, name, runId, it) }.getOrDefault(emptyList()) }
-    val repo = rememberLoader("repo") { GitHub.repo(owner, name, it) }
+    val group = repoGroup(owner, name, RepoWrite.ACTIONS)
+    val run = rememberBrowseLoader("run", group, "run:$runId", 15_000L) { GitHub.run(owner, name, runId, it) }
+    val jobs = rememberBrowseLoader("jobs", group, "jobs:$runId", 15_000L) { GitHub.jobs(owner, name, runId, it) }
+    val arts = rememberBrowseLoader("arts", group, "artifacts:$runId", 15_000L) { GitHub.artifacts(owner, name, runId, it) }
+    val repo = rememberRepoInfo(owner, name)
     // 审批是独立 GraphQL 能力，schema 或权限错误不能阻断 REST 运行详情
     val deployments = rememberLoader("deployment-reviews") {
         run.data?.nodeId?.takeIf { it.isNotBlank() }?.let { GitHub.pendingDeploymentRequests(it) }
@@ -562,7 +566,7 @@ fun JobLogScreen(owner: String, name: String, jobId: Long, title: String, runId:
     val ctx = rememberCtx()
     val scope = rememberCoroutineScope()
 
-    val job = rememberLoader("job:$jobId") { GitHub.job(owner, name, jobId, it) }
+    val job = rememberBrowseLoader("job:$jobId", repoGroup(owner, name, RepoWrite.ACTIONS), freshMs = 15_000L) { GitHub.job(owner, name, jobId, it) }
 
     val log = rememberLoader("log:$jobId") { force ->
         val currentJob = job.data ?: runCatching { GitHub.job(owner, name, jobId, force) }.getOrNull()

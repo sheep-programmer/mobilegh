@@ -43,8 +43,10 @@ import com.mobilegh.data.Comparison
 import com.mobilegh.data.GitHub
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
-import com.mobilegh.nav.rememberLoader
-import com.mobilegh.nav.rememberPager
+import com.mobilegh.nav.rememberBrowseLoader
+import com.mobilegh.nav.rememberBrowsePager
+import com.mobilegh.data.browseKey
+import com.mobilegh.data.repoGroup
 import com.mobilegh.ui.components.addLinkActions
 import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.Chips
@@ -80,7 +82,7 @@ fun CompareScreen(owner: String, name: String, initialBase: String = "HEAD~1", i
     val g = Gh.c
     val nav = LocalNav.current
     val ctx = rememberCtx()
-    val repo = rememberLoader("repo") { GitHub.repo(owner, name, it) }
+    val repo = rememberRepoInfo(owner, name)
     var base by rememberSaveable { mutableStateOf(initialBase) }
     var head by rememberSaveable { mutableStateOf(initialHead) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -88,7 +90,7 @@ fun CompareScreen(owner: String, name: String, initialBase: String = "HEAD~1", i
     var dialog by rememberSaveable { mutableIntStateOf(0) }
     // 非 null 时弹出删除确认；只允许删除目标分支，且不能是默认分支
     var deleting by remember { mutableStateOf<Branch?>(null) }
-    val compare = rememberLoader("compare:$base:$head") { force ->
+    val compare = rememberBrowseLoader(browseKey("compare", base, head), repoGroup(owner, name)) { force ->
         Compare.load(owner, name, base, head, force = force)
     }
     val collapsed = remember(base, head) { mutableStateMapOf<String, Boolean>() }
@@ -122,7 +124,7 @@ fun CompareScreen(owner: String, name: String, initialBase: String = "HEAD~1", i
                     value = withContext(Dispatchers.Default) { rawFiles.map { f -> ParsedFile(f) } }
                 }
                 if (tab == 0) {
-                    val commits = rememberPager("compare-commits:$base:$head", pageSize = 100) { page, force ->
+                    val commits = rememberBrowsePager(browseKey("compare-commits", base, head), repoGroup(owner, name), pageSize = 100) { page, force ->
                         if (page == 1 && !force) c.commits else Compare.load(owner, name, base, head, page, force).commits
                     }
                     PagedList(

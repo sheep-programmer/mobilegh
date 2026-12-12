@@ -18,6 +18,13 @@ import android.os.Looper
 import android.view.Choreographer
 
 class App : Application() {
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            com.mobilegh.data.BrowseCache.dropMemory()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         com.mobilegh.i18n.I18n.init(this)
@@ -31,6 +38,7 @@ class App : Application() {
             runCatching { java.io.File(noBackupFilesDir, "translated-paragraphs").deleteRecursively() }
         }, "translation-cache-cleanup").apply { isDaemon = true }.start()
         Api.cacheDir = cacheDir
+        com.mobilegh.data.BrowseCache.init(cacheDir)
         com.mobilegh.data.ImageFetch.init(cacheDir)
         com.mobilegh.data.AppNetwork.init(this)
         Net.init(this)

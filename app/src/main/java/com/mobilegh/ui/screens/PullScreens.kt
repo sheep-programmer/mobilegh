@@ -55,6 +55,8 @@ import com.mobilegh.data.BodySegment
 import com.mobilegh.data.Checks
 import com.mobilegh.data.CheckRun
 import com.mobilegh.data.CommitFile
+import com.mobilegh.data.repoGroup
+import com.mobilegh.data.RepoWrite
 import com.mobilegh.data.CommitStatus
 import com.mobilegh.data.GitHub
 import com.mobilegh.data.FileReviewState
@@ -74,6 +76,7 @@ import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.act
 import com.mobilegh.nav.rememberLoader
+import com.mobilegh.nav.rememberBrowseLoader
 import com.mobilegh.nav.retain
 import com.mobilegh.ui.components.Avatar
 import com.mobilegh.ui.components.DiffLine
@@ -92,7 +95,6 @@ import com.mobilegh.ui.components.MarkdownEditor
 import com.mobilegh.ui.components.MarkdownPreview
 import com.mobilegh.ui.components.MenuAction
 import com.mobilegh.ui.components.Oc
-import com.mobilegh.ui.components.OcButton
 import com.mobilegh.ui.components.ExternalLinkDialog
 import com.mobilegh.ui.components.TranslationMoreMenu
 import com.mobilegh.ui.components.Page
@@ -108,9 +110,7 @@ import com.mobilegh.ui.components.toast
 import com.mobilegh.ui.components.MdText
 import com.mobilegh.ui.theme.CodeStyle
 import com.mobilegh.ui.theme.Gh
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 
@@ -155,7 +155,10 @@ private class FileThreads(
     val comments: Int get() = level.sumOf { it.size } + byLine.values.sumOf { l -> l.sumOf { it.size } } + outdated.sumOf { it.size }
 }
 
-private data class PullFileSnapshot(val head: String, val base: String, val files: List<ParsedFile>)
+@kotlinx.serialization.Serializable
+private data class PullFileSnapshot(val head: String, val base: String, val raw: List<CommitFile>) {
+    val files by lazy { raw.map(::ParsedFile) }
+}
 
 private fun lineKeys(d: DiffLine): List<String> = when (d.kind) {
     '+' -> listOfNotNull(d.newNo?.let { "R:$it" })
@@ -514,7 +517,8 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
     val nav = LocalNav.current
     val entry = LocalEntry.current
     val ctx = rememberCtx()
-    val files = rememberLoader("files") { force ->
+    val group = repoGroup(owner, name, RepoWrite.ISSUES)
+    val files = rememberBrowseLoader("files", group, "pull-files:$number") { force ->
         val revision = GitHub.pull(owner, name, number, force = true)
         val all = ArrayList<CommitFile>()
         var page = 1
@@ -528,14 +532,12 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
         if (latest.head.sha != revision.head.sha || latest.base.sha != revision.base.sha) {
             throw ApiException(409, tr("PR 已更新，请刷新文件变更"))
         }
-        PullFileSnapshot(revision.head.sha, revision.base.sha, withContext(Dispatchers.Default) {
-            all.map { ParsedFile(it, it.patch?.let(::parsePatch).orEmpty()) }
-        })
+        PullFileSnapshot(revision.head.sha, revision.base.sha, all)
     }
-    val pr = rememberLoader("pr") { GitHub.pull(owner, name, number, it) }
-    val repo = rememberLoader("repo") { GitHub.repo(owner, name, it) }
+    val pr = rememberBrowseLoader("pr", group, "pull:$number:true") { GitHub.pull(owner, name, number, it) }
+    val repo = rememberRepoInfo(owner, name)
     val access = ThreadAccess.of(repo.data?.permissions, repo.data?.archived == true, pr.data?.user?.login, Session.login)
-    val comments = rememberLoader("review-comments") {
+    val comments = rememberBrowseLoader("review-comments", group, "review-comments:$number") {
         runCatching { GitHub.reviewComments(owner, name, number, it) }.getOrElse { e ->
             if (e is ApiException && e.code == 404) emptyList() else throw e
         }
@@ -551,13 +553,11 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
     var discardingPending by remember { mutableStateOf(false) }
     var unresolvedOnly by rememberSaveable { mutableStateOf(false) }
     var selectedCommitSha by rememberSaveable { mutableStateOf<String?>(null) }
-    val prCommits = rememberLoader("pr-commits") { runCatching { GitHub.pullCommits(owner, name, number) }.getOrDefault(emptyList()) }
-    val commitFiles = rememberLoader("commit-files:$selectedCommitSha") {
-        val sha = selectedCommitSha ?: return@rememberLoader null
-        GitHub.commit(owner, name, sha).files.orEmpty().map { ParsedFile(it) }
-    }
-    LaunchedEffect(selectedCommitSha) {
-        if (selectedCommitSha != null) commitFiles.load(false)
+    val prCommits = rememberBrowseLoader("pr-commits", group, "pr-commits:$number") { GitHub.pullCommits(owner, name, number, it) }
+    val selectedCommit = selectedCommitSha?.let { sha ->
+        rememberBrowseLoader("commit-files:$sha", repoGroup(owner, name), "commit:$sha") {
+            GitHub.commit(owner, name, sha, it)
+        }
     }
     var focusUnresolvedPath by remember { mutableStateOf<String?>(null) }
     var batchDialog by remember { mutableStateOf(false) }
@@ -581,11 +581,22 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
         review.load(true)
     }
 
+    fun refreshChanges() {
+        if (updating) return
+        refreshReview()
+        comments.refresh()
+        prCommits.refresh()
+        selectedCommit?.refresh()
+        pending.refreshSilently()
+    }
+
     LaunchedEffect(cloud, viewed) {
         if (cloud != null && Session.generation == entry.generation) Session.setViewedFiles(owner, name, number, viewed)
     }
 
-    val displayedFiles = if (selectedCommitSha != null) commitFiles.data else files.data?.files
+    val displayedFiles = if (selectedCommit != null) remember(selectedCommit.data) {
+        selectedCommit.data?.let { it.files.orEmpty().map(::ParsedFile) }
+    } else files.data?.files
     val filesByPath = remember(displayedFiles) { displayedFiles.orEmpty().associateBy { it.file.filename } }
     val unresolvedFiles = remember(displayedFiles, discussionSummary, unresolvedOnly) {
         if (unresolvedOnly) displayedFiles.orEmpty().filter { it.file.filename in discussionSummary.unresolvedByPath } else displayedFiles.orEmpty()
@@ -690,10 +701,9 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
     }
 
     Page(tr("文件变更"), subtitle = "$owner/$name #$number", translationInMenu = true, actions = {
-        TranslationMoreMenu(emptyList())
-        OcButton(R.drawable.oc_sync, { if (!updating) refreshReview() }, description = tr("刷新文件与已阅进度"))
+        TranslationMoreMenu(listOf(MenuAction(tr("刷新文件与已阅进度")) { refreshChanges() }))
     }) { pad ->
-        LoadBox(files, Modifier.padding(pad).fillMaxSize()) { snapshot ->
+        LoadBox(files, Modifier.padding(pad).fillMaxSize(), ::refreshChanges) { snapshot ->
             val list = displayedFiles ?: snapshot.files
             // 文件内容变了（sha 不同）就不再算已查看
             val current = list.mapNotNull { pf -> pf.file.sha?.let { pf.file.filename to it } }.toMap()
@@ -833,10 +843,10 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                     }
                     HDivider()
                 }
-                if (selectedCommitSha != null && commitFiles.data == null) {
+                if (selectedCommit != null && selectedCommit.data == null) {
                     item(key = "commit-files-state") {
-                        val err = commitFiles.error
-                        if (err != null) InlineError(err, Modifier.padding(16.dp)) { commitFiles.refresh() }
+                        val err = selectedCommit.error
+                        if (err != null) InlineError(err, Modifier.padding(16.dp)) { selectedCommit.refresh() }
                         else Loading(Modifier.fillMaxWidth().height(72.dp))
                     }
                 }
@@ -1116,8 +1126,9 @@ fun PullChecksScreen(owner: String, name: String, number: Int, sha: String) {
     val g = Gh.c
     val nav = LocalNav.current
     val ctx = rememberCtx()
-    val checks = rememberLoader("checks") { GitHub.checks(owner, name, sha, it) }
-    val pr = rememberLoader("pr") { GitHub.pull(owner, name, number, it) }
+    val group = repoGroup(owner, name, RepoWrite.ISSUES)
+    val checks = rememberBrowseLoader("checks", group, "checks:$sha") { GitHub.checks(owner, name, sha, it) }
+    val pr = rememberBrowseLoader("pr", group, "pull:$number:true") { GitHub.pull(owner, name, number, it) }
     Page(tr("检查"), subtitle = "$owner/$name #$number") { pad ->
         ScrollbarLazyColumn(Modifier.padding(pad).fillMaxSize()) {
             item(key = "checks-header") {

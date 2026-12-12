@@ -1,6 +1,8 @@
 package com.mobilegh.nav
 
 import com.mobilegh.MainDispatcherRule
+import com.mobilegh.data.ContribDay
+import com.mobilegh.data.ContribWeek
 import com.mobilegh.data.IssueQuery
 import com.mobilegh.data.IssueStateFilter
 import com.mobilegh.data.ProjectOwnerKind
@@ -26,6 +28,19 @@ class NavRestoreTest {
         Screen.Settings,
         Screen.ImportRepo,
     )
+
+    @Test fun contributionRoutesKeepTheSelectedRangeAndSlice() {
+        val day = ContribDay("2026-09-08", 10, "THIRD_QUARTILE", 2)
+        val screens = listOf(
+            Screen.Profile("octo"),
+            Screen.ContributionWeekday("octo", 2026, 2),
+            Screen.ContributionDay("octo", day, ContribWeek(listOf(day))),
+            Screen.ContributionPie("octo", 7, 1, 2, 0, 0, 4, fromDate = day.date, toDate = day.date, selected = 2),
+        )
+        val saved = NavRestore.encode(Tab.Me, screens, "viewer")
+        assertEquals(screens, NavRestore.decode(saved, "viewer").screens)
+        assertEquals(emptyList<Screen>(), NavRestore.decode(saved, "other").screens)
+    }
 
     @Test fun newIssueParentIdentitySurvivesNavigationRestore() {
         val parent = Screen.NewIssue("octo", "hello", parentNodeId = "I_parent", parentNumber = 42)

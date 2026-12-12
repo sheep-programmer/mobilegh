@@ -393,7 +393,7 @@ private fun remainingHeight(state: LazyListState, key: Any): Dp {
 
 /** 加载容器：加载中/错误/内容 + 下拉刷新，切换时平滑淡入过渡 */
 @Composable
-fun <T> LoadBox(loader: Loader<T>, modifier: Modifier = Modifier.fillMaxSize(), content: @Composable (T) -> Unit) {
+fun <T> LoadBox(loader: Loader<T>, modifier: Modifier = Modifier.fillMaxSize(), onRefresh: () -> Unit = loader::refresh, content: @Composable (T) -> Unit) {
     val state = when {
         loader.data != null -> 2
         loader.error != null -> 1
@@ -407,7 +407,7 @@ fun <T> LoadBox(loader: Loader<T>, modifier: Modifier = Modifier.fillMaxSize(), 
     ) { s ->
         when (s) {
             2 -> loader.data?.let { d ->
-                PullToRefreshBox(loader.refreshing, onRefresh = loader::refresh, Modifier.fillMaxSize()) { content(d) }
+                PullToRefreshBox(loader.refreshing, onRefresh = onRefresh, Modifier.fillMaxSize()) { content(d) }
             }
             1 -> ErrorState(loader.error ?: tr("加载失败"), Modifier.fillMaxSize()) { loader.load(true) }
             else -> Loading(Modifier.fillMaxSize())
@@ -450,7 +450,7 @@ fun <T> PagedList(
     val near by remember(state) {
         derivedStateOf {
             val li = state.layoutInfo
-            (li.visibleItemsInfo.lastOrNull()?.index ?: 0) >= li.totalItemsCount - 10
+            li.totalItemsCount > 0 && (li.visibleItemsInfo.lastOrNull()?.index ?: 0) >= li.totalItemsCount - 10
         }
     }
     LaunchedEffect(pager, state, autoLoad) {
@@ -508,7 +508,7 @@ fun <T> PagedList(
                 }
             }
         }
-        if (pager.silentRefreshing && pager.items.isNotEmpty()) {
+        if (!pager.usesBrowseCache && pager.silentRefreshing && pager.items.isNotEmpty()) {
             SilentRefreshBanner(Modifier.align(Alignment.TopCenter))
         }
     }

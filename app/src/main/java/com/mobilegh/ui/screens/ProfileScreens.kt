@@ -8,7 +8,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
 import com.mobilegh.ui.components.fmtRegistrationSpan
 import com.mobilegh.ui.components.registrationDays
@@ -45,7 +45,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -86,7 +85,11 @@ import com.mobilegh.nav.Tab
 import com.mobilegh.nav.UserKind
 import com.mobilegh.nav.act
 import com.mobilegh.nav.rememberLoader
-import com.mobilegh.nav.rememberPager
+import com.mobilegh.nav.rememberBrowsePager
+import com.mobilegh.nav.rememberBrowseLoader
+import com.mobilegh.nav.PageMetadata
+import com.mobilegh.data.BrowseCache
+import com.mobilegh.data.repoGroup
 import com.mobilegh.nav.retain
 import com.mobilegh.ui.components.Avatar
 import com.mobilegh.ui.components.BarChart
@@ -100,12 +103,7 @@ import com.mobilegh.ui.components.EventItem
 import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.GhDialog
 import com.mobilegh.ui.components.GhField
-import com.mobilegh.ui.components.DayContributionSheet
-import com.mobilegh.ui.components.ContributionPieSheet
-import com.mobilegh.ui.components.buildContributionSlices
-import com.mobilegh.ui.components.WeekdayContributionSheet
-import com.mobilegh.data.ContribDay
-import com.mobilegh.data.ContribWeek
+import com.mobilegh.ui.components.ContributionBreakdown
 import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.Heatmap
 import com.mobilegh.ui.components.IconText
@@ -145,23 +143,26 @@ import com.mobilegh.ui.components.share
 import com.mobilegh.ui.components.toast
 import com.mobilegh.ui.components.MdText
 import com.mobilegh.ui.theme.Gh
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 
 // ======================= 贡献热力图 =======================
 
-class ContribState(scope: CoroutineScope, val login: String) {
+class ContribState(private val scope: CoroutineScope, val login: String) {
     var year by mutableStateOf<Int?>(null)
-    var years by mutableStateOf<List<Int>>(emptyList())
-    val loader: Loader<Contributions> = Loader(scope) {
-        GitHub.contributions(login, year).also { c -> if (c.contributionYears.isNotEmpty()) years = c.contributionYears }
-    }
+    private var available by mutableStateOf<List<Int>>(emptyList())
+    val years get() = loader.data?.contributionYears?.takeIf { it.isNotEmpty() } ?: available
+    private fun forYear(selected: Int?) = Loader(scope) { GitHub.contributions(login, selected) }
+        .cached(BrowseCache.slot<Contributions>(RepoWrite.SOCIAL, "contributions:$login:$selected"))
+    var loader by mutableStateOf(forYear(null))
+        private set
 
     fun select(y: Int?) {
+        if (year == y && loader.error == null) return
+        available = years
         year = y
-        loader.load()
+        loader = forYear(y).also { it.load() }
     }
 
     fun refresh() = loader.refresh()
@@ -175,33 +176,6 @@ fun ContributionBody(state: ContribState, full: Boolean) {
     val g = Gh.c
     val nav = LocalNav.current
     val c = state.loader.data
-    var inspectingDay by remember { mutableStateOf<Pair<ContribDay, ContribWeek>?>(null) }
-    var inspectingWeekday by remember { mutableStateOf<Int?>(null) }
-
-    inspectingDay?.let { (day, week) ->
-        DayContributionSheet(
-            login = state.login,
-            day = day,
-            week = week,
-            onDismiss = { inspectingDay = null },
-            onPickDay = { inspectingDay = it to week },
-        )
-    }
-
-    if (c != null) {
-        inspectingWeekday?.let { wd ->
-            WeekdayContributionSheet(
-                login = state.login,
-                weekday = wd,
-                cal = c.contributionCalendar,
-                onDismiss = { inspectingWeekday = null },
-                onPickDay = { day, week ->
-                    inspectingWeekday = null
-                    inspectingDay = day to week
-                },
-            )
-        }
-    }
 
     Column(Modifier.padding(vertical = 12.dp)) {
         Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -227,9 +201,9 @@ fun ContributionBody(state: ContribState, full: Boolean) {
                 Heatmap(
                     c.contributionCalendar,
                     Modifier.padding(horizontal = 12.dp),
-                    onDoubleTapDay = { day, week -> inspectingDay = day to week },
+                    onDoubleTapDay = { day, week -> nav.push(Screen.ContributionDay(state.login, day, week)) },
                 )
-                val st = contribStats(c.contributionCalendar)
+                val st = remember(c.contributionCalendar) { contribStats(c.contributionCalendar) }
                 Spacer(Modifier.height(8.dp))
                 Row(
                     Modifier
@@ -246,72 +220,33 @@ fun ContributionBody(state: ContribState, full: Boolean) {
                 }
                 if (full) {
                     HDivider()
-                    var showPieSheet by remember { mutableStateOf(false) }
-                    var pieInitialIndex by remember { mutableIntStateOf(-1) }
-                    val total = c.totalCommitContributions + c.totalPullRequestContributions + c.totalIssueContributions +
-                        c.totalPullRequestReviewContributions + c.totalRepositoryContributions
-                    val slices = remember(c, g) {
-                        buildContributionSlices(
-                            commits = c.totalCommitContributions,
-                            prs = c.totalPullRequestContributions,
-                            reviews = c.totalPullRequestReviewContributions,
-                            issues = c.totalIssueContributions,
-                            repos = c.totalRepositoryContributions,
-                            g = g,
-                        )
-                    }
-
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(tr("贡献构成"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = g.fg, modifier = Modifier.weight(1f))
-                            SectionActionChip(
-                                text = tr("饼状图"),
-                                tooltip = tr("查看饼状图构成分析"),
-                                onClick = {
-                                    pieInitialIndex = -1
-                                    showPieSheet = true
-                                },
-                            )
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        RatioRow(tr("提交 Commits"), c.totalCommitContributions, total, g.success, onClick = { pieInitialIndex = 0; showPieSheet = true })
-                        RatioRow(tr("拉取请求 Pull Requests"), c.totalPullRequestContributions, total, g.accent, onClick = { pieInitialIndex = 1; showPieSheet = true })
-                        RatioRow(tr("代码审查 Review"), c.totalPullRequestReviewContributions, total, g.done, onClick = { pieInitialIndex = 2; showPieSheet = true })
-                        RatioRow(tr("议题 Issues"), c.totalIssueContributions, total, g.attention, onClick = { pieInitialIndex = 3; showPieSheet = true })
-                        RatioRow(tr("新建仓库"), c.totalRepositoryContributions, total, g.fgMuted, onClick = { pieInitialIndex = 4; showPieSheet = true })
+                        ContributionBreakdown(state.login, c, year = state.year)
                         if (c.restrictedContributionsCount > 0) {
                             Text(trf("另有 {0} 次私有贡献（对你不可见）", c.restrictedContributionsCount), fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.padding(top = 4.dp))
                         }
                         st.best?.let { Text(trf("单日最高：{0}，{1} 次", it.date, it.contributionCount), fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.padding(top = 4.dp)) }
 
-                        if (showPieSheet) {
-                            ContributionPieSheet(
-                                title = tr("全年贡献构成分析"),
-                                slices = slices,
-                                total = total,
-                                restrictedCount = c.restrictedContributionsCount,
-                                initialSelectedIndex = pieInitialIndex,
-                                onDismiss = { showPieSheet = false },
-                            )
-                        }
-
                         Spacer(Modifier.height(14.dp))
                         Text(tr("一周中的活跃分布"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = g.fg)
                         Spacer(Modifier.height(8.dp))
+                        val openWeekday: (Int) -> Unit = { nav.push(Screen.ContributionWeekday(state.login, state.year, it)) }
                         BarChart(
                             st.byWeekday.toList(),
                             g.success,
                             height = 64.dp,
                             labels = listOf(tr("周日"), tr("周一"), tr("周二"), tr("周三"), tr("周四"), tr("周五"), tr("周六")),
                             unit = tr(" 次贡献"),
+                            onDoubleTap = openWeekday,
                         )
                         Row(Modifier.fillMaxWidth()) {
-                            listOf(tr("日"), tr("一"), tr("二"), tr("三"), tr("四"), tr("五"), tr("六")).forEach { label ->
+                            listOf(tr("日"), tr("一"), tr("二"), tr("三"), tr("四"), tr("五"), tr("六")).forEachIndexed { index, label ->
                                 Text(
                                     label,
                                     Modifier
                                         .weight(1f)
-                                        .padding(vertical = 4.dp),
+                                        .clickable { openWeekday(index) }
+                                        .padding(vertical = 8.dp),
                                     fontSize = 11.sp,
                                     color = g.fgMuted,
                                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -360,7 +295,7 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
     val entry = LocalEntry.current
     val ctx = rememberCtx()
     val g = Gh.c
-    val user = rememberLoader("user:$login") { if (isSelf) GitHub.viewer(it) else GitHub.user(login, it) }
+    val user = rememberBrowseLoader("user:$login", RepoWrite.SOCIAL) { if (isSelf) GitHub.viewer(it) else GitHub.user(login, it) }
     if (isSelf) com.mobilegh.ui.components.RefreshProfileOnChange(user)
     val u = user.data
     if (u != null && u.type == "Organization") {
@@ -368,29 +303,27 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
         return
     }
     val contrib = rememberContrib(login)
-    val pinned = rememberLoader("pinned:$login") { runCatching { GitHub.pinned(login) }.getOrDefault(emptyList()) }
-    val orgs = rememberLoader("orgs:$login") { if (isSelf) GitHub.myOrgs(it) else GitHub.userOrgs(login, it) }
-    val profileReadme = rememberLoader("readme:$login") { force ->
-        val html = runCatching { GitHub.readme(login, login, null, force) }.getOrNull()
+    val pinned = rememberBrowseLoader("pinned:$login", RepoWrite.SOCIAL) { GitHub.pinned(login) }
+    val orgs = rememberBrowseLoader("orgs:$login", RepoWrite.SOCIAL) { if (isSelf) GitHub.myOrgs(it) else GitHub.userOrgs(login, it) }
+    val profileReadme = rememberBrowseLoader("readme:$login", repoGroup(login, login)) { force ->
+        val html = GitHub.readme(login, login, null, force)
         if (html != null) {
             HtmlParser.parseCached(html, readmeBaseUrl(login, login, "HEAD", html))
         }
         html
     }
-    val userStatus = rememberLoader("status:$login") { runCatching { UserStatusApi.getStatus(login, isViewer = isSelf) }.getOrNull() }
+    val userStatus = rememberBrowseLoader("status:$login", RepoWrite.SOCIAL) { UserStatusApi.getStatus(login, isViewer = isSelf) }
     var showStatusDialog by remember { mutableStateOf(false) }
-    val following = retain("following:$login") { mutableStateOf<Boolean?>(null) }
+    val following = if (isSelf) null else rememberBrowseLoader("following:$login", RepoWrite.SOCIAL) { GitHub.isFollowing(login) }
     val followBusy = retain("following-busy:$login") { mutableStateOf(false) }
-    // 状态查询失败要记下来并给出重试；LaunchedEffect 只在登录名变化时跑一次，否则关注按钮会一直禁用
-    val followFailed = retain("following-failed:$login") { mutableStateOf(false) }
-    var followRetry by remember(login) { mutableIntStateOf(0) }
-    LaunchedEffect(login, followRetry) {
-        if (!isSelf && following.value == null) {
-            try {
-                following.value = GitHub.isFollowing(login)
-                followFailed.value = false
-            } catch (cancelled: CancellationException) { throw cancelled } catch (failure: Exception) { followFailed.value = true }
-        }
+    fun refreshProfile() {
+        user.refresh()
+        contrib.refresh()
+        pinned.refresh()
+        orgs.refresh()
+        profileReadme.refresh()
+        userStatus.refresh()
+        if (!followBusy.value) following?.refresh()
     }
     var showOrgs by remember(login) { mutableStateOf(false) }
     val state = rememberLazyListState()
@@ -409,6 +342,7 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
             if (me || isSelf) OcButton(R.drawable.oc_gear, { nav.push(Screen.Settings) }, description = tr("设置"))
             TranslationMoreMenu(
                 listOfNotNull(
+                    MenuAction(tr("刷新")) { refreshProfile() },
                     if (isSelf) MenuAction(tr("编辑资料")) { nav.push(Screen.EditProfile) } else null,
                     MenuAction(tr("复制链接")) { ctx.copy("https://github.com/$login") },
                     MenuAction(tr("分享")) { ctx.share("https://github.com/$login") },
@@ -420,15 +354,15 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
         when {
             u == null && user.error != null -> ErrorState(user.error!!, Modifier.padding(pad).fillMaxSize()) { user.load(true) }
             u == null -> Loading(Modifier.padding(pad).fillMaxSize())
-            else -> PullToRefreshBox(user.refreshing, { user.refresh(); contrib.refresh(); pinned.refresh(); orgs.refresh(); profileReadme.refresh(); userStatus.refresh() }, Modifier.padding(pad)) {
+            else -> PullToRefreshBox(user.refreshing, ::refreshProfile, Modifier.padding(pad)) {
                 RegisterScrollTop(state)
                 ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state) {
                     item { ProfileHeader(
-                        u, isSelf, following.value, followFailed.value,
+                        u, isSelf, following?.data, following?.error != null,
                         followBusy = followBusy.value,
                         status = userStatus.data,
                         onEditStatus = if (isSelf) ({ showStatusDialog = true }) else null,
-                        onRetryFollow = { followFailed.value = false; followRetry++ },
+                        onRetryFollow = { following?.refresh() },
                     ) { on ->
                         if (followBusy.value) return@ProfileHeader
                         followBusy.value = true
@@ -437,8 +371,7 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
                             onDone = { followBusy.value = false },
                         ) {
                             GitHub.follow(login, on)
-                            following.value = on
-                            followFailed.value = false
+                            following?.accept(on)
                             user.refreshSilently()
                         }
                     } }
@@ -727,7 +660,7 @@ internal fun ProfileDetailsCard(u: User, isSelf: Boolean, initiallyExpanded: Boo
                     R.drawable.oc_chevron_down,
                     g.accent,
                     14.dp,
-                    modifier = Modifier.rotate(chevronRotation),
+                    modifier = Modifier.graphicsLayer { rotationZ = chevronRotation },
                 )
             }
             AnimatedVisibility(
@@ -943,12 +876,13 @@ fun OrgScreen(login: String) {
     val g = Gh.c
     val nav = LocalNav.current
     val ctx = rememberCtx()
-    val org = rememberLoader("org:$login") { GitHub.org(login, it) }
+    val org = rememberBrowseLoader("org:$login", RepoWrite.REPOS) { GitHub.org(login, it) }
     val membership = rememberLoader("org-membership:$login") { GitHub.orgMembership(login) }
     val isAdmin = membership.data?.let { it.role.equals("admin", true) && it.state.equals("active", true) } == true
     var sort by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
     val sorts = listOf("pushed" to tr("最近推送"), "updated" to tr("最近更新"), "full_name" to tr("名称"), "created" to tr("创建时间"))
-    val repos = rememberPager("orgrepos:$login:$sort") { p, f -> GitHub.orgRepos(login, sorts[sort].first, p, f) }
+    val apiSort = sorts[sort].first
+    val repos = rememberBrowsePager("orgrepos:$login:$apiSort", RepoWrite.REPOS) { page, force -> GitHub.orgRepos(login, apiSort, page, force) }
     OnRepoChanged(login, RepoWrite.ANY, RepoWrite.REPOS) { org.refreshSilently() }
     OnRepoChanged(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.REPOS) {
         if (repos.items.isNotEmpty()) repos.refreshSilently() else repos.refresh()
@@ -1033,19 +967,17 @@ fun UsersScreen(kind: UserKind, a: String, b: String) {
         UserKind.Members -> tr("成员")
     }
     val key = "users:$kind:$a:$b"
-    val restricted = retain("$key:restricted") { mutableStateOf<Int?>(null) }
-    val nextCursor = retain("$key:cursor") { mutableStateOf<String?>(null) }
-    val pager = rememberPager(key, fetchPage = { page, force ->
+    val group = if (kind == UserKind.Stargazers) repoGroup(a, b, RepoWrite.STARS) else RepoWrite.SOCIAL
+    val pager = if (kind == UserKind.Watchers) rememberBrowsePager(key, group, fetchAfter = { cursor, force ->
+        val result = GitHub.watchers(a, b, cursor, force)
+        PagerPage(result.users, hasMore = result.nextCursor != null, metadata = PageMetadata(nextCursor = result.nextCursor))
+    }) else rememberBrowsePager(key, group, fetchPage = { page, force ->
         when (kind) {
             UserKind.Stargazers -> when (val result = GitHub.stargazers(a, b, page, force)) {
                 is StargazerPage.Visible -> PagerPage(result.users)
-                is StargazerPage.Restricted -> PagerPage(emptyList(), hasMore = false) { restricted.value = result.count }
+                is StargazerPage.Restricted -> PagerPage(emptyList(), hasMore = false, metadata = PageMetadata(restrictedCount = result.count))
             }
-            UserKind.Watchers -> {
-                val after = if (page == 1) null else checkNotNull(nextCursor.value)
-                val result = GitHub.watchers(a, b, after, force)
-                PagerPage(result.users, hasMore = result.nextCursor != null) { nextCursor.value = result.nextCursor }
-            }
+            UserKind.Watchers -> error("Cursor required")
             UserKind.Followers -> PagerPage(GitHub.followers(a, page, force))
             UserKind.Following -> PagerPage(GitHub.following(a, page, force))
             UserKind.Contributors -> PagerPage(GitHub.contributors(a, b, page, force))
@@ -1063,7 +995,7 @@ fun UsersScreen(kind: UserKind, a: String, b: String) {
         else -> Unit
     }
     Page(title, subtitle = if (b.isNotEmpty()) "$a/$b" else a) { pad ->
-        val restriction = restricted.value
+        val restriction = pager.metadata.restrictedCount
         if (restriction != null) {
             val count = trf("{0} Star", fmtCount(restriction))
             EmptyState(
@@ -1088,7 +1020,7 @@ fun UsersScreen(kind: UserKind, a: String, b: String) {
 
 @Composable
 fun ActivityScreen(login: String) {
-    val pager = rememberPager("events:$login") { p, f -> GitHub.userEvents(login, p, f) }
+    val pager = rememberBrowsePager("events:$login", "events") { p, f -> GitHub.userEvents(login, p, f) }
     var cat by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(com.mobilegh.ui.components.EventCat.All) }
     val state = rememberLazyListState()
     Page(

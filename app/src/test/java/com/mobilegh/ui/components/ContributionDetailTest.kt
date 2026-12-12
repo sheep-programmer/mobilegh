@@ -1,13 +1,37 @@
 package com.mobilegh.ui.components
 
+import androidx.compose.ui.geometry.Offset
 import com.mobilegh.data.ContribCalendar
 import com.mobilegh.data.ContribDay
 import com.mobilegh.data.ContribWeek
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ContributionDetailTest {
+
+    @Test fun ringHitTestingUsesVisibleSectorsAndOriginalCategoryIndices() {
+        val arcs = pieArcs(listOf(0, 50, 0, 50, 0))
+        assertEquals(listOf(1, 3), arcs.map { it.index })
+        assertEquals(1, pieSliceAt(arcs, Offset(86f, 0f), 86f, 28f))
+        assertEquals(3, pieSliceAt(arcs, Offset(-86f, 0f), 86f, 28f))
+        assertNull(pieSliceAt(arcs, Offset.Zero, 86f, 28f))
+        assertNull(pieSliceAt(arcs, Offset(71f, 0f), 86f, 28f))
+        assertNull(pieSliceAt(arcs, Offset(101f, 0f), 86f, 28f))
+        assertNull(pieSliceAt(arcs, Offset(0f, 86f), 86f, 28f))
+        assertNull(pieSliceAt(arcs, Offset(0f, -86f), 86f, 28f))
+    }
+
+    @Test fun singleAndEmptyRingsAndSmallSectorsKeepTheirProportions() {
+        assertTrue(pieArcs(listOf(0, 0)).isEmpty())
+        val single = pieArcs(listOf(0, 12))
+        assertEquals(360f, single.single().sweep, 0.001f)
+        assertEquals(1, pieSliceAt(single, Offset(0f, -86f), 86f, 28f))
+        val small = pieArcs(listOf(999, 1)).last()
+        assertTrue(small.sweep in 0.3f..0.36f)
+    }
 
     @Test
     fun testWeekdayName() {

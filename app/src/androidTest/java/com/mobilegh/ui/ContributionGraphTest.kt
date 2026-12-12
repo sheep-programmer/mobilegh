@@ -2,6 +2,7 @@ package com.mobilegh.ui
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -14,10 +15,16 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.data.ContributionPoint
+import com.mobilegh.nav.LocalNav
+import com.mobilegh.nav.Navigator
+import com.mobilegh.nav.Screen
+import com.mobilegh.ui.components.ContributionPieScreen
+import com.mobilegh.ui.components.GhTopTabBar
 import com.mobilegh.ui.screens.WeeklyContributionGraph
 import com.mobilegh.ui.theme.MobileGhTheme
 import java.time.LocalDate
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,6 +32,42 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ContributionGraphTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun narrowContributionPageScrollsFromTheRingAndRetainsSelection() {
+        val nav = Navigator()
+        val route = Screen.ContributionPie("octo", 30, 10, 5, 0, 0, 3, selected = 1)
+        try {
+            compose.setContent {
+                MobileGhTheme {
+                    CompositionLocalProvider(LocalNav provides nav, LocalDensity provides Density(LocalDensity.current.density, 1.8f)) {
+                        Column(Modifier.width(300.dp).height(550.dp)) { ContributionPieScreen(route) }
+                    }
+                }
+            }
+            val initialTop = compose.onNodeWithTag("contribution-ring").fetchSemanticsNode().boundsInRoot.top
+            compose.onNodeWithTag("contribution-ring").performTouchInput { swipeUp() }
+            val movedTop = compose.onNodeWithTag("contribution-ring").fetchSemanticsNode().boundsInRoot.top
+            assertTrue(movedTop < initialTop)
+            compose.onNodeWithText("拉取请求 Pull Requests").performScrollTo().assertIsSelected()
+            compose.onNodeWithText("议题 Issues").performScrollTo().assertIsNotEnabled()
+            compose.onNodeWithText("另有 3 次私有仓库贡献", substring = true).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithTag("contribution-ring").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("拉取请求 Pull Requests").assertIsSelected()
+        } finally {
+            compose.runOnUiThread { nav.dispose() }
+        }
+    }
+
+    @Test fun tabSelectionDoesNotShiftShortLabelsWhileTheUnderlineMoves() {
+        val selected = androidx.compose.runtime.mutableIntStateOf(0)
+        compose.setContent {
+            MobileGhTheme { GhTopTabBar(listOf("A", "B", "C"), selected.intValue) { selected.intValue = it } }
+        }
+        val before = compose.onNodeWithText("B").fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithText("C").performClick()
+        val after = compose.onNodeWithText("B").fetchSemanticsNode().boundsInRoot
+        assertEquals(before, after)
+    }
 
     @Test fun emptyWeeksHaveAnEmptyState() {
         compose.setContent { MobileGhTheme { WeeklyContributionGraph(emptyList(), 42.dp) } }

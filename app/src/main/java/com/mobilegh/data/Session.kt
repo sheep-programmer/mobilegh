@@ -88,7 +88,7 @@ object Session {
     }
     var profileRevision by mutableIntStateOf(0)
         private set
-    fun profileChanged() { Api.clearCache(); profileRevision++ }
+    fun profileChanged() { Api.clearCache(); BrowseCache.invalidate(RepoWrite.SOCIAL); profileRevision++ }
     var themeMode by mutableIntStateOf(0) // 0 跟随系统 1 浅色 2 深色
 
     /** 代码对比：true 为左右分栏（左旧右新），false 为单栏统一视图 */
@@ -261,6 +261,7 @@ object Session {
         saveAccounts()
         prefs.edit().putString("current", acc.login).apply()
         Api.clearCache()
+        BrowseCache.clear()
         activate(acc)
         val live = runCatching { android.webkit.CookieManager.getInstance().getCookie("https://github.com") }.getOrNull()
         val liveOwner = WebCookieVault.extractOwner(live)
@@ -293,6 +294,7 @@ object Session {
             return
         }
         accounts.removeAll { it.login.equals(targetLogin, true) }
+        BrowseCache.clear()
         saveAccounts()
         if (::prefs.isInitialized) prefs.edit().remove(webCookieKey(targetLogin)).apply()
     }
@@ -307,6 +309,7 @@ object Session {
         login = null
         avatar = null
         Api.clearCache()
+        BrowseCache.clear()
         File(Api.cacheDir, "star-lists").deleteRecursively()
         File(Api.cacheDir, "repo-feeds").deleteRecursively()
         val next = accounts.firstOrNull()

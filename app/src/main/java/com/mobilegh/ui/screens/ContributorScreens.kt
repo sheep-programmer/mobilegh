@@ -80,7 +80,8 @@ import com.mobilegh.data.validateContributionDates
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.friendly
-import com.mobilegh.nav.rememberLoader
+import com.mobilegh.data.repoGroup
+import com.mobilegh.nav.rememberBrowseLoader
 import com.mobilegh.ui.components.ChartBubbleSpace
 import com.mobilegh.ui.components.drawValueBubble
 import com.mobilegh.ui.components.Avatar
@@ -104,7 +105,7 @@ import com.mobilegh.i18n.trf
 @Composable
 fun ContributorsScreen(owner: String, name: String) {
     val g = Gh.c
-    val loader = rememberLoader("contributionDetails:$owner/$name") { ContributionStats.load(owner, name, it) }
+    val loader = rememberBrowseLoader("contributionDetails:$owner/$name", repoGroup(owner, name)) { ContributionStats.load(owner, name, it) }
     var selected by rememberSaveable(owner, name) { mutableIntStateOf(0) }
     val today = Instant.now().atOffset(ZoneOffset.UTC).toLocalDate()
     var startDate by rememberSaveable(owner, name) { mutableStateOf(today.minusDays(29).toString()) }
@@ -574,7 +575,7 @@ private fun PersonActivitySection(owner: String, name: String, login: String) {
 private fun AuthorLookupCard(owner: String, name: String, login: String) {
     val g = Gh.c
     val nav = LocalNav.current
-    val loader = rememberLoader("authorLookup:$owner/$name/$login") { ContributionStats.authorCommits(owner, name, login, it) }
+    val loader = rememberBrowseLoader("authorLookup:$login", repoGroup(owner, name)) { ContributionStats.authorCommits(owner, name, login, it) }
     val count = loader.data
     Card(Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

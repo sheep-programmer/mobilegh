@@ -1,13 +1,18 @@
 package com.mobilegh.ui
 
+import android.graphics.Color
+import android.webkit.WebView
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -18,6 +23,7 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Navigator
+import com.mobilegh.ui.components.AnimatedImageBox
 import com.mobilegh.ui.components.HtmlView
 import com.mobilegh.ui.components.Images
 import com.mobilegh.ui.theme.MobileGhTheme
@@ -30,6 +36,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -38,6 +45,115 @@ import org.junit.runner.RunWith
 class BusyImageLoadingTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val badge = """<svg xmlns="http://www.w3.org/2000/svg" width="64" height="20"><rect width="64" height="20" fill="green"/></svg>"""
+
+    @Test fun cachedGifPausesOffscreenAndResumesWithoutRefetching() = runBlocking {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 28)
+        val gif = android.util.Base64.decode(
+            "R0lGODlhAwACAIEAAACAAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAFAAAACwAAAAAAwACAAAIBgABCBwYEAAh+QQBFAABACwAAAAAAwACAIH/AAAAAAAAAAAAAAAIBgABCBwYEAA7",
+            android.util.Base64.DEFAULT,
+        )
+        LoopbackApi.media { LoopbackApi.Response(200, "image/gif", gif) }.use { server ->
+            val url = "${server.base}/${UUID.randomUUID()}.gif"
+            val bitmap = requireNotNull(Images.load(url, 1024))
+            assertEquals(Images.AnimationKind.Raster, Images.animationKind(bitmap))
+            val drawable = requireNotNull(Images.loadAnimatedDrawable(url))
+            val animation = drawable as android.graphics.drawable.Animatable
+            val visible = mutableStateOf(true)
+            val present = mutableStateOf(true)
+            compose.setContent {
+                if (present.value) AnimatedImageBox(drawable, visible.value, "gif", Modifier.size(120.dp))
+            }
+            compose.runOnIdle {
+                assertTrue(animation.isRunning)
+                visible.value = false
+            }
+            compose.runOnIdle {
+                assertFalse(animation.isRunning)
+                visible.value = true
+            }
+            compose.runOnIdle {
+                assertTrue(animation.isRunning)
+                present.value = false
+            }
+            compose.runOnIdle { assertFalse(animation.isRunning) }
+            assertEquals(1, server.requests.size)
+        }
+    }
+
+    @Test fun wideSmilSvgMovesAfterReopening() = checkAnimatedSvg(
+        """<svg xmlns="http://www.w3.org/2000/svg" width="2048" height="512" viewBox="0 0 2048 512">
+            <rect width="128" height="512" fill="#ff00ff">
+                <animate attributeName="x" values="0;1500;0" dur="2s" repeatCount="indefinite"/>
+            </rect>
+        </svg>""",
+    )
+
+    @Test fun themedProfileSvgWithCssKeyframesMovesAfterReopening() = checkAnimatedSvg(
+        """<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -32 880 192" width="880" height="192">
+            <style>
+                :root{--marker:#ff00ff}
+                .cell{width:64px;height:128px;fill:var(--marker);animation:slide 1s linear infinite alternate}
+                @keyframes slide{from{transform:translateX(0px)}to{transform:translateX(760px)}}
+            </style>
+            <rect class="cell"/>
+        </svg>""",
+    )
+
+    private fun checkAnimatedSvg(animated: String) {
+        val nav = Navigator()
+        val visible = mutableStateOf(true)
+        LoopbackApi.media { LoopbackApi.Response(200, "image/svg+xml", animated.toByteArray()) }.use { server ->
+            val url = "${server.base}/${UUID.randomUUID()}.svg"
+            val html = """<themed-picture><picture>
+                <source media="(prefers-color-scheme: dark)" srcset="$url">
+                <source media="(prefers-color-scheme: light)" srcset="$url">
+                <img src="$url" alt="contribution graph" width="100%">
+            </picture></themed-picture>"""
+            val root = compose.activity.window.decorView
+            val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+            fun assertMarkerMoves() {
+                var initial: Int? = null
+                compose.waitUntil(10_000) {
+                    compose.mainClock.advanceTimeBy(100)
+                    val bounds = compose.runOnUiThread { findView<WebView>(root)?.visibleScreenBounds() }
+                        ?: return@waitUntil false
+                    val frame = automation.takeScreenshot() ?: return@waitUntil false
+                    val row = IntArray(bounds.width())
+                    try {
+                        frame.getPixels(row, 0, row.size, bounds.left, bounds.centerY(), row.size, 1)
+                    } finally {
+                        frame.recycle()
+                    }
+                    val position = row.indexOfFirst { Color.red(it) > 230 && Color.blue(it) > 230 && Color.green(it) < 25 }
+                    if (position < 0) return@waitUntil false
+                    val start = initial ?: position.also { initial = it }
+                    kotlin.math.abs(position - start) > row.size / 10
+                }
+            }
+            try {
+                compose.setContent {
+                    CompositionLocalProvider(LocalNav provides nav) {
+                        MobileGhTheme { if (visible.value) HtmlView(html) }
+                    }
+                }
+                assertMarkerMoves()
+                val cached = Images.cached(url, 1024)
+                assertNotNull(cached)
+                assertEquals(Images.AnimationKind.Svg, Images.animationKind(cached!!))
+                compose.runOnUiThread { visible.value = false }
+                compose.waitUntil(5_000) { compose.runOnUiThread { findView<WebView>(root) == null } }
+                compose.runOnUiThread { visible.value = true }
+                assertMarkerMoves()
+                assertEquals(1, server.requests.size)
+            } finally {
+                compose.runOnUiThread {
+                    visible.value = false
+                    nav.dispose()
+                }
+                compose.mainClock.advanceTimeByFrame()
+            }
+        }
+    }
 
     @Test fun badgeBurstDoesNotOverwhelmTheOrigin() = runBlocking {
         val active = AtomicInteger()

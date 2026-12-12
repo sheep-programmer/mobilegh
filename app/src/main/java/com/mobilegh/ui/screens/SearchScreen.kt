@@ -70,7 +70,9 @@ import com.mobilegh.nav.Links
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.PagerPage
 import com.mobilegh.nav.Screen
-import com.mobilegh.nav.rememberPager
+import com.mobilegh.nav.rememberBrowsePager
+import com.mobilegh.nav.PageMetadata
+import com.mobilegh.data.RepoWrite
 import com.mobilegh.nav.searchHasNextPage
 import com.mobilegh.nav.searchTotalPages
 import com.mobilegh.ui.components.ActiveFilterChips
@@ -403,8 +405,7 @@ private fun RepoResults(query: String, state: LazyListState, sort: Int, onSort: 
     val sorts = listOf(null to tr("最佳匹配"), "stars" to tr("最多 Star"), "updated" to tr("最近更新"), "forks" to tr("最多 Fork"))
     val index = sort.coerceIn(0, sorts.lastIndex)
     // 服务端报告的总数：超过 GitHub 搜索的 1000 条上限时在列表顶部说明，不再请求超出的页
-    var total by rememberSaveable(query, index) { mutableIntStateOf(0) }
-    val pager = rememberPager("search-repo:$query:$index", fetchPage = { p, force ->
+    val pager = rememberBrowsePager("search-repo:$query:$index", RepoWrite.REPOS, fetchPage = { p, force ->
         val result = try {
             GitHub.searchRepos(query, sorts[index].first, p, force)
         } catch (e: ApiException) {
@@ -415,8 +416,10 @@ private fun RepoResults(query: String, state: LazyListState, sort: Int, onSort: 
             result.items,
             hasMore = searchHasNextPage(p, GitHub.PER, result.totalCount),
             totalPages = searchTotalPages(GitHub.PER, result.totalCount),
-        ) { total = result.totalCount }
+            metadata = PageMetadata(result.totalCount),
+        )
     })
+    val total = pager.metadata.totalCount
     PagedList(pager, state = state, itemKey = { it.id }, empty = tr("没有找到匹配的仓库"), emptyIcon = R.drawable.oc_repo, header = {
         item {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -447,21 +450,19 @@ private fun issueSortLabel(key: String): String = when (key) {
 
 @Composable
 private fun UserResults(query: String, state: LazyListState) {
-    val pager = rememberPager("search-user:$query") { p, force -> GitHub.searchUsers(query, p, force).items }
+    val pager = rememberBrowsePager("search-user:$query", RepoWrite.SOCIAL) { p, force -> GitHub.searchUsers(query, p, force).items }
     PagedList(pager, state = state, itemKey = { it.id }, empty = tr("没有找到匹配的用户"), emptyIcon = R.drawable.oc_people) { UserItem(it) }
 }
 
 @Composable
 private fun CodeResults(query: String, state: LazyListState) {
     val nav = LocalNav.current
-    var total by rememberSaveable(query) { mutableIntStateOf(0) }
-    var incomplete by rememberSaveable(query) { mutableStateOf(false) }
-    val pager = rememberPager("search-code:$query") { page, force ->
-        com.mobilegh.data.CodeReading.search(query, page, force).also {
-            total = it.totalCount
-            incomplete = it.incompleteResults
-        }.items
-    }
+    val pager = rememberBrowsePager("code-search:$query", RepoWrite.CODE, fetchPage = { page, force ->
+        val result = com.mobilegh.data.CodeReading.search(query, page, force)
+        PagerPage(result.items, metadata = PageMetadata(result.totalCount, result.incompleteResults))
+    })
+    val total = pager.metadata.totalCount
+    val incomplete = pager.metadata.incomplete
     PagedList(
         pager, state = state,
         itemKey = { "${it.repository.fullName}:${it.path}" },
@@ -517,7 +518,7 @@ private fun IssueResults(query: String, pulls: Boolean, state: LazyListState, so
     val g = Gh.c
     val keys = IssueSearchSort.keys(pulls)
     val index = sort.coerceIn(0, keys.lastIndex)
-    val pager = rememberPager("search-${if (pulls) "pr" else "issue"}:$query:$index") { p, force ->
+    val pager = rememberBrowsePager("search-${if (pulls) "pr" else "issue"}:$query:$index", RepoWrite.ISSUES) { p, force ->
         // 「相关」不传 sort/order，GitHub 会按相关度返回最匹配的结果
         val key = keys[index].takeIf { it != IssueSearchSort.RELEVANCE }
         GitHub.searchIssues(query, p, key, key?.let { "desc" }, force).items

@@ -566,6 +566,7 @@ MobileGH 已锁定	MobileGH is locked
 独立	Unique
 点按或长按图表查看每天的数值	Tap or long-press the chart to see daily values
 点按或长按柱子查看数值	Tap or long-press a bar to see its value
+点按查看数值，双击查看明细	Tap for values, double-tap for details
 剪贴板有 {0}，可快速打开	The clipboard has {0}, open it quickly
 打开	Open
 统一	Unified
@@ -3094,6 +3095,10 @@ Release 资源	Release asset
 用浏览器打开？	Open in browser?
 即将离开应用并在系统浏览器中打开以下链接：	You are about to leave the app and open the following link in a browser:
 当天贡献	Day contributions
+贡献明细	Contribution details
+{0} 至 {1}	{0} to {1}
+公开贡献	Public contributions
+饼状图	Pie chart
 所在周（{0} 次）	Week ({0})
 无贡献记录	No contribution records
 本周 7 天共 {0} 次贡献	{0} contributions in this week
@@ -3106,6 +3111,7 @@ Release 资源	Release asset
 {0}活跃分布与构成	{0} activity distribution and composition
 全年共 {0} 次贡献 · 占全年总量 {1}%	{0} contributions this year · {1}% of total
 活跃周数	Active weeks
+{0} / {1} 周	{0} / {1} weeks
 平均贡献/周	Avg contributions/week
 贡献占比	Contribution share
 最高单日	Highest day

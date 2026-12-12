@@ -27,7 +27,9 @@ import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
-import com.mobilegh.nav.rememberLoader
+import com.mobilegh.data.RepoWrite
+import com.mobilegh.data.repoGroup
+import com.mobilegh.nav.rememberBrowseLoader
 import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.Loading
@@ -41,7 +43,9 @@ import com.mobilegh.ui.theme.Gh
 fun MergeQueueScreen(owner: String, name: String) {
     val g = Gh.c
     val nav = LocalNav.current
-    val queue = rememberLoader("merge-queue") { MergeQueues.load(owner, name) }
+    val queue = rememberBrowseLoader("merge-queue", repoGroup(owner, name, RepoWrite.ISSUES), freshMs = 15_000L) {
+        MergeQueues.load(owner, name)
+    }
     val info = queue.data
     val error = queue.error
     Page(tr("合并队列"), subtitle = "$owner/$name") { pad ->

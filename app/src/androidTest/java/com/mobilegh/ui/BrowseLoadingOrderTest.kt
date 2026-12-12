@@ -1,10 +1,22 @@
 package com.mobilegh.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.doubleClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.semantics.SemanticsActions
@@ -23,7 +35,13 @@ import androidx.compose.ui.graphics.toPixelMap
 import java.util.concurrent.atomic.AtomicInteger
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.data.Net
+import com.mobilegh.data.BrowseCache
+import com.mobilegh.data.ContribDay
+import com.mobilegh.data.ContribCalendar
+import com.mobilegh.data.ContribWeek
+import com.mobilegh.data.Contributions
 import com.mobilegh.data.Repo
+import com.mobilegh.data.RepoWrite
 import com.mobilegh.data.Session
 import com.mobilegh.data.User
 import com.mobilegh.i18n.AppLanguage
@@ -32,8 +50,16 @@ import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Navigator
 import com.mobilegh.nav.Screen
+import com.mobilegh.ui.components.ContributionWeekdayScreen
 import com.mobilegh.ui.components.RepoItem
 import com.mobilegh.ui.screens.ExploreScreen
+import com.mobilegh.ui.screens.ContribState
+import com.mobilegh.ui.screens.ContributionBody
+import com.mobilegh.ui.screens.DiscussionDetailScreen
+import com.mobilegh.ui.screens.DiscussionsScreen
+import com.mobilegh.ui.screens.FilesScreen
+import com.mobilegh.ui.screens.FileViewScreen
+import com.mobilegh.ui.screens.IssueDetailScreen
 import com.mobilegh.ui.screens.HomeScreen
 import com.mobilegh.ui.screens.RepoScreen
 import com.mobilegh.ui.theme.MobileGhTheme
@@ -72,6 +98,108 @@ class BrowseLoadingOrderTest {
             previousAccount?.let(Session::switchTo)
         }
         I18n.select(previousLanguage)
+    }
+
+    @Test fun annualContributionRowOpensTheMatchingCategoryWithoutLoadingAnotherCalendar() {
+        val state = ContribState(nav.root.scope, "octo")
+        state.loader.accept(Contributions(totalCommitContributions = 9, totalIssueContributions = 2), persist = false)
+        mount { Column(Modifier.verticalScroll(rememberScrollState())) { ContributionBody(state, full = true) } }
+        compose.onNodeWithText("议题 Issues").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(Screen.ContributionPie("octo", 9, 0, 0, 2, 0, 0, selected = 3), nav.top.screen)
+        }
+    }
+
+    @Test fun weekdayOpensFromTheChartAndReusesTheProfileCalendar() {
+        val day = ContribDay("2026-09-08", 2, "FIRST_QUARTILE", 2)
+        val calendar = ContribCalendar(2, listOf(ContribWeek(listOf(day))))
+        val data = Contributions(contributionCalendar = calendar)
+        val login = "mobilegh-weekday-fixture"
+        val state = ContribState(nav.root.scope, login)
+        state.loader.accept(data, persist = false)
+        BrowseCache.slot<Contributions>(RepoWrite.SOCIAL, "contributions:$login:null")!!.save(data)
+        mount {
+            val current = nav.top.screen
+            if (current is Screen.ContributionWeekday) {
+                ContributionWeekdayScreen(current)
+            } else {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    ContributionBody(state, full = true)
+                }
+            }
+        }
+        compose.onNodeWithTag("chart").performScrollTo().performTouchInput {
+            doubleClick(Offset(width * 2.5f / 7f, centerY))
+        }
+        compose.onNodeWithText("周二活跃分布与构成").assertIsDisplayed()
+        compose.onNodeWithText(day.date).performClick()
+        compose.runOnIdle { assertEquals(Screen.ContributionDay(login, day, calendar.weeks.single()), nav.top.screen) }
+    }
+
+    @Test fun contributionPageScrollsWithoutDismissingOrSelectingAndRestoresWeekOnBack() {
+        val day = ContribDay("2026-09-08", 20, "THIRD_QUARTILE", 2)
+        val week = ContribWeek(listOf(day, ContribDay("2026-09-09", 10, "FIRST_QUARTILE", 3)))
+        val route = Screen.ContributionDay("octo", day, week)
+        val requests = AtomicInteger()
+        LoopbackApi { _, path, _ ->
+            when {
+                path == "/graphql" -> {
+                    requests.incrementAndGet()
+                    200 to """{"data":{"user":{"contributionsCollection":{"totalCommitContributions":18,"totalPullRequestContributions":6,"totalPullRequestReviewContributions":3,"totalIssueContributions":2,"totalRepositoryContributions":1,"restrictedContributionsCount":4}}}}"""
+                }
+                path == "/user" -> 200 to """{"login":"$fixtureLogin"}"""
+                else -> 200 to "[]"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+                nav.push(route)
+            }
+            mount { MainNavigation(nav) }
+            compose.waitUntil(10_000) { requests.get() > 0 }
+            compose.waitForIdle()
+            compose.waitUntil(10_000) { compose.onNodeWithText("饼状图").isDisplayed() }
+            compose.onNodeWithText("所在周（30 次）").performClick()
+            compose.waitUntil(10_000) { requests.get() == 2 && compose.onNodeWithText("饼状图").isDisplayed() }
+            compose.onNodeWithText("饼状图").performClick()
+            compose.onNodeWithText("贡献构成分析").assertIsDisplayed()
+            compose.onNodeWithText("@octo  /  2026-09-08 至 2026-09-09").assertIsDisplayed()
+            compose.onNodeWithTag("contribution-ring").performTouchInput {
+                swipe(Offset(width * 0.91f, centerY), Offset(width * 0.09f, centerY), 300)
+                click(center)
+            }
+            compose.onNodeWithText("提交 Commits").assertIsNotSelected()
+            compose.onNodeWithTag("contribution-ring").performTouchInput { click(Offset(width * 0.91f, centerY)) }
+            compose.onNodeWithText("提交 Commits").assertIsSelected()
+            compose.onNodeWithTag("contribution-ring").performTouchInput { swipeDown() }
+            compose.onNodeWithText("提交 Commits").assertIsSelected()
+            compose.onNodeWithTag("contribution-ring").performTouchInput { swipeUp() }
+            compose.onNodeWithText("另有 4 次私有仓库贡献", substring = true).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("提交 Commits").assertIsSelected()
+            compose.onNodeWithContentDescription("返回").performClick()
+            compose.onNodeWithText("2026-09-08 至 2026-09-09").assertIsDisplayed()
+            compose.onNodeWithText("代码审查 Review").performClick()
+            compose.onNodeWithText("代码审查 Review").assertIsSelected()
+            compose.runOnIdle { nav.pop() }
+            compose.onNodeWithText("当天贡献").performClick()
+            compose.onNodeWithText("饼状图").performClick()
+            compose.onNodeWithText("@octo  /  2026-09-08").assertIsDisplayed()
+            val original = compose.runOnIdle { nav.top.screen as Screen.ContributionPie }
+            compose.mainClock.autoAdvance = false
+            try {
+                repeat(3) {
+                    compose.runOnUiThread { nav.push(original.copy(selected = it)) }
+                    compose.mainClock.advanceTimeBy(48)
+                    compose.runOnUiThread { nav.pop() }
+                    compose.mainClock.advanceTimeBy(48)
+                }
+            } finally {
+                compose.mainClock.autoAdvance = true
+            }
+            compose.onNodeWithText("提交 Commits").assertIsNotSelected()
+            compose.runOnIdle { assertEquals(2, requests.get()) }
+        }
     }
 
     @Test fun homeDisplaysInvitationsWhileTheOtherRequestIsStillPending() {
@@ -315,6 +443,189 @@ class BrowseLoadingOrderTest {
             compose.onNodeWithText("动态").performClick()
             compose.waitUntil(10_000) { server.requests.any { it.contains("/received_events?") } }
             assertEquals(2, server.requests.count { it.startsWith("GET /search/repositories?") })
+        }
+    }
+
+    @Test fun reopenedDirectoryIncludesCommitRowsWhileMenuRefreshIsBlocked() {
+        val directory = Screen.Files("cached", "repository", "", "main")
+        val release = CountDownLatch(1)
+        val requests = AtomicInteger()
+        LoopbackApi { _, path, _ ->
+            when (path.substringBefore('?')) {
+                "/repos/cached/repository" -> 200 to """{"name":"repository","owner":{"login":"cached"}}"""
+                "/repos/cached/repository/contents/" -> {
+                    val filename = if (requests.incrementAndGet() == 1) "before.txt" else {
+                        check(release.await(15, TimeUnit.SECONDS))
+                        "after.txt"
+                    }
+                    200 to """[{"type":"file","name":"$filename","path":"$filename","sha":"abc"}]"""
+                }
+                "/repos/cached/repository/commits" -> {
+                    val message = if ("path=" in path) "File commit" else "Folder commit"
+                    200 to """[{"sha":"abc","commit":{"message":"$message"}}]"""
+                }
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base; nav.push(directory) }
+            mount { if (nav.top.screen == directory) FilesScreen("cached", "repository", "", "main") }
+            try {
+                compose.waitUntil(10_000) { compose.onNodeWithText("File commit").isDisplayed() && compose.onNodeWithText("Folder commit").isDisplayed() }
+                val before = server.requests.toList()
+                compose.runOnIdle { nav.pop() }
+                compose.waitForIdle()
+                compose.runOnIdle { nav.push(directory) }
+                compose.onNodeWithText("before.txt").assertIsDisplayed()
+                compose.onNodeWithText("Folder commit").assertIsDisplayed()
+                compose.onNodeWithText("File commit").assertIsDisplayed()
+                assertEquals(before, server.requests)
+                compose.onNodeWithContentDescription("更多").performClick()
+                compose.onNodeWithText("刷新").performClick()
+                compose.waitUntil(5_000) { requests.get() == 2 }
+                compose.onNodeWithText("before.txt").assertIsDisplayed()
+                compose.onNodeWithText("File commit").assertIsDisplayed()
+                release.countDown()
+                compose.waitUntil(5_000) { compose.onNodeWithText("after.txt").isDisplayed() }
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    @Test fun reopeningSourceAfterDroppingMemoryUsesTheCorrectBranch() {
+        val main = Screen.FileView("cached", "source", "Version.kt", "main")
+        val dev = main.copy(ref = "dev")
+        val file = "/repos/cached/source/contents/Version.kt"
+        LoopbackApi { _, path, _ ->
+            when (path) {
+                "/repos/cached/source" -> 200 to """{"name":"source","private":true,"owner":{"login":"cached"}}"""
+                "$file?ref=main" -> 200 to "val version = 123"
+                "$file?ref=dev" -> 200 to "val version = 456"
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base; nav.push(main) }
+            mount {
+                val current = nav.top.screen as? Screen.FileView
+                if (current != null) FileViewScreen(current.owner, current.name, current.path, current.ref)
+            }
+            compose.waitUntil(10_000) { compose.onNodeWithText("val version = 123").isDisplayed() }
+            for (screen in listOf(dev, main)) {
+                compose.runOnIdle { nav.pop() }
+                compose.waitForIdle()
+                BrowseCache.dropMemory()
+                compose.runOnIdle { nav.push(screen) }
+                val version = if (screen == main) 123 else 456
+                compose.waitUntil(10_000) { compose.onNodeWithText("val version = $version").isDisplayed() }
+            }
+            assertEquals(1, server.requests.count { it == "GET $file?ref=main" })
+            assertEquals(1, server.requests.count { it == "GET $file?ref=dev" })
+        }
+    }
+
+    @Test fun reopeningRepositoryUsesBothReadmeAndMetadata() {
+        val repository = Screen.Repo("cached", "docs")
+        LoopbackApi { _, path, _ ->
+            when (path.substringBefore('?')) {
+                "/repos/cached/docs" -> 200 to """{"id":7243,"name":"docs","description":"Stored description","owner":{"login":"cached"}}"""
+                "/repos/cached/docs/readme" -> 200 to "<p>Stored readme</p>"
+                "/repos/cached/docs/languages" -> 200 to "{}"
+                else -> 200 to "[]"
+            }
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base; nav.push(repository) }
+            mount { if (nav.top.screen == repository) RepoScreen("cached", "docs") }
+            val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
+            repeat(2) { visit ->
+                if (visit > 0) {
+                    compose.runOnIdle { nav.pop() }
+                    compose.waitForIdle()
+                    compose.runOnIdle { nav.push(repository) }
+                }
+                compose.waitUntil(10_000) { "GET /repos/cached/docs/languages" in server.requests }
+                list.performScrollToIndex(0)
+                compose.onNodeWithText("Stored description").assertIsDisplayed()
+                list.performScrollToIndex(4)
+                compose.waitUntil(5_000) { compose.onNodeWithText("Stored readme").isDisplayed() }
+            }
+            assertEquals(1, server.requests.count { it == "GET /repos/cached/docs" })
+            assertEquals(1, server.requests.count { it == "GET /repos/cached/docs/readme" })
+        }
+    }
+
+    @Test fun discussionListAndThreadCanReopenWithoutAnotherGraphqlRequest() {
+        val list = Screen.Discussions("cached", "questions")
+        val category = """{"id":"cat","name":"Questions","emoji":"","isAnswerable":true}"""
+        val repository = """"id":"repo","hasDiscussionsEnabled":true,"isArchived":false"""
+        val comment = """{"id":"comment","url":"https://github.com/cached/questions/discussions/7","bodyHTML":"<p>Stored answer</p>","isAnswer":false,"isMinimized":false}"""
+        fun page(node: String) = """{"nodes":[$node],"totalCount":1,"pageInfo":{"hasNextPage":false,"endCursor":null}}"""
+        val discussion = """{"id":"thread","number":7,"title":"Cached question","url":"https://github.com/cached/questions/discussions/7","category":$category,"locked":false,"closed":false,"upvoteCount":0,"bodyHTML":"<p>Stored body</p>","comments":${page(comment)}}"""
+        LoopbackApi { _, _, body ->
+            val fields = when {
+                "DiscussionCategories" in body -> """"discussionCategories":${page(category)}"""
+                "RepositoryDiscussionList" in body -> """"discussions":${page(discussion)}"""
+                "RepositoryDiscussionDetail" in body -> """$repository,"discussion":$discussion"""
+                else -> repository
+            }
+            200 to """{"data":{"repository":{$fields}}}"""
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base; nav.push(list) }
+            mount {
+                when (val screen = nav.top.screen) {
+                    is Screen.Discussions -> DiscussionsScreen(screen.owner, screen.name)
+                    is Screen.DiscussionDetail -> DiscussionDetailScreen(screen.owner, screen.name, screen.number)
+                    else -> Unit
+                }
+            }
+            repeat(3) { visit ->
+                if (visit > 0) {
+                    compose.runOnIdle { nav.pop() }
+                    compose.waitForIdle()
+                    if (visit == 2) BrowseCache.dropMemory()
+                    compose.runOnIdle { nav.push(list) }
+                }
+                compose.waitUntil(10_000) { compose.onNodeWithText("Cached question").isDisplayed() }
+                compose.onNodeWithText("Cached question").performClick()
+                compose.waitUntil(10_000) { compose.onNodeWithText("Stored answer").isDisplayed() }
+                compose.onNodeWithText("Stored body").assertIsDisplayed()
+                compose.runOnIdle { nav.pop() }
+                compose.onNodeWithText("Cached question").assertIsDisplayed()
+            }
+            assertEquals(4, server.requests.count { it == "POST /graphql" })
+        }
+    }
+
+    @Test fun issueCommentsRestoreAllPagesWithoutFetchingAgain() {
+        val page = Screen.IssueDetail("cached", "issues", 3, false)
+        val path = "/repos/cached/issues/issues/3"
+        fun comments(numbers: IntRange) = numbers.joinToString(",", "[", "]") { number ->
+            """{"id":$number,"body":"Comment $number","body_html":"<p>Comment $number</p>"}"""
+        }
+        LoopbackApi { _, target, _ ->
+            when {
+                target == path -> 200 to """{"id":23,"number":3,"title":"Stored issue","state":"open","body_html":"<p>Stored description</p>"}"""
+                target.startsWith("$path/comments?") -> 200 to if (target.endsWith("&page=1")) comments(1..100) else comments(101..101)
+                target == "/repos/cached/issues" -> 200 to """{"name":"issues","owner":{"login":"cached"}}"""
+                target.startsWith("$path/") -> 200 to "[]"
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base; nav.push(page) }
+            mount { if (nav.top.screen == page) IssueDetailScreen("cached", "issues", 3, false) }
+            repeat(2) { visit ->
+                if (visit > 0) {
+                    compose.runOnIdle { nav.pop() }
+                    compose.waitForIdle()
+                    BrowseCache.dropMemory()
+                    compose.runOnIdle { nav.push(page) }
+                }
+                compose.waitUntil(10_000) { compose.onNodeWithText("Stored issue").isDisplayed() }
+                compose.waitUntil(10_000) {
+                    compose.runOnIdle { (nav.top.bag["thread:comments"] as? com.mobilegh.nav.Pager<*>)?.items?.size == 101 }
+                }
+            }
+            assertEquals(1, server.requests.count { it == "GET $path" })
+            assertEquals(2, server.requests.count { it.startsWith("GET $path/comments?") })
         }
     }
 

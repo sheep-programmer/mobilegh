@@ -25,18 +25,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import kotlin.math.roundToInt
 import com.mobilegh.R
 import com.mobilegh.data.*
 import com.mobilegh.i18n.tr
@@ -105,7 +102,6 @@ fun HomeCustomizeScreen() {
 
     // 拖拽状态与槽位测量
     var draggedItem by remember { mutableStateOf<ShortcutItem?>(null) }
-    var draggedFromActive by remember { mutableStateOf(true) }
     var dragItemStartInRoot by remember { mutableStateOf(Offset.Zero) }
     var dragDelta by remember { mutableStateOf(Offset.Zero) }
     val slotBounds = remember { mutableStateMapOf<String, Rect>() }
@@ -155,13 +151,11 @@ fun HomeCustomizeScreen() {
         HomePrefs.setShortcuts(newSlots)
     }
 
-    val currentPointer = dragItemStartInRoot + dragDelta
-    val hoveredTargetId = if (draggedItem != null && (activeZoneBounds.contains(currentPointer) || (currentPointer.y >= activeZoneBounds.top - 80f && currentPointer.y <= activeZoneBounds.bottom + 80f))) {
-        activeItems.minByOrNull { item ->
-            val bounds = slotBounds[item.id] ?: Rect.Zero
-            (bounds.center - currentPointer).getDistance()
-        }?.id
-    } else null
+    fun clearShortcutDrag() {
+        draggedItem = null
+        dragDelta = Offset.Zero
+        lastShortcutTargetId = null
+    }
 
     Page(
         tr("自定义首页"),
@@ -225,7 +219,7 @@ fun HomeCustomizeScreen() {
                                     horizontalArrangement = Arrangement.Start,
                                 ) {
                                     row.forEach { item ->
-                                        val isHover = hoveredTargetId == item.id && draggedItem?.id != item.id
+                                        val isHover = lastShortcutTargetId == item.id && draggedItem?.id != item.id
                                         key(item.id) {
                                             Box(Modifier.weight(1f)) {
                                                 ShortcutBlock(
@@ -238,7 +232,6 @@ fun HomeCustomizeScreen() {
                                                     onDelete = { pendingSearch = item.search },
                                                     onDragStart = { startPos ->
                                                         draggedItem = item
-                                                        draggedFromActive = true
                                                         dragItemStartInRoot = startPos
                                                         dragDelta = Offset.Zero
                                                         lastShortcutTargetId = item.id
@@ -259,10 +252,9 @@ fun HomeCustomizeScreen() {
                                                                 HomePrefs.moveShortcutTo(fromIndex, toIndex)
                                                             }
                                                         }
-                                                        draggedItem = null
-                                                        dragDelta = Offset.Zero
-                                                        lastShortcutTargetId = null
+                                                        clearShortcutDrag()
                                                     },
+                                                    onDragCancel = ::clearShortcutDrag,
                                                     onPositioned = { rect -> slotBounds[item.id] = rect },
                                                 )
                                             }
@@ -326,7 +318,6 @@ fun HomeCustomizeScreen() {
                                                     onDelete = { pendingSearch = item.search },
                                                     onDragStart = { startPos ->
                                                         draggedItem = item
-                                                        draggedFromActive = false
                                                         dragItemStartInRoot = startPos
                                                         dragDelta = Offset.Zero
                                                         lastShortcutTargetId = item.id
@@ -343,10 +334,9 @@ fun HomeCustomizeScreen() {
                                                             } ?: activeItems.size
                                                             addInactiveItemToActive(item.id, targetIndex)
                                                         }
-                                                        draggedItem = null
-                                                        dragDelta = Offset.Zero
-                                                        lastShortcutTargetId = null
+                                                        clearShortcutDrag()
                                                     },
+                                                    onDragCancel = ::clearShortcutDrag,
                                                     onPositioned = { rect -> slotBounds[item.id] = rect },
                                                 )
                                             }
@@ -452,13 +442,9 @@ fun HomeCustomizeScreen() {
 
             // 悬浮拖拽时的跟随块
             draggedItem?.let { item ->
-                val localPos = (dragItemStartInRoot + dragDelta) - containerPosInRoot
-                val density = LocalDensity.current
-                val halfWidthPx = with(density) { 36.dp.toPx() }
-                val halfHeightPx = with(density) { 36.dp.toPx() }
-
+                val moving by remember { derivedStateOf { dragDelta != Offset.Zero } }
                 val floatingScale by animateFloatAsState(
-                    targetValue = if (dragDelta == Offset.Zero) 1f else 1.06f,
+                    targetValue = if (moving) 1.06f else 1f,
                     animationSpec = androidx.compose.animation.core.spring(
                         dampingRatio = 0.62f,
                         stiffness = androidx.compose.animation.core.Spring.StiffnessMedium,
@@ -467,14 +453,14 @@ fun HomeCustomizeScreen() {
                 )
                 Box(
                     modifier = Modifier
-                        .offset {
-                            IntOffset(
-                                x = (localPos.x - halfWidthPx).roundToInt(),
-                                y = (localPos.y - halfHeightPx).roundToInt(),
-                            )
-                        }
                         .zIndex(999f)
-                        .graphicsLayer { scaleX = floatingScale; scaleY = floatingScale }
+                        .graphicsLayer {
+                            val localPos = (dragItemStartInRoot + dragDelta) - containerPosInRoot
+                            translationX = localPos.x - size.width / 2
+                            translationY = localPos.y - size.height / 2
+                            scaleX = floatingScale
+                            scaleY = floatingScale
+                        }
                         .shadow(12.dp, RoundedCornerShape(14.dp))
                         .clip(RoundedCornerShape(14.dp))
                         .background(g.canvas)
@@ -536,10 +522,14 @@ private fun ShortcutBlock(
     onDragStart: (Offset) -> Unit,
     onDrag: (Offset) -> Unit,
     onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
     onPositioned: (Rect) -> Unit = {},
 ) {
     val g = Gh.c
     var blockPosInRoot by remember { mutableStateOf(Offset.Zero) }
+    val drag by rememberUpdatedState(onDrag)
+    val finish by rememberUpdatedState(onDragEnd)
+    val cancel by rememberUpdatedState(onDragCancel)
 
     val alpha by animateFloatAsState(if (isDragging) 0.22f else 1f, label = "block_alpha")
     val liftScale by animateFloatAsState(
@@ -573,10 +563,10 @@ private fun ShortcutBlock(
                     onDragStart = { onDragStart(blockPosInRoot) },
                     onDrag = { change, dragAmount ->
                         change.consume()
-                        onDrag(dragAmount)
+                        drag(dragAmount)
                     },
-                    onDragEnd = onDragEnd,
-                    onDragCancel = onDragEnd,
+                    onDragEnd = { finish() },
+                    onDragCancel = { cancel() },
                 )
             }
             .then(

@@ -230,7 +230,7 @@ private fun ColumnScope.StarFeedTab(login: String, isMe: Boolean, signedIn: Bool
             pager.cancelLoadAll()
         }
     }
-    val languages = remember(pager.items) {
+    val languages = remember(pager.items.toList()) {
         pager.items.mapNotNull { it.language?.takeIf(String::isNotBlank) }.distinct().sortedWith(String.CASE_INSENSITIVE_ORDER)
     }
     val safeLang = selectedLanguage?.takeIf { lang -> languages.any { it.equals(lang, ignoreCase = true) } } ?: selectedLanguage

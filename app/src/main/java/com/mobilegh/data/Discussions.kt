@@ -1,18 +1,18 @@
 package com.mobilegh.data
 
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 
+@Serializable
 data class DiscussionAuthor(val login: String, val avatarUrl: String?)
 
+@Serializable
 data class DiscussionCategory(
     val id: String,
     val name: String,
@@ -21,10 +21,12 @@ data class DiscussionCategory(
     val isAnswerable: Boolean,
 )
 
+@Serializable
 data class DiscussionRepository(val id: String, val enabled: Boolean, val archived: Boolean) {
     fun canWrite(allowed: Boolean) = allowed && enabled && !archived
 }
 
+@Serializable
 data class Discussion(
     val id: String,
     val number: Int,
@@ -58,6 +60,7 @@ data class Discussion(
     }
 }
 
+@Serializable
 data class DiscussionComment(
     val id: String,
     val url: String,
@@ -80,6 +83,7 @@ data class DiscussionComment(
     val replies: DiscussionPage<DiscussionComment>? = null,
 )
 
+@Serializable
 data class DiscussionPage<T>(
     val items: List<T>,
     val endCursor: String?,
@@ -87,6 +91,7 @@ data class DiscussionPage<T>(
     val totalCount: Int,
 )
 
+@Serializable
 data class DiscussionThread(
     val repository: DiscussionRepository,
     val discussion: Discussion,
@@ -98,8 +103,8 @@ data class DiscussionThread(
 internal class DiscussionWindow<T>(private val maxItems: Int, private val id: (T) -> String) {
     init { require(maxItems > 0) }
 
-    var items: List<T> = emptyList()
-        private set
+    private val rows = LinkedHashMap<String, T>()
+    val items: List<T> get() = rows.values.toList()
     var endCursor: String? = null
         private set
     var hasNextPage = true
@@ -110,13 +115,16 @@ internal class DiscussionWindow<T>(private val maxItems: Int, private val id: (T
         private set
 
     fun accept(page: DiscussionPage<T>, replace: Boolean = false) {
-        val merged = LinkedHashMap<String, T>()
-        if (!replace) items.forEach { merged[id(it)] = it }
-        page.items.forEach { merged[id(it)] = it }
-        items = merged.values.take(maxItems)
+        if (replace) rows.clear()
+        var overflow = false
+        for (item in page.items) {
+            val key = id(item)
+            if (rows.size < maxItems || key in rows) rows[key] = item
+            else overflow = true
+        }
         endCursor = page.endCursor
         totalCount = page.totalCount
-        limited = merged.size > maxItems || (items.size >= maxItems && page.hasNextPage)
+        limited = overflow || (rows.size >= maxItems && page.hasNextPage)
         hasNextPage = page.hasNextPage && !limited
     }
 }
@@ -342,7 +350,6 @@ open class DiscussionsClient(
         return DiscussionPage(items, next, hasNext, node.requiredInt("totalCount"))
     }
 
-    private fun JsonElement.bool(key: String) = ((this as? JsonObject)?.get(key) as? JsonPrimitive)?.booleanOrNull
     private fun JsonObject.requiredObject(key: String) = obj(key) ?: malformed(key)
     private fun JsonObject.requiredString(key: String) = str(key) ?: malformed(key)
     private fun JsonObject.requiredInt(key: String) = int(key) ?: malformed(key)

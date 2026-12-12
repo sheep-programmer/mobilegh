@@ -1,6 +1,7 @@
 package com.mobilegh.ui.screens
 
-import com.mobilegh.nav.rememberLoader
+import com.mobilegh.nav.rememberBrowseLoader
+import com.mobilegh.data.repoGroup
 import androidx.compose.ui.text.style.TextOverflow
 import com.mobilegh.data.RepoWrite
 import com.mobilegh.nav.OnRepoChanged
@@ -74,7 +75,7 @@ import com.mobilegh.nav.Pager
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.friendly
 import com.mobilegh.nav.retain
-import com.mobilegh.nav.rememberPager
+import com.mobilegh.nav.rememberBrowsePager
 import com.mobilegh.ui.components.offerUndo
 import com.mobilegh.ui.components.rememberCtx
 import com.mobilegh.ui.components.toast
@@ -394,6 +395,7 @@ private fun ActiveFilters(query: IssueQuery, onChange: (IssueQuery) -> Unit) {
 fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: String?, name: String?) {
     val nav = LocalNav.current
     val q = query.normalized()
+    val group = if (owner != null && name != null) repoGroup(owner, name, RepoWrite.ISSUES) else RepoWrite.ISSUES
     val noun = if (q.pulls) "Pull Request" else "Issue"
     val filtered = q.hasFilters
     val empty = when {
@@ -419,7 +421,7 @@ fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Strin
     Box(Modifier.fillMaxSize()) {
     when {
         q.needsSearch -> {
-            val pager = rememberPager("search:${q.key()}") { p, f -> GitHub.searchIssues(q.searchQuery(), p, q.sort.field, q.sort.order, f).items }
+            val pager = rememberBrowsePager("search:${q.key()}", group) { p, f -> GitHub.searchIssues(q.searchQuery(), p, q.sort.field, q.sort.order, f).items }
             // 新建、关闭、评论等写入后列表自动静默刷新，不用手动下拉（跨仓库的列表监听任意仓库的变化）
             OnRepoChanged(owner ?: RepoWrite.ANY, name ?: RepoWrite.ANY, RepoWrite.ISSUES) {
                 if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
@@ -441,7 +443,7 @@ fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Strin
         owner == null || name == null -> {}
         q.pulls -> {
             val sort = if (q.sort == IssueSort.Updated) "updated" else "created"
-            val pager = rememberPager("pulls:${q.key()}") { p, f -> GitHub.pulls(owner, name, q.state.api, p, f, sort, q.sort.order ?: "desc") }
+            val pager = rememberBrowsePager("pulls:${q.key()}", group) { p, f -> GitHub.pulls(owner, name, q.state.api, p, f, sort, q.sort.order ?: "desc") }
             // 新建、关闭、评论等写入后列表自动静默刷新，不用手动下拉（跨仓库的列表监听任意仓库的变化）
             OnRepoChanged(owner, name, RepoWrite.ISSUES) {
                 if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
@@ -461,7 +463,7 @@ fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Strin
             }
         }
         else -> {
-            val pager = rememberPager("issues:${q.key()}") { p, f -> GitHub.issues(owner, name, q.state.api, p, f, q.sort.field ?: "created", q.sort.order ?: "desc") }
+            val pager = rememberBrowsePager("issues:${q.key()}", group) { p, f -> GitHub.issues(owner, name, q.state.api, p, f, q.sort.field ?: "created", q.sort.order ?: "desc") }
             // 新建、关闭、评论等写入后列表自动静默刷新，不用手动下拉（跨仓库的列表监听任意仓库的变化）
             OnRepoChanged(owner, name, RepoWrite.ISSUES) {
                 if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
@@ -470,7 +472,7 @@ fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Strin
                 GitHub.setIssueState(owner, name, issue.number, false)
             }
             // 与网页版一致：仓库置顶的 Issue（最多 3 个）显示在列表最上面；读取失败时不显示
-            val pinned = rememberLoader("pinned-issues") { _ -> runCatching { GitHub.pinnedIssues(owner, name) }.getOrDefault(emptyList()) }
+            val pinned = rememberBrowseLoader("pinned-issues", group) { GitHub.pinnedIssues(owner, name) }
             OnRepoChanged(owner, name, RepoWrite.ISSUES) { pinned.refreshSilently() }
             val pins = pinned.data.orEmpty().takeIf { !q.hasFilters && q.state != IssueStateFilter.Closed }.orEmpty()
             PagedList(

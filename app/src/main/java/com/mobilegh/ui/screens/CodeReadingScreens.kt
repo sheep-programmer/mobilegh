@@ -3,7 +3,6 @@ package com.mobilegh.ui.screens
 import com.mobilegh.ui.components.OcButton
 import com.mobilegh.ui.components.ScrollbarLazyColumn
 import com.mobilegh.ui.components.PagedList
-import com.mobilegh.nav.rememberPager
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
@@ -71,11 +70,12 @@ fun CodeSearchResults(query: String, highlight: String = query) {
     val nav = LocalNav.current
     // 用户输入里有 language:/path: 等限定符，高亮只用自由文本部分
     val mark = Gh.c.attention.copy(alpha = 0.32f)
-    var total by remember(query) { mutableIntStateOf(0) }
-    var incomplete by remember(query) { mutableStateOf(false) }
-    val pager = rememberPager("code-search:$query") { page, force ->
-        CodeReading.search(query, page, force).also { total = it.totalCount; incomplete = it.incompleteResults }.items
-    }
+    val pager = rememberBrowsePager("code-search:$query", RepoWrite.CODE, fetchPage = { page, force ->
+        val result = CodeReading.search(query, page, force)
+        PagerPage(result.items, metadata = PageMetadata(result.totalCount, result.incompleteResults))
+    })
+    val total = pager.metadata.totalCount
+    val incomplete = pager.metadata.incomplete
     PagedList(pager, itemKey = { "${it.repository.fullName}:${it.path}" }, empty = tr("没有找到匹配的代码"), header = {
         item {
             Text(trf("搜索默认分支中的代码 · {0} 个结果", total), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Gh.c.fgMuted, fontSize = 12.sp)
@@ -121,7 +121,7 @@ internal fun fileSearchQuery(owner: String, name: String, input: String): String
 fun FileFinderScreen(owner: String, name: String, ref: String?) {
     val nav = LocalNav.current
     var input by rememberSaveable { mutableStateOf("") }
-    val index = rememberLoader("file-index:$ref") { force -> CodeReading.files(owner, name, ref, force) }
+    val index = rememberBrowseLoader("file-index:$ref", repoGroup(owner, name), browseKey("index", ref)) { force -> CodeReading.files(owner, name, ref, force) }
     var matches by remember { mutableStateOf(FileMatches(emptyList(), 0)) }
     LaunchedEffect(index.data, input) {
         val data = index.data ?: return@LaunchedEffect
@@ -215,10 +215,11 @@ private fun FileRow(path: String, directory: Boolean, onClick: () -> Unit) {
 @Composable
 private fun ColumnScope.FileSearchResults(owner: String, name: String, query: String) {
     val nav = LocalNav.current
-    var total by remember(query) { mutableIntStateOf(0) }
-    val pager = rememberPager("file-search:$query") { page, force ->
-        CodeReading.search(query, page, force).also { total = it.totalCount }.items.distinctBy { it.path }
-    }
+    val pager = rememberBrowsePager("file-search:$query", repoGroup(owner, name), fetchPage = { page, force ->
+        val result = CodeReading.search(query, page, force)
+        PagerPage(result.items.distinctBy { it.path }, metadata = PageMetadata(result.totalCount))
+    })
+    val total = pager.metadata.totalCount
     Text(trf("{0} 个结果", total), Modifier.padding(horizontal = 16.dp, vertical = 2.dp), color = Gh.c.fgMuted, fontSize = 12.sp)
     PagedList(
         pager, Modifier.weight(1f),
@@ -233,7 +234,7 @@ private fun ColumnScope.FileSearchResults(owner: String, name: String, query: St
 @Composable
 fun BlameScreen(owner: String, name: String, path: String, ref: String?) {
     val nav = LocalNav.current
-    val blame = rememberLoader("blame:$ref") { CodeReading.blame(owner, name, path, ref) }
+    val blame = rememberBrowseLoader("blame:$ref", repoGroup(owner, name), browseKey("blame", ref, path)) { CodeReading.blame(owner, name, path, ref) }
     var lineInput by rememberSaveable { mutableStateOf("") }
     Page(tr("逐行归因"), subtitle = path, actions = {
         OcButton(R.drawable.oc_file_code, { nav.push(Screen.FileView(owner, name, path, blame.data?.commit ?: ref)) })

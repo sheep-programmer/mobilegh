@@ -16,7 +16,7 @@ import com.mobilegh.data.Session
 import com.mobilegh.i18n.tr
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Tab
-import com.mobilegh.nav.rememberPager
+import com.mobilegh.nav.rememberBrowsePager
 import com.mobilegh.ui.components.Dropdown
 import com.mobilegh.ui.components.EventCat
 import com.mobilegh.ui.components.EventItem
@@ -33,7 +33,7 @@ import com.mobilegh.ui.components.parseInstant
 fun FeedScreen() {
     val nav = LocalNav.current
     val login = Session.login ?: return
-    val feed = rememberPager("feed:$login") { p, f -> GitHub.received(login, p, f) }
+    val feed = rememberBrowsePager("feed:$login", "events") { p, f -> GitHub.received(login, p, f) }
     var cat by rememberSaveable { mutableStateOf(EventCat.All) }
     val state = rememberLazyListState()
 

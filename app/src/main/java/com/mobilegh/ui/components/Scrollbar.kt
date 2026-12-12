@@ -12,6 +12,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.FlingBehavior
 import androidx.compose.foundation.gestures.ScrollScope
+import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -39,11 +41,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -70,6 +74,7 @@ import com.mobilegh.R
 import com.mobilegh.i18n.tr
 import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 
@@ -136,20 +141,29 @@ internal fun scrollbarFraction(touchY: Float, trackTop: Float, trackHeight: Floa
  * 进度换算成列表位置（第几项、项内偏移）。见过的项用真实高度，没见过的用中位数估算，
  * 与 [estimateScrollProgress] 用同一套估算，拖到哪里滑块就停在哪里。
  */
-internal fun estimateScrollTarget(total: Int, knownSizes: Map<Int, Int>, viewportPx: Float, fraction: Float): Pair<Int, Int> {
-    if (total <= 0 || knownSizes.isEmpty()) return 0 to 0
-    val sorted = knownSizes.values.sorted()
-    val estimate = sorted[sorted.size / 2].coerceAtLeast(1)
-    var content = 0f
-    for (i in 0 until total) content += (knownSizes[i] ?: estimate).toFloat()
-    val target = (content - viewportPx).coerceAtLeast(0f) * fraction.coerceIn(0f, 1f)
-    var acc = 0f
-    for (i in 0 until total) {
-        val s = (knownSizes[i] ?: estimate).toFloat()
-        if (acc + s > target) return i to (target - acc).toInt()
-        acc += s
+internal fun estimateScrollTarget(total: Int, knownSizes: Map<Int, Int>, viewportPx: Float, fraction: Float): Pair<Int, Int> =
+    ScrollMeasurements(knownSizes).target(total, viewportPx, fraction)
+
+private class ListScrollbarSizes {
+    private val known = HashMap<Int, Int>()
+    private var count = 0
+    var current = ScrollMeasurements(known)
+        private set
+    var frozen: ScrollMeasurements? = null
+
+    fun update(info: androidx.compose.foundation.lazy.LazyListLayoutInfo): ScrollMeasurements {
+        var changed = info.totalItemsCount < count
+        if (changed) known.keys.removeAll { it >= info.totalItemsCount }
+        count = info.totalItemsCount
+        info.visibleItemsInfo.forEach { item ->
+            if (known[item.index] != item.size) {
+                known[item.index] = item.size
+                changed = true
+            }
+        }
+        if (changed) current = ScrollMeasurements(known)
+        return current
     }
-    return (total - 1) to 0
 }
 
 /** 滚动条上的章节节点（例如 README 大纲标题），仅在直接拖拽滚动条且处于对应区间时展开圆点与大纲。 */
@@ -282,7 +296,7 @@ internal fun computeScrollbarThumbLength(
  */
 @Composable
 private fun Modifier.scrollbar(
-    scrolling: Boolean,
+    state: ScrollableState,
     progress: () -> ScrollProgress?,
     onDrag: (Float) -> Unit,
     onDragStart: (() -> Unit)? = null,
@@ -299,7 +313,8 @@ private fun Modifier.scrollbar(
     var dragFraction by remember { mutableStateOf<Float?>(null) }
     var dragThumbHeight by remember { mutableFloatStateOf(0f) }
     var shown by remember { mutableStateOf(false) }
-    val active = scrolling || dragging
+    val scope = rememberCoroutineScope()
+    val active = state.isScrollInProgress || dragging
     LaunchedEffect(active) {
         if (active) {
             shown = true
@@ -313,6 +328,9 @@ private fun Modifier.scrollbar(
     val latestShowNodes by rememberUpdatedState(showSectionNodes)
     val latestActiveIndex by rememberUpdatedState(activeSectionIndex)
     val latestOnDragState by rememberUpdatedState(onDragStateChange)
+    val startDrag by rememberUpdatedState(onDragStart)
+    val drag by rememberUpdatedState(onDrag)
+    val endDrag by rememberUpdatedState(onDragEnd)
     var lastActiveSection by remember { mutableIntStateOf(-1) }
     val currentActive = latestActiveIndex()
     if (currentActive >= 0) lastActiveSection = currentActive
@@ -346,7 +364,7 @@ private fun Modifier.scrollbar(
     val touchWidth = with(density) { 32.dp.toPx() }
     val touchSlack = with(density) { 24.dp.toPx() }
     return this
-        .pointerInput(Unit) {
+        .pointerInput(state) {
             awaitEachGesture {
                 // 在 Initial 阶段先于列表拿到按下事件：只有落在可见的滑块上才接管，其余触摸照常交给列表
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -355,6 +373,7 @@ private fun Modifier.scrollbar(
                     down.position.y in (geo.thumbTop - touchSlack)..(geo.thumbTop + geo.thumbHeight + touchSlack)
                 if (!onThumb) return@awaitEachGesture
                 down.consume()
+                if (state.isScrollInProgress) scope.launch { state.stopScroll() }
                 dragging = true
                 val frozenTrackTop = geo.trackTop
                 val frozenTrackHeight = geo.trackHeight
@@ -362,7 +381,7 @@ private fun Modifier.scrollbar(
                 dragThumbHeight = frozenThumbHeight
                 val startFraction = scrollbarFraction(geo.thumbTop + frozenThumbHeight / 2f, frozenTrackTop, frozenTrackHeight, frozenThumbHeight)
                 dragFraction = startFraction
-                onDragStart?.invoke()
+                startDrag?.invoke()
                 latestOnDragState?.invoke(ScrollbarDragState(dragging = true, fraction = startFraction))
                 try {
                     // 按下的位置相对滑块中心的偏差；在拖拽过程中冻结滑块与轨道几何属性，避免异步布局重排改变映射比例导致滑块跳动或向下滑动
@@ -378,7 +397,7 @@ private fun Modifier.scrollbar(
                         val fraction = scrollbarFraction(change.position.y - grab, frozenTrackTop, frozenTrackHeight, frozenThumbHeight)
                         dragFraction = fraction
                         latestOnDragState?.invoke(ScrollbarDragState(dragging = true, fraction = fraction))
-                        onDrag(fraction)
+                        drag(fraction)
                     }
                 } finally {
                     val endFraction = dragFraction ?: 0f
@@ -386,7 +405,7 @@ private fun Modifier.scrollbar(
                     dragFraction = null
                     dragThumbHeight = 0f
                     latestOnDragState?.invoke(ScrollbarDragState(dragging = false, fraction = endFraction))
-                    onDragEnd?.invoke()
+                    endDrag?.invoke()
                 }
             }
         }
@@ -490,20 +509,20 @@ fun Modifier.lazyScrollbar(
     onDragStateChange: ((ScrollbarDragState) -> Unit)? = null,
 ): Modifier {
     // 见过的项高度按下标记下来（滚出屏幕的项也保留），供估算使用
-    val known = remember(state) { HashMap<Int, Int>() }
-    var dragKnown by remember(state) { mutableStateOf<Map<Int, Int>?>(null) }
+    val sizes = remember(state) { ListScrollbarSizes() }
     var target by remember(state) { mutableStateOf<Pair<Int, Int>?>(null) }
     // 拖动目标只保留最新一个：快速拖动时不会排队滚动
     LaunchedEffect(state) {
         snapshotFlow { target }.filterNotNull().collectLatest { (index, offset) -> state.scrollToItem(index, offset) }
     }
     return scrollbar(
-        scrolling = state.isScrollInProgress,
+        state = state,
         onDragStart = {
-            dragKnown = HashMap(known)
+            sizes.frozen = sizes.current
+            target = null
         },
         onDragEnd = {
-            dragKnown = null
+            sizes.frozen = null
         },
         sectionNodes = sectionNodes,
         showSectionNodes = showSectionNodes,
@@ -511,23 +530,19 @@ fun Modifier.lazyScrollbar(
         onDragStateChange = onDragStateChange,
         progress = {
             val info = state.layoutInfo
-            info.visibleItemsInfo.forEach { known[it.index] = it.size }
-            val last = info.visibleItemsInfo.lastOrNull()
-            val atEnd = last != null && last.index == info.totalItemsCount - 1 && last.offset + last.size <= info.viewportEndOffset
-            estimateScrollProgress(
+            val measurements = sizes.frozen ?: sizes.update(info)
+            measurements.progress(
                 total = info.totalItemsCount,
                 viewportPx = (info.viewportEndOffset - info.viewportStartOffset).toFloat(),
                 firstIndex = state.firstVisibleItemIndex,
                 firstOffsetPx = state.firstVisibleItemScrollOffset,
-                knownSizes = known,
-                atEnd = atEnd,
+                atEnd = !state.canScrollForward,
             )
         },
         onDrag = { fraction ->
             val info = state.layoutInfo
-            val sizes = dragKnown ?: known
-            target = estimateScrollTarget(
-                info.totalItemsCount, sizes,
+            target = (sizes.frozen ?: sizes.current).target(
+                info.totalItemsCount,
                 (info.viewportEndOffset - info.viewportStartOffset).toFloat(), fraction,
             )
         },
@@ -537,7 +552,7 @@ fun Modifier.lazyScrollbar(
 /** verticalScroll 页面的滚动条：放在 verticalScroll 之前，画在可视区域上 */
 @Composable
 fun Modifier.columnScrollbar(state: ScrollState, compact: Boolean = false): Modifier = scrollbar(
-    scrolling = state.isScrollInProgress,
+    state = state,
     compact = compact,
     progress = {
         val max = state.maxValue
@@ -598,6 +613,7 @@ fun Modifier.horizontalScrollbar(
     var dragFraction by remember { mutableStateOf<Float?>(null) }
     var dragThumbWidth by remember { mutableFloatStateOf(0f) }
     var scrollingRecently by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val active = state.isScrollInProgress || dragging
     LaunchedEffect(active) {
         if (active) {
@@ -626,7 +642,7 @@ fun Modifier.horizontalScrollbar(
     val touchSlack = with(density) { 20.dp.toPx() }
 
     return this
-        .pointerInput(Unit) {
+        .pointerInput(state) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 val onThumb = geo.thumbWidth > 0f &&
@@ -634,6 +650,7 @@ fun Modifier.horizontalScrollbar(
                     down.position.x in (geo.thumbLeft - touchSlack)..(geo.thumbLeft + geo.thumbWidth + touchSlack)
                 if (!onThumb) return@awaitEachGesture
                 down.consume()
+                if (state.isScrollInProgress) scope.launch { state.stopScroll() }
                 dragging = true
                 val frozenTrackLeft = geo.trackLeft
                 val frozenTrackWidth = geo.trackWidth
@@ -767,7 +784,8 @@ fun ScrollbarOutlineOverlay(
         animationSpec = tween(durationMillis = if (visible) 160 else 280),
         label = "scrollbarOutlineAlpha",
     )
-    if (alpha <= 0.01f || nodes.isEmpty()) return
+    val rendered by remember { derivedStateOf { alpha > 0.01f } }
+    if (!rendered || nodes.isEmpty()) return
     val safeActive = lastActive.coerceIn(0, nodes.lastIndex)
     val window = visibleOutlineWindow(nodes.size, safeActive, maxVisible = 9)
     val minLevel = remember(nodes) { nodes.minOfOrNull { it.level } ?: 1 }

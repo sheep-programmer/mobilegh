@@ -25,11 +25,6 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
-import okhttp3.CacheControl
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicInteger
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
@@ -113,15 +108,14 @@ class UserListsClient internal constructor(
          * 不再把上百个列表塞进一个嵌套请求里。
          */
         private const val LIST_CONTAINS_REPOSITORY = "query MobileGHListContainsRepository(\$id:ID!,\$after:String) { viewer { login } node(id:\$id) { ... on UserList { id user { login } items(first:$PAGE_SIZE,after:\$after) { $PAGE_FIELDS nodes { ... on Repository { id } } } } } }"
-        private const val REPO_FIELDS = "id databaseId name nameWithOwner isPrivate isFork isArchived description stargazerCount forkCount primaryLanguage { name } pushedAt updatedAt owner { __typename login avatarUrl }"
+        private const val REPO_FIELDS = StarredReposClient.NODE_FIELDS
         private val LOGIN = Regex("[A-Za-z0-9-]{1,39}")
         private val NAME = Regex("[A-Za-z0-9_.-]{1,100}")
     }
     private val mutationLock = Mutex()
 
     private fun checkAccount(account: StarListAccount) {
-        val active = activeAccount()
-        check(active != null && active.generation == account.generation && active.login.equals(account.login, true)) {
+        check(account.matches(activeAccount())) {
             tr("账号已切换或退出，请重新打开 GitHub 列表")
         }
     }
@@ -147,15 +141,16 @@ class UserListsClient internal constructor(
     suspend fun allLists(account: StarListAccount, login: String): List<GitHubStarList> {
         val result = ArrayList<GitHubStarList>()
         var cursor: String? = null
-        val seen = HashSet<String>()
+        val seenIds = HashSet<String>()
+        val seenCursors = HashSet<String>()
         do {
             val page = lists(account, login, cursor)
             // 读的时候按翻页上限卡，不按新建上限卡：账号里真有几个超额的列表也要能显示出来
             require(page.totalCount <= PAGE_SIZE) { trf("GitHub 列表超过 {0} 个读取上限，请在网页中查看", PAGE_SIZE) }
+            require(result.size + page.items.size <= PAGE_SIZE && page.items.all { seenIds.add(it.id) }) { tr("GitHub 列表分页重复或超过上限，请刷新") }
             result += page.items
-            require(result.size <= PAGE_SIZE && result.map { it.id }.distinct().size == result.size) { tr("GitHub 列表分页重复或超过上限，请刷新") }
             cursor = page.nextCursor
-            if (cursor != null) require(seen.add(cursor)) { tr("GitHub 列表分页游标重复，请刷新") }
+            if (cursor != null) require(seenCursors.add(cursor)) { tr("GitHub 列表分页游标重复，请刷新") }
             else require(result.size == page.totalCount) { tr("GitHub 列表读取不完整，请刷新") }
         } while (cursor != null)
         return result
@@ -468,53 +463,36 @@ object UserLists {
     val changes = MutableStateFlow(0L)
     private val json = Json { ignoreUnknownKeys = true }
     private val http by lazy { Api.http.newBuilder().retryOnConnectionFailure(false).build() }
-    private val client = UserListsClient({ currentAccount() }, ::graphql)
-    private fun currentAccount() = Session.login?.takeIf { Session.token != null }?.let { StarListAccount(it, Session.generation) }
+    private val client = UserListsClient(StarListAccount::current, ::graphql)
+    private const val MAX_RESPONSE_BYTES = 4L * 1024 * 1024
+
     private suspend fun graphql(account: StarListAccount, query: String, vars: JsonObject): JsonObject {
-        check(currentAccount()?.let { it.generation == account.generation && it.login.equals(account.login, true) } == true) { tr("账号已切换或退出") }
+        check(account.matches(StarListAccount.current())) { tr("账号已切换或退出") }
         val token = Session.token ?: error(tr("请先登录 GitHub"))
         val body = buildJsonObject { put("query", query); put("variables", vars) }
-        val request = Request.Builder().url(Api.url("/graphql"))
-            .header("Authorization", "Bearer $token")
-            .header("Accept", "application/vnd.github+json")
-            .cacheControl(CacheControl.Builder().noCache().build())
-            .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
-        currentCoroutineContext().ensureActive()
-        check(Session.token == token && currentAccount()?.let { it.generation == account.generation && it.login.equals(account.login, true) } == true) { tr("账号已切换或退出") }
-        val raw = withContext(Dispatchers.IO) {
+        val request = Api.buildApiRequest("POST", "/graphql", Api.jsonBody(body), force = true, callToken = token)
+        suspend fun send(): Resp {
             currentCoroutineContext().ensureActive()
-            check(Session.token == token && currentAccount()?.let { it.generation == account.generation && it.login.equals(account.login, true) } == true) { tr("账号已切换或退出") }
-            // Only queries may be retried: a failed mutation response can follow a committed write.
-            var attempt = 0
-            var body: String? = null
-            while (body == null) {
-                currentCoroutineContext().ensureActive()
-                check(Session.token == token && currentAccount()?.let { it.generation == account.generation && it.login.equals(account.login, true) } == true) { tr("账号已切换或退出") }
-                http.routed().newCall(request).await().use { response ->
-                    val bytes = ByteArrayOutputStream()
-                    response.body.byteStream().use { input ->
-                        val buffer = ByteArray(8192)
-                        while (true) {
-                            val n = input.read(buffer)
-                            if (n < 0) break
-                            require(bytes.size() + n <= 4 * 1024 * 1024) { tr("GitHub 列表响应超过读取上限") }
-                            bytes.write(buffer, 0, n)
-                        }
-                    }
-                    val text = bytes.toByteArray().toString(Charsets.UTF_8)
-                    if (query.startsWith("query ") && response.code in 500..599 && attempt < 1) {
-                        attempt++
-                        AppLog.warn("lists", trf("GitHub 列表请求返回 {0}，正在重试", response.code))
-                        delay(800)
-                    } else {
-                        body = Api.ensureOk(Resp(response.code, text, response.headers)).body
-                    }
-                }
+            check(Session.token == token && account.matches(StarListAccount.current())) { tr("账号已切换或退出") }
+            return http.routed().newCall(request).await().use { response ->
+                val source = response.body.source()
+                require(!source.request(MAX_RESPONSE_BYTES + 1)) { tr("GitHub 列表响应超过读取上限") }
+                Resp(response.code, source.readUtf8(), response.headers)
             }
-            body
         }
-        check(currentAccount()?.let { it.generation == account.generation && it.login.equals(account.login, true) } == true) { tr("账号已切换或退出") }
-        return strictGraphqlData(json.parseToJsonElement(raw) as? JsonObject ?: error(tr("GitHub 列表响应无法解析")))
+        val data = withContext(Dispatchers.IO) {
+            // Only queries may be retried: a failed mutation response can follow a committed write.
+            var response = send()
+            if (query.startsWith("query ") && response.code in 500..599) {
+                AppLog.warn("lists", trf("GitHub 列表请求返回 {0}，正在重试", response.code))
+                delay(800)
+                response = send()
+            }
+            val raw = Api.ensureOk(response).body
+            strictGraphqlData(json.parseToJsonElement(raw) as? JsonObject ?: error(tr("GitHub 列表响应无法解析")))
+        }
+        check(account.matches(StarListAccount.current())) { tr("账号已切换或退出") }
+        return data
     }
     internal fun strictGraphqlData(root: JsonObject): JsonObject {
         val errors = root["errors"] as? JsonArray

@@ -395,6 +395,8 @@ object Net {
         unverifiedImageRepos.add("$owner/$name".lowercase())
     }
 
+    internal fun visibilityPending(owner: String, name: String) = "$owner/$name".lowercase() in unverifiedImageRepos
+
     internal fun confirmImageVisibility(owner: String, name: String, privateRepo: Boolean) {
         if (privateRepo) markPrivate("$owner/$name")
         unverifiedImageRepos.remove("$owner/$name".lowercase())
@@ -432,17 +434,6 @@ object Net {
         if (host != "raw.githubusercontent.com") return null
         val segs = path.split('/').filter { it.isNotEmpty() }
         return if (segs.size >= 4) segs else null
-    }
-
-    /** 图片 / 资源：返回按优先级排列的候选地址，最后一个总是直连 */
-    fun rawCandidates(rawUrl: String): List<String> {
-        val s = parseRaw(rawUrl) ?: return listOf(rawUrl)
-        if (isPrivate(s[0], s[1])) return listOf(rawUrl)
-        val node = rawNode()
-        val list = ArrayList<String>(2)
-        if (node.type != NodeType.Direct) build(node, s[0], s[1], s[2], s.drop(3).joinToString("/"))?.let(list::add)
-        list.add(rawUrl)
-        return list
     }
 
     // ---------------- 图片 ----------------
@@ -670,7 +661,7 @@ object Net {
 
     /** 源码文本：手动严格跟随文件选择；自动在文件类健康 Prefix 中选优，不借用下载状态。 */
     fun freshRawUrl(o: String, r: String, ref: String, encodedPath: String): String? {
-        if (rawMode == 2 || isPrivate(o, r)) return null
+        if (rawMode == 2 || isPrivate(o, r) || visibilityPending(o, r)) return null
         val selected = rawNode()
         // 自动模式下若直连已被测速证明健康且最优（如已开启 VPN），直接走官方 API/直连，不再绕路国内镜像。
         if (rawMode == 0 && selected.type == NodeType.Direct && (latency[DIRECT.id] ?: -1) >= 0) return null

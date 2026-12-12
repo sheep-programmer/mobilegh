@@ -41,6 +41,7 @@ data class ContributionRecord(
 enum class ContributionSource { Statistics, ContributorList }
 enum class ContributionStatus { Ready, Empty, Pending, Unavailable }
 
+@Serializable
 data class ContributionSnapshot(
     val records: List<ContributionRecord> = emptyList(),
     val source: ContributionSource = ContributionSource.Statistics,
@@ -48,7 +49,7 @@ data class ContributionSnapshot(
     val message: String? = null,
     /** True while the contributor list has further pages that have not been loaded yet. */
     val truncated: Boolean = false,
-    val loadedAt: Instant = Instant.now(),
+    @kotlinx.serialization.Transient val loadedAt: Instant = Instant.now(),
     /** Next page the screen should request; null when the list is complete. */
     val nextPage: Int? = null,
     /**

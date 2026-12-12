@@ -48,6 +48,8 @@ import com.mobilegh.nav.Screen
 import com.mobilegh.nav.Tab
 import com.mobilegh.nav.friendly
 import com.mobilegh.nav.rememberLoader
+import com.mobilegh.nav.rememberBrowseLoader
+import com.mobilegh.data.RepoWrite
 import com.mobilegh.nav.retain
 import com.mobilegh.ui.Badges
 import com.mobilegh.ui.components.*
@@ -60,7 +62,7 @@ fun HomeScreen() {
     val nav = LocalNav.current
     val g = Gh.c
     val login = Session.login ?: return
-    val me = rememberLoader("me") { GitHub.viewer(it) }
+    val me = rememberBrowseLoader("me", RepoWrite.SOCIAL, "user:$login") { GitHub.viewer(it) }
     val lists = rememberStarListCatalog(login)
     val listsRevision by UserLists.changes.collectAsState()
     val observedRevision = retain("home-collections-revision:$login") { mutableLongStateOf(listsRevision) }
@@ -73,29 +75,19 @@ fun HomeScreen() {
     RefreshProfileOnChange(me)
     com.mobilegh.nav.OnRepoChanged(com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.SOCIAL) { me.refreshSilently() }
     com.mobilegh.nav.OnRepoChanged(com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.REPOS) { me.refreshSilently() }
-    val userStatus = rememberLoader("home-status:$login") { runCatching { UserStatusApi.getStatus(login, isViewer = true) }.getOrNull() }
+    val userStatus = rememberBrowseLoader("home-status:$login", RepoWrite.SOCIAL, "status:$login") { UserStatusApi.getStatus(login, isViewer = true) }
     var showStatusSheet by remember { mutableStateOf(false) }
     var showProfilePopup by remember { mutableStateOf(false) }
-    val repoInvites = rememberLoader("home-repo-invites") { GitHub.repoInvitations(it) }
-    val orgInvites = rememberLoader("home-org-invites") { GitHub.orgInvitations(it) }
-    val inviteVersion by InvitationChanges.version.collectAsState()
+    val (repoInvites, orgInvites) = rememberInvitations()
     val hiddenInvites by InvitationChanges.hidden.collectAsState()
     val homeGeneration = Session.generation
-    val observedInviteVersion = retain("home-invites-version:$login") { mutableIntStateOf(inviteVersion) }
-    LaunchedEffect(inviteVersion) {
-        if (observedInviteVersion.intValue != inviteVersion) {
-            observedInviteVersion.intValue = inviteVersion
-            repoInvites.refreshSilently()
-            orgInvites.refreshSilently()
-        }
-    }
     val visibleRepoInvites = repoInvites.data.orEmpty().count { !InvitationChanges.isHidden(hiddenInvites, homeGeneration, "r", it.id.toString()) }
     val visibleOrgInvites = orgInvites.data.orEmpty().count {
         val orgLogin = it.organization.login
         orgLogin.isBlank() || !InvitationChanges.isHidden(hiddenInvites, homeGeneration, "o", orgLogin)
     }
     val invitationCount = (visibleRepoInvites + visibleOrgInvites).takeIf { it > 0 }
-    val pinned = rememberLoader("home-pinned:$login") { runCatching { GitHub.pinned(login) }.getOrDefault(emptyList()) }
+    val pinned = rememberBrowseLoader("home-pinned:$login", RepoWrite.SOCIAL, "pinned:$login") { GitHub.pinned(login) }
     val state = rememberLazyListState()
     val layout = HomePrefs.layout()
     // 首次进入或未同步过时，自动将 GitHub 官方置顶仓库同步至收藏夹

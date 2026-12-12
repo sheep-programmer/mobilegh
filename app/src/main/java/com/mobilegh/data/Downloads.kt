@@ -1295,8 +1295,6 @@ object Downloads {
     /** 下载已完成，但本地文件已经不在（被移动或删除）：记录还在，打开会失败 */
     fun isFileMissing(task: DownloadTask): Boolean = task.state == DownloadState.Complete && !fileExists(task)
 
-    suspend fun deleteAllFiles(ctx: Context): Int = clearHistory(ctx, true).second
-
     private fun authority(ctx: Context) = ctx.packageName + ".fileprovider"
 
     private fun update(task: DownloadTask) {

@@ -50,6 +50,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.data.GitHub
+import com.mobilegh.data.Api
+import com.mobilegh.data.BrowseCache
+import com.mobilegh.data.Net
+import com.mobilegh.data.BrowseCodec
+import com.mobilegh.data.Commit
+import com.mobilegh.data.browseKey
+import com.mobilegh.data.repoGroup
 import com.mobilegh.data.Session
 import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
@@ -59,7 +66,8 @@ import com.mobilegh.ui.components.TypeToConfirmDialog
 import com.mobilegh.ui.components.GhField
 import com.mobilegh.ui.components.toast
 import com.mobilegh.nav.Screen
-import com.mobilegh.nav.rememberLoader
+import com.mobilegh.nav.rememberBrowseLoader
+import com.mobilegh.nav.rememberBrowsePager
 import com.mobilegh.nav.OnRepoChanged
 import com.mobilegh.data.RepoWrite
 import com.mobilegh.data.repoFileDownloadUrl
@@ -100,8 +108,6 @@ import com.mobilegh.ui.components.share
 import com.mobilegh.ui.components.syntaxColors
 import com.mobilegh.ui.components.MdText
 import com.mobilegh.ui.theme.Gh
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trc
 import com.mobilegh.i18n.trf
@@ -177,18 +183,30 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
     val nav = LocalNav.current
     val g = Gh.c
     val ctx = rememberCtx()
-    val items = rememberLoader("dir") { f -> GitHub.contents(owner, name, path, ref, f).sortedWith(compareBy({ it.type != "dir" }, { it.name.lowercase() })) }
-    // 目录顶部的「最后提交」一行只在列表出来后才请求（见下方 LoadBox 内），不和目录列表抢同一批请求
-    val last = retain("last") { e -> Loader(e.scope) { f -> GitHub.commits(owner, name, ref, path.ifEmpty { null }, 1, f).firstOrNull() } }
-    val canPush = rememberLoader("can-push") { GitHub.repo(owner, name, it).let { r -> r.permissions?.push == true && !r.archived } }
-    OnRepoChanged(owner, name) { items.refresh(); last.refresh() }
+    val group = repoGroup(owner, name)
+    val items = rememberBrowseLoader("dir", group, browseKey("dir", ref, path)) { force ->
+        GitHub.contents(owner, name, path, ref, force).sortedWith(compareBy({ it.type != "dir" }, { it.name.lowercase() }))
+    }
+    val last = rememberBrowseLoader("last", group, browseKey("last", ref, path)) { force ->
+        GitHub.lastCommit(owner, name, ref, path, force)
+    }
+    val repo = rememberRepoInfo(owner, name)
+    var refreshTime by retain("dir:refresh") { mutableStateOf(0L) }
+    fun refreshDirectory() {
+        refreshTime = System.currentTimeMillis()
+        items.refresh()
+        last.refresh()
+        repo.refresh()
+    }
+    OnRepoChanged(owner, name) { refreshDirectory() }
     Page(
         if (path.isEmpty()) name else path.substringAfterLast('/'),
         subtitle = listOfNotNull(ref, path.takeIf { it.isNotEmpty() }?.let { "/$it" }).joinToString(" · ").ifEmpty { "$owner/$name" },
         actions = {
             OcButton(R.drawable.oc_history, { nav.push(Screen.Commits(owner, name, ref, path.ifEmpty { null })) })
             MoreMenu(buildList {
-                if (canPush.data == true) {
+                add(MenuAction(tr("刷新")) { refreshDirectory() })
+                if (repo.data?.let { it.permissions?.push == true && !it.archived } == true) {
                     add(MenuAction(tr("新建文件")) { nav.push(Screen.EditFile(owner, name, ref, null, path)) })
                     // 当前目录就是上传的目标目录，选文件夹时会在下面再建一层
                     add(MenuAction(tr("上传文件")) { nav.push(Screen.UploadFiles(owner, name, ref, path)) })
@@ -199,11 +217,9 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
             })
         },
     ) { pad ->
-        LoadBox(items, Modifier.padding(pad).fillMaxSize()) { list ->
+        LoadBox(items, Modifier.padding(pad).fillMaxSize(), ::refreshDirectory) { list ->
             var details by remember { mutableStateOf<Pair<com.mobilegh.data.Content, com.mobilegh.data.Commit?>?>(null) }
-            // 列表已显示，再请求最后提交；失败或已有数据时不重复请求
-            LaunchedEffect(Unit) { if (last.data == null && !last.loading) last.load() }
-            val hasLast = last.data != null
+            val hasLast = last.data != null || (last.loading && list.isNotEmpty())
             val hasUp = path.isNotEmpty()
             val total = (if (hasLast) 1 else 0) + (if (hasUp) 1 else 0) + list.size
             val upIdx = if (hasLast) 1 else 0
@@ -211,6 +227,9 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
             fun box(i: Int) = Modifier.groupItem(i == 0, i == total - 1, g.border, if (i == 0 && hasLast) g.canvasSubtle else g.canvas)
             val listState = rememberEntryLazyListState(readingPositionKey("DIRECTORY", owner, name, "${readingPositionRef(ref)}:$path"))
             ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)) {
+                if (hasLast && last.data == null) item {
+                    Spacer(box(0).fillMaxWidth().height(40.dp))
+                }
                 last.data?.let { c ->
                     item {
                         Row(
@@ -235,15 +254,20 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                     }
                 }
                 itemsIndexed(list, key = { _, it -> it.path }) { idx, c ->
-                    var commit by remember(c.path, ref) { mutableStateOf<com.mobilegh.data.Commit?>(null) }
-                    var commitLoading by remember(c.path, ref) { mutableStateOf(false) }
-                    androidx.compose.runtime.LaunchedEffect(c.path, ref) {
-                        if (!commitLoading) {
-                            commitLoading = true
-                            commit = runCatching { GitHub.commits(owner, name, ref, c.path, 1, false).firstOrNull() }.getOrNull()
-                            commitLoading = false
-                        }
+                    val scope = androidx.compose.runtime.rememberCoroutineScope()
+                    val slot = remember(group, ref, c.path, c.sha) {
+                        BrowseCache.slot<Commit?>(group, browseKey("entry", ref, c.path, c.sha), 30 * 60_000L)
                     }
+                    val recent = remember(slot, group, ref, c.path) {
+                        Loader(scope) { force -> GitHub.lastCommit(owner, name, ref, c.path, force) }
+                            .cached(slot).also { it.load() }
+                    }
+                    LaunchedEffect(recent, refreshTime, recent.loading) {
+                        if (refreshTime > 0 && !recent.loading && !recent.silentRefreshing &&
+                            slot?.peek()?.savedAt?.let { it < refreshTime } == true
+                        ) recent.refresh()
+                    }
+                    val commit = recent.data
                     Row(
                         box(base + idx).fillMaxWidth().combinedClickable(
                             onClick = {
@@ -272,7 +296,7 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                             Text(c.name, color = g.fg, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             val message = fileCommitMessage(commit)
                             val date = fileCommitDate(commit)
-                            if (message.isNotBlank() || date != null) {
+                            if (recent.loading || message.isNotBlank() || date != null) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         message,
@@ -337,23 +361,35 @@ fun FileViewScreen(owner: String, name: String, path: String, ref: String?, line
     val g = Gh.c
     val sc = syntaxColors(g)
     val e = ext(path)
+    val repo = rememberRepoInfo(owner, name)
     val rawUrl = "https://raw.githubusercontent.com/$owner/$name/${ref ?: "HEAD"}/${com.mobilegh.data.Api.encodePath(path)}"
     // 私有仓库的 raw 地址需要令牌，浏览器里打不开；改用 github.com 的 /raw/ 入口，靠网页登录态访问
     val rawWebUrl = "https://github.com/$owner/$name/raw/${ref ?: "HEAD"}/${com.mobilegh.data.Api.encodePath(path)}"
-    val body = rememberLoader("file:${g.dark}") { force ->
-        when {
-            e in IMAGE_EXT -> FileBody.Image
-            e in BINARY_EXT -> FileBody.Binary
-            e in MD_EXT -> {
-                val html = GitHub.fileHtml(owner, name, path, ref, force)
-                FileBody.Html(html, "")
-            }
-            else -> {
-                val text = GitHub.fileRaw(owner, name, path, ref, force)
-                if (text.take(8000).contains('\u0000')) FileBody.Binary
-                else FileBody.Code(text, withContext(Dispatchers.Default) { highlightLines(text, path, sc) })
-            }
+    val group = repoGroup(owner, name)
+    val body = retain("file:${g.dark}") { entry ->
+        fun render(text: String): FileBody = when {
+            e in MD_EXT -> FileBody.Html(text, "")
+            text.take(8000).contains('\u0000') -> FileBody.Binary
+            else -> FileBody.Code(text, highlightLines(text, path, sc))
         }
+        val codec = BrowseCodec<FileBody>({ file ->
+            val text = when (file) {
+                is FileBody.Code -> file.text
+                is FileBody.Html -> file.html
+                else -> "\u0000"
+            }
+            Api.plain.encodeToString(text)
+        }, { render(Api.plain.decodeFromString<String>(it)) })
+        val slot = if (e in IMAGE_EXT || e in BINARY_EXT) null
+            else BrowseCache.slot(group, browseKey("file", ref, path, g.dark), codec)
+        Loader(entry.scope) { force ->
+            when {
+                e in IMAGE_EXT -> FileBody.Image
+                e in BINARY_EXT -> FileBody.Binary
+                e in MD_EXT -> render(GitHub.fileHtml(owner, name, path, ref, force))
+                else -> render(GitHub.fileRaw(owner, name, path, ref, force))
+            }
+        }.cached(slot).also { it.load() }
     }
     var mdSource by rememberSaveable { mutableStateOf(false) }
     // 当前高亮并滚动到的行：来自链接里的 #L 锚点，或「跳到行」；每次定位都是新对象
@@ -363,20 +399,28 @@ fun FileViewScreen(owner: String, name: String, path: String, ref: String?, line
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var currentMatchIndex by rememberSaveable { mutableIntStateOf(0) }
-    val source = rememberLoader("src:$mdSource:${g.dark}") { force ->
-        if (!mdSource) null else GitHub.fileRaw(owner, name, path, ref, force).let { t -> t to withContext(Dispatchers.Default) { highlightLines(t, "x.txt", sc) } }
+    val source = retain("src:$mdSource:${g.dark}") { entry ->
+        fun render(text: String) = text to highlightLines(text, "x.txt", sc)
+        val codec = BrowseCodec<Pair<String, List<AnnotatedString>>?>(
+            { Api.plain.encodeToString(it?.first) },
+            { render(Api.plain.decodeFromString<String>(it)) },
+        )
+        Loader(entry.scope) { force ->
+            if (mdSource) render(GitHub.fileRaw(owner, name, path, ref, force)) else null
+        }.cached(if (mdSource) BrowseCache.slot(group, browseKey("source", ref, path, g.dark), codec) else null).also { it.load() }
     }
     // 仓库信息除了决定能否写入，下载还要用两样：isPrivate 决定走哪个主机（私有的
     // github.com/…/raw/… 带 Token 实测 404，公开的正常 302，所以私有只能走 raw 主机带凭据），
     // defaultBranch 则在未选分支时给出确定的 ref，而不是赌 raw 主机能不能解析 HEAD
-    val repo = rememberLoader("repo") { GitHub.repo(owner, name, it) }
     val canPush = repo.data?.let { it.permissions?.push == true && !it.archived } == true
-    OnRepoChanged(owner, name) { body.refresh(); if (mdSource) source.refresh(); repo.refresh() }
+    fun refreshFile() { body.refresh(); if (mdSource) source.refresh(); repo.refresh() }
+    OnRepoChanged(owner, name) { refreshFile() }
     var deleting by remember { mutableStateOf(false) }
     if (deleting) DeleteFileDialog(owner, name, path, ref) { deleting = false }
     val fileName = path.substringAfterLast('/')
     val downloadRef = ref ?: repo.data?.defaultBranch ?: "HEAD"
-    val downloadPrivate = repo.data?.isPrivate ?: com.mobilegh.data.Net.isPrivateRepo("$owner/$name")
+    val downloadPrivate = repo.data?.isPrivate != false || repo.data?.visibility == "internal" ||
+        (repo.successVersion == 0 && Net.visibilityPending(owner, name))
     // 可见性未知时不能猜成公开，否则私有文件地址会被送给公共镜像且不带凭据。
     val downloadReady = repo.data != null
     Page(
@@ -426,6 +470,7 @@ fun FileViewScreen(owner: String, name: String, path: String, ref: String?, line
 
             // 5. 更多操作
             TranslationMoreMenu(buildList {
+                add(MenuAction(tr("刷新")) { refreshFile() })
                 add(MenuAction(trf("打开仓库 {0}", "$owner/$name"), icon = R.drawable.oc_repo) { nav.push(Screen.Repo(owner, name)) })
                 if (b is FileBody.Code || b is FileBody.Html) {
                     add(MenuAction(tr("在文件内搜索"), icon = R.drawable.oc_search) {
@@ -481,7 +526,7 @@ fun FileViewScreen(owner: String, name: String, path: String, ref: String?, line
             })
         },
     ) { pad ->
-        LoadBox(body, Modifier.padding(pad).fillMaxSize()) { b ->
+        LoadBox(body, Modifier.padding(pad).fillMaxSize(), ::refreshFile) { b ->
             val searchMatches = remember(b, source.data, mdSource, searchQuery) {
                 if (searchQuery.isBlank()) emptyList<SearchMatch>()
                 else {
@@ -685,14 +730,14 @@ fun BranchesScreen(owner: String, name: String) {
     val g = Gh.c
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var q by rememberSaveable { mutableStateOf("") }
-    val repo = rememberLoader("repo") { GitHub.repo(owner, name, it) }
-    val branches = com.mobilegh.nav.rememberPager("branches", 100) { p, f -> GitHub.branches(owner, name, p, f) }
-    val tags = com.mobilegh.nav.rememberPager("tags", 100) { p, f -> GitHub.tags(owner, name, p, f) }
+    val repo = rememberRepoInfo(owner, name)
+    val branches = rememberBrowsePager("branches", repoGroup(owner, name), 100) { p, f -> GitHub.branches(owner, name, p, f) }
+    val tags = rememberBrowsePager("tags", repoGroup(owner, name), 100) { p, f -> GitHub.tags(owner, name, p, f) }
     OnRepoChanged(owner, name) { branches.refresh(); tags.refresh() }
     // 筛选只作用于已加载的条目：有关键词时把剩余页全部读完，否则结果会漏掉后面页的分支。
     // 出错后不自动重试（error 不为空时跳过），避免失败的请求被循环触发。
-    LaunchedEffect(q, branches.loading) { if (q.isNotBlank() && !branches.loading && branches.error == null) branches.loadAll() }
-    LaunchedEffect(q, tags.loading) { if (q.isNotBlank() && !tags.loading && tags.error == null) tags.loadAll() }
+    LaunchedEffect(q, branches.canLoadMore) { if (q.isNotBlank() && branches.canLoadMore && branches.error == null) branches.loadAll() }
+    LaunchedEffect(q, tags.canLoadMore) { if (q.isNotBlank() && tags.canLoadMore && tags.error == null) tags.loadAll() }
     val r = repo.data
     val canPush = r?.permissions?.push == true && !r.archived
     // 新建分支的来源；null 表示弹窗关闭

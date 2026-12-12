@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
@@ -67,6 +68,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.data.Api
+import com.mobilegh.data.BrowseCache
+import com.mobilegh.data.BrowseCodec
+import com.mobilegh.data.ContributionSnapshot
+import com.mobilegh.data.browseKey
+import com.mobilegh.data.repoGroup
 import com.mobilegh.data.ProjectOwnerKind
 import com.mobilegh.data.SearchType
 import com.mobilegh.data.GitHub
@@ -82,6 +88,8 @@ import com.mobilegh.nav.Screen
 import com.mobilegh.nav.UserKind
 import com.mobilegh.nav.act
 import com.mobilegh.nav.rememberLoader
+import com.mobilegh.nav.rememberBrowseLoader
+import com.mobilegh.nav.rememberBrowsePager
 import com.mobilegh.nav.retain
 import com.mobilegh.nav.guarded
 import com.mobilegh.nav.sameAccount
@@ -167,6 +175,8 @@ import com.mobilegh.ui.components.SwitchRow
 import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -176,7 +186,15 @@ import com.mobilegh.i18n.trf
 
 private const val REPO_STAR_CHANGE = "repo-star"
 
-private data class LoadedReadme(val html: String, val headings: List<ReadmeHeading>, val imageRefresh: ReadmeImageRefresh?)
+private data class LoadedReadme(val html: String, val headings: List<ReadmeHeading>)
+
+@Composable
+internal fun rememberRepoInfo(owner: String, name: String): Loader<Repo> = retain("repo") { entry ->
+    val slot = BrowseCache.slot<Repo>(repoGroup(owner, name, RepoWrite.REPOS), "repo")
+    if (slot?.peek() == null) Net.deferImageMirrors(owner, name)
+    Loader(entry.scope) { force -> GitHub.repo(owner, name, force) }
+        .cached(slot, verifyCached = Net.visibilityPending(owner, name)).also { it.load() }
+}
 
 @Composable
 fun RepoScreen(owner: String, name: String) {
@@ -184,19 +202,34 @@ fun RepoScreen(owner: String, name: String) {
     val entry = LocalEntry.current
     val ctx = rememberCtx()
     val g = Gh.c
-    // The README can render before metadata tells us whether its raw links can use public mirrors.
-    retain("repo-image-visibility") { Net.deferImageMirrors(owner, name) }
-    val repo = rememberLoader("repo") { GitHub.repo(owner, name, it) }
+    val repo = rememberRepoInfo(owner, name)
+    val group = repoGroup(owner, name)
     val ref = retain("ref") { mutableStateOf<String?>(null) }
     val requestedRef = ref.value
-    val readme = rememberLoader("readme:$requestedRef") { force ->
-        val html = GitHub.readme(owner, name, requestedRef, force)
-        val finalHtml = if (html != null && force.not() && com.mobilegh.data.MediaProxy.hasExpiredToken(html)) {
-            GitHub.readme(owner, name, requestedRef, true)
-        } else {
-            html
+    val readme = retain(browseKey("readme", requestedRef)) { current ->
+        val codec = BrowseCodec<LoadedReadme?>(
+            { Api.plain.encodeToString(it?.html) },
+            { raw -> Api.plain.decodeFromString<String?>(raw)?.let { LoadedReadme(it, readmeHeadings(it)) } },
+        )
+        Loader(current.scope) { force ->
+            val html = GitHub.readme(owner, name, requestedRef, force)
+            val finalHtml = if (html != null && !force && com.mobilegh.data.MediaProxy.hasExpiredToken(html)) {
+                GitHub.readme(owner, name, requestedRef, true)
+            } else html
+            finalHtml?.let { LoadedReadme(it, readmeHeadings(it)) }
+        }.cached(BrowseCache.slot(group, browseKey("readme", requestedRef), codec)).also { it.load() }
+    }
+    var requestedImageRefresh by remember(readme) { mutableIntStateOf(0) }
+    val refreshedImages = remember(readme, readme.successVersion) {
+        if (requestedImageRefresh > 0 && readme.successVersion >= requestedImageRefresh) ReadmeImageRefresh() else null
+    }
+    LaunchedEffect(readme, readme.data) {
+        val html = readme.data?.html ?: return@LaunchedEffect
+        if (readme.successVersion == 0 && !readme.silentRefreshing &&
+            withContext(Dispatchers.Default) { com.mobilegh.data.MediaProxy.hasExpiredToken(html) }
+        ) {
+            readme.refreshSilently()
         }
-        finalHtml?.let { LoadedReadme(it, readmeHeadings(it), if (force) ReadmeImageRefresh() else null) }
     }
     val detailsReady = retain("repo-details-ready") { CompletableDeferred<Unit>() }
     val repoAvailable = repo.data != null
@@ -208,19 +241,34 @@ fun RepoScreen(owner: String, name: String) {
             detailsReady.complete(Unit)
         }
     }
-    val langs = rememberLoader("langs") { detailsReady.await(); GitHub.languages(owner, name) }
-    val openPulls = rememberLoader("open-pulls") { detailsReady.await(); GitHub.openPullCount(owner, name, it) }
+    val langs = rememberBrowseLoader("langs", group) { detailsReady.await(); GitHub.languages(owner, name, it) }
+    val openPulls = rememberBrowseLoader("open-pulls", repoGroup(owner, name, RepoWrite.ISSUES)) { detailsReady.await(); GitHub.openPullCount(owner, name, it) }
     // 发布、讨论、贡献者的计数，显示在对应入口的角标上（0 不显示）
-    val releaseCount = rememberLoader("release-count") { detailsReady.await(); GitHub.releaseCount(owner, name, it) }
-    val discussionInfo = rememberLoader("discussion-info") { detailsReady.await(); GitHub.discussionInfo(owner, name, it) }
-    val contributorCount = rememberLoader("contributor-count") { detailsReady.await(); GitHub.contributorCount(owner, name, it) }
+    val releaseCount = rememberBrowseLoader("release-count", group) { detailsReady.await(); GitHub.releaseCount(owner, name, it) }
+    val discussionInfo = rememberBrowseLoader("discussion-info", repoGroup(owner, name, RepoWrite.DISCUSSIONS)) { detailsReady.await(); GitHub.discussionInfo(owner, name, it) }
+    val contributorCount = rememberBrowseLoader("contributor-count", group) { detailsReady.await(); GitHub.contributorCount(owner, name, it) }
     val contributorPreview = retain("contributor-preview") { e ->
         Loader(e.scope) { force -> ContributionStats.preview(owner, name, force) }
+            .cached(BrowseCache.slot<ContributionSnapshot>(group, "contributor-preview"))
     }
-    val starStatus = rememberLoader("star-status") { detailsReady.await(); entry.guarded { GitHub.isStarred(owner, name) } }
+    val starStatus = rememberBrowseLoader("star-status", repoGroup(owner, name, RepoWrite.STARS)) { detailsReady.await(); entry.guarded { GitHub.isStarred(owner, name) } }
     val starBusyState = retain("star-busy") { mutableStateOf(false) }
     var starBusy by starBusyState
-    val watching = rememberLoader("watch-status") { detailsReady.await(); entry.guarded { SubscriptionSettings.current(owner, name) } }
+    val watching = rememberBrowseLoader("watch-status", group) { detailsReady.await(); entry.guarded { SubscriptionSettings.current(owner, name) } }
+    fun refreshPage() {
+        if (starBusy) return
+        requestedImageRefresh = readme.successVersion + 1
+        repo.refresh()
+        readme.refresh()
+        langs.refresh()
+        starStatus.refreshSilently()
+        watching.refreshSilently()
+        openPulls.refresh()
+        releaseCount.refresh()
+        discussionInfo.refresh()
+        contributorCount.refresh()
+        contributorPreview.refresh()
+    }
     fun canRefreshRepo() = nav.top === entry && !starBusy && !repo.loading && !repo.silentRefreshing
 
     OnRepoChanged(owner, name, RepoWrite.ISSUES, canRefresh = ::canRefreshRepo) {
@@ -330,14 +378,16 @@ fun RepoScreen(owner: String, name: String) {
             // Fork 是仓库页最常用的操作之一，直接放在标题栏，不用藏进三点菜单
             OcButton(R.drawable.oc_repo_forked, { showFork = true }, enabled = r != null, description = tr("Fork 此仓库"))
             TranslationMoreMenu(buildList {
+                add(MenuAction(tr("刷新")) { refreshPage() })
                 add(MenuAction(tr("克隆地址…")) { showClone = true })
                 // 和网页上 Code → Download ZIP 一样：把当前分支/标签的源码打包下来，不用 clone
                 if (r != null) add(MenuAction(tr("下载源码 zip")) {
                     val refName = branch ?: r.defaultBranch
+                    val restricted = r.isPrivate || r.visibility == "internal" || Net.visibilityPending(owner, name)
                     zipInfo = FileInfo(
                         name = "${r.name}-${refName.replace('/', '-')}.zip",
-                        url = repoZipDownloadUrl(owner, name, refName, r.isPrivate),
-                        isPrivate = r.isPrivate,
+                        url = repoZipDownloadUrl(owner, name, refName, restricted),
+                        isPrivate = restricted,
                         mimeType = "application/zip",
                         details = listOf(
                             tr("内容") to trf("分支 / 标签 {0} 的完整源代码（zip 压缩包）", refName),
@@ -386,15 +436,7 @@ fun RepoScreen(owner: String, name: String) {
         },
     ) { pad ->
         RegisterScrollTop(listState)
-        PullToRefreshBox(repo.refreshing || readme.refreshing, {
-            if (!starBusy) {
-                // Star / 订阅状态静默刷新：按钮保持原样，不在刷新期间变灰再恢复（看起来就是闪一下）
-                repo.refresh(); readme.refresh(); langs.refresh(); starStatus.refreshSilently(); watching.refreshSilently()
-                // 入口人数与页脚累计提交数来自两个不同的请求。
-                openPulls.refresh(); releaseCount.refresh(); discussionInfo.refresh(); contributorCount.refresh()
-                contributorPreview.refresh()
-            }
-        }, Modifier.padding(pad)) {
+        PullToRefreshBox(repo.refreshing || readme.refreshing, ::refreshPage, Modifier.padding(pad)) {
             val readmeIndex = repoReadmeIndex(langs.data?.isNotEmpty() == true)
             val request = anchorRequest
             val targetChunk = remember(document, request) { request?.let { document?.chunkFor(it.anchor) } }
@@ -417,7 +459,7 @@ fun RepoScreen(owner: String, name: String) {
                     true
                 }
             } else null
-            val imageRefresh = loadedReadme?.imageRefresh?.takeIf { html == document?.html }
+            val imageRefresh = refreshedImages?.takeIf { html == document?.html }
             val onAnchor: (Int, Int) -> Unit = { index, px ->
                 scope.launch {
                     if (anchorRequest === request) {
@@ -459,8 +501,8 @@ fun RepoScreen(owner: String, name: String) {
                                 val on = !s
                                 val before = repo.data ?: r
                                 // 星标和计数立即变化；写入失败再整体回滚
-                                starStatus.accept(on)
-                                repo.accept(repoWithStar(before, on))
+                                starStatus.accept(on, persist = false)
+                                repo.accept(repoWithStar(before, on), persist = false)
                                 starBusy = true
                                 entry.act({
                                     if (entry.sameAccount()) {
@@ -705,7 +747,7 @@ fun RepoScreen(owner: String, name: String) {
         GhDialog(tr("克隆"), onDismiss = { showClone = false }) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val https = r.cloneUrl ?: "https://github.com/${r.fullName}.git"
-                val fast = if (r.isPrivate) null else com.mobilegh.data.Net.cloneUrl(https)
+                val fast = if (r.isPrivate || r.visibility == "internal" || Net.visibilityPending(owner, name)) null else Net.cloneUrl(https)
                 (listOf("HTTPS" to https) + listOfNotNull(fast?.let { trf("HTTPS 加速（{0}）", it.first) to "git clone ${it.second}" }) +
                     listOf("SSH" to (r.sshUrl ?: "git@github.com:${r.fullName}.git"), "GitHub CLI" to "gh repo clone ${r.fullName}")).forEach { (k, v) ->
                     Column {
@@ -1089,21 +1131,20 @@ private fun RepoReadmeLazyColumn(
     readmeIndex: Int,
     content: LazyListScope.((@Composable () -> Unit)?, @Composable (HtmlBlock, @Composable (HtmlBlock) -> Unit) -> Unit) -> Unit,
 ) {
-    var dragState by remember { mutableStateOf(ScrollbarDragState()) }
-    val totalItems = state.layoutInfo.totalItemsCount.coerceAtLeast(readmeIndex + 1 + (document?.chunks?.size ?: 0))
+    var dragState by remember(state) { mutableStateOf(ScrollbarDragState()) }
+    val itemCount by remember(state) { derivedStateOf { state.layoutInfo.totalItemsCount } }
+    val totalItems = itemCount.coerceAtLeast(readmeIndex + 1 + (document?.chunks?.size ?: 0))
     val sectionNodes = remember(headings, document, readmeIndex, totalItems) {
         if (document == null || headings.isEmpty()) emptyList()
         else buildReadmeScrollbarNodes(headings, readmeIndex, totalItems) { anchor -> document.chunkFor(anchor) }
     }
-    val activeNodeIndex = if (dragState.dragging && sectionNodes.isNotEmpty()) {
-        activeScrollbarNodeIndex(
-            nodes = sectionNodes,
-            dragFraction = dragState.fraction,
-            firstVisibleIndex = state.firstVisibleItemIndex,
-            readmeIndex = readmeIndex,
-        )
-    } else -1
-    val showReadmeOutline = dragState.dragging && activeNodeIndex >= 0
+    val activeNodeIndex by remember(state, sectionNodes, readmeIndex) {
+        derivedStateOf {
+            if (!dragState.dragging || sectionNodes.isEmpty()) -1
+            else activeScrollbarNodeIndex(sectionNodes, dragState.fraction, state.firstVisibleItemIndex, readmeIndex)
+        }
+    }
+    val showReadmeOutline = activeNodeIndex >= 0
     Box(Modifier.fillMaxSize()) {
         if (document == null) {
             ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state) { content(null) { block, render -> render(block) } }
@@ -1281,12 +1322,12 @@ fun BranchPicker(owner: String, name: String, current: String, onDismiss: () -> 
     val g = Gh.c
     var tab by rememberSaveable { mutableStateOf(0) }
     var q by rememberSaveable { mutableStateOf("") }
-    val branches = com.mobilegh.nav.rememberPager("pick:branches", 100) { p, f -> GitHub.branches(owner, name, p, f).map { b -> b.name to b.commit.sha } }
-    val tags = com.mobilegh.nav.rememberPager("pick:tags", 100) { p, f -> GitHub.tags(owner, name, p, f).map { t -> t.name to t.commit.sha } }
+    val branches = rememberBrowsePager("pick:branches", repoGroup(owner, name), 100) { p, f -> GitHub.branches(owner, name, p, f).map { b -> b.name to b.commit.sha } }
+    val tags = rememberBrowsePager("pick:tags", repoGroup(owner, name), 100) { p, f -> GitHub.tags(owner, name, p, f).map { t -> t.name to t.commit.sha } }
     val pager = if (tab == 0) branches else tags
     // 过滤只作用于已加载的条目，所以当前标签页要读完全部分页；出错后不自动重试，由按钮触发
-    LaunchedEffect(tab, pager.loading, pager.end, pager.error) {
-        if (!pager.loading && !pager.end && pager.error == null) pager.loadAll()
+    LaunchedEffect(tab, pager.canLoadMore, pager.error) {
+        if (pager.canLoadMore && pager.error == null) pager.loadAll()
     }
     val list = pager.items.filter { refMatches(it.first, q) }
     ModalBottomSheet(

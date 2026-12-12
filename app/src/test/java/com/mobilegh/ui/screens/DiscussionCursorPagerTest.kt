@@ -22,6 +22,19 @@ class DiscussionCursorPagerTest {
     private fun page(vararg items: String, more: Boolean = false) =
         DiscussionPage(items.toList(), if (more) "next" else null, more, items.size)
 
+    @Test fun appendIndexesOnlyIncomingItemsAndKeepsTheirFirstPosition() = runBlocking {
+        val indexed = mutableListOf<String>()
+        val pager = DiscussionCursorPager<String>(this, 5) { item ->
+            indexed += item
+            item.substringBefore(':')
+        }
+        pager.restart({ page("two:new", "three") }, seed = page("one", "two:old", more = true))
+        pager.loadMore()
+        awaitCondition { !pager.loading }
+        assertEquals(listOf("one", "two:old", "two:new", "three"), indexed)
+        assertEquals(listOf("one", "two:new", "three"), pager.items)
+    }
+
     @Test fun cancelledOldRequestCannotOverwriteANewFilterOrItsLoadingState() = runBlocking {
         val oldStarted = CompletableDeferred<Unit>()
         val oldFinished = CompletableDeferred<Unit>()

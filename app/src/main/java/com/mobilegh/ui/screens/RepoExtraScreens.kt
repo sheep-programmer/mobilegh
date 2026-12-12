@@ -67,7 +67,9 @@ import com.mobilegh.nav.Loader
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.act
 import com.mobilegh.nav.rememberLoader
-import com.mobilegh.nav.rememberPager
+import com.mobilegh.nav.rememberBrowsePager
+import com.mobilegh.nav.rememberBrowseLoader
+import com.mobilegh.data.repoGroup
 import com.mobilegh.nav.retain
 import com.mobilegh.nav.OnRepoChanged
 import com.mobilegh.data.ReleaseEdit
@@ -145,11 +147,12 @@ import androidx.compose.foundation.layout.size
 fun ReleasesScreen(owner: String, name: String, tag: String? = null, releaseId: Long? = null) {
     val nav = LocalNav.current
     val ctx = rememberCtx()
-    val pager = rememberPager("releases", 10) { p, f -> GitHub.releases(owner, name, p, f) }
-    val repo = rememberLoader("repo") { GitHub.repo(owner, name, it) }
-    val latest = rememberLoader("latest") { GitHub.latestRelease(owner, name, it)?.id }
+    val group = repoGroup(owner, name)
+    val pager = rememberBrowsePager("releases", group, 10) { p, f -> GitHub.releases(owner, name, p, f) }
+    val repo = rememberRepoInfo(owner, name)
+    val latest = rememberBrowseLoader("latest", group) { GitHub.latestRelease(owner, name, it)?.id }
     // 链接指定的版本单独读取，不依赖列表翻到哪一页，所以不会再落到最新版本上
-    val target = rememberLoader("target:${tag.orEmpty()}:${releaseId ?: ""}") { f ->
+    val target = rememberBrowseLoader("target:${tag.orEmpty()}:${releaseId ?: ""}", group) { f ->
         when {
             releaseId != null -> GitHub.release(owner, name, releaseId, f)
             tag == null -> null
@@ -174,7 +177,7 @@ fun ReleasesScreen(owner: String, name: String, tag: String? = null, releaseId: 
         translationInMenu = true,
         actions = {
             if (canPush) OcButton(R.drawable.oc_plus, { nav.push(Screen.EditRelease(owner, name)) })
-            TranslationMoreMenu(emptyList())
+            TranslationMoreMenu(listOf(MenuAction(tr("刷新")) { pager.refresh(); latest.refresh(); target.refresh() }))
         },
     ) { pad ->
         PagedList(
@@ -598,13 +601,14 @@ private fun ReleaseForm(owner: String, name: String, seed: ReleaseSeed, modifier
 fun InsightsScreen(owner: String, name: String) {
     val g = Gh.c
     val nav = LocalNav.current
-    val views = rememberLoader("views") { GitHub.views(owner, name, it) }
-    val clones = rememberLoader("clones") { GitHub.clones(owner, name, it) }
-    val refs = rememberLoader("refs") { GitHub.referrers(owner, name, it) }
-    val paths = rememberLoader("paths") { GitHub.popularPaths(owner, name, it) }
-    val activity = rememberLoader("activity") { GitHub.commitActivity(owner, name, it) }
-    val langs = rememberLoader("langs") { GitHub.languages(owner, name) }
-    val contributors = rememberLoader("contrib") { GitHub.contributors(owner, name, 1, it).take(10) }
+    val group = repoGroup(owner, name)
+    val views = rememberBrowseLoader("views", group) { GitHub.views(owner, name, it) }
+    val clones = rememberBrowseLoader("clones", group) { GitHub.clones(owner, name, it) }
+    val refs = rememberBrowseLoader("refs", group) { GitHub.referrers(owner, name, it) }
+    val paths = rememberBrowseLoader("paths", group) { GitHub.popularPaths(owner, name, it) }
+    val activity = rememberBrowseLoader("activity", group) { GitHub.commitActivity(owner, name, it) }
+    val langs = rememberBrowseLoader("langs", group) { GitHub.languages(owner, name, it) }
+    val contributors = rememberBrowseLoader("contrib", group) { GitHub.contributors(owner, name, 1, it).take(10) }
     val all = listOf<Loader<*>>(views, clones, refs, paths, activity, langs, contributors)
     Page(tr("洞察"), subtitle = "$owner/$name") { pad ->
         PullToRefreshBox(all.any { it.refreshing }, { all.forEach { it.refresh() } }, Modifier.padding(pad)) {

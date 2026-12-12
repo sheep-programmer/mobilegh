@@ -3,7 +3,9 @@ package com.mobilegh.ui
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -15,12 +17,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Navigator
 import com.mobilegh.ui.components.DownloadPill
 import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.RegisterScrollTop
+import com.mobilegh.ui.components.ScrollbarLazyColumn
 import com.mobilegh.ui.theme.MobileGhTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -32,6 +36,51 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ScrollTopAndPillTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun grabbingScrollbarStopsFlingAndOnlyDirectDragShowsTheOutline() {
+        val state = LazyListState()
+        val changes = mutableListOf<Boolean>()
+        compose.setContent {
+            MobileGhTheme {
+                ScrollbarLazyColumn(
+                    Modifier.fillMaxSize().testTag("long-list"), state = state,
+                    onDragStateChange = { changes.add(it.dragging) },
+                ) {
+                    items(600) { index -> Text("Item $index", Modifier.height(48.dp)) }
+                }
+            }
+        }
+        val list = compose.onNodeWithTag("long-list")
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        try {
+            list.performTouchInput {
+                down(center)
+                moveTo(Offset(centerX, centerY - height * 0.08f))
+            }
+            compose.mainClock.advanceTimeBy(320)
+            list.performTouchInput {
+                moveTo(Offset(centerX, centerY - height * 0.16f))
+                up()
+            }
+            compose.mainClock.advanceTimeBy(32)
+            compose.runOnUiThread { assertTrue(changes.isEmpty()) }
+            list.performTouchInput {
+                down(Offset(width - 8f, height * 0.035f))
+                moveTo(Offset(width - 8f, height * 0.70f))
+            }
+            compose.mainClock.advanceTimeBy(160)
+            list.performTouchInput { up() }
+            compose.mainClock.advanceTimeBy(160)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.runOnIdle {
+            assertEquals(true, changes.firstOrNull())
+            assertEquals(false, changes.lastOrNull())
+            assertTrue("drag landed on ${state.firstVisibleItemIndex}", state.firstVisibleItemIndex in 360..455)
+        }
+    }
 
     @Composable
     private fun LongPage() {

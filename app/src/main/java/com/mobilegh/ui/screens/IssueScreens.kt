@@ -30,7 +30,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import com.mobilegh.ui.components.HtmlParser
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,7 +47,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -97,8 +96,11 @@ import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.act
-import com.mobilegh.nav.rememberLoader
-import com.mobilegh.nav.rememberPager
+import com.mobilegh.data.repoGroup
+import com.mobilegh.data.RepoWrite
+import com.mobilegh.nav.PagerPage
+import com.mobilegh.nav.rememberBrowseLoader
+import com.mobilegh.nav.rememberBrowsePager
 import com.mobilegh.nav.retain
 import com.mobilegh.ui.components.Avatar
 import com.mobilegh.ui.components.Chips
@@ -152,7 +154,7 @@ fun IssuesScreen(owner: String, name: String, pulls: Boolean, preset: IssueQuery
     val query = rememberIssueQuery((preset ?: IssueQuery()).copy(pulls = pulls, repo = "$owner/$name"))
     var saving by remember { mutableStateOf(false) }
     val q = query.value
-    val repo = rememberLoader("repo") { GitHub.repo(owner, name, it) }
+    val repo = rememberRepoInfo(owner, name)
     // 归档或关闭了 Issues 的仓库不能新建；仓库信息未读到时照常显示
     val canOpenIssue = repo.data?.let { !it.archived && it.hasIssues } ?: true
     Page(
@@ -213,23 +215,23 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
     val entry = LocalEntry.current
     val ctx = rememberCtx()
     val listState = rememberLazyListState()
-    val issueLoader = rememberLoader("thread:issue") { f -> GitHub.issue(owner, name, number, f) }
-    val pullLoader = rememberLoader("thread:pull") { f -> if (isPull) GitHub.pull(owner, name, number, f) else null }
-    val commentsLoader = rememberLoader("thread:comments") { f ->
-        if (commentId != null) GitHub.issueComments(owner, name, number, f)
-        else GitHub.issueCommentsPage(owner, name, number, 1, f)
+    val group = repoGroup(owner, name, RepoWrite.ISSUES)
+    val issueLoader = rememberBrowseLoader("thread:issue", group, "issue:$number") { GitHub.issue(owner, name, number, it) }
+    val pullLoader = rememberBrowseLoader("thread:pull", group, "pull:$number:$isPull") { f -> if (isPull) GitHub.pull(owner, name, number, f) else null }
+    val commentsLoader = rememberBrowsePager("thread:comments", group, GitHub.COMMENT_PAGE_SIZE, "comments:$number", fetchPage = { page, force ->
+        val part = GitHub.issueCommentsPage(owner, name, number, page, force)
+        PagerPage(part, hasMore = page < GitHub.MAX_COMMENT_PAGES && part.size >= GitHub.COMMENT_PAGE_SIZE)
+    })
+    LaunchedEffect(commentsLoader) {
+        snapshotFlow { commentsLoader.canLoadMore && commentsLoader.error == null }
+            .collect { if (it) commentsLoader.loadAll() }
     }
-    val reviewsLoader = rememberLoader("thread:reviews") { f ->
-        if (isPull) runCatching { GitHub.pullReviews(owner, name, number, f) }.getOrDefault(emptyList<Review>())
-        else emptyList()
-    }
-    val checksLoader = rememberLoader("thread:checks") { f ->
-        val sha = pullLoader.data?.head?.sha ?: return@rememberLoader null
-        runCatching { GitHub.checks(owner, name, sha, f) }.getOrNull()
+    val reviewsLoader = rememberBrowseLoader("thread:reviews", group, "reviews:$number:$isPull") { force ->
+        if (isPull) GitHub.pullReviews(owner, name, number, force) else emptyList()
     }
     val headSha = pullLoader.data?.head?.sha
-    LaunchedEffect(headSha) {
-        if (isPull && !headSha.isNullOrBlank()) checksLoader.load(false)
+    val checksLoader = rememberBrowseLoader("thread:checks:$headSha", group, "checks:$headSha") { force ->
+        if (headSha.isNullOrBlank()) null else GitHub.checks(owner, name, headSha, force)
     }
     val draft = rememberDraft("comment:${owner.lowercase()}/${name.lowercase()}:$number")
     // 审查意见按 PR 保存草稿，关闭对话框或离开页面后再打开仍在
@@ -260,60 +262,29 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
         IssueThread(
             issue = issue,
             pull = pullLoader.data,
-            comments = commentsLoader.data.orEmpty(),
+            comments = commentsLoader.items.toList(),
             reviews = reviewsLoader.data.orEmpty(),
             checks = checksLoader.data,
         )
     }
-    // 后续页只随评论第一页的成功读取更新，不受编辑框、审查或检查结果的重组影响。
-    val commentsVersion = commentsLoader.successVersion
-    val moreComments = remember(commentsLoader, commentsVersion, commentId) { mutableStateListOf<Comment>() }
-    var moreLoading by remember(commentsLoader, commentsVersion, commentId) { mutableStateOf(false) }
-    var moreFailed by remember(commentsLoader, commentsVersion, commentId) { mutableStateOf(false) }
-    var moreRetry by remember(commentsLoader, commentsVersion, commentId) { mutableIntStateOf(0) }
-    // 第一页不满一页，或已经按链接读完了全部评论：没有后续页。
-    val hasLaterCommentPages = t != null && commentId == null && t.comments.size >= GitHub.COMMENT_PAGE_SIZE
-    LaunchedEffect(commentsLoader, commentsVersion, commentId, hasLaterCommentPages, moreRetry) {
-        if (!hasLaterCommentPages) return@LaunchedEffect
-        moreFailed = false
-        moreLoading = true
-        try {
-            var page = 2 + moreComments.size / GitHub.COMMENT_PAGE_SIZE
-            while (page <= GitHub.MAX_COMMENT_PAGES) {
-                val part = GitHub.issueCommentsPage(owner, name, number, page, false)
-                moreComments += part
-                if (part.size < GitHub.COMMENT_PAGE_SIZE) break
-                page++
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            moreFailed = true
-        } finally {
-            moreLoading = false
-        }
-    }
-    val repo = rememberLoader("repo") { GitHub.repo(owner, name, it) }
+    val repo = rememberRepoInfo(owner, name)
     // Issue 是否已置顶到仓库（PR 不能置顶）；读取失败时不显示置顶操作
-    val pinned = rememberLoader("issue-pinned") { _ -> if (isPull) null else runCatching { GitHub.issuePinned(owner, name, number) }.getOrNull() }
+    val pinned = rememberBrowseLoader("issue-pinned", group, "pinned:$number:$isPull") { if (isPull) null else GitHub.issuePinned(owner, name, number) }
     val access = ThreadAccess.of(repo.data?.permissions, repo.data?.archived == true, t?.issue?.user?.login, Session.login)
     // 插入到光标处；视频用原生播放器的链接形式，图片保持 GitHub 的 Markdown 图语法（与新建 Issue 共用）
     val attachLauncher = rememberCommentAttachments(repo.data?.id) { url, alt ->
         comment = insertAtCursor(comment, attachmentMarkdown(url, alt))
     }
     /** 相关议题（网页版 Issue 侧栏的 Relationships）；接口不可用时整块隐藏，不影响正文 */
-    val related = rememberLoader("related") { f -> GitHub.relatedIssues(owner, name, number, f) }
+    val related = rememberBrowseLoader("related", group, "related:$number") { GitHub.relatedIssues(owner, name, number, it) }
     // Issue Type 只存在 GraphQL 中，单独加载；部分 Token 无权限时不能阻塞整个详情
-    val issueType = rememberLoader("issue-type") { if (isPull) null else GitHub.issueType(owner, name, number) }
+    val issueType = rememberBrowseLoader("issue-type", group, "type:$number:$isPull") { if (isPull) null else GitHub.issueType(owner, name, number) }
     // 父子层级单独失败时不影响 Issue 正文、评论或类型编辑
-    val hierarchy = rememberLoader("hierarchy") { f -> if (isPull) null else GitHub.issueHierarchy(owner, name, number, f) }
-    LaunchedEffect(hierarchy) {
-        if (!isPull && hierarchy.data != null) hierarchy.refreshSilently()
-    }
+    val hierarchy = rememberBrowseLoader("hierarchy", group, "hierarchy:$number:$isPull") { f -> if (isPull) null else GitHub.issueHierarchy(owner, name, number, f) }
     // PR 的关闭关联只读；空列表不展示卡片，失败不影响正文
-    val closing = rememberLoader("closing-issues") { f -> if (isPull) GitHub.closingIssues(owner, name, number, f) else null }
-    val blockedBy = rememberLoader("blocked-by") { f -> if (isPull) null else IssueDependencies.blockedBy(owner, name, number, f) }
-    val blocking = rememberLoader("blocking") { f -> if (isPull) null else IssueDependencies.blocking(owner, name, number, f) }
+    val closing = rememberBrowseLoader("closing-issues", group, "closing:$number:$isPull") { f -> if (isPull) GitHub.closingIssues(owner, name, number, f) else null }
+    val blockedBy = rememberBrowseLoader("blocked-by", group, "blocked-by:$number:$isPull") { f -> if (isPull) null else IssueDependencies.blockedBy(owner, name, number, f) }
+    val blocking = rememberBrowseLoader("blocking", group, "blocking:$number:$isPull") { f -> if (isPull) null else IssueDependencies.blocking(owner, name, number, f) }
     var relatedPicker by remember { mutableStateOf(false) }
     var dependencyPicker by remember { mutableStateOf(false) }
     var childPicker by remember { mutableStateOf(false) }
@@ -326,7 +297,9 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
             reviewsLoader.load(true)
             if (!pullLoader.data?.head?.sha.isNullOrBlank()) checksLoader.load(true)
         }
-        commentsLoader.load(true)
+        commentsLoader.refresh()
+        related.refresh()
+        pinned.refresh()
         issueType.load(true)
         hierarchy.load(true)
         closing.load(true)
@@ -433,6 +406,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
         translationInMenu = t != null,
         actions = {
             TranslationMoreMenu(buildList {
+                add(MenuAction(tr("刷新")) { reload() })
                 if (t != null) {
                     val open = t.issue.state == "open"
                     val isLocked = t.issue.locked
@@ -583,18 +557,16 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
         },
 
     ) { pad ->
-        LoadBox(issueLoader, Modifier.padding(pad).fillMaxSize()) { loadedIssue ->
+        LoadBox(issueLoader, Modifier.padding(pad).fillMaxSize(), ::reload) { loadedIssue ->
             val th = IssueThread(
                 issue = loadedIssue,
                 pull = pullLoader.data,
-                comments = commentsLoader.data.orEmpty(),
+                comments = commentsLoader.items.toList(),
                 reviews = reviewsLoader.data.orEmpty(),
                 checks = checksLoader.data,
             )
             // 第一页与后台追加的后续页合并；按 id 去重（读取期间有评论被删除时，后一页会重复出现前一页的最后一条）
-            val comments = remember(commentsLoader, commentsVersion, commentId, th.comments, moreComments.size) {
-                (th.comments + moreComments).distinctBy { it.id }
-            }
+            val comments = remember(th.comments) { th.comments.distinctBy { it.id } }
             // 评论与审查按时间排好；只在两者变化时重新排序，不在每次重组时都排一遍
             val timelineEntries = remember(comments, th.reviews) {
                 (comments.map { it.createdAt to it as Any } + th.reviews.filter { it.state != "PENDING" }.map { it.submittedAt to it as Any })
@@ -778,7 +750,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                         }
                     }
                 }
-                if (commentsLoader.data == null && (commentsLoader.loading || commentsLoader.error != null)) {
+                if (th.comments.isEmpty() && (commentsLoader.loading || commentsLoader.error != null)) {
                     item(key = "comments-loading") {
                         val commentErr = commentsLoader.error
                         if (commentErr != null) {
@@ -789,11 +761,12 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                     }
                 }
                 // 后续页还在读取：底部显示加载圈；读取失败时点按重试
-                if (moreLoading || moreFailed) {
+                val moreFailed = commentsLoader.error != null
+                if (th.comments.isNotEmpty() && (commentsLoader.loading || moreFailed)) {
                     item(key = "more-comments") {
                         Box(
                             Modifier.fillMaxWidth()
-                                .then(if (moreFailed) Modifier.clickable { moreRetry++ } else Modifier)
+                                .then(if (moreFailed) Modifier.clickable { commentsLoader.retry() } else Modifier)
                                 .padding(vertical = 20.dp),
                             contentAlignment = Alignment.Center,
                         ) {

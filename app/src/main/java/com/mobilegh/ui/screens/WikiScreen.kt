@@ -11,13 +11,15 @@ import androidx.compose.ui.unit.dp
 import com.mobilegh.R
 import com.mobilegh.data.GitHub
 import com.mobilegh.data.Wiki
-import com.mobilegh.nav.rememberLoader
+import com.mobilegh.nav.rememberBrowseLoader
+import com.mobilegh.data.repoGroup
 import com.mobilegh.ui.screens.readingPositionKey
 import com.mobilegh.ui.screens.rememberEntryScrollState
 import com.mobilegh.i18n.tr
 import com.mobilegh.ui.components.EmptyState
 import com.mobilegh.ui.components.HtmlView
 import com.mobilegh.ui.components.LoadBox
+import com.mobilegh.ui.components.MenuAction
 import com.mobilegh.ui.components.OcButton
 import com.mobilegh.ui.components.TranslationMoreMenu
 import com.mobilegh.ui.components.Page
@@ -32,7 +34,7 @@ import com.mobilegh.ui.components.rememberCtx
 fun WikiScreen(owner: String, name: String, page: String?) {
     val ctx = rememberCtx()
     val title = Wiki.title(page)
-    val html = rememberLoader("wiki:${owner.lowercase()}/${name.lowercase()}/${Wiki.pageName(page)}") { force ->
+    val html = rememberBrowseLoader("wiki:${Wiki.pageName(page)}", repoGroup(owner, name)) { force ->
         val markdown = try {
             Wiki.page(owner, name, page, force)
         } catch (e: Exception) {
@@ -49,7 +51,7 @@ fun WikiScreen(owner: String, name: String, page: String?) {
         translationInMenu = !html.data.isNullOrBlank(),
         actions = {
             OcButton(R.drawable.oc_link_external, { ctx.openBrowser(Wiki.webUrl(owner, name, page)) })
-            TranslationMoreMenu(emptyList())
+            TranslationMoreMenu(listOf(MenuAction(tr("刷新")) { html.refresh() }))
         },
     ) { pad ->
         val positionKey = readingPositionKey("WIKI", owner, name, Wiki.pageName(page))

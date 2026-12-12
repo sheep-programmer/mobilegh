@@ -1,11 +1,9 @@
 package com.mobilegh.data
 
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.put
@@ -36,6 +34,7 @@ enum class ProjectColor {
     }
 }
 
+@Serializable
 data class ProjectSummary(
     val id: String,
     val number: Int,
@@ -48,10 +47,13 @@ data class ProjectSummary(
     val itemCount: Int?,
 )
 
+@Serializable
 data class ProjectOption(val id: String, val name: String, val color: ProjectColor)
 
+@Serializable
 data class ProjectIteration(val id: String, val title: String, val startDate: String?)
 
+@Serializable
 data class ProjectField(
     val id: String,
     val name: String,
@@ -81,6 +83,7 @@ enum class ProjectLayout {
     }
 }
 
+@Serializable
 data class ProjectView(
     val id: String,
     val number: Int,
@@ -106,6 +109,7 @@ enum class ProjectItemType {
 
 enum class ProjectValueKind { SingleSelect, Text, Number, Date, Iteration, Labels, Users, Milestone }
 
+@Serializable
 data class ProjectFieldValue(
     val fieldId: String,
     val fieldName: String,
@@ -115,6 +119,7 @@ data class ProjectFieldValue(
     val optionId: String? = null,
 )
 
+@Serializable
 data class ProjectItem(
     val id: String,
     val type: ProjectItemType,
@@ -142,6 +147,7 @@ data class ProjectItem(
         get() = repository?.split('/', limit = 2)?.takeIf { it.size == 2 && it.all(String::isNotBlank) }?.let { it[0] to it[1] }
 }
 
+@Serializable
 data class ProjectDetail(
     val id: String,
     val number: Int,
@@ -542,7 +548,6 @@ open class ProjectsClient(
         return DiscussionPage(items, next, hasNext, node.int("totalCount") ?: items.size)
     }
 
-    private fun JsonElement.bool(key: String) = ((this as? JsonObject)?.get(key) as? JsonPrimitive)?.takeIf { it !is JsonNull }?.booleanOrNull
     private fun JsonObject.need(key: String) = str(key) ?: malformed(key)
     private fun malformed(key: String): Nothing = throw ApiException(502, "GitHub 项目数据不完整：$key")
 

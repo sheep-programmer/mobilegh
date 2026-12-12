@@ -82,7 +82,7 @@ import com.mobilegh.nav.Screen
 import com.mobilegh.nav.Tab
 import com.mobilegh.nav.act
 import com.mobilegh.nav.friendly
-import com.mobilegh.nav.rememberPager
+import com.mobilegh.nav.rememberBrowsePager
 import com.mobilegh.nav.retain
 import com.mobilegh.ui.Badges
 import com.mobilegh.ui.components.Avatar
@@ -691,7 +691,7 @@ fun NotificationsScreen() {
     val snackbar = retain("notif:snackbar") { SnackbarHostState() }
 
     val f = filter // 固定到当前 Pager，切换筛选时不影响进行中的请求
-    val pager = rememberPager("notif:$f") { p, force -> GitHub.notifications(f == 1, f == 2, p, force) }
+    val pager = rememberBrowsePager("notif:$f", "notifications") { p, force -> GitHub.notifications(f == 1, f == 2, p, force) }
     val listState = rememberLazyListState()
     com.mobilegh.nav.OnTabReselect(Tab.Notifications) { listState.animateScrollToItem(0) }
 

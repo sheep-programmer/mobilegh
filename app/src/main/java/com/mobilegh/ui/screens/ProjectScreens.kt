@@ -50,7 +50,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
-import com.mobilegh.data.GraphQlCursors
+import com.mobilegh.data.BrowseCache
+import com.mobilegh.data.DiscussionPage
 import com.mobilegh.data.ProjectColumn
 import com.mobilegh.data.ProjectDetail
 import com.mobilegh.data.ProjectErrorKind
@@ -78,8 +79,10 @@ import com.mobilegh.data.withFieldValue
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.friendly
-import com.mobilegh.nav.rememberLoader
-import com.mobilegh.nav.rememberPager
+import com.mobilegh.nav.rememberBrowseLoader
+import com.mobilegh.nav.rememberBrowsePager
+import com.mobilegh.nav.PageMetadata
+import com.mobilegh.nav.PagerPage
 import com.mobilegh.nav.retain
 import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.Chips
@@ -121,10 +124,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun ProjectsScreen(kind: ProjectOwnerKind, login: String, name: String) {
     val nav = LocalNav.current
-    val cursors = retain("projects:cursors:$kind:$login:$name") { GraphQlCursors() }
-    val pager = rememberPager("projects:$kind:$login:$name", ProjectsClient.LIST_PAGE) { page, _ ->
-        cursors.page(page) { after -> Projects.list(kind, login, name, after) }
-    }
+    val pager = rememberBrowsePager("projects:$kind:$login:$name", "projects", ProjectsClient.LIST_PAGE, fetchAfter = { cursor, _ ->
+        val result = Projects.list(kind, login, name, cursor)
+        PagerPage(result.items, result.hasNextPage, metadata = PageMetadata(result.totalCount, nextCursor = result.endCursor))
+    })
     var filter by rememberSaveable { mutableIntStateOf(0) }
     Page("项目", subtitle = if (kind == ProjectOwnerKind.Repo) "$login/$name" else login) { pad ->
         val err = pager.error
@@ -198,7 +201,7 @@ private data class EditTarget(val item: ProjectItem)
 fun ProjectDetailScreen(id: String, title: String) {
     val nav = LocalNav.current
     val ctx = rememberCtx()
-    val project = rememberLoader("project:$id") { Projects.detail(id) }
+    val project = rememberBrowseLoader("project:$id", "projects") { Projects.detail(id) }
     val items = retain("project:items:$id") { e -> DiscussionCursorPager<ProjectItem>(e.scope, ProjectsClient.MAX_ITEMS) { it.id } }
     val edits = retain("project:edits:$id") { mutableStateMapOf<String, ProjectItem?>() }
     val added = retain("project:added:$id") { mutableStateListOf<ProjectItem>() }
@@ -209,7 +212,8 @@ fun ProjectDetailScreen(id: String, title: String) {
             seeded.value = d
             edits.clear()
             added.clear()
-            items.restart({ cursor -> Projects.items(id, cursor) }, d.items)
+            items.restart({ cursor -> Projects.items(id, cursor) }, d.items,
+                BrowseCache.slot<List<DiscussionPage<ProjectItem>>>("projects", "items:$id"))
         }
     }
     // 看板分列需要完整数据：逐页自动加载，直至上限
@@ -278,6 +282,7 @@ private fun ProjectBody(
                 check(sameAccount()) { "账号已切换，请重新打开项目" }
                 block()
                 check(sameAccount()) { "账号已切换，旧账号的修改结果不再更新当前页面" }
+                BrowseCache.invalidate("projects")
                 onDone()
             } catch (e: CancellationException) {
                 throw e

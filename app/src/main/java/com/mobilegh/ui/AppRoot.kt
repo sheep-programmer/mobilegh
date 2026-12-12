@@ -97,6 +97,9 @@ import com.mobilegh.ui.components.ClipboardLinkHost
 import com.mobilegh.ui.components.ConnectivityBanner
 import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.Oc
+import com.mobilegh.ui.components.ContributionDayScreen
+import com.mobilegh.ui.components.ContributionPieScreen
+import com.mobilegh.ui.components.ContributionWeekdayScreen
 import com.mobilegh.ui.screens.*
 import com.mobilegh.ui.theme.Gh
 import com.mobilegh.i18n.tr
@@ -150,7 +153,7 @@ fun AppRoot(nav: Navigator) {
                                 }
                             }
                         } else {
-                            Main(nav)
+                            MainNavigation(nav)
                         }
                         BoxWithConstraints(Modifier.fillMaxSize()) {
                             DownloadOverlayLayout(
@@ -176,21 +179,20 @@ fun AppRoot(nav: Navigator) {
 private val pageEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 @Composable
-private fun Main(nav: Navigator) {
+internal fun MainNavigation(nav: Navigator) {
     val holder = rememberSaveableStateHolder()
     BackHandler(enabled = nav.stack.isNotEmpty() || nav.tab != Tab.Home) {
         if (!nav.pop()) nav.tab = Tab.Home
     }
-    // 等退场平移动画结束后再移除已出栈页面的已保存状态，避免退场中途丢状态引起跳闪
-    val ids = remember { HashSet<String>() }
-    LaunchedEffect(nav.stack.size) {
-        val alive = nav.stack.map { it.id }.toSet()
-        val stale = ids.filter { it !in alive }
-        ids.addAll(alive)
-        if (stale.isNotEmpty()) {
-            kotlinx.coroutines.delay(280)
-            val stillAlive = nav.stack.map { it.id }.toSet()
-            stale.filter { it !in stillAlive }.forEach { holder.removeState(it); ids.remove(it) }
+    val hidden = remember(nav) { HashSet<String>() }
+    val stack = nav.stack.toList()
+    LaunchedEffect(stack) {
+        val retained = stack.mapTo(HashSet()) { it.id }
+        hidden.removeAll { id ->
+            if (id in retained) false else {
+                holder.removeState(id)
+                true
+            }
         }
     }
     // 未读通知数：启动和每次回到前台时刷新（否则在其他页面读过通知后，角标会一直停在旧数字），60 秒内只拉取一次
@@ -288,6 +290,13 @@ private fun Main(nav: Navigator) {
                             if (!useRail) RootNavigationBar(nav)
                         }
                     } else {
+                        DisposableEffect(entry) {
+                            hidden.remove(entry.id)
+                            onDispose {
+                                if (entry in nav.stack) hidden.add(entry.id)
+                                else holder.removeState(entry.id)
+                            }
+                        }
                         CompositionLocalProvider(LocalEntry provides entry) {
                             holder.SaveableStateProvider(entry.id) {
                                 Column(Modifier.fillMaxSize().background(Gh.c.canvas)) {
@@ -523,6 +532,9 @@ private fun ScreenHost(s: Screen) {
         is Screen.ProjectDetail -> ProjectDetailScreen(s.id, s.title)
         is Screen.Collaborators -> CollaboratorsScreen(s.owner, s.name)
         is Screen.Profile -> ProfileScreen(s.login)
+        is Screen.ContributionDay -> ContributionDayScreen(s)
+        is Screen.ContributionWeekday -> ContributionWeekdayScreen(s)
+        is Screen.ContributionPie -> ContributionPieScreen(s)
         is Screen.Org -> OrgScreen(s.login)
         is Screen.Users -> UsersScreen(s.kind, s.a, s.b)
         is Screen.Repos -> when (s.kind) {

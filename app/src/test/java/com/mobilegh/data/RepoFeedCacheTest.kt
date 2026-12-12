@@ -12,6 +12,17 @@ import org.junit.rules.TemporaryFolder
 class RepoFeedCacheTest {
     @get:Rule val folder = TemporaryFolder()
 
+    @Test fun collidingFileNamesDoNotMixQueriesAndLegacyFilesStillLoad() {
+        val cache = RepoFeedCache(folder.root)
+        val first = "repos:Aa"
+        val second = "repos:BB"
+        assertEquals(first.hashCode(), second.hashCode())
+        cache.write(first, listOf(Repo(id = 7)), 1, true)
+        assertNull(cache.read(second))
+        folder.root.listFiles()!!.single().writeText("""{"items":[],"pages":1,"ended":true,"savedAt":1}""")
+        assertEquals(1, cache.read(first)?.pages)
+    }
+
     @Test fun persistsRepositoryRowsAndPagingState() {
         val cache = RepoFeedCache(folder.root)
         val rows = listOf(Repo(id = 7, fullName = "octo/app", name = "app"))

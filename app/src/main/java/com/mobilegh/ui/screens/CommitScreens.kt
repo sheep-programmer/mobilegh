@@ -44,8 +44,10 @@ import com.mobilegh.data.CommitFile
 import com.mobilegh.data.GitHub
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
-import com.mobilegh.nav.rememberLoader
-import com.mobilegh.nav.rememberPager
+import com.mobilegh.nav.rememberBrowseLoader
+import com.mobilegh.nav.rememberBrowsePager
+import com.mobilegh.data.browseKey
+import com.mobilegh.data.repoGroup
 import com.mobilegh.nav.retain
 import com.mobilegh.ui.components.addLinkActions
 import com.mobilegh.ui.components.RegisterScrollTop
@@ -76,13 +78,16 @@ import com.mobilegh.i18n.trf
 @Composable
 fun CommitsScreen(owner: String, name: String, ref: String?, path: String?, author: String? = null, since: String? = null, until: String? = null) {
     val nav = LocalNav.current
-    val pager = rememberPager("commits:$author:$since:$until") { p, f -> GitHub.commits(owner, name, ref, path, p, f, author, since, until) }
+    val pager = rememberBrowsePager(browseKey("commits", ref, path, author, since, until), repoGroup(owner, name)) { p, f ->
+        GitHub.commits(owner, name, ref, path, p, f, author, since, until)
+    }
     Page(
         tr("提交历史"),
         subtitle = listOfNotNull("$owner/$name", ref, path, author).joinToString(" / "),
         onSubtitleClick = { nav.push(Screen.Repo(owner, name)) },
         actions = {
             com.mobilegh.ui.components.OcButton(R.drawable.oc_repo, { nav.push(Screen.Repo(owner, name)) }, description = tr("打开仓库"))
+            MoreMenu(listOf(MenuAction(tr("刷新")) { pager.refresh() }))
         },
     ) { pad ->
         PagedList(pager, Modifier.padding(pad), itemKey = { it.sha }, header = {
@@ -137,7 +142,7 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
     val ctx = rememberCtx()
     val nav = LocalNav.current
     val g = Gh.c
-    val data = rememberLoader("commit") { GitHub.commit(owner, name, sha) }
+    val data = rememberBrowseLoader("commit", repoGroup(owner, name), "commit:$sha") { GitHub.commit(owner, name, sha, it) }
     val collapsed = retain("collapsed") { mutableStateMapOf<String, Boolean>() }
     // 链接里可能是分支名或 HEAD，加载后统一换成实际 SHA
     val sha = data.data?.sha?.takeIf { it.isNotBlank() } ?: sha
@@ -150,6 +155,7 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
             MoreMenu(buildList {
                 add(MenuAction(tr("打开仓库"), icon = R.drawable.oc_repo) { nav.push(Screen.Repo(owner, name)) })
                 add(MenuAction(tr("复制 SHA")) { ctx.copy(sha) })
+                add(MenuAction(tr("刷新")) { data.refresh() })
                 add(MenuAction(tr("浏览此版本的文件")) { nav.push(Screen.Files(owner, name, "", sha)) })
                 addLinkActions(ctx, "https://github.com/$owner/$name/commit/$sha")
             })

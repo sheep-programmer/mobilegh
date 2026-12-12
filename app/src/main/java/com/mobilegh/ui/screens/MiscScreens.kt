@@ -251,6 +251,7 @@ fun SettingsScreen() {
                         MenuRow(R.drawable.oc_log, tr("日志与诊断"), value = AppLog.entries.size.toString() + tr(" 条")) { nav.push(Screen.Logs) }
                         MenuRow(R.drawable.oc_trash, tr("清除缓存")) {
                             Api.clearCache()
+                            com.mobilegh.data.BrowseCache.clear()
                             ctx.cacheDir.listFiles()?.filter { it.name != "http" }?.forEach { it.deleteRecursively() }
                             ctx.toast(tr("缓存已清除"))
                         }
@@ -819,7 +820,6 @@ internal fun ActionsQuotaCard() {
                     }
                 }
             }
-            val refreshScope = rememberCoroutineScope()
             val refreshRotate = remember { Animatable(0f) }
             LaunchedEffect(billing.loading) {
                 if (billing.loading) {
@@ -854,10 +854,6 @@ internal fun ActionsQuotaCard() {
                                 webExtracted = null
                                 webExtractFailed = false
                                 billing.refresh()
-                                refreshScope.launch {
-                                    refreshRotate.snapTo(0f)
-                                    refreshRotate.animateTo(360f, tween(durationMillis = 550, easing = LinearEasing))
-                                }
                             }
                             .padding(horizontal = 11.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center,

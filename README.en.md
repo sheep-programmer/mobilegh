@@ -7,7 +7,7 @@ MobileGH is a native GitHub client for Android built with Kotlin and Jetpack Com
 ## Core Highlights
 
 - **Native reading**: READMEs, Issues, PRs, diffs, and Actions logs use native UI, with TOC navigation, syntax highlighting, image/table zoom, video, math, and SVG diagrams. An optional component provides on-device offline translation.
-- **Cache first**: Home favorites, stars, repository feeds, and Explore recommendations show existing content immediately after a cold start. Data refreshes silently in the background, and failures preserve the current content.
+- **Cached content appears first** on Home, Stars, repository feeds, and Explore, as well as when you reopen READMEs, source files, discussions, and issues. MobileGH restores previously loaded pages of discussions and comments. You can keep reading during automatic and manual refreshes.
 - **Complete collaboration**: Issues, PRs, Discussions, YAML forms, parent/sub-issues, dependencies, Saved Replies, attachment previews, inline reviews, code suggestions, per-commit diffs, and viewed-file sync.
 - **End-to-end Actions**: Jump to failed steps, search and export logs, dispatch or rerun workflows, approve deployments, and manage permissions, Secrets, Variables, Runners, and Caches. View Actions and storage quotas directly in the app.
 - **Repository and organization management**: Source reading, Blame, symbol outlines, branch comparisons, Release management, multi-file and Git LFS commits, repository import, plus native organization profile and avatar maintenance.
@@ -78,7 +78,7 @@ Every screenshot below was recaptured from v0.41.0 on an emulator using fictiona
 
 ## Download and sign in
 
-Requires **Android 8.0 (API 26) or later**. The current version is **v0.41.4**. See the latest Release for the ARM64 APK and per-ABI checksums. [Release notes](docs/RELEASE_v0.41.4.md)
+Requires **Android 8.0 (API 26) or later**. The current version is **v0.41.5**. See the latest Release for the ARM64 APK and per-ABI checksums. [Release notes](docs/RELEASE_v0.41.5.md)
 
 | Device | APK |
 | --- | --- |

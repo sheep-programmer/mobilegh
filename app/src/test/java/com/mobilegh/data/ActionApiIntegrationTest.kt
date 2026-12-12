@@ -90,6 +90,42 @@ class ActionApiIntegrationTest {
         }
     }.toString()
 
+    @Test fun streamingReadsRespectEmptyAndPendingResponsesAndUploadReturnsServerErrors() {
+        val paths = serve(listOf(204 to "", 202 to "", 200 to "contents", 503 to "unavailable")) {
+            assertNull(Api.streamJson("/empty") { error("empty response") })
+            val failure = runCatching { Api.streamJson("/pending") { error("pending response") } }.exceptionOrNull()
+            assertEquals(202, (failure as ApiException).code)
+            assertEquals("contents", Api.streamJson("/file") { it.bufferedReader().readText() })
+            val upload = Api.uploadRaw("/upload", "text/plain", 3, { "abc".byteInputStream() })
+            assertEquals(503, upload.code)
+            assertEquals("unavailable", upload.body)
+        }
+        assertEquals(listOf("/empty", "/pending", "/file", "/upload"), paths)
+    }
+
+    @Test fun listQueriesRetryOnceButMutationsAreNotReplayedAndLargeBodiesAreRejected() {
+        val login = Session.login
+        val token = Session.token
+        val tokenField = Session::class.java.getDeclaredField("token").apply { isAccessible = true }
+        val catalog = """{"data":{"viewer":{"login":"octo"},"user":{"lists":{"nodes":[],"pageInfo":{"hasNextPage":false},"totalCount":0}}}}"""
+        try {
+            Session.login = "octo"
+            tokenField.set(null, "local-test")
+            val account = checkNotNull(StarListAccount.current())
+            val paths = serve(listOf(503 to "", 200 to catalog, 503 to "", 200 to "x".repeat(4 * 1024 * 1024 + 1))) {
+                assertTrue(UserLists.lists(account, "octo").isEmpty())
+                val write = runCatching { UserLists.create(account, "List", "", false) }.exceptionOrNull()
+                assertEquals(503, (write as ApiException).code)
+                val large = runCatching { UserLists.lists(account, "octo") }.exceptionOrNull()
+                assertTrue(large is IllegalArgumentException && large.message.orEmpty().contains("上限"))
+            }
+            assertEquals(List(4) { "/graphql" }, paths)
+        } finally {
+            tokenField.set(null, token)
+            Session.login = login
+        }
+    }
+
     @Test fun failedSecondSecretPageIsNotPresentedAsTheWholeList() {
         // 第二页失败时若吞掉异常，界面会显示一份「好像只有 100 条」的密钥列表，用户会以为其余密钥丢了。
         val paths = serve(listOf(200 to secretPage(1, 100, total = 150), 500 to """{"message":"server exploded"}""")) {

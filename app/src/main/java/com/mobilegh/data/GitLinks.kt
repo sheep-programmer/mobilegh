@@ -9,6 +9,7 @@ import kotlinx.serialization.json.jsonPrimitive
 /** 链接里的网页地址与 GitHub 数据之间的对应：分支 / 路径分界、评论地址等，链接本身无法单独确定的部分靠这里去问 GitHub。 */
 object GitLinks {
     /** 解析出的结果：[ref] 是分支、标签或提交，[path] 是仓库内路径（根目录为空），[isDir] 表示目录 */
+    @Serializable
     data class Resolved(val ref: String, val path: String, val isDir: Boolean)
 
     @Serializable

@@ -50,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.data.GitHub
+import com.mobilegh.data.RepoWrite
 import com.mobilegh.data.Invitation
 import com.mobilegh.data.InvitationChanges
 import com.mobilegh.data.OrgMembership
@@ -64,8 +65,11 @@ import com.mobilegh.ui.components.GitHubWebLogin
 import com.mobilegh.nav.act
 import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
+import com.mobilegh.nav.Loader
 import com.mobilegh.nav.Pager
+import com.mobilegh.nav.retain
 import com.mobilegh.nav.rememberLoader
+import com.mobilegh.nav.rememberBrowseLoader
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.Tab
 import com.mobilegh.R
@@ -172,15 +176,17 @@ fun ReposTab() {
     var selectedOrg by rememberSaveable { mutableStateOf<String?>(null) }
     // 组织视图下的标签：0 仓库，1 组织动态
     var orgTab by rememberSaveable { mutableIntStateOf(0) }
-    val directory = rememberLoader("repo-orgs") { GitHub.orgAccess(it) }
+    val directory = rememberBrowseLoader("repo-orgs", RepoWrite.REPOS) { GitHub.orgAccess(it) }
     val orgs = directory.data?.orgs.orEmpty().map { it.login }
     val safeOrg = selectedOrg?.takeIf { it in orgs }
     val sortOption = SORTS[sort.coerceIn(0, SORTS.lastIndex)]
     val apiSort = if (sortOption.localOnly) "pushed" else sortOption.apiSort
     val apiDirection = if (sortOption.localOnly) "desc" else if (descending) "desc" else "asc"
+    val affiliation = filters[filter].second.takeUnless { filter == 3 }
+    val apiVisibility = vis[visibility].first
     val key = "repos:${Session.login.orEmpty()}:$filter:$apiSort:$apiDirection:$visibility"
-    val pager = rememberCachedRepoPager(key) { p, force ->
-        if (filter == 3) emptyList() else GitHub.myRepos(filters[filter].second, apiSort, vis[visibility].first, p, force, apiDirection)
+    val pager = rememberCachedRepoPager(key) { page, force ->
+        if (affiliation == null) emptyList() else GitHub.myRepos(affiliation, apiSort, apiVisibility, page, force, apiDirection)
     }
     // 新建、编辑、删除或 Fork 仓库后回到列表时自动静默刷新
     com.mobilegh.nav.OnRepoChanged(com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.REPOS) {
@@ -376,8 +382,8 @@ private fun OrganizationReposPanel(
     val nav = LocalNav.current
     val login = Session.login ?: return
     val apiSort = if (sortOption.localOnly) "pushed" else sortOption.apiSort
-    val repos = rememberLoader("org-repos:${orgs.joinToString(",")}:$apiSort") { GitHub.organizationRepos(orgs, apiSort, it) }
-    val events = rememberLoader("org-events:${orgs.joinToString(",")}") { GitHub.organizationEvents(login, orgs, it) }
+    val repos = rememberBrowseLoader("org-repos:${orgs.joinToString(",")}:$apiSort", RepoWrite.REPOS) { GitHub.organizationRepos(orgs, apiSort, it) }
+    val events = rememberBrowseLoader("org-events:${orgs.joinToString(",")}", "events") { GitHub.organizationEvents(login, orgs, it) }
     com.mobilegh.nav.OnRepoChanged(com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.REPOS) {
         repos.refreshSilently()
     }
@@ -677,7 +683,7 @@ private fun TemplatePicker(title: String, options: List<Pair<String?, String>>, 
 fun OrgsScreen() {
     val nav = LocalNav.current
     val g = Gh.c
-    val access = rememberLoader("myorgs") { GitHub.orgAccess(it) }
+    val access = rememberBrowseLoader("myorgs", RepoWrite.REPOS, "repo-orgs") { GitHub.orgAccess(it) }
     Page(tr("我的组织"), actions = {
         OcButton(R.drawable.oc_plus, { nav.push(Screen.CreateOrg) }, description = tr("新建组织"))
         OcButton(R.drawable.oc_shield_lock, { nav.push(Screen.OrgDiagnostics) })
@@ -703,13 +709,39 @@ fun OrgsScreen() {
     }
 }
 
+@Composable
+internal fun rememberInvitations(): Pair<Loader<List<Invitation>>, Loader<List<OrgMembership>>> {
+    val repoInv = rememberBrowseLoader("rinv", "invitations") { GitHub.repoInvitations(it) }
+    val orgInv = rememberBrowseLoader("oinv", "invitations") { GitHub.orgInvitations(it) }
+    val version by InvitationChanges.version.collectAsState()
+    val observed = retain("invitations:version") { mutableIntStateOf(version) }
+    LaunchedEffect(version) {
+        if (observed.intValue != version) {
+            observed.intValue = version
+            repoInv.refresh()
+            orgInv.refresh()
+        }
+    }
+    val generation = Session.generation
+    LaunchedEffect(repoInv.successVersion) {
+        if (repoInv.successVersion > 0) repoInv.data?.let { list ->
+            InvitationChanges.prune(generation, "r", list.mapTo(HashSet()) { it.id.toString() })
+        }
+    }
+    LaunchedEffect(orgInv.successVersion) {
+        if (orgInv.successVersion > 0) orgInv.data?.let { list ->
+            InvitationChanges.prune(generation, "o", list.mapTo(HashSet()) { it.organization.login })
+        }
+    }
+    return repoInv to orgInv
+}
+
 private fun launchInvitationMutation(
     ctx: android.content.Context,
     generation: Int,
     prefix: String,
     id: String,
     successToast: String,
-    onDone: () -> Unit,
     block: suspend () -> Unit,
 ) {
     InvitationChanges.markHidden(generation, prefix, id)
@@ -718,7 +750,6 @@ private fun launchInvitationMutation(
             block()
             if (Session.generation == generation) {
                 ctx.toast(successToast)
-                onDone()
             }
         } catch (e: CancellationException) {
             throw e
@@ -740,22 +771,8 @@ internal fun InvitationBlock() {
     val entry = LocalEntry.current
     val ctx = rememberCtx()
     val generation = entry.generation
-    val repoInv = rememberLoader("rinv") { GitHub.repoInvitations(true) }
-    val orgInv = rememberLoader("oinv") { runCatching { GitHub.orgInvitations(true) }.getOrDefault(emptyList()) }
-    val inviteVersion by InvitationChanges.version.collectAsState()
+    val (repoInv, orgInv) = rememberInvitations()
     val hidden by InvitationChanges.hidden.collectAsState()
-    LaunchedEffect(inviteVersion) {
-        if (inviteVersion > 0) {
-            repoInv.refreshSilently()
-            orgInv.refreshSilently()
-        }
-    }
-    LaunchedEffect(repoInv.data, repoInv.successVersion) {
-        repoInv.data?.let { list -> InvitationChanges.prune(generation, "r", list.mapTo(HashSet()) { it.id.toString() }) }
-    }
-    LaunchedEffect(orgInv.data, orgInv.successVersion) {
-        orgInv.data?.let { list -> InvitationChanges.prune(generation, "o", list.mapTo(HashSet()) { it.organization.login }) }
-    }
     val orgs = orgInv.data.orEmpty().filterNot { InvitationChanges.isHidden(hidden, generation, "o", it.organization.login) }
     val repos = repoInv.data.orEmpty().filterNot { InvitationChanges.isHidden(hidden, generation, "r", it.id.toString()) }
     if (orgs.isEmpty() && repos.isEmpty()) return
@@ -769,7 +786,6 @@ internal fun InvitationBlock() {
                     launchInvitationMutation(
                         ctx, generation, "o", m.organization.login,
                         trf("已加入 {0}", m.organization.login),
-                        onDone = { orgInv.refreshSilently() },
                     ) { GitHub.acceptOrg(m.organization.login) }
                 },
             )
@@ -781,14 +797,12 @@ internal fun InvitationBlock() {
                     launchInvitationMutation(
                         ctx, generation, "r", inv.id.toString(),
                         tr("已接受，现在可以在「仓库 → 协作」中找到它"),
-                        onDone = { repoInv.refreshSilently() },
                     ) { GitHub.acceptInvitation(inv.id) }
                 },
                 onDecline = {
                     launchInvitationMutation(
                         ctx, generation, "r", inv.id.toString(),
                         tr("已拒绝邀请"),
-                        onDone = { repoInv.refreshSilently() },
                     ) { GitHub.declineInvitation(inv.id) }
                 },
                 onOpen = { nav.push(Screen.Repo(inv.repository.owner.login, inv.repository.name)) },
@@ -810,22 +824,8 @@ fun InvitationsScreen() {
     val entry = LocalEntry.current
     val ctx = rememberCtx()
     val generation = entry.generation
-    val repoInv = rememberLoader("rinv") { GitHub.repoInvitations(true) }
-    val orgInv = rememberLoader("oinv") { runCatching { GitHub.orgInvitations(true) }.getOrDefault(emptyList()) }
-    val inviteVersion by InvitationChanges.version.collectAsState()
+    val (repoInv, orgInv) = rememberInvitations()
     val hidden by InvitationChanges.hidden.collectAsState()
-    LaunchedEffect(inviteVersion) {
-        if (inviteVersion > 0) {
-            repoInv.refreshSilently()
-            orgInv.refreshSilently()
-        }
-    }
-    LaunchedEffect(repoInv.data, repoInv.successVersion) {
-        repoInv.data?.let { list -> InvitationChanges.prune(generation, "r", list.mapTo(HashSet()) { it.id.toString() }) }
-    }
-    LaunchedEffect(orgInv.data, orgInv.successVersion) {
-        orgInv.data?.let { list -> InvitationChanges.prune(generation, "o", list.mapTo(HashSet()) { it.organization.login }) }
-    }
     Page(tr("待处理邀请")) { pad ->
         val list = repoInv.data
         when {
@@ -844,7 +844,6 @@ fun InvitationsScreen() {
                                     launchInvitationMutation(
                                         ctx, generation, "o", m.organization.login,
                                         trf("已加入 {0}", m.organization.login),
-                                        onDone = { orgInv.refreshSilently() },
                                     ) { GitHub.acceptOrg(m.organization.login) }
                                 },
                             )
@@ -860,14 +859,12 @@ fun InvitationsScreen() {
                                 launchInvitationMutation(
                                     ctx, generation, "r", inv.id.toString(),
                                     tr("已接受，现在可以在「仓库 → 协作」中找到它"),
-                                    onDone = { repoInv.refreshSilently() },
                                 ) { GitHub.acceptInvitation(inv.id) }
                             },
                             onDecline = {
                                 launchInvitationMutation(
                                     ctx, generation, "r", inv.id.toString(),
                                     tr("已拒绝邀请"),
-                                    onDone = { repoInv.refreshSilently() },
                                 ) { GitHub.declineInvitation(inv.id) }
                             },
                             onOpen = { nav.push(Screen.Repo(inv.repository.owner.login, inv.repository.name)) },

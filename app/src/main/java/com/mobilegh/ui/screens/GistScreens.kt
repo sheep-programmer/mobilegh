@@ -51,6 +51,9 @@ import com.mobilegh.R
 import com.mobilegh.data.Comment
 import com.mobilegh.data.DraftValue
 import com.mobilegh.data.Gist
+import com.mobilegh.data.Api
+import com.mobilegh.data.BrowseCache
+import com.mobilegh.data.BrowseCodec
 import com.mobilegh.data.GistDraftFile
 import com.mobilegh.data.GitHub
 import com.mobilegh.data.Session
@@ -63,7 +66,9 @@ import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.refreshRetained
 import com.mobilegh.nav.rememberLoader
-import com.mobilegh.nav.rememberPager
+import com.mobilegh.nav.rememberBrowsePager
+import com.mobilegh.nav.rememberBrowseLoader
+import com.mobilegh.nav.Loader
 import com.mobilegh.nav.retain
 import com.mobilegh.nav.write
 import com.mobilegh.ui.components.Avatar
@@ -99,8 +104,6 @@ import com.mobilegh.ui.components.syntaxColors
 import com.mobilegh.ui.components.toast
 import com.mobilegh.ui.theme.CodeStyle
 import com.mobilegh.ui.theme.Gh
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 
@@ -113,8 +116,8 @@ fun GistsScreen(login: String?) {
     val own = login == null || login.equals(Session.login, ignoreCase = true)
     var tab by rememberSaveable { mutableIntStateOf(0) }
     // 自己的列表走 /gists，才能包含私密 Gist
-    val mine = rememberPager("gists:$login") { p, f -> GitHub.gists(if (own) null else login, p, f) }
-    val starred = rememberPager("gists:starred") { p, f -> GitHub.starredGists(p, f) }
+    val mine = rememberBrowsePager("gists:$login", "gists", cacheKey = "list:$login:$own") { p, f -> GitHub.gists(if (own) null else login, p, f) }
+    val starred = rememberBrowsePager("gists:starred", "gists") { p, f -> GitHub.starredGists(p, f) }
     Page(
         "Gists", subtitle = login ?: Session.login,
         actions = {
@@ -171,15 +174,20 @@ fun GistDetailScreen(id: String) {
     val entry = LocalEntry.current
     val ctx = rememberCtx()
     val sc = syntaxColors(g)
-    val gist = rememberLoader("gist:${g.dark}") { f ->
-        val d = GitHub.gist(id, f)
-        d to withContext(Dispatchers.Default) {
-            d.files.values.map { file -> file.filename to highlightLines(file.content.orEmpty(), file.filename, sc) }
+    val gist = retain("gist:${g.dark}") { current ->
+        fun render(value: Gist) = value to value.files.values.map { file ->
+            file.filename to highlightLines(file.content.orEmpty(), file.filename, sc)
         }
+        val codec = BrowseCodec<Pair<Gist, List<Pair<String, List<AnnotatedString>>>>>(
+            { Api.plain.encodeToString(it.first) },
+            { render(Api.plain.decodeFromString<Gist>(it)) },
+        )
+        Loader(current.scope) { force -> render(GitHub.gist(id, force)) }
+            .cached(BrowseCache.slot("gists", "gist:$id:${g.dark}", codec)).also { it.load() }
     }
     val signedIn = Session.token != null
-    val starState = rememberLoader("gist:star") { if (Session.token == null) false else GitHub.isGistStarred(id) }
-    val comments = rememberLoader("gist:comments") { f ->
+    val starState = rememberBrowseLoader("gist:star", "gists", "star:$id") { if (Session.token == null) false else GitHub.isGistStarred(id) }
+    val comments = rememberBrowseLoader("gist:comments", "gists", "comments:$id") { f ->
         // 正常情况下 full+json 已带 body_html；缺失时用 /markdown 补渲染，失败则按纯文本显示
         GitHub.gistComments(id, f).map { c ->
             if (!c.bodyHtml.isNullOrBlank() || c.body.isNullOrBlank()) c

@@ -78,7 +78,7 @@ fun CodeSearchResults(query: String, highlight: String = query) {
     val incomplete = pager.metadata.incomplete
     PagedList(pager, itemKey = { "${it.repository.fullName}:${it.path}" }, empty = tr("没有找到匹配的代码"), header = {
         item {
-            Text(trf("搜索默认分支中的代码 · {0} 个结果", total), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Gh.c.fgMuted, fontSize = 12.sp)
+            Text(trf("在默认分支找到 {0} 个结果", total), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Gh.c.fgMuted, fontSize = 12.sp)
             if (incomplete || total > 1000) Text(tr("GitHub 返回了部分结果，请添加仓库、路径或语言条件缩小范围"), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Gh.c.attention, fontSize = 12.sp)
         }
     }) { hit ->
@@ -142,7 +142,7 @@ fun FileFinderScreen(owner: String, name: String, ref: String?) {
         "Gradle" to ".gradle", "package.json" to "package.json", "Dockerfile" to "Dockerfile", "YAML" to ".yml",
     )
     Page(
-        tr("查找文件"), subtitle = "$owner/$name · ${ref ?: tr("默认分支")}",
+        tr("查找文件"), subtitle = "$owner/$name  ${ref ?: tr("默认分支")}",
         actions = {
             // 文件名找不到时，可以直接按代码内容搜
             OcButton(R.drawable.oc_code, { nav.push(Screen.CodeSearch(owner, name)) }, description = tr("搜索代码内容"))
@@ -173,19 +173,19 @@ fun FileFinderScreen(owner: String, name: String, ref: String?) {
                     )
                     if (query != null) FileSearchResults(owner, name, query)
                 }
-                data == null -> Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                data == null -> Column(Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 6.dp)) {
                     // 整棵文件树是一次递归请求，大仓库会慢：先给进度，也可以直接输入用 GitHub 搜索，或按目录浏览
                     if (index.error != null) InlineError(index.error!!) { index.refresh() }
                     else {
                         Text(tr("正在读取仓库文件树…输入关键词或点上面的预设，可以直接用 GitHub 搜索"), fontSize = 12.sp, color = Gh.c.fgMuted)
-                        Loading(Modifier.fillMaxWidth().height(40.dp))
                     }
                     GhButton(tr("先浏览目录"), Modifier.fillMaxWidth().padding(top = 4.dp), icon = R.drawable.oc_file_directory) {
                         nav.push(Screen.Files(owner, name, "", ref))
                     }
+                    if (index.error == null) Loading(Modifier.fillMaxWidth().weight(1f))
                 }
                 else -> Column(Modifier.weight(1f)) {
-                    Text(trf("{0} 个匹配路径 · {1}", matches.count, data.commit.take(7)), Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = Gh.c.fgMuted, fontSize = 12.sp)
+                    Text(trf("在 {1} 中找到 {0} 个匹配路径", matches.count, data.commit.take(7)), Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = Gh.c.fgMuted, fontSize = 12.sp)
                     if (matches.count > matches.entries.size) Text(trf("显示前 {0} 项，请继续输入以缩小范围", matches.entries.size), Modifier.padding(horizontal = 16.dp), color = Gh.c.fgMuted, fontSize = 12.sp)
                     if (matches.entries.isEmpty()) EmptyState(tr("没有匹配的文件或目录"), R.drawable.oc_search, action = if (input.isNotBlank()) tr("清除输入") else null) { input = "" }
                     else ScrollbarLazyColumn {
@@ -245,7 +245,7 @@ fun BlameScreen(owner: String, name: String, path: String, ref: String?) {
                 val line = lineInput.toIntOrNull()
                 val ranges = if (lineInput.isBlank()) data.ranges else listOfNotNull(line?.let(data::rangeFor))
                 Column(Modifier.fillMaxSize()) {
-                    Text("$owner/$name · ${data.commit.take(7)}", Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = Gh.c.fgMuted, fontSize = 12.sp)
+                    Text("$owner/$name  ${data.commit.take(7)}", Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = Gh.c.fgMuted, fontSize = 12.sp)
                     data.sourceNote?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Gh.c.attention, fontSize = 12.sp) }
                     if (ranges.isEmpty()) {
                         EmptyState(
@@ -259,9 +259,9 @@ fun BlameScreen(owner: String, name: String, path: String, ref: String?) {
                                     Row(Modifier.fillMaxWidth().clickable { nav.push(Screen.CommitDetail(owner, name, range.commit)) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Avatar(range.avatar, 28.dp)
                                         Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                                            Text(trf("{0} · {1}–{2} 行", range.author, range.start, range.end), color = Gh.c.fg, fontSize = 13.sp)
+                                            Text(trf("{0}  第 {1}–{2} 行", range.author, range.start, range.end), color = Gh.c.fg, fontSize = 13.sp)
                                             Text(range.message, color = Gh.c.accent, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                            Text("${range.commit.take(7)} · ${relTime(range.date)}", color = Gh.c.fgMuted, fontSize = 11.sp)
+                                            Text("${range.commit.take(7)}  ${relTime(range.date)}", color = Gh.c.fgMuted, fontSize = 11.sp)
                                         }
                                     }
                                     HDivider()

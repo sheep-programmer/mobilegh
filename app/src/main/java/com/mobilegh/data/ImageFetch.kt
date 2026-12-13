@@ -5,14 +5,16 @@ import android.os.SystemClock
 import okhttp3.CacheControl
 import okhttp3.Dispatcher
 import okhttp3.Request
+import okio.ByteString.Companion.encodeUtf8
+import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
 import java.lang.ref.WeakReference
-import java.security.MessageDigest
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +29,7 @@ import com.mobilegh.i18n.tr
  * - 依次尝试 [Net.imageCandidates] 给出的所有节点，按「这类图片上成功过的节点」优先
  * - 校验返回内容确实是图片：有些镜像出错时会返回 200 + HTML 页面，直接交给 WebView 会显示裂图
  * - 内存里缓存原始字节，查看器和保存不用重新下载
- * - 增加持久化磁盘缓存：下载过的图片与图标跨界面、跨重启瞬间直出（0ms）
+ * - 下载过的图片和图标在重启后仍可从磁盘缓存读取
  * - 优化首轮竞速：直连 (DIRECT) 总是参与前排并发竞速，网络良好时无需白等镜像队列
  * - 同一张图同时被多处请求时只下载一次；刚失败过的图片短时间内不再重试
  */
@@ -53,24 +55,18 @@ object ImageFetch {
     private var explicitDiskDir: File? = null
 
     private const val MAX_DISK_CACHE_BYTES = 80L * 1024 * 1024 // 80 MB
-    private var lastTrimTime = 0L
+    private val lastTrimTime = AtomicLong()
 
     fun init(cacheDir: File) {
         explicitDiskDir = File(cacheDir, "image_cache").also { if (!it.exists()) it.mkdirs() }
     }
 
     private fun resolveDiskDir(): File? {
-        val d = explicitDiskDir ?: runCatching { Api.cacheDir }.getOrNull()?.let { File(it, "image_cache") }
-        if (d != null && !d.exists()) {
-            runCatching { d.mkdirs() }
-        }
-        return d?.takeIf { it.exists() && it.isDirectory }
+        val dir = explicitDiskDir ?: runCatching { Api.cacheDir }.getOrNull()?.let { File(it, "image_cache") }
+        return dir?.takeIf { it.isDirectory || it.mkdirs() || it.isDirectory }
     }
 
-    private fun diskKey(url: String): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        return md.digest(url.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
-    }
+    private fun diskKey(url: String): String = url.encodeUtf8().sha256().hex()
 
     private fun diskTarget(target: String, account: String?): String {
         val host = ImageContent.parseUrl(target)?.first
@@ -80,33 +76,49 @@ object ImageFetch {
         } else target
     }
 
+    private val diskOperations = ConcurrentHashMap<String, CountDownLatch>()
+
+    private inline fun <T> withDiskFile(name: String, wait: Boolean = true, block: () -> T): T? {
+        val done = CountDownLatch(1)
+        while (true) {
+            val running = diskOperations.putIfAbsent(name, done) ?: break
+            if (!wait) return null
+            running.await()
+        }
+        try {
+            return block()
+        } finally {
+            diskOperations.remove(name, done)
+            done.countDown()
+        }
+    }
+
     private fun readDiskCache(entry: Entry): Result? {
         val dir = resolveDiskDir() ?: return null
-        val file = File(dir, diskKey(entry.diskTarget))
-        if (!file.exists() || !file.isFile) return null
-        return try {
-            val bytes = file.readBytes()
-            if (bytes.size < 2) {
-                file.delete()
-                return null
+        val file = File(dir, entry.fileName)
+        if (Thread.currentThread().isInterrupted || !file.isFile) return null
+        val result = try {
+            DataInputStream(file.inputStream().buffered()).use { input ->
+                val size = file.length()
+                if (size !in 2L..MAX_BYTES.toLong()) return@use null
+                val mimeLength = input.readUnsignedByte()
+                val length = size.toInt() - 1 - mimeLength
+                if (length <= 0) return@use null
+                val mime = if (mimeLength == 0) null else {
+                    ByteArray(mimeLength).also(input::readFully).toString(Charsets.UTF_8)
+                }
+                val bytes = ByteArray(length).also(input::readFully)
+                if (Thread.currentThread().isInterrupted) return null
+                if (mimeOf(entry.target, bytes) == null) null else Result(bytes, mime)
             }
-            val mimeLen = bytes[0].toInt() and 0xFF
-            if (bytes.size < 1 + mimeLen) {
-                file.delete()
-                return null
-            }
-            val mime = if (mimeLen > 0) String(bytes, 1, mimeLen, Charsets.UTF_8) else null
-            val imgBytes = bytes.copyOfRange(1 + mimeLen, bytes.size)
-            if (imgBytes.isEmpty() || mimeOf(entry.target, imgBytes) == null) {
-                file.delete()
-                return null
-            }
-            file.setLastModified(System.currentTimeMillis())
-            Result(imgBytes, mime)
-        } catch (_: Throwable) {
-            file.delete()
+        } catch (_: IOException) {
             null
+        } catch (_: OutOfMemoryError) {
+            return null
         }
+        if (Thread.currentThread().isInterrupted) return null
+        if (result == null) file.delete() else file.setLastModified(System.currentTimeMillis())
+        return result
     }
 
     private fun writeDiskCache(version: Version, result: Result) {
@@ -114,37 +126,44 @@ object ImageFetch {
         try {
             val mimeBytes = (result.mime ?: "").toByteArray(Charsets.UTF_8)
             if (mimeBytes.size > 255) return
-            val total = 1 + mimeBytes.size + result.bytes.size
-            if (total > MAX_BYTES) return
-            val buf = ByteArray(total)
-            buf[0] = mimeBytes.size.toByte()
-            System.arraycopy(mimeBytes, 0, buf, 1, mimeBytes.size)
-            System.arraycopy(result.bytes, 0, buf, 1 + mimeBytes.size, result.bytes.size)
-            val file = File(dir, diskKey(version.entry.diskTarget))
+            if (1 + mimeBytes.size + result.bytes.size > MAX_BYTES) return
+            val file = File(dir, version.entry.fileName)
             val tmp = File(dir, "${file.name}.${System.nanoTime()}.tmp")
             try {
-                tmp.writeBytes(buf)
-                version.ifCurrent { check(tmp.renameTo(file)) { "image cache rename failed" } }
+                tmp.outputStream().buffered().use { output ->
+                    output.write(mimeBytes.size)
+                    output.write(mimeBytes)
+                    output.write(result.bytes)
+                }
+                withDiskFile(file.name) {
+                    if (Thread.currentThread().isInterrupted || version.ifCurrent { true } != true) return
+                    check(tmp.renameTo(file)) { "image cache rename failed" }
+                }
             } finally {
                 if (tmp.exists()) tmp.delete()
             }
             trimDiskCacheIfNeeded(dir)
+        } catch (error: InterruptedException) {
+            throw error
         } catch (_: Throwable) {
         }
     }
 
     private fun trimDiskCacheIfNeeded(dir: File) {
         val now = SystemClock.elapsedRealtime()
-        if (now - lastTrimTime < 60_000L) return
-        lastTrimTime = now
+        val previous = lastTrimTime.get()
+        if (now - previous < 60_000L || !lastTrimTime.compareAndSet(previous, now)) return
         runCatching {
             val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") } ?: return
             var total = files.sumOf { it.length() }
             if (total > MAX_DISK_CACHE_BYTES) {
-                val sorted = files.sortedBy { it.lastModified() }
-                for (f in sorted) {
-                    val len = f.length()
-                    if (f.delete()) total -= len
+                val sorted = files.map { it to it.lastModified() }.sortedBy { it.second }
+                for ((file, modified) in sorted) {
+                    withDiskFile(file.name, wait = false) {
+                        if (file.lastModified() != modified) return@withDiskFile
+                        val length = file.length()
+                        if (file.delete()) total -= length
+                    }
                     if (total <= MAX_DISK_CACHE_BYTES * 0.75) break
                 }
             }
@@ -194,7 +213,7 @@ object ImageFetch {
     /** 这张图上次是从哪个节点拿到的。字节缓存被淘汰后重下时直接命中正确的节点 */
     private val nodeMemo = object : LruCache<String, Pair<Long, String>>(MAX_NODE_MEMO) {}
 
-    internal class InFlight(val background: Boolean) {
+    internal class InFlight(val background: Boolean, val force: Boolean = false) {
         private val latch = CountDownLatch(1)
         var result: Result? = null
         var interrupted = false
@@ -207,8 +226,10 @@ object ImageFetch {
         val key: String,
         val generation: Int,
         val account: String?,
-        val diskTarget: String,
+        diskTarget: String,
     ) {
+        val fileName by lazy(LazyThreadSafetyMode.PUBLICATION) { diskKey(diskTarget) }
+        @Volatile
         var current = Version(this)
     }
 
@@ -219,6 +240,7 @@ object ImageFetch {
         internal var refreshPending = refreshId != 0L
         internal var refreshFailed = false
         internal var replaceDecoded = refreshPending
+        internal var byteRevision = 0L
 
         inline fun <T> ifCurrent(block: () -> T): T? = synchronized(entry) {
             if (entry.current === this && sessionMatches(entry.generation, entry.account)) block() else null
@@ -246,10 +268,8 @@ object ImageFetch {
         }
     }
 
-    internal fun version(url: String, generation: Int = Session.generation, account: String? = Session.login): Version {
-        val entry = entry(url, generation, account)
-        return synchronized(entry) { entry.current }
-    }
+    internal fun version(url: String, generation: Int = Session.generation, account: String? = Session.login): Version =
+        entry(url, generation, account).current
 
     internal fun beginReadmeRefresh(url: String, generation: Int, account: String?, refreshId: Long): Version? {
         if (!sessionMatches(generation, account)) return null
@@ -267,14 +287,33 @@ object ImageFetch {
 
     fun cached(url: String): Result? = cached(version(url))
 
-    internal fun cached(version: Version): Result? = version.ifCurrent {
-        val key = version.key
-        val result = cache.get(key)
-        if (result != null && SystemClock.elapsedRealtime() - result.fetchedAt <= CACHE_TTL_MS) {
-            return@ifCurrent result
+    private fun memory(version: Version): Result? {
+        val result = version.flight?.result ?: cache.get(version.key) ?: return null
+        if (SystemClock.elapsedRealtime() - result.fetchedAt <= CACHE_TTL_MS) return result
+        cache.remove(version.key)
+        return null
+    }
+
+    internal fun cached(version: Version): Result? {
+        if (Thread.currentThread().isInterrupted) return null
+        val revision = version.ifCurrent {
+            memory(version)?.let { return it }
+            if (version.flight?.force == true) return null
+            version.byteRevision
+        } ?: return null
+        return withDiskFile(version.entry.fileName) {
+            version.ifCurrent {
+                memory(version)?.let { return it }
+                if (version.byteRevision != revision || Thread.currentThread().isInterrupted) return null
+            } ?: return null
+            val disk = readDiskCache(version.entry)
+            version.ifCurrent {
+                if (Thread.currentThread().isInterrupted) return null
+                memory(version)?.let { return it }
+                if (version.byteRevision != revision) return null
+                disk?.also { cache.put(version.key, it) }
+            }
         }
-        if (result != null) cache.remove(key)
-        readDiskCache(version.entry)?.also { cache.put(key, it) }
     }
 
     /**
@@ -284,16 +323,33 @@ object ImageFetch {
      */
     fun fetchResilient(url: String, force: Boolean = false): Result? = fetchResilient(version(url), force)
 
-    internal fun fetchResilient(version: Version, force: Boolean = false, readme: Boolean = false): Result? =
-        fetch(version, force, background = false, readme = readme)
+    internal fun fetchResilient(
+        version: Version,
+        force: Boolean = false,
+        readme: Boolean = false,
+        diskChecked: Boolean = false,
+    ): Result? = fetch(version, force, background = false, readme = readme, diskChecked = diskChecked)
 
-    private fun fetch(version: Version, force: Boolean, background: Boolean, readme: Boolean = false): Result? {
+    private fun fetch(
+        version: Version,
+        force: Boolean,
+        background: Boolean,
+        readme: Boolean = false,
+        diskChecked: Boolean = false,
+    ): Result? {
         val target = version.entry.target
         val key = version.key
         if (Thread.currentThread().isInterrupted) return null
-        val own = InFlight(background)
+        val own = InFlight(background, force)
         val running = version.ifCurrent {
-            if (readme && version.refreshFailed) null else version.flight ?: own.also { version.flight = it }
+            if (readme && version.refreshFailed) return null
+            version.flight ?: own.also {
+                if (force && !version.refreshPending) {
+                    version.byteRevision++
+                    cache.remove(key)
+                }
+                version.flight = it
+            }
         } ?: return null
         if (running !== own) {
             running.await()
@@ -305,13 +361,14 @@ object ImageFetch {
         try {
             val refresh = version.ifCurrent { version.refreshPending } ?: return null
             if (force || refresh) {
-                version.ifCurrent {
-                    failed.remove(key)
-                    if (!refresh) cache.remove(key)
-                }
+                version.ifCurrent { failed.remove(key) }
                 Net.clearImageTransientFailures(target)
             } else {
-                cached(version)?.let { own.result = it; return it }
+                val hit = if (diskChecked) version.ifCurrent { memory(version) } else cached(version)
+                if (hit != null) {
+                    return version.ifCurrent { hit.also { own.result = it } }
+                }
+                if (Thread.currentThread().isInterrupted) return null
                 if (recentFailure(key) != null) return null
             }
             var route = AppNetwork.routeChange
@@ -331,6 +388,7 @@ object ImageFetch {
                 }
                 own.result = r
                 if (r != null) {
+                    version.byteRevision++
                     failed.remove(key)
                     cache.put(key, r)
                 } else if (!background || refresh) {
@@ -427,9 +485,7 @@ object ImageFetch {
     private fun isOfficialCandidate(node: String): Boolean = node == Net.DIRECT.id || node == Net.GITHUB_API_ID
 
     /**
-     * 将直连 (DIRECT) 及官方 API (GITHUB_API) 纳入前排首轮竞速窗口中，
-     * 确保在直连可用或官方 API 可用时，能够在首轮 100~300ms 内瞬间胜出返回，
-     * 免去在长队后面白白等待几十个代理超时。
+     * 直连 (DIRECT) 和官方 API (GITHUB_API) 进入首轮竞速，无需等待前面的代理超时。
      */
     internal fun prioritizeRaceCandidates(
         candidates: List<Pair<String, String>>,

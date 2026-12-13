@@ -43,7 +43,7 @@ class ExperienceRegressionTest {
         }
         compose.onNodeWithContentDescription("最少 Star：不限").performScrollTo().performClick()
         compose.onNodeWithText("10000 以上").performClick()
-        compose.onNodeWithText("应用 · 1").assertIsDisplayed().performClick()
+        compose.onNodeWithText("应用 (1)").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(10000, applied?.minStars) }
     }
 

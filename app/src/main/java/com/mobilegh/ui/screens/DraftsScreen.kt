@@ -50,17 +50,17 @@ internal fun draftLabel(context: String): String {
     val repo = rest.substringBefore(':')
     val num = rest.substringAfter(':', "").substringBefore(':')
     return when (kind) {
-        "new-issue" -> trf("新建 Issue · {0}", repo)
-        "comment" -> trf("评论 · {0}#{1}", repo, num)
-        "review" -> trf("审查意见 · {0}#{1}", repo, num)
-        "review-new", "review-edit", "review-reply" -> trf("行内评论 · {0}#{1}", repo, num)
-        "new-pull" -> trf("新建 Pull Request · {0}", repo)
-        "release" -> trf("Release · {0}", repo)
-        "new-discussion" -> trf("新建讨论 · {0}", repo)
-        "discussion" -> trf("讨论回复 · {0}#{1}", repo, num)
-        "gist-comment" -> trf("Gist 评论 · {0}", rest)
-        "new-file" -> trf("新建文件 · {0}", repo)
-        "edit-file" -> trf("编辑文件 · {0}/{1}", repo, num)
+        "new-issue" -> trf("新建 Issue：{0}", repo)
+        "comment" -> trf("评论：{0}#{1}", repo, num)
+        "review" -> trf("审查意见：{0}#{1}", repo, num)
+        "review-new", "review-edit", "review-reply" -> trf("行内评论：{0}#{1}", repo, num)
+        "new-pull" -> trf("新建 Pull Request：{0}", repo)
+        "release" -> trf("Release：{0}", repo)
+        "new-discussion" -> trf("新建讨论：{0}", repo)
+        "discussion" -> trf("讨论回复：{0}#{1}", repo, num)
+        "gist-comment" -> trf("Gist 评论：{0}", rest)
+        "new-file" -> trf("新建文件：{0}", repo)
+        "edit-file" -> trf("编辑文件：{0}/{1}", repo, num)
         else -> context
     }
 }

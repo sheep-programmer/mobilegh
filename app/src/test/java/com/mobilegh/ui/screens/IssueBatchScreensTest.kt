@@ -35,9 +35,9 @@ class IssueBatchScreensTest {
     }
 
     @Test fun draftLabelsDescribeLocation() {
-        assertEquals("新建 Issue · o/r", draftLabel("new-issue:o/r"))
-        assertEquals("评论 · o/r#12", draftLabel("comment:o/r:12"))
-        assertEquals("编辑文件 · o/r/src/A.kt", draftLabel("edit-file:o/r:src/A.kt:abc"))
+        assertEquals("新建 Issue：o/r", draftLabel("new-issue:o/r"))
+        assertEquals("评论：o/r#12", draftLabel("comment:o/r:12"))
+        assertEquals("编辑文件：o/r/src/A.kt", draftLabel("edit-file:o/r:src/A.kt:abc"))
         assertEquals("unknown:thing", draftLabel("unknown:thing"))
     }
 

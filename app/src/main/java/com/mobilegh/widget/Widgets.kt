@@ -216,7 +216,7 @@ private fun ContributionContent(ctx: Context, state: Load<ContribSnapshot>, mask
                 }
                 is Load.Ready -> {
                     val s = state.value
-                    Header(R.drawable.oc_mark_github, trf("{0} 次贡献", fmtCount(s.total)), trf("近 {0} 周 · @{1}", WidgetStore.WEEKS, s.login))
+                    Header(R.drawable.oc_mark_github, trf("{0} 次贡献", fmtCount(s.total)), trf("@{1} 近 {0} 周的贡献", WidgetStore.WEEKS, s.login))
                     Spacer(GlanceModifier.height(8.dp))
                     // 每个等级一张遮罩图，按 Primer 颜色着色后叠放；颜色来自资源，随系统深浅色切换。
                     Box(GlanceModifier.fillMaxWidth().defaultWeight(), contentAlignment = Alignment.Center) {

@@ -31,7 +31,7 @@ class UploadProgressUiTest {
     @Test fun readingShowsActualByteProgress() {
         render(UploadProgress(1, 4, 250, 1000, "a.txt"))
         assertEquals(0.25f, range().current)
-        compose.onNodeWithText("1/4 个文件 · 250 B / 1000 B", substring = true).assertExists()
+        compose.onNodeWithText("1/4 个文件  250 B / 1000 B", substring = true).assertExists()
     }
 
     @Test fun sendingDoesNotReuseReadingPercentage() {

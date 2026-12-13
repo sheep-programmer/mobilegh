@@ -87,6 +87,7 @@ internal class BrowseStore(
     private val memory = LinkedHashMap<String, MemoryEntry>(64, 0.75f, true)
     private var memoryBytes = 0
     private val pending = mutableMapOf<String, MemoryEntry>()
+    private val invalidating = mutableSetOf<Long>()
     private val revisions = mutableMapOf<String, Long>()
     private var revision = 0L
     private var cleared = 0L
@@ -135,16 +136,22 @@ internal class BrowseStore(
     }
 
     suspend fun <T> read(slot: BrowseSlot<T>): BrowseValue<T>? {
-        val version = slot.version()
-        return withContext(disk) {
-            val ticket = Decode(slot.key)
-            synchronized(this@BrowseStore) {
-                if (!slot.current() || slot.version() != version) return@withContext null
-                peek(slot)?.let { return@withContext it }
-                decoding.add(ticket)
-            }
-            val file = File(directory, slot.key)
-            try {
+        val ticket = Decode(slot.key)
+        val version: Long
+        val dispatcher = synchronized(this) {
+            version = slot.version()
+            decoding.add(ticket)
+            val ready = snapshotKeys?.contains(slot.key) == true && slot.key !in pending && version !in invalidating
+            if (ready) readers else disk
+        }
+        val file = File(directory, slot.key)
+        try {
+            return withContext(dispatcher) {
+                synchronized(this@BrowseStore) {
+                    if (!slot.current() || slot.version() != version) return@withContext null
+                    peek(slot)?.let { return@withContext it }
+                    if (ticket !in decoding) return@withContext null
+                }
                 val size = file.length()
                 if (size !in 1..MAX_ENTRY_BYTES || !file.isFile) return@withContext null
                 val savedAt = file.lastModified()
@@ -155,14 +162,19 @@ internal class BrowseStore(
                         remember(slot.key, MemoryEntry(it, size.toInt()))
                     }
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                if (synchronized(this@BrowseStore) { ticket in decoding }) runCatching { file.delete() }
-                peek(slot)
-            } finally {
-                synchronized(this@BrowseStore) { decoding.remove(ticket) }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return withContext(disk) {
+                val canDelete = synchronized(this@BrowseStore) {
+                    ticket in decoding && slot.current() && slot.version() == version
+                }
+                if (canDelete) runCatching { file.delete() }
+                peek(slot)
+            }
+        } finally {
+            synchronized(this) { decoding.remove(ticket) }
         }
     }
 
@@ -178,21 +190,24 @@ internal class BrowseStore(
         pending[key] = entry
         writer.launch {
             runCatching {
-                synchronized(this@BrowseStore) {
-                    if (pending[key] !== entry) return@launch
-                    pending.remove(key)
+                try {
+                    if (synchronized(this@BrowseStore) { pending[key] !== entry }) return@launch
+                    val bytes = slot.codec.encode(data).encodeToByteArray()
+                    synchronized(this@BrowseStore) {
+                        if (memory[key] === entry) remember(key, MemoryEntry(entry.snapshot, bytes.size))
+                    }
+                    val target = File(directory, key)
+                    if (bytes.size > MAX_ENTRY_BYTES) {
+                        target.delete()
+                        return@launch
+                    }
+                    target.replaceSnapshot(bytes, savedAt)
+                    bytesUntilTrim -= bytes.size
+                } finally {
+                    synchronized(this@BrowseStore) {
+                        if (pending[key] === entry) pending.remove(key)
+                    }
                 }
-                val bytes = slot.codec.encode(data).encodeToByteArray()
-                synchronized(this@BrowseStore) {
-                    if (memory[key] === entry) remember(key, MemoryEntry(entry.snapshot, bytes.size))
-                }
-                val target = File(directory, key)
-                if (bytes.size > MAX_ENTRY_BYTES) {
-                    target.delete()
-                    return@launch
-                }
-                target.replaceSnapshot(bytes, savedAt)
-                bytesUntilTrim -= bytes.size
                 if (bytesUntilTrim <= 0) trim()
             }
         }
@@ -203,7 +218,8 @@ internal class BrowseStore(
     @Synchronized
     fun invalidate(prefixes: List<String>, keepData: Boolean) {
         fun matches(key: String) = prefixes.any { key.startsWith(it) }
-        revision++
+        val invalidation = ++revision
+        invalidating.add(invalidation)
         if ("" in prefixes) {
             cleared = revision
             revisions.clear()
@@ -231,6 +247,7 @@ internal class BrowseStore(
                     }
                 }
             }
+            synchronized(this@BrowseStore) { invalidating.remove(invalidation) }
         }
     }
 

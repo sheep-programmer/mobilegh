@@ -110,7 +110,7 @@ object ShareCardRenderer {
             textSize = 26f
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         }
-        val titleText = "$owner/$name · $path (L$startLine-$endLine)"
+        val titleText = "$owner/$name/$path (L$startLine-$endLine)"
         val maxTitleW = cardW - 160f
         val clippedTitle = android.text.TextUtils.ellipsize(titleText, titlePaint, maxTitleW, android.text.TextUtils.TruncateAt.MIDDLE).toString()
         canvas.drawText(clippedTitle, outerPad + 132f, dotY + 9f, titlePaint)
@@ -145,7 +145,7 @@ object ShareCardRenderer {
             color = p.fgMuted
             textSize = 22f
         }
-        canvas.drawText("github.com/$owner/$name · MobileGH", outerPad + innerPad, footerTop + 42f, footerPaint)
+        canvas.drawText("github.com/$owner/$name  MobileGH", outerPad + innerPad, footerTop + 42f, footerPaint)
         return bmp
     }
 
@@ -224,7 +224,7 @@ object ShareCardRenderer {
             color = p.fgMuted
             textSize = 22f
         }
-        canvas.drawText("github.com/$fullName · MobileGH", outerPad + innerPad, outerPad + cardH - 28f, footerPaint)
+        canvas.drawText("github.com/$fullName  MobileGH", outerPad + innerPad, outerPad + cardH - 28f, footerPaint)
         return bmp
     }
 

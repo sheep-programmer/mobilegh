@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -90,6 +92,21 @@ class LinkNavigationTest {
             .performTextInput("github.com/octocat/Hello-World/issues/42")
         compose.onNodeWithContentDescription("搜索").performClick()
         compose.runOnIdle { assertEquals(Screen.IssueDetail("octocat", "Hello-World", 42, false), nav.top.screen) }
+    }
+
+    @Test fun qualifierCompletionPreservesTheCursorAndClearRemovesTheQuery() {
+        showSearch()
+        compose.onNodeWithText("Issue").performClick()
+        val field = compose.onNodeWithContentDescription("搜索 Issue")
+        field.performClick().assertIsFocused().performTextInput("is:op")
+        field.assertIsFocused().assertTextEquals("is:op")
+        compose.onNodeWithText("is: open").performClick()
+        field.performTextInput("crash")
+        field.assertTextEquals("is:open crash")
+        compose.onNodeWithContentDescription("清空关键词").performClick()
+        compose.onNodeWithContentDescription("清空关键词").assertDoesNotExist()
+        field.performTextInput("new")
+        field.assertTextEquals("new")
     }
 
     @Test fun clipboardPromptOpensAnExplicitRepositoryLink() {

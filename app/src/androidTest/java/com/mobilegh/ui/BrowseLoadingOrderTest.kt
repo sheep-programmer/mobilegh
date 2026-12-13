@@ -14,17 +14,22 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.doubleClick
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.isDisplayed
@@ -54,6 +59,7 @@ import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Navigator
 import com.mobilegh.nav.Screen
+import com.mobilegh.nav.Tab
 import com.mobilegh.ui.components.ContributionWeekdayScreen
 import com.mobilegh.ui.components.RepoItem
 import com.mobilegh.ui.screens.ExploreScreen
@@ -61,6 +67,7 @@ import com.mobilegh.ui.screens.FeedScreen
 import com.mobilegh.ui.screens.defaultReadmeHtml
 import com.mobilegh.ui.screens.ContribState
 import com.mobilegh.ui.screens.ContributionBody
+import com.mobilegh.ui.screens.CommitsScreen
 import com.mobilegh.ui.screens.DiscussionDetailScreen
 import com.mobilegh.ui.screens.DiscussionsScreen
 import com.mobilegh.ui.screens.FilesScreen
@@ -68,6 +75,7 @@ import com.mobilegh.ui.screens.FileViewScreen
 import com.mobilegh.ui.screens.IssueDetailScreen
 import com.mobilegh.ui.screens.HomeScreen
 import com.mobilegh.ui.screens.RepoScreen
+import com.mobilegh.ui.screens.ReposTab
 import com.mobilegh.ui.screens.RepoPrefetch
 import com.mobilegh.ui.theme.MobileGhTheme
 import java.util.concurrent.CountDownLatch
@@ -743,7 +751,7 @@ class BrowseLoadingOrderTest {
         }
     }
 
-    @Test fun coldFileNamesAreUsableWhileCommitRequestIsBlocked() {
+    @Test fun coldDirectoryCentersProgressUntilFileAndCommitAreBothReady() {
         val release = CountDownLatch(1)
         val root = "/repos/ready/blocked"
         LoopbackApi { _, path, body ->
@@ -765,10 +773,120 @@ class BrowseLoadingOrderTest {
             mount { FilesScreen("ready", "blocked", "", null) }
             try {
                 compose.waitUntil(8_000) { "POST /graphql" in server.requests }
-                compose.onNodeWithText("index.kt").assertIsDisplayed()
-                compose.onNode(progress).assertDoesNotExist()
+                compose.onNodeWithText("index.kt").assertDoesNotExist()
+                val screen = compose.onRoot().fetchSemanticsNode().boundsInRoot
+                val header = compose.onNodeWithText("ready/blocked").fetchSemanticsNode().boundsInRoot
+                val spinner = compose.onNode(progress).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                assertEquals(screen.center.x, spinner.center.x, 2f)
+                assertEquals((screen.bottom + header.bottom) / 2, spinner.center.y, screen.height * 0.035f)
                 release.countDown()
-                compose.waitUntil(5_000) { compose.onNodeWithText("Added index").isDisplayed() }
+                compose.waitUntil(5_000) { compose.onNodeWithText("index.kt").isDisplayed() }
+                compose.onNodeWithText("Current head").assertIsDisplayed()
+                compose.onNodeWithText("Added index").assertIsDisplayed()
+                compose.onNode(progress).assertDoesNotExist()
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    @Test fun nextDirectoryBatchWaitsForItsCommitRows() {
+        val release = CountDownLatch(1)
+        val root = "/repos/ready/paged"
+        val batches = AtomicInteger()
+        val files = (1..21).joinToString(",", "[", "]") { index ->
+            val path = "file-${index.toString().padStart(2, '0')}.kt"
+            """{"name":"$path","path":"$path","sha":"$index"}"""
+        }
+        LoopbackApi { _, path, body ->
+            when {
+                path == root -> 200 to """{"name":"paged","owner":{"login":"ready"}}"""
+                path == "$root/contents/" -> 200 to files
+                path == "/graphql" && "DirectoryCommits" in body -> {
+                    val firstBatch = batches.incrementAndGet() == 1
+                    if (!firstBatch) check(release.await(15, TimeUnit.SECONDS))
+                    val fields = (if (firstBatch) 1..20 else 21..21).joinToString(",") { index ->
+                        """"f${if (firstBatch) index else 0}":{"nodes":[{"oid":"$index","message":"Change $index"}]}"""
+                    }
+                    200 to """{"data":{"repository":{"object":{"oid":"head","message":"Current head",$fields}}}}"""
+                }
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+                nav.push(Screen.Files("ready", "paged", "", null))
+            }
+            mount { FilesScreen("ready", "paged", "", null) }
+            try {
+                compose.waitUntil(8_000) { compose.onNodeWithText("file-01.kt").isDisplayed() }
+                compose.onNodeWithText("Change 1").assertIsDisplayed()
+                val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
+                list.performScrollToIndex(20)
+                compose.waitUntil(5_000) { batches.get() == 2 }
+                compose.onNodeWithText("Change 20").assertIsDisplayed()
+                compose.onNodeWithText("file-21.kt").assertDoesNotExist()
+                release.countDown()
+                compose.waitUntil(5_000) { compose.onNodeWithText("file-21.kt").isDisplayed() }
+                compose.onNodeWithText("Change 21").assertIsDisplayed()
+                assertEquals(2, batches.get())
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    @Test fun unavailableCommitHistoryDoesNotLeaveDirectorySpinning() {
+        val root = "/repos/ready/limited"
+        LoopbackApi { _, path, _ ->
+            when (path) {
+                root -> 200 to """{"name":"limited","owner":{"login":"ready"}}"""
+                "$root/contents/" -> 200 to """[{"name":"limited.kt","path":"limited.kt","sha":"a"}]"""
+                else -> 403 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base; nav.push(Screen.Files("ready", "limited", "", null)) }
+            mount { FilesScreen("ready", "limited", "", null) }
+            compose.waitUntil(8_000) { compose.onNodeWithText("limited.kt").isDisplayed() }
+            compose.onNodeWithText("暂时无法获取提交信息").assertIsDisplayed()
+            compose.onNode(progress).assertDoesNotExist()
+        }
+    }
+
+    @Test fun pulledDirectoryKeepsOnlyMatchingCommitsWhenHistoryFails() {
+        val root = "/repos/ready/revisions"
+        val revision = AtomicInteger()
+        val release = CountDownLatch(1)
+        LoopbackApi { _, path, _ ->
+            when (path.substringBefore('?')) {
+                root -> 200 to """{"name":"revisions","owner":{"login":"ready"}}"""
+                "$root/contents/" -> 200 to """[{"name":"a.kt","path":"a.kt","sha":"a"},{"name":"b.kt","path":"b.kt","sha":"${revision.incrementAndGet()}"}]"""
+                "$root/commits" -> {
+                    if (revision.get() > 1) {
+                        check(release.await(15, TimeUnit.SECONDS))
+                        403 to "{}"
+                    } else {
+                        val message = path.substringAfter("path=", "head")
+                        200 to """[{"sha":"abc","commit":{"message":"Original $message"}}]"""
+                    }
+                }
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base; nav.push(Screen.Files("ready", "revisions", "", null)) }
+            mount { FilesScreen("ready", "revisions", "", null) }
+            try {
+                compose.waitUntil(8_000) { compose.onNodeWithText("Original b.kt").isDisplayed() }
+                compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performTouchInput { swipeDown() }
+                compose.waitUntil(5_000) { server.requests.count { "path=b.kt" in it } == 2 }
+                compose.onNode(progress).assertIsDisplayed()
+                compose.onNodeWithText("Original b.kt").assertIsDisplayed()
+                release.countDown()
+                compose.waitUntil(5_000) { compose.onNodeWithText("暂时无法获取提交信息").isDisplayed() }
+                compose.onNodeWithText("Original a.kt").assertIsDisplayed()
+                compose.onNodeWithText("Original b.kt").assertDoesNotExist()
+                compose.onNode(progress).assertDoesNotExist()
             } finally {
                 release.countDown()
             }
@@ -845,6 +963,7 @@ class BrowseLoadingOrderTest {
     @Test fun reopenedDirectoryIncludesCommitRowsWhileMenuRefreshIsBlocked() {
         val directory = Screen.Files("cached", "repository", "", "main")
         val release = CountDownLatch(1)
+        val commits = CountDownLatch(1)
         val requests = AtomicInteger()
         LoopbackApi { _, path, _ ->
             when (path.substringBefore('?')) {
@@ -857,7 +976,14 @@ class BrowseLoadingOrderTest {
                     200 to """[{"type":"file","name":"$filename","path":"$filename","sha":"abc"}]"""
                 }
                 "/repos/cached/repository/commits" -> {
-                    val message = if ("path=" in path) "File commit" else "Folder commit"
+                    val message = when {
+                        "path=after.txt" in path -> {
+                            check(commits.await(15, TimeUnit.SECONDS))
+                            "After commit"
+                        }
+                        "path=" in path -> "File commit"
+                        else -> "Folder commit"
+                    }
                     200 to """[{"sha":"abc","commit":{"message":"$message"}}]"""
                 }
                 else -> 404 to "{}"
@@ -882,9 +1008,18 @@ class BrowseLoadingOrderTest {
                 compose.onNodeWithText("before.txt").assertIsDisplayed()
                 compose.onNodeWithText("File commit").assertIsDisplayed()
                 release.countDown()
+                compose.waitUntil(5_000) { server.requests.any { "path=after.txt" in it } }
+                compose.onNodeWithText("before.txt").assertIsDisplayed()
+                compose.onNodeWithText("File commit").assertIsDisplayed()
+                compose.onNodeWithText("after.txt").assertDoesNotExist()
+                compose.onNode(progress).assertDoesNotExist()
+                commits.countDown()
                 compose.waitUntil(5_000) { compose.onNodeWithText("after.txt").isDisplayed() }
+                compose.onNodeWithText("After commit").assertIsDisplayed()
+                compose.onNodeWithText("before.txt").assertDoesNotExist()
             } finally {
                 release.countDown()
+                commits.countDown()
             }
         }
     }
@@ -920,12 +1055,129 @@ class BrowseLoadingOrderTest {
         }
     }
 
-    @Test fun reopeningRepositoryUsesBothReadmeAndMetadata() {
-        val repository = Screen.Repo("cached", "docs")
+    @Test fun commitHistoryStartsWithGraphAndKeepsItsPageWhenSwitchingViews() {
+        val root = "/repos/history/graph"
+        val history = Screen.Commits("history", "graph", "main")
         LoopbackApi { _, path, _ ->
             when (path.substringBefore('?')) {
-                "/repos/cached/docs" -> 200 to """{"id":7243,"name":"docs","description":"Stored description","owner":{"login":"cached"}}"""
-                "/repos/cached/docs/readme" -> 200 to "<p>Stored readme</p>"
+                "$root/branches" -> 200 to """[{"name":"main","commit":{"sha":"abcdef0"}},{"name":"topic","commit":{"sha":"1234567"}}]"""
+                "$root/tags" -> 200 to """[{"name":"v1.0","commit":{"sha":"1122334"}}]"""
+                "$root/commits" -> 200 to if ("sha=topic" in path) {
+                    """[{"sha":"1234567","commit":{"message":"Topic only"}}]"""
+                } else """[
+                    {"sha":"abcdef0","commit":{"message":"Merge topic"},"parents":[{"sha":"1122334"},{"sha":"1234567"}]},
+                    {"sha":"1234567","commit":{"message":"Sample change"},"parents":[{"sha":"1122334"}]},
+                    {"sha":"1122334","commit":{"message":"Initial commit"}}
+                ]"""
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base; nav.push(history) }
+            mount { if (nav.top.screen == history) CommitsScreen("history", "graph", "main", null) }
+            compose.waitUntil(8_000) { compose.onNodeWithText("v1.0").isDisplayed() }
+            compose.onNodeWithText("树图").assertIsSelected()
+            compose.onNodeWithText("topic").assertIsDisplayed()
+            compose.onNodeWithText("列表").performClick().assertIsSelected()
+            compose.onNodeWithText("v1.0").assertDoesNotExist()
+            compose.onNodeWithText("Sample change").assertIsDisplayed()
+            compose.onNodeWithText("树图").performClick()
+            compose.onNodeWithText("Sample change").performClick()
+            compose.runOnIdle {
+                assertEquals(Screen.CommitDetail("history", "graph", "1234567"), nav.top.screen)
+                nav.pop()
+            }
+            assertEquals(1, server.requests.count { it.startsWith("GET $root/commits?") })
+            compose.onAllNodesWithText("main").onFirst().performClick()
+            compose.onAllNodesWithText("topic").onLast().performClick()
+            compose.waitUntil(5_000) { compose.onNodeWithText("Topic only").isDisplayed() }
+            assertEquals(2, server.requests.count { it.startsWith("GET $root/commits?") })
+        }
+    }
+
+    @Test fun organizationActivityKeepsMissingIdsAndRemembersItsOwnScrollPosition() {
+        val rows = (1..24).joinToString(",", "[", "]") { number ->
+            """{"type":"WatchEvent","actor":{"login":"reader"},"repo":{"name":"tools/event-$number"}}"""
+        }
+        LoopbackApi { _, path, _ ->
+            when (path.substringBefore('?')) {
+                "/user/orgs" -> 200 to """[{"login":"tools"}]"""
+                "/users/$fixtureLogin/events/orgs/tools" -> 200 to rows
+                "/orgs/tools/repos" -> 200 to """[{"id":7,"name":"project","full_name":"tools/project","owner":{"login":"tools"},"description":"First repository"}]"""
+                else -> 200 to "[]"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+                nav.select(Tab.Repos)
+            }
+            mount { ReposTab() }
+            compose.onNodeWithText("全部").performClick()
+            compose.onNodeWithText("组织").performClick()
+            val repository = compose.onNodeWithText("First repository")
+            compose.waitUntil(10_000) { repository.isDisplayed() }
+            compose.onNodeWithText("动态").performClick()
+            val first = compose.onNodeWithText("tools/event-1")
+            compose.waitUntil(10_000) { first.isDisplayed() }
+            compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(12)
+            val twelfth = compose.onNodeWithText("tools/event-12")
+            twelfth.assertIsDisplayed()
+            compose.onNode(hasText("仓库") and hasClickAction()).performClick().assertIsSelected()
+            repository.assertIsDisplayed()
+            compose.onNodeWithText("动态").performClick()
+            twelfth.assertIsDisplayed()
+            compose.runOnIdle { nav.select(Tab.Repos) }
+            compose.waitUntil(10_000) { first.isDisplayed() }
+        }
+    }
+
+    @Test fun tappingRepositoriesAgainRefreshesWithoutClearingTheList() {
+        val reads = AtomicInteger()
+        val release = CountDownLatch(1)
+        LoopbackApi { _, path, _ ->
+            if (path.startsWith("/user/repos?") && "direction=desc" in path) {
+                val visit = reads.incrementAndGet()
+                if (visit == 2) check(release.await(15, TimeUnit.SECONDS))
+                200 to """[{"id":86,"name":"widget","full_name":"demo/widget","owner":{"login":"demo"},"description":"Version $visit"}]"""
+            } else 200 to "[]"
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base; nav.select(Tab.Repos) }
+            mount { if (nav.tab == Tab.Repos) ReposTab() }
+            try {
+                compose.waitUntil(15_000) { compose.onNodeWithText("Version 1").isDisplayed() }
+                assertEquals(1, reads.get())
+                assertFalse(server.requests.any { it.startsWith("GET /user/orgs?") })
+                compose.runOnIdle { nav.select(Tab.Repos) }
+                compose.waitUntil(8_000) { reads.get() == 2 }
+                compose.onNodeWithText("Version 1").assertIsDisplayed()
+                compose.onNode(progress).assertDoesNotExist()
+                release.countDown()
+                compose.waitUntil(5_000) { compose.onNodeWithText("Version 2").isDisplayed() }
+                compose.runOnIdle { nav.select(Tab.Home) }
+                compose.waitForIdle()
+                compose.runOnIdle { nav.select(Tab.Repos) }
+                compose.waitUntil(5_000) { compose.onNodeWithText("Version 3").isDisplayed() }
+                assertEquals(3, reads.get())
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    @Test fun reopeningRepositoryShowsCachedReadmeAndMetadataWhileBothRefresh() {
+        val repository = Screen.Repo("cached", "docs")
+        val metadata = AtomicInteger()
+        val documents = AtomicInteger()
+        val release = CountDownLatch(1)
+        fun revision(counter: AtomicInteger): Int {
+            val number = counter.incrementAndGet()
+            if (number == 2) check(release.await(15, TimeUnit.SECONDS))
+            return number
+        }
+        LoopbackApi { _, path, _ ->
+            when (path.substringBefore('?')) {
+                "/repos/cached/docs" -> 200 to """{"id":7243,"name":"docs","description":"Description ${revision(metadata)}","owner":{"login":"cached"}}"""
+                "/repos/cached/docs/readme" -> 200 to "<p>Document ${revision(documents)}</p>"
                 "/repos/cached/docs/languages" -> 200 to "{}"
                 else -> 200 to "[]"
             }
@@ -933,20 +1185,68 @@ class BrowseLoadingOrderTest {
             compose.runOnUiThread { Net.apiProxy = server.base; nav.push(repository) }
             mount { if (nav.top.screen == repository) RepoScreen("cached", "docs") }
             val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
-            repeat(2) { visit ->
-                if (visit > 0) {
-                    compose.runOnIdle { nav.pop() }
-                    compose.waitForIdle()
-                    compose.runOnIdle { nav.push(repository) }
-                }
-                compose.waitUntil(10_000) { "GET /repos/cached/docs/languages" in server.requests }
+            fun assertContent(number: Int) {
                 list.performScrollToIndex(0)
-                compose.onNodeWithText("Stored description").assertIsDisplayed()
+                compose.waitUntil(5_000) { compose.onNodeWithText("Description $number").isDisplayed() }
                 list.performScrollToIndex(4)
-                compose.waitUntil(5_000) { compose.onNodeWithText("Stored readme").isDisplayed() }
+                compose.waitUntil(5_000) { compose.onNodeWithText("Document $number").isDisplayed() }
             }
-            assertEquals(1, server.requests.count { it == "GET /repos/cached/docs" })
-            assertEquals(1, server.requests.count { it == "GET /repos/cached/docs/readme" })
+            try {
+                compose.waitUntil(10_000) { "GET /repos/cached/docs/languages" in server.requests }
+                assertContent(1)
+                compose.runOnIdle { nav.pop() }
+                compose.waitForIdle()
+                compose.runOnIdle { nav.push(repository) }
+                compose.waitUntil(5_000) { metadata.get() == 2 && documents.get() == 2 }
+                assertContent(1)
+                compose.onNode(progress).assertDoesNotExist()
+                release.countDown()
+                assertContent(2)
+                compose.runOnIdle { nav.push(Screen.Commits("cached", "docs", null)) }
+                compose.waitForIdle()
+                compose.runOnIdle { nav.pop() }
+                assertContent(3)
+                assertEquals(3, metadata.get())
+                assertEquals(3, documents.get())
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    @Test fun discussionFiltersAndMetadataStaySeparate() {
+        val list = Screen.Discussions("fixture", "discussion-metadata")
+        val category = """{"id":"cat","name":"Q&A","emoji":"","isAnswerable":true}"""
+        fun discussion(number: Int, title: String, author: String, closed: Boolean) = """{
+            "id":"thread-$number","number":$number,"title":"$title","category":$category,
+            "url":"https://github.com/${list.owner}/${list.name}/discussions/$number",
+            "author":{"login":"$author"},"updatedAt":"2026-01-01T00:00:00Z","closed":$closed,"locked":false,
+            "isAnswered":true,"upvoteCount":1,"comments":{"totalCount":2}
+        }"""
+        val nodes = listOf(
+            discussion(7, "Usage · examples", "octo", closed = true),
+            discussion(8, "Another question", "mona", closed = false),
+        )
+        fun page(items: List<String>) = """{"nodes":[${items.joinToString()}],"totalCount":${items.size},"pageInfo":{"hasNextPage":false,"endCursor":null}}"""
+        LoopbackApi { _, _, body ->
+            val fields = when {
+                "DiscussionCategories" in body -> """"discussionCategories":${page(listOf(category))}"""
+                "RepositoryDiscussionList" in body -> """"discussions":${page(nodes)}"""
+                else -> """"id":"repo","hasDiscussionsEnabled":true,"isArchived":false"""
+            }
+            200 to """{"data":{"repository":{$fields}}}"""
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base; nav.push(list) }
+            mount { DiscussionsScreen(list.owner, list.name) }
+            compose.waitUntil(10_000) { compose.onNodeWithText("共 2 条").isDisplayed() }
+            compose.onNodeWithContentDescription("搜索已加载讨论").performTextInput("octo #7")
+            compose.onNodeWithText("匹配 1/2").assertIsDisplayed()
+            compose.onNodeWithText("#8").assertDoesNotExist()
+            compose.onNodeWithText("#7").assertIsDisplayed()
+            compose.onNodeWithText("octo").assertIsDisplayed()
+            compose.onNodeWithText("已关闭").assertIsDisplayed()
+            compose.onNodeWithText("Usage · examples").assertIsDisplayed()
+            assertEquals(1, compose.onAllNodesWithText(" · ", substring = true, useUnmergedTree = true).fetchSemanticsNodes().size)
         }
     }
 

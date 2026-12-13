@@ -7,11 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.platform.LocalContext
 import com.mobilegh.data.Api
-import com.mobilegh.data.BrowseCache
-import com.mobilegh.data.Repo
-import com.mobilegh.data.RepoWrite
 import com.mobilegh.data.Session
-import com.mobilegh.data.repoGroup
 import com.mobilegh.ui.components.HtmlParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -67,7 +63,7 @@ internal object RepoPrefetch {
                     }
                 }
                 if (html == null || !slot.current()) return@withPermit
-                val repo = BrowseCache.slot<Repo>(repoGroup(owner, name, RepoWrite.REPOS), "repo")
+                val repo = repoSlot(owner, name)
                 val metadata = repo?.peek() ?: repo?.takeIf { it.mayHaveSnapshot() }?.read()
                 val ref = metadata?.data?.defaultBranch ?: branch ?: "HEAD"
                 withContext(Dispatchers.Default) {

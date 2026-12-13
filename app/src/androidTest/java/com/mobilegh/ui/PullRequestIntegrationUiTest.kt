@@ -149,7 +149,7 @@ class PullRequestIntegrationUiTest {
         compose.onNode(hasScrollAction()).performScrollToNode(hasText(longName))
         val row = compose.onNodeWithText(longName).assertIsDisplayed()
         val title = compose.onNodeWithText(longName, useUnmergedTree = true).assertIsDisplayed()
-        val metadata = compose.onNodeWithText("私有 · 128 个仓库", useUnmergedTree = true).assertIsDisplayed()
+        val metadata = compose.onNodeWithText("私有（128 个仓库）", useUnmergedTree = true).assertIsDisplayed()
         val titleBounds = title.getUnclippedBoundsInRoot()
         val metadataBounds = metadata.getUnclippedBoundsInRoot()
         assertTrue("列表标签不能压住名称：title=$titleBounds, metadata=$metadataBounds", metadataBounds.top >= titleBounds.bottom)

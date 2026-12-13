@@ -47,7 +47,7 @@ fun WikiScreen(owner: String, name: String, page: String?) {
     }
     Page(
         title,
-        subtitle = "$owner/$name · Wiki",
+        subtitle = "$owner/$name  Wiki",
         translationInMenu = !html.data.isNullOrBlank(),
         actions = {
             OcButton(R.drawable.oc_link_external, { ctx.openBrowser(Wiki.webUrl(owner, name, page)) })

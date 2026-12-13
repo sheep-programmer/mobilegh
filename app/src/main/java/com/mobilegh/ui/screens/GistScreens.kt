@@ -72,6 +72,7 @@ import com.mobilegh.nav.Loader
 import com.mobilegh.nav.retain
 import com.mobilegh.nav.write
 import com.mobilegh.ui.components.Avatar
+import com.mobilegh.ui.components.MetadataRow
 import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.GhDialog
@@ -158,7 +159,11 @@ private fun GistRow(g0: Gist, onClick: () -> Unit) {
         if (!g0.description.isNullOrBlank()) {
             MdText(g0.description, Modifier.padding(top = 4.dp), fontSize = 13.sp, color = g.fgMuted, maxLines = 2)
         }
-        Text(trf("{0} 个文件 · {1} 条评论 · 更新于 {2}", g0.files.size, g0.comments, relTime(g0.updatedAt)), fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.padding(top = 4.dp))
+        MetadataRow(Modifier.padding(top = 4.dp)) {
+            Text(trf("{0} 个文件", g0.files.size))
+            Text(trf("{0} 条评论", g0.comments))
+            Text(trf("更新于 {0}", relTime(g0.updatedAt)))
+        }
     }
 }
 
@@ -283,10 +288,11 @@ fun GistDetailScreen(id: String) {
                 item {
                     Column(Modifier.padding(16.dp)) {
                         if (!d.description.isNullOrBlank()) Text(d.description, fontSize = 16.sp, color = g.fg)
-                        Text(
-                            trf("创建于 {0} · {1} · {2} 个文件", fmtDateTime(d.createdAt), if (d.public) tr("公开") else tr("私密"), d.files.size),
-                            fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.padding(top = 4.dp),
-                        )
+                        MetadataRow(Modifier.padding(top = 4.dp)) {
+                            Text(trf("创建于 {0}", fmtDateTime(d.createdAt)))
+                            Text(if (d.public) tr("公开") else tr("私密"))
+                            Text(trf("{0} 个文件", d.files.size))
+                        }
                     }
                 }
                 files.forEach { (fname, lines) ->
@@ -485,7 +491,7 @@ fun GistEditorScreen(id: String?) {
                     }
                 } else {
                     Text(
-                        trf("{0} Gist · 可见性需在 GitHub 网页上修改", if (state.public) tr("公开") else tr("私密")),
+                        trf("这是{0} Gist，请在 GitHub 网页上修改可见性。", if (state.public) tr("公开") else tr("私密")),
                         Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 12.sp, color = g.fgMuted,
                     )
                 }

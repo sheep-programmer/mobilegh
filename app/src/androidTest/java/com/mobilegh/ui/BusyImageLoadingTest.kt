@@ -1,6 +1,7 @@
 package com.mobilegh.ui
 
 import android.graphics.Color
+import android.util.LruCache
 import android.webkit.WebView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -15,19 +16,24 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
+import com.mobilegh.data.ImageFetch
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Navigator
 import com.mobilegh.ui.components.AnimatedImageBox
 import com.mobilegh.ui.components.HtmlView
 import com.mobilegh.ui.components.Images
+import com.mobilegh.ui.components.NetImage
 import com.mobilegh.ui.theme.MobileGhTheme
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -36,6 +42,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -45,6 +52,36 @@ import org.junit.runner.RunWith
 class BusyImageLoadingTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val badge = """<svg xmlns="http://www.w3.org/2000/svg" width="64" height="20"><rect width="64" height="20" fill="green"/></svg>"""
+
+    @Test fun bitmapHitDoesNotWaitForTheSameUrlEntry() = runBlocking {
+        LoopbackApi.media { LoopbackApi.Response(200, "image/svg+xml", badge.toByteArray()) }.use { server ->
+            val url = "${server.base}/${UUID.randomUUID()}.svg"
+            val version = ImageFetch.version(url)
+            val bitmap = requireNotNull(Images.load(url, 128))
+            synchronized(version.entry) {
+                val lookup = CompletableFuture.supplyAsync { Images.cached(url, 128) }
+                assertSame(bitmap, lookup.get(3, TimeUnit.SECONDS))
+            }
+        }
+    }
+
+    @Test fun netImageLooksUpTheInitialBitmapOnlyOnceAcrossRecompositions() = runBlocking {
+        LoopbackApi.media { LoopbackApi.Response(200, "image/svg+xml", badge.toByteArray()) }.use { server ->
+            val url = "${server.base}/${UUID.randomUUID()}.svg"
+            assertNotNull(Images.load(url, 128))
+            val cache = Images::class.java.getDeclaredField("mem").apply { isAccessible = true }
+                .get(Images) as LruCache<*, *>
+            val hits = cache.hitCount()
+            val description = mutableStateOf("first")
+            compose.setContent {
+                NetImage(url, Modifier.size(64.dp), targetDim = 128, contentDescription = description.value, startLoading = false)
+            }
+            compose.runOnIdle { description.value = "second" }
+            compose.onNodeWithContentDescription("second").assertExists()
+            assertEquals(hits + 1, cache.hitCount())
+            assertEquals(1, server.requests.size)
+        }
+    }
 
     @Test fun cachedGifPausesOffscreenAndResumesWithoutRefetching() = runBlocking {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 28)
@@ -137,7 +174,7 @@ class BusyImageLoadingTest {
                     }
                 }
                 assertMarkerMoves()
-                val cached = Images.cached(url, 1024)
+                val cached = Images.cached(url, 64, fitWidth = true)
                 assertNotNull(cached)
                 assertEquals(Images.AnimationKind.Svg, Images.animationKind(cached!!))
                 compose.runOnUiThread { visible.value = false }

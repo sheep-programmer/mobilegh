@@ -3,10 +3,8 @@ package com.mobilegh.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
-import androidx.compose.runtime.remember
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -26,8 +24,6 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
@@ -42,7 +38,6 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,6 +46,7 @@ import com.mobilegh.R
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import com.mobilegh.ui.theme.Gh
+import com.mobilegh.ui.theme.Dimens
 
 /** 搜索栏右侧的筛选按钮：高度 44dp 对齐搜索框，无灰色大圆底高光，支持数量徽标 */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -62,14 +58,10 @@ fun FilterEntry(count: Int, onClick: () -> Unit) {
         Box(
             modifier = Modifier
                 .size(44.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .border(1.dp, if (active) g.accent else g.borderMuted, RoundedCornerShape(22.dp))
-                .background(if (active) g.accent.copy(alpha = 0.08f) else Color.Transparent)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onClick,
-                )
+                .clip(RoundedCornerShape(Dimens.radius))
+                .border(1.dp, if (active) g.accent else g.border, RoundedCornerShape(Dimens.radius))
+                .background(if (active) g.accentSubtle else g.btnBg)
+                .clickable(onClick = onClick)
                 .semantics {
                     contentDescription = if (active) trf("筛选，已选 {0} 项", count) else tr("筛选")
                 },
@@ -125,25 +117,8 @@ fun ChoicePicker(label: String, options: List<String>, selected: Int, onSelect: 
             verticalArrangement = Arrangement.spacedBy(8.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            options.forEachIndexed { i, text ->
-                val chipSelected = i == selected
-                FilterChip(
-                    selected = chipSelected,
-                    onClick = { onSelect(i) },
-                    label = { Text(text) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        containerColor = g.canvasSubtle,
-                        labelColor = g.fgMuted,
-                        selectedContainerColor = if (g.dark) Color(0xFF28303C) else g.accent.copy(alpha = 0.15f),
-                        selectedLabelColor = if (g.dark) g.fg else g.accent,
-                    ),
-                    border = FilterChipDefaults.filterChipBorder(
-                        enabled = true,
-                        selected = chipSelected,
-                        borderColor = g.borderMuted,
-                        selectedBorderColor = if (g.dark) Color(0xFF444C56) else g.accent.copy(alpha = 0.4f),
-                    ),
-                )
+            options.forEachIndexed { index, text ->
+                FilterOption(text, index == selected) { onSelect(index) }
             }
         }
     }

@@ -16,9 +16,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -65,13 +68,16 @@ import com.mobilegh.data.RepoWrite
 import com.mobilegh.data.starMatches
 import com.mobilegh.nav.Loader
 import com.mobilegh.nav.LocalEntry
+import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.OnRepoChanged
+import com.mobilegh.nav.Screen
 import com.mobilegh.nav.Pager
 import com.mobilegh.nav.PagerPage
 import com.mobilegh.nav.act
 import com.mobilegh.nav.rememberPager
 import com.mobilegh.nav.retain
 import com.mobilegh.ui.components.ActiveFilterChips
+import com.mobilegh.ui.components.Avatar
 import com.mobilegh.ui.components.ChoicePicker
 import com.mobilegh.ui.components.Dropdown
 import com.mobilegh.ui.components.EmptyState
@@ -92,6 +98,7 @@ import com.mobilegh.ui.components.Segmented
 import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.components.relTime
 import com.mobilegh.ui.theme.Gh
+import com.mobilegh.ui.theme.Dimens
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import java.io.File
@@ -136,12 +143,30 @@ internal fun StarredRepoPage(login: String, name: String, isRootTab: Boolean = f
     }
     val subtitle = if (name.isNotEmpty()) "$login/$name" else login
     val inDetail = listsTab && selectedList != null
+    val root = isRootTab && !inDetail
     // 在某个列表里时，返回键先回到列表目录，而不是直接退出已 Star 页
     androidx.activity.compose.BackHandler(enabled = inDetail) { selectedList = null }
     Page(
-        starredTitle(listsTab, selectedList, lists?.data), subtitle = subtitle,
-        back = if (isRootTab) inDetail else true,
+        starredTitle(listsTab, selectedList, lists?.data), subtitle = subtitle.takeUnless { root },
+        back = !root,
         onBack = if (inDetail) ({ selectedList = null }) else null,
+        actions = {
+            if (root) {
+                val nav = LocalNav.current
+                Row(
+                    Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(Dimens.radius))
+                        .clickable { nav.push(Screen.Profile(login)) }.padding(horizontal = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        login, Modifier.widthIn(max = 120.dp), color = Gh.c.fgMuted, fontSize = 13.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Avatar(Session.avatar, size = 28.dp)
+                }
+            }
+        },
         // 作为底部导航的根页签时，底部系统栏的留白已经由外层处理，这里再留一次会在列表下面多出一截空白
         contentWindowInsets = if (isRootTab) androidx.compose.foundation.layout.WindowInsets(0) else null,
     ) { pad ->
@@ -244,9 +269,9 @@ private fun ColumnScope.StarFeedTab(login: String, isMe: Boolean, signedIn: Bool
     val active = buildList {
         if (localSort in localSortOptions.indices) {
             val opt = localSortOptions[localSort]
-            add("sort" to "${opt.label} · ${if (descending) tr("倒序") else tr("正序")}")
+            add("sort" to "${opt.label}  ${if (descending) tr("倒序") else tr("正序")}")
         } else if (sortIndex != 0 || descending != STAR_SORTS[sortIndex].descending) {
-            add("sort" to "${STAR_SORTS[sortIndex].label} · ${if (descending) tr("倒序") else tr("正序")}")
+            add("sort" to "${STAR_SORTS[sortIndex].label}  ${if (descending) tr("倒序") else tr("正序")}")
         }
         if (visibility != 0) add("visibility" to if (visibility == 1) tr("仅公开") else tr("仅私有"))
         if (hideForks) add("forks" to tr("隐藏 Fork"))
@@ -376,7 +401,7 @@ internal fun StarSearchControls(
     onFlip: () -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 4.dp),
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -416,7 +441,7 @@ internal fun StarSearchControls(
  */
 private fun starStatus(query: String, searching: Boolean, truncated: Boolean, loaded: Int) = when {
     query.isEmpty() -> if (truncated) tr("GitHub 只返回前一部分 Star") else ""
-    Session.token == null -> trf("登录后可搜索全部 Star · 当前仅过滤 {0} 个", loaded)
+    Session.token == null -> trf("当前仅筛选 {0} 个，登录后可搜索全部 Star", loaded)
     searching -> trf("搜索全部 Star 中的「{0}」", query)
     else -> trf("仅过滤已加载的 {0} 个", loaded)
 }
@@ -645,7 +670,7 @@ private fun StarListDirectory(
         if (all.isNotEmpty()) {
             val privateCount = all.count { it.isPrivate }
             ListsSummaryCard(
-                R.drawable.oc_checklist, trf("{0} 个列表", all.size), trf("{0} 个公开 · {1} 个私有", all.size - privateCount, privateCount),
+                R.drawable.oc_checklist, trf("{0} 个列表", all.size), trf("{0} 个公开，{1} 个私有", all.size - privateCount, privateCount),
                 if (isMe) tr("列表与 GitHub 同步；公开列表可被其他人查看。") else tr("列表是 Star 的分类，与 GitHub 同步。"),
                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 action = if (isMe) tr("新建列表") else null,
@@ -802,7 +827,7 @@ internal fun StarListCard(
 }
 
 internal fun compactStarListMeta(count: Int, isPrivate: Boolean): String =
-    if (isPrivate) trf("私有 · {0} 个仓库", count) else trf("{0} 个仓库", count)
+    if (isPrivate) trf("私有（{0} 个仓库）", count) else trf("{0} 个仓库", count)
 
 /** 仓库内容独占整行，移除按钮放在下方，避免窄屏和大字体挤压仓库名称。 */
 @Composable
@@ -853,7 +878,7 @@ private fun ColumnScope.StarListDetail(
         name = list.name,
         description = list.description,
         isPrivate = list.isPrivate,
-        meta = trf("{0} 个仓库 · 已加载 {1} 个", list.count, pager.items.size),
+        meta = trf("共 {0} 个仓库，已加载 {1} 个", list.count, pager.items.size),
         hint = if (isMe) tr("移除分类不会取消 Star。") else null,
     )
     // 搜索与排序方向并成一行，不再占三行

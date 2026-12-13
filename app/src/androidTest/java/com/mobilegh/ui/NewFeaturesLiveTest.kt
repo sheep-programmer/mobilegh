@@ -343,8 +343,8 @@ class NewFeaturesLiveTest {
             compose.onAllNodesWithText("全部提交（2 个）").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText("全部提交（2 个）").performClick()
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("${commitB.take(7)} · Second commit").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("${commitB.take(7)} · Second commit").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("${commitB.take(7)}  Second commit").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("${commitB.take(7)}  Second commit").performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithText("1 个文件  ").fetchSemanticsNodes().isNotEmpty() }
     }
 
@@ -417,8 +417,8 @@ class NewFeaturesLiveTest {
         compose.waitUntil(5_000) {
             compose.onAllNodesWithText("Actions 分钟  已用 305/2000").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("UBUNTU: 205m · MACOS: 10m · WINDOWS: 90m").assertIsDisplayed()
-        compose.onNodeWithText("共享存储预估：0.42 GB · 本周期剩余 12 天").assertIsDisplayed()
+        compose.onNodeWithText("UBUNTU: 205m  MACOS: 10m  WINDOWS: 90m").assertIsDisplayed()
+        compose.onNodeWithText("共享存储预估：0.42 GB，本周期剩余 12 天").assertIsDisplayed()
         compose.onNodeWithText("Packages 流量：已用 0.5/1.0 GB").assertIsDisplayed()
     }
 

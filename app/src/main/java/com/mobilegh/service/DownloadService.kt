@@ -30,30 +30,37 @@ class DownloadService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val running = intent?.getIntExtra(EXTRA_RUNNING, 1) ?: 1
-        val notification = ongoing(this, running)
+        val notification = ongoing(this, requestedCount.coerceAtLeast(1))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(ONGOING_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(ONGOING_ID, notification)
         }
+        starting = false
+        if (requestedCount == 0) stopSelf(startId)
         return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
-        private const val EXTRA_RUNNING = "running"
+        private var requestedCount = 0
+        private var starting = false
         private const val ONGOING_ID = 7101
         private const val CHANNEL_ONGOING = "downloads_progress"
         private const val CHANNEL_DONE = "downloads_done"
         private var doneId = 7200
 
         /** 有进行中的下载时启动前台服务（并更新通知里的数量），没有时停止。 */
+        @androidx.annotation.MainThread
         fun sync(context: Context, running: Int) {
+            if (running == requestedCount) return
+            requestedCount = running
+            if (starting) return
             if (running > 0) {
-                val intent = Intent(context, DownloadService::class.java).putExtra(EXTRA_RUNNING, running)
-                runCatching { ContextCompat.startForegroundService(context, intent) }
+                val intent = Intent(context, DownloadService::class.java)
+                starting = runCatching { ContextCompat.startForegroundService(context, intent) }.isSuccess
+                if (!starting) requestedCount = 0
             } else {
                 runCatching { context.stopService(Intent(context, DownloadService::class.java)) }
             }

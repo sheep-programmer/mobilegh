@@ -207,7 +207,7 @@ internal fun ListPickRow(
 }
 
 internal fun compactStarListPickerMeta(meta: String, isPrivate: Boolean): String =
-    if (isPrivate) trf("私有 · {0}", meta) else meta
+    if (isPrivate) trf("私有（{0}）", meta) else meta
 
 
 @Composable

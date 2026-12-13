@@ -180,7 +180,7 @@ fun DownloadHost() {
                     Spacer(Modifier.height(14.dp))
                     Text(
                         when {
-                            isUpdate -> tr("应用更新包 · 下载完成后自动安装")
+                            isUpdate -> tr("应用更新包下载完成后自动安装")
                             selected.appDirectory -> tr("保存到 MobileGH 的下载目录")
                             else -> tr("保存到手机「下载」文件夹")
                         },
@@ -514,8 +514,8 @@ internal fun DownloadPill(running: Int, queued: Int, onOpen: () -> Unit) {
             Oc(R.drawable.oc_download, g.accent, 16.dp)
             Spacer(Modifier.width(6.dp))
             Text(
-                if (queued > 0) trf("下载中 {0} · 排队 {1}", running, queued)
-                else if (running > 0) trf("下载中 · {0}", running) else tr("下载记录"),
+                if (queued > 0) trf("下载中 {0}，排队 {1}", running, queued)
+                else if (running > 0) trf("下载中 ({0})", running) else tr("下载记录"),
                 color = g.fg, fontSize = 12.sp,
             )
         }
@@ -572,7 +572,7 @@ private fun DownloadProgress(task: DownloadTask) {
     }
     val note = when {
         missing -> tr("文件已被移动或删除，可以重新下载")
-        task.waitingForSlot && !task.paused -> trf("同时下载最多 {0} 个，前面的完成后自动开始", MAX_CONCURRENT_DOWNLOADS)
+        task.waitingForSlot && !task.paused -> task.message ?: trf("同时下载最多 {0} 个，前面的完成后自动开始", MAX_CONCURRENT_DOWNLOADS)
         else -> task.message
     }
     note?.let {

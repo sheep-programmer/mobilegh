@@ -75,7 +75,7 @@ object OrganizationAccess {
                     r.code == 404 -> tr("当前授权无法确认此组织或成员身份（不存在、非成员或不可见）")
                     r.code in 200..299 -> if (label == tr("成员身份")) {
                         val member = Api.json.decodeFromString(OrgMembership.serializer(), r.body)
-                        "${if (member.state == "active") tr("已加入") else trf("状态：{0}", member.state)} · ${member.role}"
+                        "${if (member.state == "active") tr("已加入") else trf("状态：{0}", member.state)}  ${member.role}"
                     } else {
                         val count = Api.json.decodeFromString(ListSerializer(Repo.serializer()), r.body).size
                         if (count > 0) tr("可读取仓库；这不代表拥有组织内所有仓库权限") else tr("接口成功，但没有返回仓库；访问范围可能受限")

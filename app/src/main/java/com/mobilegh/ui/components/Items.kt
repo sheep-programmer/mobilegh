@@ -1,8 +1,10 @@
 package com.mobilegh.ui.components
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
@@ -28,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -47,12 +51,17 @@ import com.mobilegh.data.Session
 import com.mobilegh.data.Pull
 import com.mobilegh.data.Repo
 import com.mobilegh.data.User
+import com.mobilegh.data.arr
 import com.mobilegh.data.int
 import com.mobilegh.data.obj
 import com.mobilegh.data.str
 import com.mobilegh.nav.LocalNav
+import com.mobilegh.nav.Links
 import com.mobilegh.nav.Screen
+import com.mobilegh.ui.theme.Dimens
 import com.mobilegh.ui.theme.Gh
+import com.mobilegh.ui.theme.Mono
+import com.mobilegh.i18n.I18n
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trc
 import com.mobilegh.i18n.trf
@@ -93,16 +102,16 @@ fun RepoItem(
                 onClick = { nav.openRepo(repo) },
                 onLongClick = if (repo.htmlUrl.isBlank() && longPressActions.isEmpty()) null else ({ menu = true }),
             )
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(Dimens.cardPadding),
     ) {
         LinkActionsMenu(menu, { menu = false }, repo.htmlUrl, longPressActions)
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Avatar(repo.owner.avatarUrl, 18.dp, square = repo.owner.type == "Organization")
+            Avatar(repo.owner.avatarUrl, 20.dp, square = repo.owner.type == "Organization")
             Spacer(Modifier.width(8.dp))
             Text(
                 buildAnnotatedString {
                     if (showOwner) withStyle(SpanStyle(color = g.fgMuted)) { append(repo.owner.login + " / ") }
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = g.fg)) { append(repo.name) }
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = g.accent)) { append(repo.name) }
                 },
                 fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
             )
@@ -251,10 +260,10 @@ fun IssueItem(issue: Issue, repoName: String? = null, onClick: () -> Unit) {
                 }
             }
             Spacer(Modifier.height(4.dp))
-            Text(
-                (if (repoName == null) "#${issue.number} · " else "") + trf("{0} 开启于 {1}", issue.user?.login ?: "", relTime(issue.createdAt)),
-                fontSize = 12.sp, color = g.fgMuted,
-            )
+            MetadataRow {
+                if (repoName == null) Text("#${issue.number}")
+                Text(trf("{0} 开启于 {1}", issue.user?.login ?: "", relTime(issue.createdAt)))
+            }
         }
         if (issue.comments > 0) {
             Spacer(Modifier.width(8.dp))
@@ -294,7 +303,10 @@ fun PullItem(pr: Pull, onClick: () -> Unit) {
                 }
             }
             Spacer(Modifier.height(4.dp))
-            Text(trf("#{0} · {1} 开启于 {2}", pr.number, pr.user?.login ?: "", relTime(pr.createdAt)), fontSize = 12.sp, color = g.fgMuted)
+            MetadataRow {
+                Text("#${pr.number}")
+                Text(trf("{0} 开启于 {1}", pr.user?.login ?: "", relTime(pr.createdAt)))
+            }
             if (pr.head.label.isNotBlank() && pr.base.ref.isNotBlank())
                 Text("${pr.head.label} → ${pr.base.ref}", fontSize = 12.sp, color = g.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (status != null) PullStatusPills(status)
@@ -329,37 +341,144 @@ private fun PullStatusPills(status: PullStatus) {
 }
 
 /** 动态流条目（关注的人 star/fork/push 等） */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun EventItem(e: Event) {
+fun EventItem(e: Event, modifier: Modifier = Modifier) {
     val nav = LocalNav.current
-    val g = Gh.c
-    val (o, r) = e.repo.name.split('/').let { (it.getOrNull(0) ?: "") to (it.getOrNull(1) ?: "") }
-    val (icon, action, detail, target) = describeEvent(e, o, r)
-    Row(
-        Modifier.fillMaxWidth().clickable { nav.push(target) }.padding(horizontal = 16.dp, vertical = 12.dp),
+    val colors = Gh.c
+    val fullName = e.repo.name
+    val repo = remember(fullName) { Screen.Repo(fullName.substringBefore('/'), fullName.substringAfter('/', "")) }
+    val description = remember(e, I18n.isEnglish) { describeEvent(e, repo) }
+    val openEvent = { nav.push(description.target) }
+    val login = e.actor.login
+    val actor = e.actor.displayLogin?.takeIf { it.isNotBlank() } ?: login.ifBlank { tr("未知作者") }
+    val time = relTime(e.createdAt)
+    val iconColor = when (description.icon) {
+        R.drawable.oc_star_fill -> colors.star
+        R.drawable.oc_git_merge, R.drawable.oc_issue_closed -> colors.done
+        R.drawable.oc_issue_opened, R.drawable.oc_git_pull_request -> colors.success
+        R.drawable.oc_trash, R.drawable.oc_git_pull_request_closed -> colors.danger
+        R.drawable.oc_heart -> colors.sponsors
+        else -> colors.fgMuted
+    }
+    Column(
+        modifier.fillMaxWidth()
+            .pointerInput(openEvent) { detectTapGestures { openEvent() } }
+            .padding(Dimens.cardPadding),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Avatar(e.actor.avatarUrl, 32.dp, Modifier.clickable { nav.push(Screen.Profile(e.actor.login)) })
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                buildAnnotatedString {
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = g.fg)) { append(e.actor.displayLogin ?: e.actor.login) }
-                    withStyle(SpanStyle(color = g.fgMuted)) { append(" $action ") }
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = g.fg)) { append(e.repo.name) }
-                },
-                fontSize = 14.sp, lineHeight = 20.sp,
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Avatar(
+                e.actor.avatarUrl, 36.dp,
+                Modifier.combinedClickable(
+                    enabled = login.isNotBlank(),
+                    onClick = { nav.push(Screen.Profile(login)) },
+                    onLongClick = { LinkMenu.show("https://github.com/$login", login) },
+                ),
+                contentDescription = actor,
             )
-            if (!detail.isNullOrBlank()) {
-                Spacer(Modifier.height(4.dp))
-                MdText(detail, fontSize = 13.sp, color = g.fgMuted, maxLines = 3)
-            }
-            Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Oc(icon, g.fgMuted, 12.dp)
-                Spacer(Modifier.width(4.dp))
-                Text(relTime(e.createdAt), fontSize = 12.sp, color = g.fgMuted)
+            Column(
+                Modifier.weight(1f).clickable(onClick = openEvent),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        actor, Modifier.weight(1f), color = colors.fg, fontSize = 15.sp, lineHeight = 20.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    if (time.isNotBlank()) {
+                        Text(
+                            time, Modifier.widthIn(max = 116.dp), color = colors.fgMuted, fontSize = 12.sp,
+                            lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Oc(description.icon, iconColor, 14.dp, Modifier.padding(top = 2.dp))
+                    Text(
+                        description.action, color = colors.fgMuted, fontSize = 13.sp, lineHeight = 18.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(colors.canvasSubtle)
+                .combinedClickable(
+                    onClick = { nav.push(repo) },
+                    onLongClick = { LinkMenu.show("https://github.com/$fullName", fullName) },
+                )
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Oc(if (e.public) R.drawable.oc_repo else R.drawable.oc_lock, colors.fgMuted, 16.dp)
+            Text(
+                fullName, Modifier.weight(1f), color = colors.accent, fontSize = 16.sp, lineHeight = 21.sp,
+                fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+            Oc(R.drawable.oc_chevron_right, colors.fgMuted, 14.dp)
+        }
+        if (description.target is Screen.Repo && description.target != repo) {
+            val fork = "${description.target.owner}/${description.target.name}"
+            Row(
+                Modifier.fillMaxWidth().combinedClickable(
+                    onClick = openEvent,
+                    onLongClick = { LinkMenu.show("https://github.com/$fork", fork) },
+                ).padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Oc(R.drawable.oc_repo_forked, colors.fgMuted, 16.dp)
+                Text(fork, color = colors.accent, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        } else if (!description.detail.isNullOrBlank()) {
+            MdText(
+                description.detail, Modifier.fillMaxWidth().clickable(onClick = openEvent),
+                fontSize = 14.sp, lineHeight = 20.sp, maxLines = 3,
+            )
+        }
+        description.commits.forEach { commit ->
+            EventCommit(repo, commit, openEvent)
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun EventCommit(repo: Screen.Repo, commit: EventCommitPreview, onOpenEvent: () -> Unit) {
+    val nav = LocalNav.current
+    val colors = Gh.c
+    val sha = commit.sha
+    Row(
+        Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (sha == null) {
+            Oc(R.drawable.oc_git_commit, colors.fgMuted, 16.dp)
+        } else {
+            val shape = RoundedCornerShape(6.dp)
+            Row(
+                Modifier.clip(shape).background(colors.btnBg).border(1.dp, colors.borderMuted, shape)
+                    .combinedClickable(
+                        onClick = { nav.push(Screen.CommitDetail(repo.owner, repo.name, sha)) },
+                        onLongClick = { LinkMenu.show("https://github.com/${repo.owner}/${repo.name}/commit/$sha", sha) },
+                    )
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Oc(R.drawable.oc_git_commit, colors.fgMuted, 14.dp)
+                Text(
+                    sha.take(7), fontFamily = Mono, fontSize = 12.sp, lineHeight = 16.sp,
+                    color = colors.accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        MdText(
+            commit.message, Modifier.weight(1f).clickable(onClick = onOpenEvent).padding(vertical = 2.dp),
+            fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1,
+        )
     }
 }
 
@@ -395,65 +514,110 @@ internal fun pushEventTarget(o: String, r: String, branch: String?, payload: kot
     else Screen.Commits(o, r, branch)
 }
 
-private data class EventDesc(val icon: Int, val action: String, val detail: String?, val target: Screen)
+private data class EventCommitPreview(val sha: String?, val message: String)
 
-private fun describeEvent(e: Event, o: String, r: String): EventDesc {
-    val p = e.payload
-    val repo = Screen.Repo(o, r)
-    return when (e.type) {
-        "WatchEvent" -> EventDesc(R.drawable.oc_star, tr("star 了"), null, repo)
-        "ForkEvent" -> EventDesc(R.drawable.oc_repo_forked, tr("fork 了"), p.obj("forkee").str("full_name")?.let { "→ $it" }, repo)
-        "CreateEvent" -> {
-            val t = p.str("ref_type")
-            if (t == "repository") EventDesc(R.drawable.oc_repo, tr("创建了仓库"), p.str("description"), repo)
-            else EventDesc(if (t == "tag") R.drawable.oc_tag else R.drawable.oc_git_branch, trf("创建了{0} {1} 于", if (t == "tag") trc("标签", "event") else trc("分支", "event"), p.str("ref") ?: ""), null, repo)
+private data class EventDesc(
+    val icon: Int,
+    val action: String,
+    val detail: String?,
+    val target: Screen,
+    val commits: List<EventCommitPreview> = emptyList(),
+)
+
+private fun describeEvent(event: Event, repo: Screen.Repo): EventDesc {
+    val payload = event.payload
+    val action = payload.str("action")
+    fun issueTarget(number: Int?, pull: Boolean) =
+        if (number != null && number > 0) Screen.IssueDetail(repo.owner, repo.name, number, pull) else repo
+    fun issueLabel(number: Int?, pull: Boolean): String {
+        val kind = if (pull) "PR" else "Issue"
+        return if (number != null && number > 0) "$kind #$number" else kind
+    }
+    return when (event.type) {
+        "WatchEvent" -> EventDesc(R.drawable.oc_star_fill, tr("Star 了仓库"), null, repo)
+        "ForkEvent" -> {
+            val fork = payload.obj("forkee").str("full_name")?.let { Links.fromInput(it) as? Screen.Repo }
+            EventDesc(R.drawable.oc_repo_forked, tr("Fork 了仓库"), null, fork ?: repo)
         }
-        "DeleteEvent" -> EventDesc(R.drawable.oc_trash, trf("删除了{0} {1} 于", if (p.str("ref_type") == "tag") tr("标签") else tr("分支"), p.str("ref") ?: ""), null, repo)
+        "CreateEvent", "DeleteEvent" -> {
+            val type = payload.str("ref_type")
+            if (type == "repository" && event.type == "CreateEvent") {
+                EventDesc(R.drawable.oc_repo, tr("创建了仓库"), payload.str("description"), repo)
+            } else {
+                val kind = if (type == "tag") trc("标签", "event") else trc("分支", "event")
+                val ref = "$kind ${payload.str("ref").orEmpty()}"
+                if (event.type == "DeleteEvent") EventDesc(R.drawable.oc_trash, trf("已删除 {0}", ref), null, repo)
+                else EventDesc(if (type == "tag") R.drawable.oc_tag else R.drawable.oc_git_branch, trf("已创建 {0}", ref), null, repo)
+            }
+        }
         "PushEvent" -> {
-            val branch = p.str("ref")?.removePrefix("refs/heads/")
-            val commits = (p["commits"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { it.str("message")?.lineSequence()?.firstOrNull() }
-            val size = p.int("size") ?: commits?.size
-            val target = pushEventTarget(o, r, branch, p)
+            val branch = payload.str("ref")?.removePrefix("refs/heads/")
+            val tag = branch?.startsWith("refs/tags/") == true
+            val kind = if (tag) trc("标签", "event") else trc("分支", "event")
+            val ref = branch?.removePrefix("refs/tags/")
+            val commits = payload.arr("commits")
+            val count = payload.int("size") ?: commits?.size?.takeIf { it > 0 }
+            val summary = when {
+                ref.isNullOrBlank() -> tr("推送") + (count?.let { trf(" {0} 个提交", it) } ?: "")
+                count == null -> trf("{0} 推送到{1} {2}", "", kind, ref)
+                count == 1 -> trf("{0} 推送了 1 个提交到{1} {2}", "", kind, ref)
+                else -> trf("{0} 推送了 {1} 个提交到{2} {3}", "", count, kind, ref)
+            }
+            val previews = commits.orEmpty().asSequence().mapNotNull { commit ->
+                val message = commit.str("message")?.take(240)?.lineSequence()?.firstOrNull()?.trim()
+                if (message.isNullOrBlank()) return@mapNotNull null
+                EventCommitPreview(commit.str("sha")?.takeIf { it.isNotBlank() }, message)
+            }.take(3).toList()
             EventDesc(
-                R.drawable.oc_repo_push,
-                trf("推送{0}到 {1} @", size?.let { trf(" {0} 个提交", it) } ?: "", branch ?: ""),
-                commits?.take(3)?.joinToString("\n") { "• $it" },
-                target,
+                R.drawable.oc_repo_push, summary.trimStart(), null,
+                pushEventTarget(repo.owner, repo.name, branch, payload), previews,
             )
         }
         "IssuesEvent" -> {
-            val n = p.obj("issue").int("number") ?: 0
-            EventDesc(R.drawable.oc_issue_opened, trf("{0}了 Issue #{1} 于", actionZh(p.str("action")), n), p.obj("issue").str("title"), Screen.IssueDetail(o, r, n, false))
+            val issue = payload.obj("issue")
+            val number = issue.int("number")
+            val icon = if (action == "closed") R.drawable.oc_issue_closed else R.drawable.oc_issue_opened
+            EventDesc(icon, "${actionZh(action)} ${issueLabel(number, false)}", issue.str("title"), issueTarget(number, false))
         }
-        "IssueCommentEvent" -> {
-            val issue = p.obj("issue")
-            val n = issue.int("number") ?: 0
-            val isPr = issue.obj("pull_request") != null
-            EventDesc(R.drawable.oc_comment, trf("评论了 #{0} 于", n), p.obj("comment").str("body")?.take(200), Screen.IssueDetail(o, r, n, isPr))
+        "IssueCommentEvent", "PullRequestReviewCommentEvent" -> {
+            val issue = payload.obj("issue") ?: payload.obj("pull_request")
+            val number = issue.int("number")
+            val pull = event.type == "PullRequestReviewCommentEvent" || issue.obj("pull_request") != null
+            EventDesc(
+                R.drawable.oc_comment, trf("评论 {0}", issueLabel(number, pull)),
+                payload.obj("comment").str("body")?.take(200), issueTarget(number, pull),
+            )
         }
         "PullRequestEvent" -> {
-            val pr = p.obj("pull_request")
-            val n = p.int("number") ?: pr.int("number") ?: 0
-            val merged = pr.str("merged") == "true"
-            val act = if (p.str("action") == "closed" && merged) tr("合并") else actionZh(p.str("action"))
-            EventDesc(R.drawable.oc_git_pull_request, trf("{0}了 PR #{1} 于", act, n), pr.str("title"), Screen.IssueDetail(o, r, n, true))
+            val pull = payload.obj("pull_request")
+            val number = payload.int("number") ?: pull.int("number")
+            val merged = action == "closed" && pull.str("merged") == "true"
+            val icon = when {
+                merged -> R.drawable.oc_git_merge
+                action == "closed" -> R.drawable.oc_git_pull_request_closed
+                else -> R.drawable.oc_git_pull_request
+            }
+            val verb = if (merged) tr("合并") else actionZh(action)
+            EventDesc(icon, "$verb ${issueLabel(number, true)}", pull.str("title"), issueTarget(number, true))
         }
         "PullRequestReviewEvent" -> {
-            val n = p.obj("pull_request").int("number") ?: 0
-            EventDesc(R.drawable.oc_eye, trf("审查了 PR #{0} 于", n), p.obj("pull_request").str("title"), Screen.IssueDetail(o, r, n, true))
+            val pull = payload.obj("pull_request")
+            val number = pull.int("number")
+            EventDesc(R.drawable.oc_eye, "${tr("评审")} ${issueLabel(number, true)}", pull.str("title"), issueTarget(number, true))
         }
-        "PullRequestReviewCommentEvent" -> {
-            val n = p.obj("pull_request").int("number") ?: 0
-            EventDesc(R.drawable.oc_comment, trf("评论了 PR #{0} 于", n), p.obj("comment").str("body")?.take(200), Screen.IssueDetail(o, r, n, true))
+        "ReleaseEvent" -> {
+            val release = payload.obj("release")
+            val tag = release.str("tag_name")
+            val title = release.str("name")?.takeUnless { it == tag }
+            EventDesc(R.drawable.oc_tag, trf("已发布 {0}", tag.orEmpty()), title, Screen.Releases(repo.owner, repo.name))
         }
-        "ReleaseEvent" -> EventDesc(R.drawable.oc_tag, trf("发布了 {0} 于", p.obj("release").str("tag_name") ?: ""), p.obj("release").str("name"), Screen.Releases(o, r))
         "PublicEvent" -> EventDesc(R.drawable.oc_globe, tr("公开了"), null, repo)
-        "MemberEvent" -> EventDesc(R.drawable.oc_person, trf("添加了协作者 {0} 到", p.obj("member").str("login") ?: ""), null, repo)
+        "MemberEvent" -> EventDesc(R.drawable.oc_person, "${tr("添加")} ${tr("协作者")}", payload.obj("member").str("login"), repo)
         "GollumEvent" -> EventDesc(R.drawable.oc_book, tr("编辑了 Wiki"), null, repo)
-        "CommitCommentEvent" -> EventDesc(R.drawable.oc_comment, tr("评论了提交于"), p.obj("comment").str("body")?.take(200), repo)
-        "DiscussionEvent" -> EventDesc(R.drawable.oc_comment_discussion, tr("发起了讨论于"), p.obj("discussion").str("title"), repo)
+        "CommitCommentEvent" -> EventDesc(R.drawable.oc_comment, trf("评论 {0}", trc("提交", "noun")), payload.obj("comment").str("body")?.take(200), repo)
+        "DiscussionEvent" -> EventDesc(R.drawable.oc_comment_discussion, tr("新讨论"), payload.obj("discussion").str("title"), repo)
         "SponsorshipEvent" -> EventDesc(R.drawable.oc_heart, tr("赞助了"), null, repo)
-        else -> EventDesc(R.drawable.oc_pulse, e.type?.removeSuffix("Event") ?: tr("动态"), null, repo)
+        else -> EventDesc(R.drawable.oc_pulse, event.type?.removeSuffix("Event") ?: tr("动态"), null, repo)
     }
 }
 

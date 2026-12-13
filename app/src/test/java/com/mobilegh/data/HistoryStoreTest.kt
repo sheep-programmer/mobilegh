@@ -1,5 +1,9 @@
 package com.mobilegh.data
 
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -13,6 +17,104 @@ internal class MemoryRecords : LocalRecordStorage {
 class HistoryStoreTest {
     private val storage = MemoryRecords()
     private val store = HistoryStore(storage)
+
+    @Test fun navigationDefersStorageAndRepeatedVisitsDoNotReadWriteOrSignalAgain() {
+        store.search("alice", "kotlin", 0)
+        store.repository("alice", "mona", "older")
+        var reads = 0
+        var writes = 0
+        val counted = object : LocalRecordStorage by storage {
+            override fun read(key: String): String? {
+                reads++
+                return storage.read(key)
+            }
+            override fun write(key: String, value: String) {
+                writes++
+                storage.write(key, value)
+            }
+        }
+        val queue = ArrayDeque<Runnable>()
+        val history = HistoryStore(counted) { queue.addLast(it) }
+        assertTrue(history.visit("alice", "mona", "first"))
+        assertFalse(history.visit("ALICE", "mona", "first"))
+        assertTrue(history.visit("alice", "mona", "second"))
+        assertEquals(0, reads)
+        assertEquals(0, writes)
+        assertEquals(1, queue.size)
+        queue.removeFirst().run()
+        val merged = history.read("ALICE")
+        assertEquals(listOf("second", "first", "older"), merged.repositories.map { it.name })
+        assertEquals("kotlin", merged.searches.single().query)
+        assertEquals(0, writes)
+        queue.removeFirst().run()
+        repeat(50) { assertFalse(history.visit("alice", "mona", "second")) }
+        assertFalse(history.visit("alice", "mona", ".."))
+        assertSame(merged, history.read("alice"))
+        assertTrue(queue.isEmpty())
+        assertEquals(1, reads)
+        assertEquals(1, writes)
+        assertEquals(merged, HistoryStore(storage).read("alice"))
+    }
+
+    @Test fun queuedVisitsAreImmediatelyVisibleAndUndoStaysOrderedAcrossAccounts() {
+        store.repository("alice", "old", "repo")
+        val queue = ArrayDeque<Runnable>()
+        val history = HistoryStore(storage) { queue.addLast(it) }
+        history.visit("Alice", "private", "repo")
+        history.visit("bob", "public", "repo")
+        val before = history.read("alice").repositories
+        assertEquals(listOf("private/repo", "old/repo"), before.map { it.fullName })
+        history.clearRepositories("alice")
+        history.search("bob", "public", 0)
+        history.restoreRepositories("alice", before)
+        history.visit("alice", "OLD", "REPO")
+        history.removeRepository("ALICE", RecentRepository("private", "repo"))
+        assertEquals("OLD/REPO", history.read("alice").repositories.single().fullName)
+        assertEquals("public/repo", history.read("bob").repositories.single().fullName)
+        while (queue.isNotEmpty()) queue.removeFirst().run()
+        val reopened = HistoryStore(storage)
+        assertEquals(history.read("alice"), reopened.read("alice"))
+        assertEquals(history.read("bob"), reopened.read("bob"))
+        assertTrue(reopened.read("alice").searches.isEmpty())
+        assertEquals("public", reopened.read("bob").searches.single().query)
+    }
+
+    @Test fun delayedInitialReadCannotResurrectClearedRepositories() {
+        store.repository("alice", "old", "repo")
+        store.search("alice", "keep", 0)
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val first = AtomicBoolean(true)
+        val delayed = object : LocalRecordStorage by storage {
+            override fun read(key: String): String? {
+                val value = storage.read(key)
+                if (first.getAndSet(false)) {
+                    started.countDown()
+                    check(release.await(10, TimeUnit.SECONDS))
+                }
+                return value
+            }
+        }
+        val queue = ArrayDeque<Runnable>()
+        val history = HistoryStore(delayed) { queue.addLast(it) }
+        history.visit("alice", "mona", "one")
+        val loading = CompletableFuture.runAsync(queue.removeFirst())
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            history.visit("alice", "mona", "two")
+            assertEquals(listOf("two", "one", "repo"), history.read("alice").repositories.map { it.name })
+            history.clearRepositories("alice")
+        } finally {
+            release.countDown()
+        }
+        loading.get(5, TimeUnit.SECONDS)
+        while (queue.isNotEmpty()) queue.removeFirst().run()
+        val saved = HistoryStore(storage).read("alice")
+        assertTrue(saved.repositories.isEmpty())
+        assertEquals("keep", saved.searches.single().query)
+        assertEquals(saved, history.read("alice"))
+    }
+
     @Test fun searchesRememberTheirTypeDeduplicateAndMoveToTheFront() {
         store.search("alice", " kotlin ", 0)
         store.search("alice", "other", 1)

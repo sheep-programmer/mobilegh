@@ -5,6 +5,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -21,6 +22,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -239,5 +241,42 @@ class ResumableTransferTest {
         assertEquals(TransferResult.Complete, result)
         assertEquals(2, seen.size)
         assertEquals(listOf("Bearer test-token", "Bearer test-token"), seen.map { it.auth })
+    }
+
+    @Test fun smallFileProbeCanBeCancelledWhileBlockedReadingTheBody() = runBlocking {
+        val release = CountDownLatch(1)
+        serve("/blocked") {
+            sendPayload(cutAfter = 8192)
+            release.await(5, TimeUnit.SECONDS)
+        }
+        val partial = File(tmp.root, "blocked.part")
+        val progress = CompletableDeferred<Unit>()
+        val job = launch {
+            transfer().runParallel(url("/blocked"), emptyMap(), partial, { done, _ ->
+                if (done > 0) progress.complete(Unit)
+            })
+        }
+        try {
+            withTimeout(2_000) { progress.await(); job.cancelAndJoin() }
+            assertEquals(8192L, partial.length())
+        } finally {
+            release.countDown()
+        }
+        serve("/next") { sendPayload() }
+        val result = transfer().runParallel(url("/next"), emptyMap(), partial, { _, _ -> })
+        assertEquals(TransferResult.Complete, result)
+        assertEquals("bytes=8192-", seen.last().range)
+        assertArrayEquals(payload, partial.readBytes())
+    }
+
+    @Test fun wrongRangeStartDoesNotOverwriteTheSavedPrefix() = runBlocking {
+        val prefix = payload.copyOf(4096)
+        val partial = File(tmp.root, "wrong.part").apply { writeBytes(prefix) }
+        serve("/wrong") {
+            send(206, payload, mapOf("Content-Range" to "bytes 0-${payload.lastIndex}/${payload.size}"))
+        }
+        val result = transfer().run(url("/wrong"), emptyMap(), partial, maxAttempts = 1) { _, _ -> }
+        assertTrue(result is TransferResult.Failed)
+        assertArrayEquals(prefix, partial.readBytes())
     }
 }

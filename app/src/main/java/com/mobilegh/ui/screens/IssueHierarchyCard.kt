@@ -107,7 +107,7 @@ fun IssueHierarchyCard(
     val summaryHint = buildList {
         if (hierarchy.parent != null) add(trf("父 #{0}", hierarchy.parent.number))
         if (hierarchy.subIssues.isNotEmpty()) add(trf("{0} 个子 Issue", hierarchy.subIssues.size))
-    }.joinToString(" · ")
+    }.joinToString("  ")
     Column(
         Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
             .animateContentSize()
@@ -163,7 +163,7 @@ fun IssueHierarchyCard(
             hierarchy.summary?.let { summary ->
                 if (hierarchy.parent != null || canEdit) HDivider(Modifier.padding(horizontal = 12.dp))
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                    Text(trf("已完成 {0} / {1} · {2}%", summary.completed, summary.total, summary.percentCompleted), fontSize = 12.sp, color = g.fgMuted)
+                    Text(trf("已完成 {0} / {1}（{2}%）", summary.completed, summary.total, summary.percentCompleted), fontSize = 12.sp, color = g.fgMuted)
                     LinearProgressIndicator(
                         progress = { (summary.percentCompleted / 100f).coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth().padding(top = 6.dp),

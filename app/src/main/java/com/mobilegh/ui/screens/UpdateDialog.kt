@@ -76,7 +76,7 @@ fun UpdateDialog(onDismiss: () -> Unit, onSkip: (() -> Unit)? = null) {
             key(info?.tag) {
                 val scroll = rememberScrollState()
                 Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScrollWithBar(scroll).padding(vertical = 10.dp)) {
-                    Text(trf("当前版本 v{0} · 设备架构 {1}", BuildConfig.VERSION_NAME, Update.abi), fontSize = 13.sp, color = g.fgMuted)
+                    Text(trf("当前版本 v{0}（{1}）", BuildConfig.VERSION_NAME, Update.abi), fontSize = 13.sp, color = g.fgMuted)
                     Spacer(Modifier.height(8.dp))
                     when {
                         Update.checking -> Row(
@@ -91,7 +91,7 @@ fun UpdateDialog(onDismiss: () -> Unit, onSkip: (() -> Unit)? = null) {
                         info != null -> {
                             Text(trf("发现新版本 v{0}", info.version), color = g.fg, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                             Spacer(Modifier.height(4.dp))
-                            Text(info.assetName + " · " + fmtSize(info.size), fontSize = 12.sp, color = g.fgMuted)
+                            Text("${info.assetName} (${fmtSize(info.size)})", fontSize = 12.sp, color = g.fgMuted)
                             Spacer(Modifier.height(12.dp))
                             Text(tr("发布说明"), color = g.fg, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                             if (info.notes.isNullOrBlank() && info.notesHtml.isNullOrBlank()) {

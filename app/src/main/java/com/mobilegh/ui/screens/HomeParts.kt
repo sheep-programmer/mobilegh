@@ -1,93 +1,169 @@
 package com.mobilegh.ui.screens
 
 import androidx.annotation.DrawableRes
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
-import com.mobilegh.data.BuiltinShortcut
-import com.mobilegh.data.FavoriteRepo
-import com.mobilegh.data.HomeLayout
-import com.mobilegh.data.HomePrefs
-import com.mobilegh.data.SavedSearch
-import com.mobilegh.ui.components.CardDropdownMenu
-import com.mobilegh.ui.components.GhDialog
-import com.mobilegh.ui.components.MenuAction
-import com.mobilegh.ui.components.MenuIcon
-import com.mobilegh.ui.components.dialogFrame
-import com.mobilegh.ui.components.offerUndo
-import com.mobilegh.ui.components.rememberCtx
-import com.mobilegh.ui.components.rememberTick
-import com.mobilegh.ui.components.toast
-import androidx.compose.material3.SnackbarHostState
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.material3.Surface
-import androidx.compose.foundation.BorderStroke
-import com.mobilegh.nav.LocalNav
-import com.mobilegh.nav.Tab
-import com.mobilegh.nav.Screen
-import com.mobilegh.nav.UserKind
-import com.mobilegh.ui.components.OcButton
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import com.mobilegh.data.PinnedRepo
-import com.mobilegh.data.Session
-import com.mobilegh.ui.components.Card
-import com.mobilegh.ui.components.IconText
-import com.mobilegh.ui.components.LangDot
-import com.mobilegh.ui.components.VisibilityBadge
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.mobilegh.R
 import com.mobilegh.data.Achievement
+import com.mobilegh.data.BuiltinShortcut
+import com.mobilegh.data.FavoriteRepo
 import com.mobilegh.data.GitHubStarList
+import com.mobilegh.data.HomeLayout
+import com.mobilegh.data.HomePrefs
+import com.mobilegh.data.PinnedRepo
+import com.mobilegh.data.SavedSearch
+import com.mobilegh.data.Session
 import com.mobilegh.data.User
 import com.mobilegh.data.UserStatus
+import com.mobilegh.i18n.tr
+import com.mobilegh.i18n.trc
+import com.mobilegh.i18n.trf
+import com.mobilegh.nav.LocalNav
+import com.mobilegh.nav.Screen
+import com.mobilegh.nav.Tab
+import com.mobilegh.nav.UserKind
 import com.mobilegh.ui.components.Avatar
+import com.mobilegh.ui.components.ButtonRowAdaptive
+import com.mobilegh.ui.components.CardDropdownMenu
+import com.mobilegh.ui.components.GhButton
+import com.mobilegh.ui.components.GhDialog
+import com.mobilegh.ui.components.IconText
+import com.mobilegh.ui.components.LangDot
+import com.mobilegh.ui.components.MenuAction
 import com.mobilegh.ui.components.NetImage
 import com.mobilegh.ui.components.Oc
+import com.mobilegh.ui.components.OcButton
 import com.mobilegh.ui.components.Pill
 import com.mobilegh.ui.components.SectionActionChip
+import com.mobilegh.ui.components.VisibilityBadge
 import com.mobilegh.ui.components.fmtCount
+import com.mobilegh.ui.components.offerUndo
+import com.mobilegh.ui.components.rememberCtx
+import com.mobilegh.ui.components.rememberDampedFlingBehavior
+import com.mobilegh.ui.components.rememberTick
+import com.mobilegh.ui.components.toast
+import com.mobilegh.ui.components.verticalScrollWithBar
+import com.mobilegh.ui.theme.Dimens
 import com.mobilegh.ui.theme.Gh
-import com.mobilegh.i18n.tr
-import com.mobilegh.i18n.trf
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.Arrangement
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+
+private val homeCardShape = RoundedCornerShape(Dimens.cardRadius)
+
+@Composable
+internal fun Modifier.homeCard(background: Color = Gh.c.canvas, outline: Color = Gh.c.borderMuted): Modifier =
+    clip(homeCardShape).background(background).border(1.dp, outline, homeCardShape)
+
+internal fun Modifier.homeClickable(label: String? = null, onClick: () -> Unit): Modifier =
+    clickable(interactionSource = null, indication = ripple(), role = Role.Button, onClickLabel = label, onClick = onClick)
+
+@Composable
+internal fun HomeSectionHeader(title: String, actions: @Composable () -> Unit) {
+    FlowRow(
+        Modifier.fillMaxWidth().padding(start = Dimens.pagePadding, end = Dimens.pagePadding, top = 16.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title, Modifier.padding(end = 12.dp).semantics { heading() },
+            fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, color = Gh.c.fg,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) { actions() }
+    }
+}
+
+@Composable
+private fun HomeIdentity(login: String, user: User?, avatar: String?, trailing: @Composable () -> Unit) {
+    val colors = Gh.c
+    val name = user?.name?.takeIf { it.isNotBlank() && !it.equals(login, ignoreCase = true) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Avatar(user?.avatarUrl?.ifBlank { null } ?: avatar, 48.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                name ?: "@$login", fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold,
+                color = colors.fg, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+            if (name != null) {
+                Text("@$login", fontSize = 13.sp, lineHeight = 18.sp, color = colors.fgMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        trailing()
+    }
+}
+
+@Composable
+private fun HomeStatus(status: UserStatus?, onSetStatus: (() -> Unit)?) {
+    val colors = Gh.c
+    val busy = status?.indicatesLimitedAvailability == true
+    val hasStatus = busy || (status != null && !status.isEmpty)
+    if (!hasStatus && onSetStatus == null) return
+    val action = tr("设置状态")
+    val clickable = if (onSetStatus == null) Modifier else Modifier.homeClickable(action, onSetStatus)
+    Row(
+        Modifier.fillMaxWidth().homeCard(colors.canvasSubtle).then(clickable)
+            .heightIn(min = 48.dp).padding(horizontal = Dimens.cardPadding, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        val emoji = status?.displayEmoji.orEmpty()
+        if (emoji.isNotBlank()) Text(emoji, fontSize = 16.sp, maxLines = 1)
+        else Oc(R.drawable.oc_comment, colors.fgMuted, 16.dp)
+        val message = if (hasStatus) status.message else action
+        if (!message.isNullOrBlank()) {
+            Text(
+                message, Modifier.weight(1f), fontSize = 14.sp, lineHeight = 20.sp,
+                color = if (hasStatus) colors.fg else colors.fgMuted, maxLines = 3, overflow = TextOverflow.Ellipsis,
+            )
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+        if (busy) Pill(tr("忙碌"), colors.attention)
+        if (onSetStatus != null) Oc(if (hasStatus) R.drawable.oc_pencil else R.drawable.oc_plus, colors.fgMuted, 16.dp)
+    }
+}
 
 /** 首页顶部的个人信息条，点击进入「我的」 */
 @Composable
@@ -99,24 +175,17 @@ fun HomeProfile(
     onSetStatus: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
-    val g = Gh.c
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+        Modifier.fillMaxWidth().padding(horizontal = Dimens.pagePadding, vertical = Dimens.cardPadding),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
-            // 上面只放姓名，避免长名字被截断
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Avatar(user?.avatarUrl ?: avatar, 40.dp)
-                Spacer(Modifier.width(12.dp))
-                Text(user?.name?.takeIf { it.isNotBlank() } ?: login, Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Oc(R.drawable.oc_chevron_right, g.fgMuted, 16.dp)
+        Column(Modifier.fillMaxWidth().homeClickable(onClick = onClick)) {
+            HomeIdentity(login, user, avatar) {
+                Oc(R.drawable.oc_chevron_right, Gh.c.fgMuted, 16.dp)
             }
-            // 用户名与统计放在头像下面单独一块，每项之间用间距分开
-            Spacer(Modifier.height(8.dp))
-            Text("@$login", fontSize = 13.sp, color = g.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (user != null) {
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     HomeStat(fmtCount(user.publicRepos + (user.ownedPrivateRepos ?: 0)), tr("仓库"))
                     HomeStat(fmtCount(user.followers), tr("关注者"))
                     HomeStat(fmtCount(user.following), tr("关注中"))
@@ -126,37 +195,7 @@ fun HomeProfile(
                 }
             }
         }
-        if (status != null && !status.isEmpty) {
-            Spacer(Modifier.height(10.dp))
-            Row(
-                Modifier
-                    .border(1.dp, g.border, RoundedCornerShape(16.dp))
-                    .background(g.canvasSubtle, RoundedCornerShape(16.dp))
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable(enabled = onSetStatus != null) { onSetStatus?.invoke() }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (status.displayEmoji.isNotBlank()) Text(status.displayEmoji, fontSize = 14.sp)
-                if (!status.message.isNullOrBlank()) Text(status.message, fontSize = 13.sp, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (status.indicatesLimitedAvailability) Pill(tr("忙碌"), g.attention)
-            }
-        } else if (onSetStatus != null) {
-            Spacer(Modifier.height(10.dp))
-            Row(
-                Modifier
-                    .border(1.dp, g.borderMuted, RoundedCornerShape(16.dp))
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable { onSetStatus() }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text("💬", fontSize = 12.sp)
-                Text(tr("设置状态"), fontSize = 12.sp, color = g.fgMuted)
-            }
-        }
+        HomeStatus(status, onSetStatus)
     }
 }
 
@@ -204,8 +243,8 @@ fun homeShortcuts(
         HomeShortcut(R.drawable.oc_git_pull_request, "Pull Requests", g.accent, onPulls, BuiltinShortcut.Pulls.id),
         HomeShortcut(R.drawable.oc_bookmark, tr("收藏夹"), g.severe, onFavorites, BuiltinShortcut.Favorites.id),
         HomeShortcut(R.drawable.oc_bookmark_fill, tr("稍后阅读"), g.accent, onSaved, BuiltinShortcut.Saved.id, count = com.mobilegh.data.SavedItems.count().takeIf { it > 0 }),
-        HomeShortcut(R.drawable.oc_repo, tr("仓库"), g.fgMuted, onRepos, BuiltinShortcut.Repos.id),
-        HomeShortcut(R.drawable.oc_organization, tr("组织"), g.severe, onOrgs, BuiltinShortcut.Orgs.id),
+        HomeShortcut(R.drawable.oc_repo, trc("仓库", "shortcut"), g.fgMuted, onRepos, BuiltinShortcut.Repos.id),
+        HomeShortcut(R.drawable.oc_organization, trc("组织", "shortcut"), g.severe, onOrgs, BuiltinShortcut.Orgs.id),
         HomeShortcut(R.drawable.oc_star_fill, tr("已 Star"), g.attention, onStars, BuiltinShortcut.Stars.id),
         HomeShortcut(R.drawable.oc_checklist, tr("Star 列表"), g.done, onLists, BuiltinShortcut.Lists.id),
         HomeShortcut(R.drawable.oc_code_square, "Gists", g.sponsors, onGists, BuiltinShortcut.Gists.id),
@@ -236,166 +275,44 @@ fun HomeProfileDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
-            modifier = Modifier
-                .fillMaxWidth(0.9f)
-                .padding(vertical = 24.dp)
-                .dialogFrame(),
-            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.padding(Dimens.pagePadding).widthIn(max = 440.dp).fillMaxWidth(),
+            shape = homeCardShape,
+            border = BorderStroke(1.dp, g.borderMuted),
             color = g.canvas,
-            shadowElevation = 0.dp,
         ) {
-            Column(Modifier.padding(20.dp)) {
-                // 头部：头像 + 姓名 + 账号 + 关闭按钮
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(user?.avatarUrl ?: avatar, 52.dp)
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            user?.name?.takeIf { it.isNotBlank() } ?: login,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = g.fg,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            "@$login",
-                            fontSize = 13.sp,
-                            color = g.fgMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+            Column(
+                Modifier.verticalScrollWithBar().padding(Dimens.cardPadding),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                HomeIdentity(login, user, avatar) {
                     OcButton(R.drawable.oc_x, onDismiss, g.fgMuted, description = tr("关闭"))
                 }
-
-                // 状态栏
-                Spacer(Modifier.height(14.dp))
-                if (status != null && !status.isEmpty) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, g.border, RoundedCornerShape(12.dp))
-                            .background(g.canvasSubtle, RoundedCornerShape(12.dp))
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                onDismiss()
-                                onSetStatus()
-                            }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (status.displayEmoji.isNotBlank()) Text(status.displayEmoji, fontSize = 16.sp)
-                        if (!status.message.isNullOrBlank()) Text(
-                            status.message,
-                            fontSize = 13.sp,
-                            color = g.fg,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (status.indicatesLimitedAvailability) Pill(tr("忙碌"), g.attention)
-                        Oc(R.drawable.oc_pencil, g.fgMuted, 14.dp)
+                HomeStatus(status) {
+                    onDismiss()
+                    onSetStatus()
+                }
+                ButtonRowAdaptive {
+                    DialogStat(user?.let { it.publicRepos + (it.ownedPrivateRepos ?: 0) }, tr("仓库")) {
+                        onDismiss()
+                        nav.select(Tab.Repos)
                     }
-                } else {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, g.borderMuted, RoundedCornerShape(12.dp))
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                onDismiss()
-                                onSetStatus()
-                            }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text("💬", fontSize = 14.sp)
-                        Text(tr("设置状态"), fontSize = 13.sp, color = g.fgMuted, modifier = Modifier.weight(1f))
-                        Oc(R.drawable.oc_plus, g.fgMuted, 14.dp)
+                    DialogStat(user?.followers, tr("关注者")) {
+                        onDismiss()
+                        nav.push(Screen.Users(UserKind.Followers, login))
+                    }
+                    DialogStat(user?.following, tr("关注中")) {
+                        onDismiss()
+                        nav.push(Screen.Users(UserKind.Following, login))
                     }
                 }
-
-                // 数据栏：仓库数、关注者、关注中
-                Spacer(Modifier.height(16.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(g.canvasSubtle)
-                        .border(1.dp, g.border, RoundedCornerShape(14.dp))
-                        .padding(vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val repoCount = (user?.publicRepos ?: 0) + (user?.ownedPrivateRepos ?: 0)
-                    DialogStat(
-                        value = fmtCount(repoCount),
-                        label = tr("仓库"),
-                        onClick = {
-                            onDismiss()
-                            nav.select(Tab.Repos)
-                        },
-                    )
-                    Box(Modifier.width(1.dp).height(24.dp).background(g.borderMuted))
-                    DialogStat(
-                        value = fmtCount(user?.followers ?: 0),
-                        label = tr("关注者"),
-                        onClick = {
-                            onDismiss()
-                            nav.push(Screen.Users(UserKind.Followers, login))
-                        },
-                    )
-                    Box(Modifier.width(1.dp).height(24.dp).background(g.borderMuted))
-                    DialogStat(
-                        value = fmtCount(user?.following ?: 0),
-                        label = tr("关注中"),
-                        onClick = {
-                            onDismiss()
-                            nav.push(Screen.Users(UserKind.Following, login))
-                        },
-                    )
-                }
-
-                // 底部操作按钮
-                Spacer(Modifier.height(16.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .border(1.dp, g.border, RoundedCornerShape(10.dp))
-                            .clickable {
-                                onDismiss()
-                                nav.push(Screen.Settings)
-                            }
-                            .padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Oc(R.drawable.oc_gear, g.fgMuted, 16.dp)
-                            Text(tr("设置"), fontSize = 14.sp, color = g.fg)
-                        }
+                ButtonRowAdaptive {
+                    GhButton(tr("设置"), icon = R.drawable.oc_gear) {
+                        onDismiss()
+                        nav.push(Screen.Settings)
                     }
-                    Box(
-                        Modifier
-                            .weight(1.5f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(g.btnPrimary)
-                            .clickable {
-                                onDismiss()
-                                onViewProfile()
-                            }
-                            .padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(tr("查看个人主页"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    GhButton(tr("查看个人主页"), primary = true, icon = R.drawable.oc_person) {
+                        onDismiss()
+                        onViewProfile()
                     }
                 }
             }
@@ -404,18 +321,16 @@ fun HomeProfileDialog(
 }
 
 @Composable
-private fun DialogStat(value: String, label: String, onClick: () -> Unit) {
+private fun DialogStat(value: Int?, label: String, onClick: () -> Unit) {
     val g = Gh.c
     Column(
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+        modifier = Modifier.homeCard().homeClickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = Dimens.cardPadding),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text(value, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = g.fg)
-        Spacer(Modifier.height(2.dp))
-        Text(label, fontSize = 12.sp, color = g.fgMuted)
+        Text(value?.let(::fmtCount) ?: "—", fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
+        Text(label, fontSize = 12.sp, lineHeight = 16.sp, color = g.fgMuted)
     }
 }
 
@@ -424,11 +339,11 @@ private fun DialogStat(value: String, label: String, onClick: () -> Unit) {
 fun savedSearchShortcut(s: SavedSearch, onClick: () -> Unit): HomeShortcut =
     HomeShortcut(savedSearchIcon(s.icon), s.name, if (s.query.pulls) Gh.c.accent else Gh.c.success, onClick, HomeLayout.searchSlotId(s.id))
 
-/** 按用户布局排出首页快捷入口；从未编辑过时与默认的八个入口完全一致 */
 @Composable
 fun arrangedShortcuts(layout: HomeLayout, builtins: List<HomeShortcut>, onSearch: (SavedSearch) -> Unit): List<HomeShortcut> {
-    val byId = builtins.associateBy { it.id }
-    return layout.visibleSlots().mapNotNull { slot ->
+    val slots = remember(layout.shortcuts, layout.searches) { layout.visibleSlots() }
+    val byId = remember(builtins) { builtins.associateBy { it.id } }
+    return slots.mapNotNull { slot ->
         byId[slot.id] ?: layout.search(slot.id)?.let { s -> savedSearchShortcut(s) { onSearch(s) } }
     }
 }
@@ -438,102 +353,107 @@ fun arrangedShortcuts(layout: HomeLayout, builtins: List<HomeShortcut>, onSearch
 @Composable
 fun HomeFavoriteRow(repo: FavoriteRepo, canUp: Boolean, canDown: Boolean, onOpen: () -> Unit, onMove: (Int) -> Unit, onRemove: () -> Unit) {
     val g = Gh.c
-    val tick = rememberTick()
-    var menu by remember { mutableStateOf(false) }
+    var menu by remember(repo.fullName) { mutableStateOf(false) }
+    val adjust = tr("调整收藏")
     Row(
         Modifier.fillMaxWidth()
             .combinedClickable(
+                interactionSource = null,
+                indication = ripple(),
+                role = Role.Button,
                 onClickLabel = tr("打开仓库"),
-                onLongClickLabel = tr("调整收藏"),
+                onLongClickLabel = adjust,
                 onLongClick = { menu = true },
                 onClick = onOpen,
             )
-            .padding(horizontal = 16.dp, vertical = 11.dp),
+            .padding(start = Dimens.cardPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Avatar("https://avatars.githubusercontent.com/${repo.owner}", 22.dp, square = true)
+        Avatar("https://avatars.githubusercontent.com/${repo.owner}", 24.dp, square = true)
         Spacer(Modifier.width(12.dp))
-        Text(
-            buildAnnotatedString {
-                withStyle(SpanStyle(color = g.fgMuted)) { append(repo.owner + " / ") }
-                withStyle(SpanStyle(color = g.fg, fontWeight = FontWeight.SemiBold)) { append(repo.name) }
-            },
-            Modifier.weight(1f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.width(6.dp))
-        Oc(R.drawable.oc_chevron_right, g.fgMuted, 14.dp)
-        CardDropdownMenu(
-            expanded = menu,
-            onDismissRequest = { menu = false },
-            actions = buildList {
-                if (canUp) add(MenuAction(tr("上移"), icon = R.drawable.oc_arrow_up) { tick(); onMove(-1) })
-                if (canDown) add(MenuAction(tr("下移"), icon = R.drawable.oc_arrow_down) { tick(); onMove(1) })
-                add(MenuAction(tr("移出收藏"), danger = true, icon = R.drawable.oc_trash) { tick(); onRemove() })
-            },
-        )
+        FlowRow(Modifier.weight(1f).padding(vertical = Dimens.cardPadding), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("${repo.owner} /", fontSize = 14.sp, lineHeight = 20.sp, color = g.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(repo.name, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, color = g.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Box {
+            IconButton(onClick = { menu = true }) {
+                Oc(R.drawable.oc_kebab_horizontal, g.fgMuted, 16.dp, contentDescription = "$adjust ${repo.fullName}")
+            }
+            if (menu) {
+                val tick = rememberTick()
+                CardDropdownMenu(
+                    expanded = true,
+                    onDismissRequest = { menu = false },
+                    actions = buildList {
+                        if (canUp) add(MenuAction(tr("上移"), icon = R.drawable.oc_arrow_up) { tick(); onMove(-1) })
+                        if (canDown) add(MenuAction(tr("下移"), icon = R.drawable.oc_arrow_down) { tick(); onMove(1) })
+                        add(MenuAction(tr("移出收藏"), danger = true, icon = R.drawable.oc_trash) { tick(); onRemove() })
+                    },
+                )
+            }
+        }
     }
 }
 
-/** 四列快捷入口：浅色底图标 + 短标签，暗色模式下同样协调 */
+private const val HOME_COLUMNS = 4
+
 @Composable
 fun HomeShortcuts(items: List<HomeShortcut>) {
-    val g = Gh.c
-    val shape = RoundedCornerShape(12.dp)
+    val density = LocalDensity.current
+    val badgeInset = with(density) { (14.sp.toDp() - 6.dp).coerceAtLeast(4.dp) }
+    val labelLines = if (density.fontScale >= 1.4f) 3 else 2
     Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .clip(shape)
-            .background(g.canvas, shape)
-            .border(1.dp, g.border, shape)
-            .padding(horizontal = 4.dp, vertical = 3.dp),
+        Modifier.fillMaxWidth().padding(horizontal = Dimens.pagePadding).homeCard().padding(Dimens.cardPadding),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items.chunked(4).forEach { row ->
+        for (start in items.indices step HOME_COLUMNS) {
             Row(Modifier.fillMaxWidth()) {
-                row.forEach { s ->
-                    val interactionSource = remember { MutableInteractionSource() }
-                    val pressed by interactionSource.collectIsPressedAsState()
-                    val pressScale by animateFloatAsState(
-                        targetValue = if (pressed) 0.95f else 1f,
-                        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
-                        label = "home_shortcut_press",
-                    )
-                    Column(
-                        Modifier
-                            .weight(1f)
-                            .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(
-                                interactionSource = interactionSource,
-                                indication = null,
-                                role = Role.Button,
-                                onClick = s.onClick,
-                            )
-                            .semantics { contentDescription = trf("打开{0}", s.label) }
-                            .padding(vertical = 11.dp, horizontal = 2.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Box(Modifier.size(44.dp)) {
-                            Box(Modifier.matchParentSize().background(s.color.copy(alpha = if (g.dark) 0.18f else 0.11f), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-                                Oc(s.icon, s.color, 22.dp)
-                            }
-                            s.count?.let { n ->
-                                Text(
-                                    fmtCount(n),
-                                    Modifier.align(Alignment.TopEnd).offset(x = 10.dp, y = (-6).dp)
-                                        .background(g.neutralMuted, RoundedCornerShape(10.dp))
-                                        .padding(horizontal = 6.dp, vertical = 1.dp),
-                                    fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold, color = g.fg,
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Text(s.label, fontSize = 12.sp, lineHeight = 16.sp, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                repeat(HOME_COLUMNS) { column ->
+                    val shortcut = items.getOrNull(start + column)
+                    if (shortcut == null) Spacer(Modifier.weight(1f))
+                    else key(shortcut.id) {
+                        ShortcutCell(shortcut, badgeInset, labelLines, Modifier.weight(1f))
                     }
                 }
-                repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
+    }
+}
+
+@Composable
+private fun ShortcutCell(shortcut: HomeShortcut, badgeInset: Dp, labelLines: Int, modifier: Modifier) {
+    val colors = Gh.c
+    val description = trf("打开{0}", shortcut.label)
+    Column(
+        modifier.clip(homeCardShape).homeClickable(onClick = shortcut.onClick)
+            .semantics {
+                contentDescription = description
+                shortcut.count?.let { stateDescription = it.toString() }
+            }
+            .padding(bottom = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(Modifier.widthIn(max = 68.dp).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            Box(
+                Modifier.padding(top = badgeInset).size(36.dp).background(colors.canvasSubtle, homeCardShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Oc(shortcut.icon, shortcut.color, 20.dp)
+            }
+            shortcut.count?.let { count ->
+                Text(
+                    fmtCount(count),
+                    Modifier.align(Alignment.TopEnd).background(colors.btnBg, homeCardShape)
+                        .border(1.dp, colors.borderMuted, homeCardShape).padding(horizontal = 5.dp, vertical = 1.dp),
+                    fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.fg, maxLines = 1,
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            shortcut.label, Modifier.padding(horizontal = 2.dp), fontSize = 12.sp, lineHeight = 16.sp, color = colors.fg,
+            textAlign = TextAlign.Center, maxLines = labelLines, overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -542,9 +462,9 @@ fun HomeShortcuts(items: List<HomeShortcut>) {
 fun HomeInviteBanner(count: Int, onClick: () -> Unit) {
     val g = Gh.c
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).clip(RoundedCornerShape(8.dp))
-            .background(g.attentionSubtle).border(1.dp, g.attention.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
-            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().padding(start = Dimens.pagePadding, end = Dimens.pagePadding, top = 16.dp)
+            .homeCard(g.attentionSubtle, g.attention.copy(alpha = 0.3f))
+            .homeClickable(onClick = onClick).heightIn(min = 48.dp).padding(Dimens.cardPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Oc(R.drawable.oc_mail, g.attention, 16.dp)
@@ -553,69 +473,102 @@ fun HomeInviteBanner(count: Int, onClick: () -> Unit) {
     }
 }
 
-/** Star 列表的横向预览：[shown] 已按首页的搜索/排序处理，[total] 是列表总数（用于「管理列表」副标题） */
 @Composable
-fun HomeLists(shown: List<GitHubStarList>?, total: Int, error: String?, onList: (GitHubStarList) -> Unit, onAll: () -> Unit, onCreate: () -> Unit, onRetry: () -> Unit) {
+fun HomeLists(
+    shown: List<GitHubStarList>?,
+    total: Int,
+    error: String?,
+    onList: (GitHubStarList) -> Unit,
+    onAll: () -> Unit,
+    onCreate: () -> Unit,
+    onRetry: () -> Unit,
+) {
     val g = Gh.c
-    when {
-        shown == null && error != null -> Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (shown.isNullOrEmpty() && error != null) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = Dimens.pagePadding).homeCard().padding(Dimens.cardPadding),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             Text(tr("列表暂时无法读取"), Modifier.weight(1f), fontSize = 13.sp, color = g.fgMuted)
             SectionActionChip(tr("重试"), onClick = onRetry)
         }
-        shown == null -> Row(Modifier.horizontalScroll(rememberScrollState(), enabled = false).padding(start = 16.dp, end = 16.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            repeat(3) { Box(Modifier.size(148.dp, 80.dp).background(g.canvasSubtle, RoundedCornerShape(8.dp))) }
-        }
-        // 与上面的搜索栏、排序按钮之间留出间距，卡片不再贴着按钮
-        else -> Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 12.dp).height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (shown.isEmpty() && total > 0) ListTile(
-                R.drawable.oc_search, tr("没有匹配的列表"), tr("换个关键词试试"), tr("没有匹配的列表"),
-            ) { onAll() }
-            shown.forEach { list ->
-                ListTile(
-                    if (list.isPrivate) R.drawable.oc_lock else R.drawable.oc_checklist, list.name, trf("{0} 个仓库", list.count),
-                    trf("打开列表 {0}", list.name),
-                ) { onList(list) }
+        return
+    }
+    if (shown != null && total == 0) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = Dimens.pagePadding).homeCard()
+                .homeClickable(onClick = onCreate).padding(Dimens.cardPadding),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Oc(R.drawable.oc_checklist, g.fgMuted, 20.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(tr("新建 Star 列表"), fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
+                Text(tr("整理喜欢的仓库"), fontSize = 13.sp, lineHeight = 18.sp, color = g.fgMuted)
             }
-            // 没有列表时直接打开新建弹窗；已有列表时进入列表页管理
-            if (total == 0) ListTile(R.drawable.oc_plus, tr("新建列表"), tr("整理喜欢的仓库"), tr("新建列表"), muted = true, onClick = onCreate)
-            else ListTile(R.drawable.oc_plus, tr("管理列表"), trf("{0} 个列表", total), tr("打开 Star 列表"), muted = true, onClick = onAll)
+            Oc(R.drawable.oc_plus, g.accent, 16.dp)
+        }
+        return
+    }
+    val density = LocalDensity.current
+    val width = with(density) { (12.sp.toDp() * 11 + Dimens.cardPadding * 2).coerceIn(152.dp, 268.dp) }
+    LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = Dimens.pagePadding),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        flingBehavior = rememberDampedFlingBehavior(),
+        userScrollEnabled = shown != null,
+    ) {
+        if (shown == null) {
+            val height = with(density) { 52.dp + 20.sp.toDp() * 2 + 16.sp.toDp() }
+            items(3) {
+                Box(Modifier.size(width, height).background(g.canvasSubtle, homeCardShape))
+            }
+            return@LazyRow
+        }
+        if (shown.isEmpty()) {
+            item(key = "no-match") {
+                ListTile(width, R.drawable.oc_search, tr("没有匹配的列表"), tr("换个关键词试试"), tr("没有匹配的列表"), onClick = onAll)
+            }
+        }
+        items(shown, key = { "list:${it.id}" }) { list ->
+            ListTile(
+                width, if (list.isPrivate) R.drawable.oc_lock else R.drawable.oc_checklist,
+                list.name, trf("{0} 个仓库", list.count), trf("打开列表 {0}", list.name),
+            ) { onList(list) }
+        }
+        item(key = "manage") {
+            ListTile(width, R.drawable.oc_list_unordered, tr("管理列表"), trf("{0} 个列表", total), tr("打开 Star 列表"), muted = true, onClick = onAll)
         }
     }
 }
 
 @Composable
-private fun ListTile(@DrawableRes icon: Int, title: String, subtitle: String, description: String, muted: Boolean = false, onClick: () -> Unit) {
+private fun ListTile(
+    width: Dp,
+    @DrawableRes icon: Int,
+    title: String,
+    subtitle: String,
+    description: String,
+    muted: Boolean = false,
+    onClick: () -> Unit,
+) {
     val g = Gh.c
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed) 0.95f else 1f,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
-        label = "home_list_press",
-    )
-    val shape = RoundedCornerShape(10.dp)
     Column(
-        Modifier
-            .width(148.dp)
-            .fillMaxHeight()
-            .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
-            .clip(shape)
-            .background(if (muted) g.canvasSubtle else g.canvas)
-            .border(1.dp, g.border, shape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .semantics(mergeDescendants = true) { contentDescription = description }
-            .padding(12.dp),
+        Modifier.width(width).homeCard(if (muted) g.canvasSubtle else g.canvas)
+            .homeClickable(onClick = onClick)
+            .semantics {
+                contentDescription = description
+                stateDescription = if (icon == R.drawable.oc_lock) "${tr("私有")} $subtitle" else subtitle
+            }
+            .padding(Dimens.cardPadding),
     ) {
         Oc(icon, if (muted) g.fgMuted else g.done, 16.dp)
         Spacer(Modifier.height(8.dp))
-        // 列表名允许两行，长名字不再只剩半截省略号
-        Text(title, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, color = g.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(subtitle, fontSize = 12.sp, lineHeight = 16.sp, color = g.fgMuted, maxLines = 1)
+        Text(title, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, color = g.fg, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(4.dp))
+        Text(subtitle, fontSize = 12.sp, lineHeight = 16.sp, color = g.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -708,15 +661,13 @@ fun HomePinnedCard(
     modifier: Modifier = Modifier,
 ) {
     val g = Gh.c
-    Card(
-        modifier = modifier
-            .width(260.dp)
-            .clickable(onClick = onClick),
+    Box(
+        modifier.width(260.dp).homeCard().homeClickable(onClick = onClick),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(Dimens.cardPadding),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -748,20 +699,15 @@ fun HomePinnedCard(
 
             Spacer(Modifier.height(8.dp))
 
-            val desc = p.description
-            if (!desc.isNullOrBlank()) {
-                Text(
-                    text = desc,
-                    fontSize = 12.sp,
-                    color = g.fgMuted,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    lineHeight = 17.sp,
-                    modifier = Modifier.height(34.dp),
-                )
-            } else {
-                Spacer(Modifier.height(34.dp))
-            }
+            Text(
+                text = p.description.orEmpty(),
+                fontSize = 12.sp,
+                color = g.fgMuted,
+                minLines = 2,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = 17.sp,
+            )
 
             Spacer(Modifier.height(10.dp))
 
@@ -779,7 +725,7 @@ fun HomePinnedCard(
                         Spacer(Modifier.width(4.dp))
                         Text(
                             it.name,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             color = g.fgMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -803,9 +749,9 @@ fun HomePinnedRow(
     modifier: Modifier = Modifier,
 ) {
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        flingBehavior = com.mobilegh.ui.components.rememberDampedFlingBehavior(),
+        contentPadding = PaddingValues(horizontal = Dimens.pagePadding),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        flingBehavior = rememberDampedFlingBehavior(),
         modifier = modifier.fillMaxWidth(),
     ) {
         items(pins, key = { it.owner.login + "/" + it.name }) { p ->

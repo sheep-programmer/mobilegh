@@ -9,19 +9,24 @@ import java.io.File
 import java.net.InetAddress
 import java.net.Proxy
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
+import mockwebserver3.MockResponseBody
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import okhttp3.Request
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import okio.Buffer
+import okio.BufferedSink
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -29,6 +34,137 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class DownloadFlowTest {
+    @Test fun cancellingBeforeServiceStartupDoesNotLeaveAForegroundService() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val url = "http://127.0.0.1:1/cancel-now.bin"
+        val previousWifiOnly = Downloads.wifiOnly
+        withContext(Dispatchers.Main) {
+            Downloads.changeWifiOnly(false)
+            try {
+                repeat(3) {
+                    Downloads.start(url, "cancel-now.bin", isPrivate = false)
+                    val task = Downloads.tasks.first { it.url == url }
+                    try {
+                        assertTrue(task.state == DownloadState.Preparing || task.state == DownloadState.Running)
+                        Downloads.cancel(task)
+                    } finally {
+                        Downloads.forget(context, task)
+                    }
+                }
+            } finally {
+                Downloads.changeWifiOnly(previousWifiOnly)
+            }
+        }
+        val manager = checkNotNull(context.getSystemService(android.app.ActivityManager::class.java))
+        withTimeout(5_000) {
+            do {
+                delay(100)
+            } while (manager.getRunningServices(100).any { it.service.className == "com.mobilegh.service.DownloadService" })
+        }
+    }
+
+    @Test fun simultaneousStalledDownloadsChangeNodesAndKeepTheirOwnOffsets() = runBlocking {
+        checkRecovery(changeRoute = false)
+    }
+
+    @Test fun disconnectedDownloadWaitsForTheNewRouteAndResumesWithoutBurningNodes() = runBlocking {
+        checkRecovery(changeRoute = true)
+    }
+
+    private suspend fun checkRecovery(changeRoute: Boolean) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val previousClient = Downloads.transferHttpOverride
+        val previousThreads = Downloads.threads
+        val previousWifiOnly = Downloads.wifiOnly
+        val payload = ByteArray(256 * 1024) { index -> (index * 13 + index / 251).toByte() }
+        val offsets = ConcurrentLinkedQueue<Int>()
+        val release = CountDownLatch(1)
+        val paths = if (changeRoute) listOf("/network") else listOf("/first", "/second")
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val start = request.headers["Range"]?.substringAfter('=')?.substringBefore('-')?.toInt() ?: 0
+                    offsets.add(start)
+                    val response = MockResponse.Builder().code(206)
+                        .addHeader("Content-Range", "bytes $start-${payload.lastIndex}/${payload.size}")
+                        .body(Buffer().write(payload, start, payload.size - start))
+                    if (start == 0) {
+                        val prefix = if (request.target == "/second") 16384 else 8192
+                        response.body(object : MockResponseBody {
+                            override val contentLength = payload.size.toLong()
+                            override fun writeTo(sink: BufferedSink) {
+                                sink.write(payload, 0, prefix)
+                                sink.flush()
+                                release.await(20, TimeUnit.SECONDS)
+                            }
+                        })
+                    }
+                    return response.build()
+                }
+            }
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            val urls = paths.map { "https://github.com/example/fixture/releases/download/v1$it" }
+            val client = Downloads.transferHttp.newBuilder().proxy(Proxy.NO_PROXY).addInterceptor { chain ->
+                val request = chain.request()
+                val path = paths.singleOrNull { request.url.encodedPath.endsWith(it) }
+                    ?: throw java.io.IOException("Unexpected fixture path")
+                chain.proceed(request.newBuilder().url("http://127.0.0.1:${server.port}$path").build())
+            }.build()
+            fun tasks() = Downloads.tasks.filter { it.url in urls }
+            suspend fun waitUntil(timeout: Long, predicate: (DownloadTask) -> Boolean) = withTimeout(timeout) {
+                while (true) {
+                    val snapshot = withContext(Dispatchers.Main) { tasks() }
+                    snapshot.forEach(::assertTransferHasNotFailed)
+                    if (snapshot.size == urls.size && snapshot.all(predicate)) break
+                    delay(50)
+                }
+            }
+            try {
+                withContext(Dispatchers.Main) {
+                    Downloads.transferHttpOverride = client
+                    Downloads.changeThreads(2)
+                    Downloads.changeWifiOnly(false)
+                    val mirror = Net.enabledNodes.first { it.type == NodeType.Prefix }
+                    urls.forEach { url ->
+                        val targets = orderDownloadTargets(listOf(mirror), url, emptyMap(), emptySet(), mirror.id)
+                        val task = DownloadTask(url = url, filename = "recovery-${url.substringAfterLast('/')}.bin",
+                            targets = targets, state = DownloadState.Queued, paused = true)
+                        Downloads.tasks.add(task)
+                        Downloads.togglePause(task)
+                    }
+                }
+                waitUntil(5_000) { it.downloaded > 0L }
+                if (changeRoute) {
+                    AppNetwork.routeChanged(available = false)
+                    waitUntil(3_000) { it.waitingForSlot }
+                    assertEquals(listOf(0), offsets.toList())
+                    AppNetwork.routeChanged(available = true)
+                }
+                waitUntil(if (changeRoute) 4_000 else 9_500) { offsets.size == paths.size * 2 }
+                assertEquals(if (changeRoute) listOf(0, 8192) else listOf(0, 0, 8192, 16384), offsets.sorted())
+                waitUntil(15_000) { it.state == DownloadState.Complete }
+                val completed = withContext(Dispatchers.Main) { tasks() }
+                for (task in completed) {
+                    assertEquals(if (changeRoute) 0 else 1, task.attempt)
+                    assertTrue(payload.contentEquals(readAll(context.contentResolver, task)))
+                }
+            } finally {
+                release.countDown()
+                if (!AppNetwork.routeAvailable) AppNetwork.routeChanged(available = true)
+                withContext(Dispatchers.Main) {
+                    tasks().forEach { task ->
+                        if (task.state == DownloadState.Complete) Downloads.deleteFile(context, task)
+                        Downloads.forget(context, task)
+                    }
+                    Downloads.transferHttpOverride = previousClient
+                    Downloads.changeThreads(previousThreads)
+                    Downloads.changeWifiOnly(previousWifiOnly)
+                }
+                client.connectionPool.evictAll()
+            }
+        }
+    }
+
     @Test fun pauseKeepsProgressAndResumeCompletesWithFullContent() {
         runBlocking {
             val instrumentation = InstrumentationRegistry.getInstrumentation()

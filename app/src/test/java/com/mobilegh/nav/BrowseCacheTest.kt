@@ -35,6 +35,69 @@ class BrowseCacheTest {
         withTimeout(5000) { while (!condition()) delay(1) }
     }
 
+    @Test fun diskHitBypassesUnrelatedEncodingButSameKeyWaitsForReplacement() = runBlocking {
+        val store = BrowseStore(folder.root)
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val blocked = BrowseCodec<String>({ value ->
+            started.countDown()
+            check(release.await(10, TimeUnit.SECONDS))
+            codec.encode(value)
+        }, codec.decode)
+        val readme = store.slot(group, "readme", codec)
+        val file = store.slot(group, "file", codec)
+        readme.save("document")
+        file.save("old")
+        store.slot(group, "barrier", codec).read()
+        store.slot(group, "file", blocked).save("new")
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            store.dropMemory()
+            val sameKey = async(start = CoroutineStart.UNDISPATCHED) { file.read()?.data }
+            val restored = withTimeout(5000) { readme.read() }
+            assertEquals("document", restored?.data)
+            assertFalse(sameKey.isCompleted)
+            release.countDown()
+            assertEquals("new", withTimeout(5000) { sameKey.await() })
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test fun queuedExpiryAndDeletionProtectOnlyTheirOwnSnapshots() = runBlocking {
+        val store = BrowseStore(folder.root, maxMemoryBytes = 0)
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val blocked = BrowseCodec<String>({ value ->
+            started.countDown()
+            check(release.await(10, TimeUnit.SECONDS))
+            codec.encode(value)
+        }, codec.decode)
+        val expired = store.slot(group, "expired", codec)
+        val deleted = store.slot(group, "deleted", codec)
+        val unaffected = store.slot("other", "ready", codec)
+        expired.save("cached")
+        deleted.save("gone")
+        unaffected.save("ready")
+        store.slot(group, "barrier", codec).read()
+        store.slot("other", "busy", blocked).save("busy")
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            store.invalidate(expired.key.substringBefore('-'), keepData = true)
+            store.invalidate(deleted.key)
+            val stale = async(start = CoroutineStart.UNDISPATCHED) { expired.read() }
+            val removed = async(start = CoroutineStart.UNDISPATCHED) { deleted.read() }
+            assertEquals("ready", withTimeout(5000) { unaffected.read()?.data })
+            release.countDown()
+            val snapshot = checkNotNull(withTimeout(5000) { stale.await() })
+            assertTrue(expired.stale(snapshot))
+            assertEquals("cached", snapshot.data)
+            assertNull(withTimeout(5000) { removed.await() })
+        } finally {
+            release.countDown()
+        }
+    }
+
     @Test fun newPagesSkipTheDiskQueueWhileAnUnrelatedWriteIsBlocked() = runBlocking {
         val store = BrowseStore(folder.root)
         val started = CountDownLatch(1)

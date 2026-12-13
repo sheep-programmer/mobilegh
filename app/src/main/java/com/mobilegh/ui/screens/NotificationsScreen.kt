@@ -623,7 +623,7 @@ private fun DoneRow(n: Notification, pending: Boolean, onOpen: () -> Unit, onUnd
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Oc(R.drawable.oc_check, g.done, 12.dp)
                 Spacer(Modifier.width(4.dp))
-                Text(if (pending) tr("已完成 · 待同步") else trf("已完成 · {0}", relTime(n.updatedAt)), fontSize = 12.sp, color = g.done)
+                Text(if (pending) tr("已完成（待同步）") else trf("完成于 {0}", relTime(n.updatedAt)), fontSize = 12.sp, color = g.done)
             }
         }
         if (onUndo != null) SectionActionChip(tr("撤销"), onClick = onUndo)
@@ -1541,7 +1541,7 @@ private fun MuteRuleListSection(
                         horizontalArrangement = Arrangement.Center,
                     ) {
                         Text(
-                            trf("已折叠其余 {0} 项 · 点击查看全部", items.size - MUTE_RULE_PREVIEW_LIMIT),
+                            trf("另有 {0} 项已折叠，点击查看全部", items.size - MUTE_RULE_PREVIEW_LIMIT),
                             fontSize = 12.sp,
                             color = g.accent,
                             fontWeight = FontWeight.Medium,

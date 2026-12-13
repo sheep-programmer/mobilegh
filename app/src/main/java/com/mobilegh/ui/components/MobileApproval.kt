@@ -81,7 +81,7 @@ fun MobileApprovalHost() {
             onConfirm = { MobileApprovalMonitor.approve(ctx, request, digits) }) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("@${state.device?.login}", color = Gh.c.fg, fontWeight = FontWeight.SemiBold)
-                Text(trf("{0} · 请求 {1}", approvalRequestLabel(request.type), request.id), color = Gh.c.fgMuted, fontSize = 13.sp)
+                Text(trf("{0}（请求 {1}）", approvalRequestLabel(request.type), request.id), color = Gh.c.fgMuted, fontSize = 13.sp)
                 if (request.challengeRequired) GhField(digits, { value ->
                     if (value.length <= 5 && value.all { it in '0'..'9' }) digits = value
                 }, tr("浏览器显示的数字"), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
@@ -155,10 +155,10 @@ fun ApprovalSettingsRows() {
     else {
         val status = when {
             !state.enabled -> tr("已关闭，验证请求不会弹窗")
-            state.request != null -> trf("@{0} · 有一条验证请求等待确认", device.login)
-            state.connected -> trf("@{0} · 正在检测，收到请求后自动弹窗", device.login)
-            state.error != null -> "@${device.login} · ${state.error}"
-            else -> trf("@{0} · 正在连接 GitHub…", device.login)
+            state.request != null -> trf("@{0} 有一条验证请求等待确认", device.login)
+            state.connected -> trf("正在检测 @{0} 的请求，收到后自动弹窗", device.login)
+            state.error != null -> "@${device.login}: ${state.error}"
+            else -> trf("正为 @{0} 连接 GitHub…", device.login)
         }
         SwitchRow(tr("自动检测 2FA 请求"), status, state.enabled) { MobileApprovalMonitor.setEnabled(ctx, it) }
         if (state.enabled && !state.connected && state.error != null) ApprovalSetupRow(setup, tr("连接失败，重新授权可恢复检测"), tr("重新授权"))

@@ -9,16 +9,17 @@ import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -37,26 +38,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -66,8 +60,13 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
@@ -102,6 +101,7 @@ import com.mobilegh.ui.components.ContributionPieScreen
 import com.mobilegh.ui.components.ContributionWeekdayScreen
 import com.mobilegh.ui.screens.*
 import com.mobilegh.ui.theme.Gh
+import com.mobilegh.ui.theme.navIndicator
 import com.mobilegh.i18n.tr
 import kotlinx.coroutines.launch
 
@@ -112,6 +112,13 @@ import kotlinx.coroutines.launch
 object Badges {
     private val flow = kotlinx.coroutines.flow.MutableStateFlow(0)
     val unreadFlow: kotlinx.coroutines.flow.StateFlow<Int> get() = flow
+    private var owner = -1
+    internal fun bind(generation: Int) {
+        if (owner == generation) return
+        owner = generation
+        unread = 0
+    }
+
     var unread: Int
         get() = flow.value
         set(value) { flow.value = value }
@@ -125,12 +132,14 @@ internal fun badgeRefreshDue(lastStartedMs: Long?, nowMs: Long, minIntervalMs: L
     lastStartedMs == null || nowMs - lastStartedMs >= minIntervalMs
 
 @Composable
-fun AppRoot(nav: Navigator) {
+fun AppRoot(nav: Navigator) = key(Session.login) {
+    val generation = Session.generation
     val dark = Gh.c.dark
     val view = LocalView.current
     SideEffect {
-        val w = (view.context as? Activity)?.window ?: return@SideEffect
-        WindowCompat.getInsetsController(w, view).apply {
+        Badges.bind(generation)
+        val window = (view.context as? Activity)?.window ?: return@SideEffect
+        WindowCompat.getInsetsController(window, view).apply {
             isAppearanceLightStatusBars = !dark
             isAppearanceLightNavigationBars = !dark
         }
@@ -198,8 +207,10 @@ internal fun MainNavigation(nav: Navigator) {
     // 未读通知数：启动和每次回到前台时刷新（否则在其他页面读过通知后，角标会一直停在旧数字），60 秒内只拉取一次
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
-    var lastBadgeFetch by remember { mutableStateOf<Long?>(null) }
-    DisposableEffect(lifecycleOwner) {
+    val generation = Session.generation
+    DisposableEffect(lifecycleOwner, generation) {
+        val login = Session.login
+        var lastBadgeFetch: Long? = null
         val observer = LifecycleEventObserver { _, event ->
             if (event != Lifecycle.Event.ON_RESUME) return@LifecycleEventObserver
             val now = SystemClock.elapsedRealtime()
@@ -207,10 +218,12 @@ internal fun MainNavigation(nav: Navigator) {
             lastBadgeFetch = now
             scope.launch {
                 runCatching {
-                    val login = Session.login
                     val list = GitHub.notifications(false, false, 1, true)
+                    if (generation != Session.generation || login != Session.login) return@launch
                     Badges.unread = list.count { it.unread }
-                    if (login != null && login == Session.login) com.mobilegh.data.WidgetStore.saveInbox(login, list, list.size >= GitHub.PER)
+                    if (login != null) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        if (generation == Session.generation) com.mobilegh.data.WidgetStore.saveInbox(login, list, list.size >= GitHub.PER)
+                    }
                 }
             }
         }
@@ -257,52 +270,46 @@ internal fun MainNavigation(nav: Navigator) {
     // 剪贴板提示与链接菜单叠在最上层，任何页面（包括详情页自己的 Scaffold）都不会把它们挡住
     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)), contentAlignment = Alignment.TopCenter) {
         RootAdaptiveLayout(nav) { useRail ->
-            Scaffold(
-                modifier = Modifier.fillMaxSize(),
-                containerColor = Gh.c.canvas,
-                contentWindowInsets = WindowInsets(0),
-            ) { pad ->
-                AnimatedContent(
-                    modifier = Modifier.padding(pad).fillMaxSize().clipToBounds(),
-                    targetState = nav.stack.lastOrNull(),
-                    contentKey = { it?.id ?: "root" },
-                    transitionSpec = {
-                        val forward = nav.lastWasPush
-                        val move = tween<IntOffset>(if (forward) 240 else 220, easing = pageEasing)
-                        // 两层页面均保持完全不透明、纯 GPU 平移：
-                        // 前进：新页从右侧 +100% 滑入盖在上方，旧页微左移 -20%；
-                        // 返回：当前页从 0% 完整滑出右侧 +100%，底层旧页从 -20% 平滑归位到 0%。
-                        ContentTransform(
-                            targetContentEnter = slideInHorizontally(move) { slideDirection * if (forward) it else -it / 5 },
-                            initialContentExit = slideOutHorizontally(move) { slideDirection * if (forward) -it / 5 else it },
-                            targetContentZIndex = if (forward) 1f else -1f,
-                            sizeTransform = null,
-                        )
-                    },
-                    label = "nav",
-                ) { entry ->
-                    // 底部 Tab 栏和网络提示属于各自这一层页面，随页面一起滑入滑出。
-                    // 不在转场内容 lambda 内读取逐帧动画状态，确保滑出全程零重组、稳定满帧。
-                    if (entry == null) {
-                        Column(Modifier.fillMaxSize().background(Gh.c.canvas)) {
-                            Box(Modifier.weight(1f).fillMaxWidth()) { RootTabs(nav, holder) }
-                            ConnectivityBanner()
-                            if (!useRail) RootNavigationBar(nav)
+            AnimatedContent(
+                modifier = Modifier.fillMaxSize().clipToBounds(),
+                targetState = nav.stack.lastOrNull(),
+                contentKey = { it?.id ?: "root" },
+                transitionSpec = {
+                    val forward = nav.lastWasPush
+                    val move = tween<IntOffset>(if (forward) 240 else 220, easing = pageEasing)
+                    // 两层页面均保持完全不透明、纯 GPU 平移：
+                    // 前进：新页从右侧 +100% 滑入盖在上方，旧页微左移 -20%；
+                    // 返回：当前页从 0% 完整滑出右侧 +100%，底层旧页从 -20% 平滑归位到 0%。
+                    ContentTransform(
+                        targetContentEnter = slideInHorizontally(move) { slideDirection * if (forward) it else -it / 5 },
+                        initialContentExit = slideOutHorizontally(move) { slideDirection * if (forward) -it / 5 else it },
+                        targetContentZIndex = if (forward) 1f else -1f,
+                        sizeTransform = null,
+                    )
+                },
+                label = "nav",
+            ) { entry ->
+                // 底部 Tab 栏和网络提示属于各自这一层页面，随页面一起滑入滑出。
+                // 不在转场内容 lambda 内读取逐帧动画状态，确保滑出全程零重组、稳定满帧。
+                if (entry == null) {
+                    Column(Modifier.fillMaxSize().background(Gh.c.canvas)) {
+                        Box(Modifier.weight(1f).fillMaxWidth()) { RootTabs(nav, holder) }
+                        ConnectivityBanner()
+                        if (!useRail) RootNavigationBar(nav)
+                    }
+                } else {
+                    DisposableEffect(entry) {
+                        hidden.remove(entry.id)
+                        onDispose {
+                            if (entry in nav.stack) hidden.add(entry.id)
+                            else holder.removeState(entry.id)
                         }
-                    } else {
-                        DisposableEffect(entry) {
-                            hidden.remove(entry.id)
-                            onDispose {
-                                if (entry in nav.stack) hidden.add(entry.id)
-                                else holder.removeState(entry.id)
-                            }
-                        }
-                        CompositionLocalProvider(LocalEntry provides entry) {
-                            holder.SaveableStateProvider(entry.id) {
-                                Column(Modifier.fillMaxSize().background(Gh.c.canvas)) {
-                                    Box(Modifier.weight(1f).fillMaxWidth()) { ScreenHost(entry.screen) }
-                                    ConnectivityBanner(Modifier.navigationBarsPadding())
-                                }
+                    }
+                    CompositionLocalProvider(LocalEntry provides entry) {
+                        holder.SaveableStateProvider(entry.id) {
+                            Column(Modifier.fillMaxSize().background(Gh.c.canvas)) {
+                                Box(Modifier.weight(1f).fillMaxWidth()) { ScreenHost(entry.screen) }
+                                ConnectivityBanner(Modifier.navigationBarsPadding())
                             }
                         }
                     }
@@ -331,118 +338,97 @@ internal fun RootAdaptiveLayout(nav: Navigator, content: @Composable BoxScope.(B
     }
 }
 
+private val rootTabs = listOf(Tab.Home, Tab.Repos, Tab.Star, Tab.Explore)
+
+private fun Tab.icon(selected: Boolean) = when (this) {
+    Tab.Home -> if (selected) R.drawable.oc_home_fill else R.drawable.oc_home
+    Tab.Repos -> R.drawable.oc_repo
+    Tab.Star -> if (selected) R.drawable.oc_star_fill else R.drawable.oc_star
+    Tab.Explore -> if (selected) R.drawable.oc_telescope_fill else R.drawable.oc_telescope
+    Tab.Notifications -> if (selected) R.drawable.oc_bell_fill else R.drawable.oc_bell
+    Tab.Me -> if (selected) R.drawable.oc_person_fill else R.drawable.oc_person
+}
+
 @Composable
 internal fun RootNavigationRail(nav: Navigator) {
-    val g = Gh.c
+    val palette = Gh.c
     NavigationRail(
         modifier = Modifier.fillMaxHeight(),
-        containerColor = g.header,
-        contentColor = g.fg,
+        containerColor = palette.header,
+        contentColor = palette.fg,
         windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical),
     ) {
-        listOf(Tab.Home, Tab.Repos, Tab.Star, Tab.Explore).forEach { tab ->
+        val colors = NavigationRailItemDefaults.colors(
+            indicatorColor = palette.accentSubtle,
+            selectedIconColor = palette.accent,
+            unselectedIconColor = palette.fgMuted,
+            selectedTextColor = palette.fg,
+            unselectedTextColor = palette.fgMuted,
+        )
+        rootTabs.forEach { tab ->
             val selected = nav.tab == tab
-            val icon = when (tab) {
-                Tab.Home -> if (selected) R.drawable.oc_home_fill else R.drawable.oc_home
-                Tab.Repos -> R.drawable.oc_repo
-                Tab.Star -> if (selected) R.drawable.oc_star_fill else R.drawable.oc_star
-                else -> if (selected) R.drawable.oc_telescope_fill else R.drawable.oc_telescope
-            }
-            val labelColor by animateColorAsState(
-                if (selected) g.accent else g.fgMuted,
-                tween(180, easing = pageEasing),
-                label = "rail-label-${tab.name}",
-            )
             NavigationRailItem(
                 selected = selected,
                 onClick = { nav.popToRoot(); nav.select(tab) },
-                icon = { RootTabIcon(icon, selected) },
-                label = { Text(tab.title, fontSize = 12.sp, color = labelColor) },
-                colors = NavigationRailItemDefaults.colors(
-                    indicatorColor = Color.Transparent,
-                    selectedIconColor = g.accent,
-                    unselectedIconColor = g.fgMuted,
-                    selectedTextColor = g.accent,
-                    unselectedTextColor = g.fgMuted,
-                ),
+                icon = { Oc(tab.icon(selected), if (selected) palette.accent else palette.fgMuted, 22.dp) },
+                label = { RootTabLabel(tab, selected) },
+                colors = colors,
             )
         }
     }
+}
+
+@Composable
+private fun RootTabLabel(tab: Tab, selected: Boolean) {
+    Text(
+        tab.title, fontSize = 12.sp, lineHeight = 16.sp,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+        color = if (selected) Gh.c.fg else Gh.c.fgMuted,
+        maxLines = 1, overflow = TextOverflow.Ellipsis,
+    )
 }
 
 @Composable
 internal fun RootNavigationBar(nav: Navigator, floating: Boolean = Session.floatingNavigation) {
-    val g = Gh.c
-    val bottomTabs = listOf(Tab.Home, Tab.Repos, Tab.Star, Tab.Explore)
-    val shape = RoundedCornerShape(22.dp)
+    val palette = Gh.c
+    val shape = RoundedCornerShape(20.dp)
     val frame = if (floating) Modifier.navigationBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp) else Modifier
+    val bar = if (floating) Modifier.widthIn(max = 520.dp).clip(shape).border(1.dp, palette.border, shape) else Modifier
+    val selectedTab = nav.tab
+    val position by animateFloatAsState(
+        rootTabs.indexOf(selectedTab).toFloat(), tween(180, easing = pageEasing), label = "root-tab-position",
+    )
     Column(frame.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         if (!floating) HDivider()
-        NavigationBar(
-            modifier = if (floating) Modifier.widthIn(max = 520.dp).height(64.dp).clip(shape).border(1.dp, g.borderMuted, shape) else Modifier,
-            containerColor = g.header,
-            tonalElevation = 0.dp,
-            windowInsets = if (floating) WindowInsets(0) else androidx.compose.material3.NavigationBarDefaults.windowInsets,
+        Row(
+            bar.fillMaxWidth().background(palette.canvas)
+                .then(if (floating) Modifier else Modifier.navigationBarsPadding())
+                .selectableGroup().drawBehind {
+                    if (position < 0f || selectedTab !in rootTabs) return@drawBehind
+                    val width = size.width / rootTabs.size
+                    val index = if (layoutDirection == LayoutDirection.Rtl) rootTabs.lastIndex - position else position
+                    val marker = minOf(44.dp.toPx(), width * 0.6f)
+                    drawRoundRect(
+                        palette.navIndicator, Offset((index + 0.5f) * width - marker / 2, 0f),
+                        Size(marker, 3.dp.toPx()), CornerRadius(1.5.dp.toPx()),
+                    )
+                },
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            bottomTabs.forEach { t ->
-                val sel = nav.tab == t
-                val icon = when (t) {
-                    Tab.Home -> if (sel) R.drawable.oc_home_fill else R.drawable.oc_home
-                    Tab.Repos -> R.drawable.oc_repo
-                    Tab.Star -> if (sel) R.drawable.oc_star_fill else R.drawable.oc_star
-                    Tab.Explore -> if (sel) R.drawable.oc_telescope_fill else R.drawable.oc_telescope
-                    Tab.Notifications -> if (sel) R.drawable.oc_bell_fill else R.drawable.oc_bell
-                    Tab.Me -> if (sel) R.drawable.oc_person_fill else R.drawable.oc_person
+            rootTabs.forEach { tab ->
+                val selected = tab == selectedTab
+                Column(
+                    Modifier.weight(1f).heightIn(min = 64.dp)
+                        .selectable(selected = selected, role = Role.Tab) { nav.select(tab) }
+                        .padding(vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                ) {
+                    Oc(tab.icon(selected), if (selected) palette.fg else palette.fgMuted, 22.dp)
+                    RootTabLabel(tab, selected)
                 }
-                val labelColor by animateColorAsState(
-                    if (sel) g.accent else g.fgMuted,
-                    tween(180, easing = pageEasing),
-                    label = "bar-label-${t.name}",
-                )
-                NavigationBarItem(
-                    selected = sel,
-                    onClick = { nav.select(t) },
-                    icon = { RootTabIcon(icon, sel) },
-                    label = { Text(t.title, fontSize = 11.sp, color = labelColor) },
-                    colors = NavigationBarItemDefaults.colors(
-                        indicatorColor = Color.Transparent,
-                        selectedIconColor = g.accent,
-                        unselectedIconColor = g.fgMuted,
-                        selectedTextColor = g.accent,
-                        unselectedTextColor = g.fgMuted,
-                    ),
-                )
             }
         }
-    }
-}
-
-@Composable
-private fun RootTabIcon(icon: Int, selected: Boolean) {
-    val g = Gh.c
-    val scale by animateFloatAsState(
-        targetValue = if (selected) 1.10f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium,
-        ),
-        label = "root-tab-icon-scale",
-    )
-    val indicator by animateColorAsState(
-        targetValue = if (selected) g.accent.copy(alpha = if (g.dark) 0.18f else 0.11f) else Color.Transparent,
-        animationSpec = tween(180, easing = pageEasing),
-        label = "root-tab-indicator",
-    )
-    val tint by animateColorAsState(
-        targetValue = if (selected) g.accent else g.fgMuted,
-        animationSpec = tween(160, easing = pageEasing),
-        label = "root-tab-icon-tint",
-    )
-    Box(
-        Modifier.width(46.dp).height(30.dp).clip(RoundedCornerShape(50)).background(indicator),
-        contentAlignment = Alignment.Center,
-    ) {
-        Oc(icon, tint, 22.dp, Modifier.graphicsLayer { scaleX = scale; scaleY = scale })
     }
 }
 

@@ -1,15 +1,16 @@
 package com.mobilegh.data
 
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.coroutines.cancellation.CancellationException
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -27,7 +28,7 @@ sealed interface TransferResult {
 
 private const val BUFFER_SIZE = 128 * 1024
 private const val PROGRESS_INTERVAL_NANOS = 150_000_000L
-private val CONTENT_RANGE_TOTAL = Regex("""bytes\s+\d+-\d+/(\d+|\*)""")
+private val CONTENT_RANGE = Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""", RegexOption.IGNORE_CASE)
 private val UNSATISFIED_RANGE_TOTAL = Regex("""bytes\s+\*/(\d+)""")
 
 /** 可重试的 HTTP 状态码，供重试耗尽后填充 Failed.httpCode */
@@ -36,6 +37,33 @@ private class RetryableHttpException(val code: Int) : IOException("HTTP $code")
 /** 响应是否是 HTML 页面。GitHub 的文件、压缩包和 Release 资源都不是 text/html，所以它只可能是代理的错误页。 */
 internal fun isHtmlResponse(response: Response): Boolean =
     response.header("Content-Type")?.trimStart()?.lowercase()?.startsWith("text/html") == true
+
+internal fun Response.rangeTotal(offset: Long): Long {
+    val range = CONTENT_RANGE.matchEntire(header("Content-Range").orEmpty().trim())?.groupValues
+        ?: throw IOException("Missing Content-Range")
+    val end = range[2].toLongOrNull() ?: throw IOException("Invalid Content-Range")
+    val total = range[3].toLongOrNull() ?: -1L
+    if (range[1].toLongOrNull() != offset || end < offset || (total >= 0 && end >= total)) {
+        throw IOException("Unexpected Content-Range")
+    }
+    return total
+}
+
+internal suspend fun <Result> Call.useTransferResponse(read: suspend (Response) -> Result): Result = coroutineScope {
+    val owner = coroutineContext.job
+    val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+        try {
+            awaitCancellation()
+        } finally {
+            if (!owner.isActive) this@useTransferResponse.cancel()
+        }
+    }
+    try {
+        await().use { read(it) }
+    } finally {
+        watcher.cancel()
+    }
+}
 
 /** 断点续传下载：partial 文件保留已写入字节，重试与取消都从它继续 */
 class ResumableTransfer(
@@ -71,98 +99,58 @@ class ResumableTransfer(
         segments: SegmentedTransfer = SegmentedTransfer(client),
         rejectHtml: Boolean = false,
     ): TransferResult = withContext(Dispatchers.IO) {
-        // 线程数设为 1 时不探测，直接单连接续传
-        if (segments.maxSegments <= 1) return@withContext run(url, headers, partial, rejectHtml = rejectHtml, onProgress = onProgress)
-        val canStreamProbe = !partial.exists() && !SegmentedTransfer.hasPlan(partial)
+        val hasPlan = SegmentedTransfer.hasPlan(partial)
+        if (!hasPlan && (segments.maxSegments <= 1 || partial.length() > 0L)) {
+            return@withContext run(url, headers, partial, rejectHtml = rejectHtml, onProgress = onProgress)
+        }
+        val canStreamProbe = !hasPlan
         val probeRange = if (canStreamProbe) "bytes=0-${SegmentPlan.MIN_PIECE - 1}" else "bytes=0-0"
         val probe = Request.Builder().url(url)
             .header("Accept-Encoding", "identity")
             .header("Range", probeRange)
             .apply { headers.forEach { (n, v) -> header(n, v) } }
             .build()
-        val resp = try {
-            coroutineScope {
-                val call = client.newCall(probe)
-                var received = false
-                val watcher = launch {
-                    try {
-                        awaitCancellation()
-                    } finally {
-                        if (!received) call.cancel()
-                    }
+        val call = client.newCall(probe)
+        val result = try {
+            call.useTransferResponse { resp ->
+                if (rejectHtml && isHtmlResponse(resp)) {
+                    return@useTransferResponse TransferResult.Failed("HTML response", retryable = false)
                 }
-                try {
-                    call.await().also { received = true }
-                } finally {
-                    watcher.cancel()
+                if (resp.code != 200 && resp.code != 206) {
+                    if (!hasPlan && resp.code in setOf(400, 405, 416, 501)) return@useTransferResponse null
+                    val retryable = resp.code in setOf(408, 425, 429) || resp.code in 500..599
+                    return@useTransferResponse TransferResult.Failed("HTTP ${resp.code}", retryable, resp.code)
                 }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: IOException) {
-            // 网络不通（比如刚从 WiFi 切到流量）：报告为可重试失败，由上层换节点。
-            // 不能退回单连接从头下，那样已经下好的分段会被白白重来。
-            currentCoroutineContext().ensureActive()
-            return@withContext TransferResult.Failed(e.message ?: "probe failed", retryable = true)
-        }
-
-        var handedOff = false
-        try {
-            if (rejectHtml && isHtmlResponse(resp)) {
-                return@withContext TransferResult.Failed("HTML response", retryable = false)
-            }
-            val finalUrl = resp.request.url.toString()
-            val sameHost = resp.request.url.host.equals(url.toHttpUrlOrNull()?.host, ignoreCase = true)
-            val resolvedHeaders = if (sameHost) headers else headers.filterKeys { !it.equals("Authorization", ignoreCase = true) }
-            val total = if (resp.code == 206) {
-                CONTENT_RANGE_TOTAL.find(resp.header("Content-Range").orEmpty())
-                    ?.groupValues?.get(1)?.toLongOrNull()
-            } else null
-
-            if (resp.code == 206 && total != null && SegmentPlan.worthSplitting(total)) {
-                val initial = if (canStreamProbe) {
-                    handedOff = true
-                    resp
-                } else {
-                    resp.close()
-                    handedOff = true
-                    null
+                val total = if (resp.code == 206) resp.rangeTotal(0L) else -1L
+                if (SegmentPlan.worthSplitting(total)) {
+                    val finalUrl = resp.request.url
+                    val sameOrigin = finalUrl.host == probe.url.host && finalUrl.port == probe.url.port && finalUrl.scheme == probe.url.scheme
+                    val resolvedHeaders = if (sameOrigin) headers else headers.filterKeys { !it.equals("Authorization", ignoreCase = true) }
+                    if (!canStreamProbe) resp.close()
+                    return@useTransferResponse segments.run(
+                        url = url, headers = headers, partial = partial, total = total,
+                        rejectHtml = rejectHtml, onProgress = onProgress,
+                        resolvedUrl = finalUrl.toString(), resolvedHeaders = resolvedHeaders,
+                        initialResponse = resp.takeIf { canStreamProbe }, initialCall = call.takeIf { canStreamProbe },
+                    )
                 }
-                return@withContext segments.run(
-                    url = url,
-                    headers = headers,
-                    partial = partial,
-                    total = total,
-                    rejectHtml = rejectHtml,
-                    onProgress = onProgress,
-                    resolvedUrl = finalUrl,
-                    resolvedHeaders = resolvedHeaders,
-                    initialResponse = initial,
-                )
-            }
-
-            // 首次请求已直接返回完整文件（200 或小文件 206 一次下完）：直接消费响应，零额外往返
-            if (canStreamProbe && (resp.code == 200 || (resp.code == 206 && total != null && total <= SegmentPlan.MIN_PIECE))) {
-                SegmentedTransfer.cleanup(partial)
+                if (hasPlan && rejectHtml) return@useTransferResponse TransferResult.Failed("proxy ignored Range", retryable = true)
+                if (resp.code == 206 && total !in 1..SegmentPlan.MIN_PIECE) return@useTransferResponse null
                 val progress = Progress(onProgress)
-                val directResult = try {
-                    consume(resp, partial, 0L, progress, rejectHtml)
-                } catch (e: IOException) {
+                try {
+                    consume(resp, partial, 0L, progress, rejectHtml)?.also { progress.finish(partial.length()) }
+                } catch (_: IOException) {
                     currentCoroutineContext().ensureActive()
                     null
                 }
-                if (directResult != null) {
-                    progress.finish(partial.length())
-                    return@withContext directResult
-                }
             }
-        } finally {
-            if (!handedOff) resp.close()
+        } catch (error: IOException) {
+            currentCoroutineContext().ensureActive()
+            return@withContext TransferResult.Failed(error.message ?: "probe failed", retryable = true)
         }
-
-        // 服务器不支持分段（或文件较小需要续传）：按单连接续传，分段残留的文件不再使用
-        SegmentedTransfer.cleanup(partial)
-        run(url, headers, partial, rejectHtml = rejectHtml, onProgress = onProgress)
+        val completed = result ?: run(url, headers, partial, rejectHtml = rejectHtml, onProgress = onProgress)
+        if (completed == TransferResult.Complete && hasPlan) SegmentedTransfer.cleanup(partial)
+        completed
     }
 
     private suspend fun transfer(
@@ -199,7 +187,7 @@ class ResumableTransfer(
         partial: File,
         progress: Progress,
         rejectHtml: Boolean,
-    ): TransferResult? = coroutineScope {
+    ): TransferResult? {
         val offset = partial.length()
         val request = Request.Builder()
             .url(url)
@@ -208,19 +196,8 @@ class ResumableTransfer(
             .apply { headers.forEach { (name, value) -> header(name, value) } }
             .apply { if (offset > 0) header("Range", "bytes=$offset-") }
             .build()
-        val call = client.newCall(request)
-        // 协程取消时关闭 Call，使阻塞中的 body 读取立即失败
-        val watcher = launch {
-            try {
-                awaitCancellation()
-            } finally {
-                call.cancel()
-            }
-        }
-        try {
-            call.await().use { response -> consume(response, partial, offset, progress, rejectHtml) }
-        } finally {
-            watcher.cancel()
+        return client.newCall(request).useTransferResponse { response ->
+            consume(response, partial, offset, progress, rejectHtml)
         }
     }
 
@@ -252,12 +229,7 @@ class ResumableTransfer(
 
         // 206 从 offset 追加；200 表示服务器忽略了 Range，需要截断重来（直连或私有下载的最后兜底）
         val start = if (code == 206) offset else 0L
-        val total = if (code == 206) {
-            CONTENT_RANGE_TOTAL.find(response.header("Content-Range").orEmpty())
-                ?.groupValues?.get(1)?.toLongOrNull() ?: -1L
-        } else {
-            response.body.contentLength()
-        }
+        val total = if (code == 206) response.rangeTotal(start) else response.body.contentLength()
         progress.total = total
 
         var written = start

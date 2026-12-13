@@ -300,8 +300,10 @@ object GitUpload {
     }
 
     /** 一行清单说明：文件数 + 合计大小 + 被排除的数量 */
-    fun summary(ok: Int, bytes: Long, skipped: Int): String =
-        trf("{0} 个文件 · ", ok) + com.mobilegh.ui.components.fmtSize(bytes) + if (skipped > 0) trf(" · {0} 项不上传", skipped) else ""
+    fun summary(ok: Int, bytes: Long, skipped: Int): String {
+        val files = if (ok == 0) trf("{0} 个文件", ok) else trf("{0} 个文件，共 {1}", ok, com.mobilegh.ui.components.fmtSize(bytes))
+        return if (skipped > 0) files + trf("，跳过 {0} 项", skipped) else files
+    }
 
     /**
      * 把上传失败换成能看懂的下一步。分支引用只允许快进，所以「别人先推了」和「受保护分支」

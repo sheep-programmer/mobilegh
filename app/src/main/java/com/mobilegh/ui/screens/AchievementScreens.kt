@@ -144,7 +144,7 @@ fun AchievementsStrip(login: String, self: Boolean) {
         SectionTitle(tr("成就"), trailing = { Text(tr("公开主页"), fontSize = 12.sp, color = Gh.c.fgMuted) })
         when {
             loader.data == null && loader.error != null -> Text(
-                tr("成就暂时无法读取 · 点击重试"), color = Gh.c.fgMuted, fontSize = 12.sp,
+                tr("暂时无法读取成就，点击重试"), color = Gh.c.fgMuted, fontSize = 12.sp,
                 modifier = Modifier.fillMaxWidth().clickable { loader.load(true) }.padding(horizontal = 16.dp, vertical = 8.dp),
             )
             loader.data == null -> Loading(Modifier.fillMaxWidth().height(56.dp))
@@ -277,7 +277,7 @@ private fun StarListsContent(login: String, generation: Int, onGitHub: () -> Uni
         selectedId = null
         query = ""
     }
-    Page(selected?.name ?: tr("Star 列表"), subtitle = trf("{0} · 本机列表", login), onBack = if (selected != null) ({ selectedId = null; query = "" }) else null, actions = {
+    Page(selected?.name ?: tr("Star 列表"), subtitle = trf("{0} 的本机列表", login), onBack = if (selected != null) ({ selectedId = null; query = "" }) else null, actions = {
         if (selected != null) {
             OcButton(R.drawable.oc_plus, { pickerOpen = true }, enabled = !saving && selected.repositories.size < LocalStarListsStore.MAX_REPOSITORIES)
             MoreMenu(listOf(
@@ -460,7 +460,7 @@ private fun StarredRepoSelectionDialog(
     }) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             CompactSearchField(query, { query = it }, tr("搜索已加载的 Stars"))
-            Text(trf("已加载 {0} 个 · 可再添加 {1} 个。搜索较早的 Stars 时请继续加载。", repos.size, available), color = Gh.c.fgMuted, fontSize = 12.sp)
+            Text(trf("已加载 {0} 个，还可添加 {1} 个。继续加载可搜索更早的 Stars。", repos.size, available), color = Gh.c.fgMuted, fontSize = 12.sp)
             if (saveError != null) Text(saveError, color = Gh.c.danger, fontSize = 12.sp)
             if (error != null) Text(error!!, color = Gh.c.danger, fontSize = 12.sp)
             ScrollbarLazyColumn(Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 300.dp)) {
@@ -687,7 +687,7 @@ private fun GitHubListsContent(login: String, generation: Int, initialListId: St
     BackHandler(enabled = selectedId != null && !editorOpen && !pickerOpen && deleting == null) {
         selectedId = null; query = ""
     }
-    Page(selected?.name ?: tr("Star 列表"), subtitle = "$login · GitHub${if (!self) tr(" · 只读") else tr(" · 已同步")}", onBack = if (selected != null) ({ selectedId = null; query = "" }) else null, actions = {
+    Page(selected?.name ?: tr("Star 列表"), subtitle = "@$login  GitHub${if (!self) tr("（只读）") else tr("（已同步）")}", onBack = if (selected != null) ({ selectedId = null; query = "" }) else null, actions = {
         if (selected != null) {
             if (self) OcButton(R.drawable.oc_plus, { pickerOpen = true }, enabled = !saving && !loading)
             MoreMenu(buildList {
@@ -732,7 +732,7 @@ private fun GitHubListsContent(login: String, generation: Int, initialListId: St
                         item(key = "summary") {
                             val privateCount = all.count { it.isPrivate }
                             ListsSummaryCard(
-                                R.drawable.oc_checklist, trf("{0} 个列表", all.size), trf("{0} 个公开 · {1} 个私有", all.size - privateCount, privateCount),
+                                R.drawable.oc_checklist, trf("{0} 个列表", all.size), trf("{0} 个公开，{1} 个私有", all.size - privateCount, privateCount),
                                 if (self) tr("列表与 GitHub 同步；公开列表可被其他人查看。") else tr("查看公开的 GitHub 列表。"),
                                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                 action = if (self) tr("新建 GitHub 列表") else null, actionIcon = R.drawable.oc_plus, actionEnabled = canCreate,

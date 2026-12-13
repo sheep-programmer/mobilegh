@@ -1,6 +1,10 @@
 package com.mobilegh.data
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -292,6 +296,56 @@ class SegmentedTransferTest {
         assertEquals(TransferResult.Complete, result)
         assertArrayEquals(data, partial.readBytes())
         assertTrue("expected tail hedge rescue well below 10s hang, took ${elapsedMs}ms", elapsedMs < 4_000L)
+    }
+
+    @Test fun stalledProbeIsClosedWhenAnotherWorkerCompletesPieceZero() = runBlocking {
+        data = randomBytes(6 * 1024 * 1024)
+        stallOnceFrom = 0L
+        val partial = File(dir, "stalled-probe.part")
+        val segments = SegmentedTransfer(client, maxSegments = 4, tailStallMillis = 150, hedgePollMillis = 30)
+        val result = withTimeout(3_000) {
+            ResumableTransfer(client).runParallel(url, emptyMap(), partial, { _, _ -> }, segments)
+        }
+        assertEquals(TransferResult.Complete, result)
+        assertArrayEquals(data, partial.readBytes())
+        assertTrue(requestedRanges.contains("bytes=32768-1048575"))
+    }
+
+    @Test fun cancellingStalledProbeSavesThePlanBeforeResumingOnAnotherNode() = runBlocking {
+        data = randomBytes(6 * 1024 * 1024)
+        stallOnceFrom = 0L
+        val partial = File(dir, "switch.part")
+        val progress = CompletableDeferred<Unit>()
+        val job = launch {
+            ResumableTransfer(client).runParallel(url, emptyMap(), partial, { done, _ ->
+                if (done > 0) progress.complete(Unit)
+            }, SegmentedTransfer(client, maxSegments = 2, tailStallMillis = 15_000))
+        }
+        withTimeout(2_000) { progress.await(); job.cancelAndJoin() }
+        assertTrue(SegmentedTransfer.hasPlan(partial))
+        failFrom = 0
+        val failed = ResumableTransfer(client, retryBaseMillis = 1).runParallel(url, emptyMap(), partial, { _, _ -> }, rejectHtml = true)
+        assertTrue(failed is TransferResult.Failed)
+        assertTrue(SegmentedTransfer.hasPlan(partial))
+        failFrom = null
+        ignoreRange = true
+        val ignored = ResumableTransfer(client).runParallel(url, emptyMap(), partial, { _, _ -> }, rejectHtml = true)
+        assertTrue(ignored is TransferResult.Failed)
+        assertTrue(SegmentedTransfer.hasPlan(partial))
+        ignoreRange = false
+        val result = ResumableTransfer(client).runParallel(url, emptyMap(), partial, { _, _ -> })
+        assertEquals(TransferResult.Complete, result)
+        assertArrayEquals(data, partial.readBytes())
+        assertTrue(requestedRanges.any { it.endsWith("-1572863") && it != "bytes=0-1572863" })
+    }
+
+    @Test fun singleStreamPartialIsNotDiscardedWhenTheNextNodeSupportsSegments() = runBlocking {
+        data = randomBytes(4 * 1024 * 1024)
+        val partial = File(dir, "single.part").apply { writeBytes(data.copyOf(45678)) }
+        val result = ResumableTransfer(client).runParallel(url, emptyMap(), partial, { _, _ -> })
+        assertEquals(TransferResult.Complete, result)
+        assertArrayEquals(data, partial.readBytes())
+        assertEquals(listOf("bytes=45678-"), requestedRanges.toList())
     }
 
     @Test fun runParallelStreamsPieceZeroWithoutWastingBytes0To0Probe() = runBlocking {

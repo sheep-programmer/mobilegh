@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import com.mobilegh.ui.components.verticalScrollWithBar
 import com.mobilegh.ui.components.CardDropdownMenu
 import com.mobilegh.ui.components.Loading
+import com.mobilegh.ui.components.MetadataRow
 import com.mobilegh.ui.components.ScrollbarLazyColumn
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -743,7 +744,7 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                                         Oc(R.drawable.oc_git_commit, if (activeCommit != null) g.accent else g.fgMuted, 14.dp)
                                         Spacer(Modifier.width(6.dp))
                                         Text(
-                                            activeCommit?.let { "${it.sha.take(7)} · ${it.commit.message.lineSequence().first()}" }
+                                            activeCommit?.let { "${it.sha.take(7)}  ${it.commit.message.lineSequence().first()}" }
                                                 ?: trf("全部提交（{0} 个）", commitList.size),
                                             Modifier.weight(1f),
                                             fontSize = 12.sp, color = if (activeCommit != null) g.accent else g.fg,
@@ -759,7 +760,7 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                                                 selectedCommitSha = null
                                             },
                                         ) + commitList.map { c ->
-                                            val title = "${c.sha.take(7)} · ${c.commit.message.lineSequence().first()}"
+                                            val title = "${c.sha.take(7)}  ${c.commit.message.lineSequence().first()}"
                                             MenuAction(title) { selectedCommitSha = c.sha }
                                         },
                                     )
@@ -783,7 +784,7 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                         }
                         if (comments.data?.isNotEmpty() == true) {
                             Spacer(Modifier.height(6.dp))
-                            Text(trf("共 {0} 个讨论 · 点按代码行可发表评论", threads.size), fontSize = 12.sp, color = g.fgMuted)
+                            Text(trf("共 {0} 个讨论，点按代码行可发表评论", threads.size), fontSize = 12.sp, color = g.fgMuted)
                         } else {
                             Spacer(Modifier.height(6.dp))
                             Text(tr("点按代码行可发表行内评论"), fontSize = 12.sp, color = g.fgMuted)
@@ -1117,7 +1118,7 @@ fun ChecksSummaryRow(checks: Checks, onOpen: (() -> Unit)? = null) {
         Oc(icon, color, 14.dp)
         Spacer(Modifier.width(6.dp))
         Text(text, Modifier.weight(1f), fontSize = 13.sp, color = color, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (checks.total > 0) Text(trf("{0} 通过 · {1} 失败 · {2} 进行中", checks.passed, checks.failed, checks.pending), fontSize = 11.sp, color = g.fgMuted, maxLines = 1)
+        if (checks.total > 0) Text(trf("{0} 通过  {1} 失败  {2} 进行中", checks.passed, checks.failed, checks.pending), fontSize = 11.sp, color = g.fgMuted, maxLines = 1)
         if (onOpen != null) {
             Spacer(Modifier.width(4.dp))
             Oc(R.drawable.oc_chevron_right, g.fgMuted, 14.dp)
@@ -1177,7 +1178,7 @@ fun PullChecksScreen(owner: String, name: String, number: Int, sha: String) {
                             Column(Modifier.weight(1f)) {
                                 Text(s.context, fontSize = 14.sp, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    listOfNotNull(s.description?.takeIf { it.isNotBlank() }, relTime(s.createdAt).takeIf { it.isNotBlank() }).joinToString(" · "),
+                                    listOfNotNull(s.description?.takeIf { it.isNotBlank() }, relTime(s.createdAt).takeIf { it.isNotBlank() }).joinToString("  "),
                                     fontSize = 12.sp, color = g.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
@@ -1241,15 +1242,11 @@ private fun CheckRunRow(owner: String, name: String, sha: String, r: CheckRun, o
         r.output?.title?.takeIf { it.isNotBlank() }?.let {
             Text(it, Modifier.padding(start = 26.dp, top = 2.dp), fontSize = 12.sp, color = g.fgMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        Text(
-            listOfNotNull(
-                r.app?.name?.takeIf { it.isNotBlank() },
-                statusZh(r.status, r.conclusion).takeIf { it.isNotBlank() },
-                duration(r).takeIf { it.isNotBlank() },
-            ).joinToString(" · "),
-            Modifier.padding(start = 26.dp, top = 2.dp),
-            fontSize = 12.sp, color = g.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
+        MetadataRow(Modifier.padding(start = 26.dp, top = 2.dp)) {
+            r.app?.name?.takeIf { it.isNotBlank() }?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            statusZh(r.status, r.conclusion).takeIf { it.isNotBlank() }?.let { Text(it, color = color) }
+            duration(r).takeIf { it.isNotBlank() }?.let { Text(it) }
+        }
         if (expanded) {
             Column(
                 Modifier.padding(start = 26.dp, top = 8.dp).fillMaxWidth()

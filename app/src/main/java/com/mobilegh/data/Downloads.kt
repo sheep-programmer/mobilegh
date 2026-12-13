@@ -20,12 +20,15 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.selects.select
 import com.mobilegh.service.DownloadService
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.launch
@@ -157,6 +160,53 @@ internal fun isSlowDownload(windowMs: Long, windowBytes: Long, remainingBytes: L
     return true
 }
 
+internal class DownloadPace(initialBytes: Long, startedAt: Long) {
+    private var lastAt = startedAt
+    private var lastProgress = startedAt
+    private var lastBytes = initialBytes
+    private var windowMs = 0L
+    private var windowBytes = 0L
+    private var totalMs = 0L
+    private var totalBytes = 0L
+
+    val speed: Long? get() = if (totalMs >= 1_000 && totalBytes > 0) totalBytes * 1000L / totalMs else null
+
+    fun sample(now: Long, downloaded: Long) {
+        val elapsed = now - lastAt
+        val added = downloaded - lastBytes
+        if (added > 0) lastProgress = now
+        if (elapsed in 0..3_000L && added >= 0) {
+            windowMs += elapsed
+            windowBytes += added
+            totalMs += elapsed
+            totalBytes += added
+        } else {
+            windowMs = 0L
+            windowBytes = 0L
+        }
+        lastAt = now
+        lastBytes = downloaded
+    }
+
+    fun stalled(hasNext: Boolean, retried: Boolean): Boolean {
+        val limit = when {
+            hasNext -> 5_500L
+            retried -> 12_000L
+            else -> 8_000L
+        }
+        return lastAt - lastProgress >= limit
+    }
+
+    fun slow(total: Long, hasNext: Boolean): Boolean {
+        if (windowMs < SLOW_WINDOW_MS) return false
+        val remaining = total.takeIf { it > 0 }?.let { (it - lastBytes).coerceAtLeast(0L) }
+        val slow = isSlowDownload(windowMs, windowBytes, remaining, hasNext)
+        windowMs = 0L
+        windowBytes = 0L
+        return slow
+    }
+}
+
 @Serializable
 data class DownloadTask(
     val key: String = UUID.randomUUID().toString(),
@@ -216,12 +266,9 @@ object Downloads {
     private lateinit var context: Context
     private lateinit var prefs: android.content.SharedPreferences
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var monitor: Job? = null
-    private var foreground = false
-    private var lastServiceCount = -1
     /** 每个任务正在运行的传输协程，按任务 key 索引 */
     private val transfers = HashMap<String, Job>()
-    private val verifying = HashSet<String>()
+    private val cleaning = HashSet<String>()
     /** 正在等待旧传输收尾的暂停请求，绑定到对应的传输协程。 */
     private val pausing = HashMap<String, Job>()
     private val privateHttp by lazy { OkHttpClient.Builder().proxySelector(AppNetwork.proxySelector()).followRedirects(false).followSslRedirects(false).build() }
@@ -241,26 +288,9 @@ object Downloads {
             .build()
     }
     internal var transferHttpOverride: OkHttpClient? = null
-    internal val transferHttp: OkHttpClient get() = transferHttpOverride ?: defaultTransferHttp
-    /** 没有进度的任务从什么时候开始卡住的（只记内存，用于判断该换节点了） */
-    private val stalledSince = HashMap<String, Long>()
-    private const val STALL_MS = 8_000L
-    /** 每次尝试的速度采样（只记内存）：window* 用于判断慢速，total* 用于算完成时的实测速度 */
-    private val paces = HashMap<String, Pace>()
-    /** 两次采样间隔超过这个时间，说明监控中断（App 在后台、暂停），这段时间不计入速度 */
-    private const val PACE_GAP_MS = 3_000L
-    /** 采样时长不足 1 秒时噪声太大，不记录实测速度 */
-    private const val MIN_SPEED_SAMPLE_MS = 1_000L
+    internal val transferHttp: OkHttpClient get() = (transferHttpOverride ?: defaultTransferHttp).routed()
     private const val MONITOR_TICK_MS = 500L
-
-    private class Pace {
-        var lastAt = 0L
-        var lastBytes = 0L
-        var windowMs = 0L
-        var windowBytes = 0L
-        var totalMs = 0L
-        var totalBytes = 0L
-    }
+    private val resumeQueue: () -> Unit = { scope.launch(Dispatchers.Main) { pump() } }
 
     /** 一次传输要用的地址、请求头和节点 */
     private class Source(val url: String, val headers: Map<String, String>, val nodeId: String?, val nodeName: String)
@@ -338,12 +368,14 @@ object Downloads {
                 }
             })
         }
+        AppNetwork.addRouteChangeListener(resumeQueue)
         pump()
     }
 
     fun changeWifiOnly(on: Boolean) {
         wifiOnly = on
         prefs.edit().putBoolean("wifiOnly", on).apply()
+        pump()
     }
 
     /** 设置单个下载的连接数；只接受 [SegmentPlan.THREAD_CHOICES] 中的值，其它值忽略 */
@@ -354,7 +386,6 @@ object Downloads {
     }
 
     fun setForeground(visible: Boolean) {
-        foreground = visible
         if (visible) pump()
     }
 
@@ -604,8 +635,15 @@ object Downloads {
      */
     private fun pump() {
         if (!::context.isInitialized) return
-        val queue = tasks.asReversed().filter { it.waitingForSlot }
-        if (queue.isNotEmpty() && !(wifiOnly && isMeteredNow())) {
+        val queue = tasks.asReversed().filter { it.waitingForSlot && it.key !in cleaning }
+        val blocked = when {
+            queue.isEmpty() -> null
+            !AppNetwork.routeAvailable -> tr("等待网络连接")
+            wifiOnly && isMeteredNow() -> tr("等待 Wi-Fi 连接")
+            else -> null
+        }
+        queue.filter { !it.paused && it.message != blocked }.forEach { update(it.copy(message = blocked)) }
+        if (queue.isNotEmpty() && blocked == null) {
             val running = tasks.count { it.state == DownloadState.Preparing || it.state == DownloadState.Running }
             val keys = keysToPromote(queue.map { QueueEntry(it.key, it.paused) }, running)
             for (key in keys) {
@@ -625,69 +663,105 @@ object Downloads {
 
     /** 前台服务只在有进行中的下载时保持，数量变化时更新通知 */
     private fun syncService() {
-        val count = tasks.count { it.state == DownloadState.Running || it.state == DownloadState.Preparing }
-        if (count == lastServiceCount) return
-        lastServiceCount = count
-        com.mobilegh.service.DownloadService.sync(context, count)
+        DownloadService.sync(context, runningCount)
     }
 
-    private fun launchTransfer(task: DownloadTask) {
-        transfers.remove(task.key)?.cancel()
-        transfers[task.key] = scope.launch { runTransfer(task.key) }
-        startMonitor()
+    private fun launchTransfer(task: DownloadTask, retried: Boolean = false) {
+        val job = scope.launch(start = CoroutineStart.LAZY) { runTransfer(task.key, retried) }
+        transfers[task.key] = job
+        job.start()
     }
 
-    /** 一次传输：解析地址 → 下载（可续传）→ 完成则落盘，失败则换节点或报错 */
-    private suspend fun runTransfer(key: String) {
+    private fun nowMillis() = System.nanoTime() / 1_000_000L
+
+    private suspend fun watchTransfer(task: DownloadTask, pace: DownloadPace, retried: Boolean): TransferResult.Failed {
+        val hasNext = nextTarget(task) != null
+        while (true) {
+            delay(MONITOR_TICK_MS)
+            val current = tasks.firstOrNull { it.key == task.key } ?: throw CancellationException()
+            pace.sample(nowMillis(), current.downloaded)
+            if (pace.stalled(hasNext, retried)) return TransferResult.Failed(tr("节点没有响应"), retryable = true)
+            if (pace.slow(current.total, hasNext)) return TransferResult.Failed(tr("下载速度过慢"), retryable = true)
+        }
+    }
+
+    private suspend fun transferOnRoute(
+        started: DownloadTask, partial: File, pace: DownloadPace, retried: Boolean,
+    ): TransferResult? = coroutineScope {
+        val route = AppNetwork.routeChange
+        if (!AppNetwork.routeAvailable) return@coroutineScope null
+        val worker = async {
+            val source = withContext(Dispatchers.IO) { resolveSource(started) }
+            if (started.key in cleaning || started.key in pausing) throw CancellationException()
+            update(started.copy(state = DownloadState.Running, nodeId = source.nodeId, nodeName = source.nodeName, message = null))
+            AppLog.info("download", started.filename + tr(" 使用节点：") + source.nodeName + tr("；地址主机：") + (Uri.parse(source.url).host ?: "unknown"))
+            val transferHttp = this@Downloads.transferHttp
+            ResumableTransfer(transferHttp).runParallel(
+                source.url, source.headers, partial,
+                onProgress = { done, total ->
+                    launch {
+                        pace.sample(nowMillis(), done)
+                        progress(started.key, done, total)
+                    }
+                },
+                segments = SegmentedTransfer(transferHttp, maxSegments = threads),
+                rejectHtml = source.nodeId != null && source.nodeId != Net.DIRECT.id,
+            )
+        }
+        val watchdog = async { watchTransfer(started, pace, retried) }
+        try {
+            select<TransferResult?> {
+                worker.onAwait { result -> result.takeUnless { it is TransferResult.Failed && route.isCompleted } }
+                route.onAwait { null }
+                watchdog.onAwait { it }
+            }
+        } finally {
+            watchdog.cancel()
+            worker.cancel()
+        }
+    }
+
+    private suspend fun runTransfer(key: String, retried: Boolean) {
         val started = tasks.firstOrNull { it.key == key } ?: return
-        val source = try {
-            withContext(Dispatchers.IO) { resolveSource(started) }
+        val partial = partialFile(started)
+        val pace = DownloadPace(started.downloaded, nowMillis())
+        val result = try {
+            transferOnRoute(started, partial, pace, retried)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: java.io.IOException) {
+            TransferResult.Failed(e.networkHint() ?: tr("无法开始下载"), retryable = true)
         } catch (e: Exception) {
-            if (key in pausing) return
+            if (key in pausing || key in cleaning) return
             transfers.remove(key)
-            update(started.copy(state = DownloadState.Failed, message = e.networkHint() ?: e.message ?: tr("无法开始下载")))
+            val current = tasks.firstOrNull { it.key == key } ?: return
+            update(current.copy(state = DownloadState.Failed, message = e.networkHint() ?: e.message ?: tr("无法开始下载")))
             save(); pump()
             return
         }
-        tasks.firstOrNull { it.key == key }?.let { current ->
-            if (current.state == DownloadState.Cancelled) return
-            update(current.copy(state = DownloadState.Running, nodeId = source.nodeId, nodeName = source.nodeName, message = null))
-        }
-        AppLog.info("download", started.filename + tr(" 使用节点：") + source.nodeName + tr("；地址主机：") + (Uri.parse(source.url).host ?: "unknown"))
-        val partial = partialFile(started)
-        val transferHttp = this.transferHttp
-        val result = try {
-            // 大文件先探测 Range 支持：支持就并行分段，更快；否则退回单连接续传
-            ResumableTransfer(transferHttp).runParallel(
-                source.url, source.headers, partial,
-                onProgress = { done, total -> scope.launch { progress(key, done, total) } },
-                segments = SegmentedTransfer(transferHttp, maxSegments = threads),
-                // 经加速节点下载时，HTML 页面不是文件内容（代理的错误页），必须判为失败而不是存成文件
-                rejectHtml = source.nodeId != null && source.nodeId != Net.DIRECT.id,
-            )
-        } catch (e: CancellationException) {
-            onInterrupted(key)
-            throw e
-        }
+        if (key in pausing || key in cleaning) return
         when (result) {
+            null -> {
+                val current = tasks.firstOrNull { it.key == key } ?: return
+                update(current.copy(state = DownloadState.Preparing, message = tr("等待网络连接")))
+                AppNetwork.awaitReconnect()
+                if (key in pausing || key in cleaning) return
+                transfers.remove(key)
+                update(current.copy(state = DownloadState.Queued, message = null))
+                save(); pump()
+            }
             TransferResult.Complete -> {
                 val expected = started.expectedSha256
                 if (expected != null) {
                     val current = tasks.firstOrNull { it.key == key && it.state == DownloadState.Running } ?: return
-                    verifying.add(key)
                     update(current.copy(message = tr("正在验证 SHA-256…")))
                     val valid = try {
                         withContext(Dispatchers.IO) { verifyDownload(partial, expected) }
                     } catch (error: CancellationException) {
-                        onInterrupted(key)
                         throw error
                     } catch (error: java.io.IOException) {
                         AppLog.warn("download", started.filename, error)
                         false
-                    } finally {
-                        verifying.remove(key)
                     }
                     if (!valid) {
                         partial.delete()
@@ -696,7 +770,7 @@ object Downloads {
                         val latest = tasks.firstOrNull { it.key == key && it.state == DownloadState.Running } ?: return
                         val message = tr("SHA-256 校验不匹配，未保存文件")
                         AppLog.warn("download", "${latest.filename}: $message")
-                        if (!rotate(latest, message)) {
+                        if (!rotate(latest.copy(downloaded = 0), message)) {
                             update(latest.copy(state = DownloadState.Failed, downloaded = 0, message = message))
                             DownloadService.notifyFinished(context, latest.filename, message)
                             save(); pump()
@@ -704,9 +778,23 @@ object Downloads {
                         return
                     }
                 }
-                finishTransfer(key, partial)
+                finishTransfer(key, partial, pace.speed)
             }
-            is TransferResult.Failed -> failTransfer(key, result)
+            is TransferResult.Failed -> {
+                if (!retried && result.retryable && result.httpCode != 429 && nextTarget(started) == null) {
+                    val current = tasks.firstOrNull { it.key == key } ?: return
+                    val note = if (pace.stalled(hasNext = false, retried = false)) {
+                        stuckDownloadHint(current.isPrivate, slow = false)
+                    } else tr("网络中断，正在重试")
+                    val retry = current.copy(state = DownloadState.Preparing, message = note)
+                    update(retry)
+                    delay(350L)
+                    if (key in pausing || key in cleaning) return
+                    launchTransfer(retry, retried = true)
+                } else {
+                    failTransfer(key, result)
+                }
+            }
         }
     }
 
@@ -716,20 +804,9 @@ object Downloads {
         update(current.copy(downloaded = done, total = total))
     }
 
-    /** 只有用户取消任务才删除部分文件。 */
-    private fun onInterrupted(key: String) {
-        val current = tasks.firstOrNull { it.key == key } ?: return
-        if (current.state == DownloadState.Cancelled) {
-            val partial = partialFile(current)
-            partial.delete()
-            SegmentedTransfer.cleanup(partial)
-        }
-    }
-
-    private fun finishTransfer(key: String, partial: File) {
+    private fun finishTransfer(key: String, partial: File, speed: Long?) {
         transfers.remove(key)
         val task = tasks.firstOrNull { it.key == key } ?: return
-        verifying.add(key)
         update(task.copy(
             downloaded = if (task.total > 0) task.total else task.downloaded,
             message = tr("正在保存文件…"),
@@ -744,8 +821,6 @@ object Downloads {
                 update(task.copy(state = DownloadState.Failed, message = tr("无法保存到「下载」文件夹，请检查存储空间后重试")))
                 save(); pump()
                 return@launch
-            } finally {
-                verifying.remove(key)
             }
             partial.delete()
             val current = tasks.firstOrNull { it.key == key } ?: return@launch
@@ -754,6 +829,10 @@ object Downloads {
                 contentUri = published.contentUri, downloaded = if (current.total > 0) current.total else current.downloaded,
                 message = null, paused = false,
             ))
+            task.targets.getOrNull(task.attempt)?.takeIf { it.nodeId == task.nodeId }?.let { target ->
+                Net.markDownloadOk(target, task.url)
+                if (speed != null) Net.recordDownloadSpeed(target.nodeId, speed)
+            }
             DownloadService.notifyFinished(context, published.name, tr("下载完成"))
             save(); pump()
         }
@@ -785,28 +864,26 @@ object Downloads {
         else -> if (retryable) tr("网络中断，可以点击重试从断点继续") else tr("下载失败，请检查网络后重试")
     }
 
+    private fun nextTarget(task: DownloadTask): Int? {
+        if (task.isPrivate) return null
+        return (task.attempt + 1 until task.targets.size)
+            .firstOrNull { Net.isCurrentDownloadTarget(task.targets[it], task.url) }
+    }
+
     /** 换用下一个候选节点继续（保留已下的部分）。返回 false 表示没有可换的节点。 */
     private fun rotate(task: DownloadTask, reason: String?): Boolean {
-        if (task.isPrivate) return false
+        val next = nextTarget(task) ?: return false
         val failed = task.targets.getOrNull(task.attempt) ?: return false
-        val next = (task.attempt + 1 until task.targets.size)
-            .firstOrNull { Net.isCurrentDownloadTarget(task.targets[it], task.url) } ?: return false
         val target = task.targets[next]
-        stalledSince.remove(task.key)
-        paces.remove(task.key)
         AppLog.warn(
             "download",
             task.filename + tr(" 节点 ") + failed.nodeName + tr(" 失败") + (reason?.let { "（$it）" } ?: "") + tr("，改用 ") + target.nodeName + tr("，从断点续传"),
         )
         Net.markDownloadFail(failed, task.url)
-        transfers.remove(task.key)?.cancel()
-        val rotating = tasks.firstOrNull { it.key == task.key } ?: return false
-        if (rotating.state == DownloadState.Cancelled) return false
-        val updated = rotating.copy(
+        val updated = task.copy(
             attempt = next,
             state = DownloadState.Preparing,
             paused = false,
-            downloaded = 0,
             message = tr("节点 ") + failed.nodeName + tr(" 不通，正在改用 ") + target.nodeName,
         )
         update(updated)
@@ -824,7 +901,7 @@ object Downloads {
     }
 
     /** 解析这次传输用的地址、请求头和节点（私有下载需要先换到可直接下载的地址） */
-    private fun resolveSource(task: DownloadTask): Source {
+    private suspend fun resolveSource(task: DownloadTask): Source {
         val headers = mutableMapOf("User-Agent" to "MobileGH (Android)")
         if (task.isPrivate) {
             val token = Session.token
@@ -900,94 +977,6 @@ object Downloads {
 
     private class Published(val name: String, val filePath: String?, val contentUri: String?)
 
-    private fun startMonitor() {
-        if (monitor?.isActive == true) return
-        monitor = scope.launch {
-            do {
-                tick()
-                delay(MONITOR_TICK_MS)
-            } while (isActive && tasks.any { it.state == DownloadState.Running || it.state == DownloadState.Preparing })
-        }
-    }
-
-    /** 监控一轮：卡住或太慢的传输换节点（或提示），并补足排队 */
-    private fun tick() {
-        tasks.filter { it.state == DownloadState.Running && it.key !in verifying && it.key !in pausing }.forEach { task ->
-            val pace = samplePace(task.key, task)
-            val stalled = stalledReason(task.key, task)
-            val slow = if (stalled == null) slowReason(task, pace) else null
-            val reason = stalled ?: slow ?: return@forEach
-            if (!rotate(task, reason)) {
-                tasks.firstOrNull { it.key == task.key }?.let { current ->
-                    update(current.copy(message = stuckDownloadHint(current.isPrivate, slow = stalled == null)))
-                }
-            }
-        }
-        pump()
-    }
-
-    private fun stalledReason(key: String, task: DownloadTask): String? {
-        // 排在另一个正在下载的任务后面等着，不算卡住
-        val queuedBehindAnother = tasks.any { it.key != key && it.state == DownloadState.Running }
-        val stuck = task.state == DownloadState.Running && !queuedBehindAnother && task.downloaded <= 0
-        if (!stuck) {
-            stalledSince.remove(key)
-            return null
-        }
-        val since = stalledSince[key]
-        if (since == null) {
-            stalledSince[key] = System.currentTimeMillis()
-            return null
-        }
-        return if (System.currentTimeMillis() - since >= STALL_MS) tr("节点没有响应") else null
-    }
-
-    /**
-     * 记录一次进度采样。只累计连续监控期间的字节和时间：暂停、非运行状态、或者两次采样间隔过长
-     * （App 在后台时没有刷新）都会断开，断开后慢速窗口也重新计时。
-     */
-    private fun samplePace(key: String, task: DownloadTask): Pace {
-        val pace = paces.getOrPut(key) { Pace() }
-        val now = System.currentTimeMillis()
-        if (task.state != DownloadState.Running) {
-            pace.lastAt = 0L
-            pace.windowMs = 0L
-            pace.windowBytes = 0L
-            return pace
-        }
-        if (pace.lastAt != 0L && now - pace.lastAt <= PACE_GAP_MS) {
-            val dt = now - pace.lastAt
-            val db = (task.downloaded - pace.lastBytes).coerceAtLeast(0L)
-            pace.windowMs += dt
-            pace.windowBytes += db
-            pace.totalMs += dt
-            pace.totalBytes += db
-        } else {
-            pace.windowMs = 0L
-            pace.windowBytes = 0L
-        }
-        pace.lastAt = now
-        pace.lastBytes = task.downloaded
-        return pace
-    }
-
-    /** 有进度但平均速度长时间太低：返回原因（用于换节点），否则返回 null。 */
-    private fun slowReason(task: DownloadTask, pace: Pace): String? {
-        if (task.state != DownloadState.Running || task.downloaded <= 0) {
-            pace.windowMs = 0L
-            pace.windowBytes = 0L
-            return null
-        }
-        val hasNext = !task.isPrivate && task.attempt + 1 < task.targets.size
-        val remaining = task.total.takeIf { it > 0 }?.let { (it - task.downloaded).coerceAtLeast(0L) }
-        if (isSlowDownload(pace.windowMs, pace.windowBytes, remaining, hasNext)) return tr("下载速度过慢")
-        if (pace.windowMs >= SLOW_WINDOW_MS) {
-            pace.windowMs = 0L
-            pace.windowBytes = 0L
-        }
-        return null
-    }
-
     /** 暂停或继续。排队中的：切换是否参与排队；传输中的：中断传输并保留部分文件；已暂停的：重新排队。 */
     fun togglePause(task: DownloadTask) {
         val current = tasks.firstOrNull { it.key == task.key } ?: return
@@ -1023,8 +1012,6 @@ object Downloads {
             if (transfers[key] !== transfer) return@launch
             transfers.remove(key)
             val task = tasks.firstOrNull { it.key == key } ?: return@launch
-            stalledSince.remove(key)
-            paces.remove(key)
             update(task.copy(state = DownloadState.Waiting, paused = true, message = tr("已暂停")))
             save()
             pump()
@@ -1036,15 +1023,22 @@ object Downloads {
         // 以列表里的最新记录为准：界面拿到的副本可能已经被刷新或换过节点
         val current = tasks.firstOrNull { it.key == task.key } ?: return
         if (!current.active) return
-        paces.remove(current.key)
-        stalledSince.remove(current.key)
         pausing.remove(current.key)
         update(current.copy(state = DownloadState.Cancelled, message = null, paused = false))
         save()
         val job = transfers.remove(current.key)
-        if (job != null) job.cancel() else scope.launch(Dispatchers.IO) {
-            partialFile(current).delete()
-            SegmentedTransfer.cleanup(partialFile(current))
+        if (cleaning.add(current.key)) scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    job?.cancelAndJoin()
+                    val partial = partialFile(current)
+                    partial.delete()
+                    SegmentedTransfer.cleanup(partial)
+                }
+            } finally {
+                cleaning.remove(current.key)
+                pump()
+            }
         }
         pump()
     }
@@ -1062,8 +1056,10 @@ object Downloads {
         }
         tasks.firstOrNull { it.key == task.key }?.let { current ->
             // 重试时从第一个候选节点重新开始：网络变了，之前排在后面的节点可能已经能用了（私有下载只有一条地址）
-            val first = if (current.isPrivate) current.attempt else 0
-            update(current.copy(state = DownloadState.Queued, paused = false, message = null, attempt = first))
+            if (current.active) return
+            val targets = if (current.isPrivate) emptyList() else Net.downloadTargets(current.url)
+            update(current.copy(state = DownloadState.Queued, paused = false, message = null, attempt = 0,
+                targets = targets, downloaded = if (current.state == DownloadState.Cancelled) 0L else current.downloaded))
             save(); pump()
         }
     }
@@ -1238,10 +1234,10 @@ object Downloads {
 
     /** 从下载记录中移除（不删除已完成的本地文件）；传输中的会被取消并删除部分文件 */
     fun forget(ctx: Context, task: DownloadTask) {
+        if (task.active) cancel(task)
         tasks.removeAll { it.key == task.key }
         if (selectedKey == task.key) selectedKey = null
         save()
-        if (task.active) cancel(task)
         pump()
     }
 
@@ -1251,7 +1247,6 @@ object Downloads {
         val snapshot = tasks.filterNot { it.active }
         val finishedKeys = snapshot.map { it.key }.toSet()
         tasks.removeAll { it.key in finishedKeys }
-        finishedKeys.forEach { key -> stalledSince.remove(key); paces.remove(key) }
         droppedRecords = 0
         prefs.edit().putInt("dropped", 0).apply()
         selectedKey = selectedKey?.takeIf { key -> tasks.any { it.key == key } }
@@ -1302,21 +1297,12 @@ object Downloads {
             val old = tasks[index]
             if (old != task) {
                 if (old.state != task.state && task.state in setOf(DownloadState.Complete, DownloadState.Failed, DownloadState.Cancelled)) {
-                    AppLog.info("download", task.filename + "：" + task.state.name + (task.message?.let { " · " + it } ?: ""))
+                    AppLog.info("download", task.filename + "：" + task.state.name + (task.message?.let { " ($it)" } ?: ""))
                 }
                 if (old.state != task.state && task.state == DownloadState.Waiting) {
                     AppLog.info("download", task.filename + tr("：暂停（") + (task.message ?: tr("原因未知")) + "）")
                 }
-                // 记下哪个节点真的下成了及实测速度：下次优先用真正快的节点，失败过的节点排到最后
                 if (old.state != task.state && task.state == DownloadState.Complete) {
-                    val pace = paces.remove(task.key)
-                    stalledSince.remove(task.key)
-                    task.targets.getOrNull(task.attempt)?.takeIf { it.nodeId == task.nodeId }?.let { target ->
-                        Net.markDownloadOk(target, task.url)
-                        if (pace != null && pace.totalMs >= MIN_SPEED_SAMPLE_MS && pace.totalBytes > 0) {
-                            Net.recordDownloadSpeed(target.nodeId, pace.totalBytes * 1000L / pace.totalMs)
-                        }
-                    }
                     if ((task.isAppUpdate || Update.isPendingUpdate(task.filename)) && autoInstalledKeys.add(task.key)) {
                         pendingAutoInstallKey = task.key
                     }
@@ -1347,14 +1333,14 @@ object Downloads {
         else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
     }
 
-    private fun resolvePrivateUrl(initial: String, token: String): Pair<String, String?> {
+    private suspend fun resolvePrivateUrl(initial: String, token: String): Pair<String, String?> {
         var url = initial.toHttpUrl()
         repeat(6) {
             require(url.isHttps) { tr("GitHub 下载地址必须使用 HTTPS") }
             if (url.host !in authHosts) return url.toString() to null
             val req = Request.Builder().url(url).header("Authorization", "Bearer " + token)
                 .header("Accept", privateDownloadAccept(url.toString())).build()
-            privateHttp.routed().newCall(req).execute().use { response ->
+            privateHttp.routed().newCall(req).await().use { response ->
                 if (response.code in 300..399) {
                     val next = response.header("Location")?.let(url::resolve) ?: error(tr("下载跳转缺少地址"))
                     require(next.isHttps) { tr("下载跳转必须使用 HTTPS") }

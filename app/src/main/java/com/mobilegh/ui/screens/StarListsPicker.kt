@@ -343,7 +343,7 @@ internal fun StarListsPickerDialog(repo: Repo, account: StarListAccount, onDismi
     val repoName = repo.fullName.ifBlank { "${repo.owner.login}/${repo.name}" }
     FilterSheet(
         title = tr("Star 列表"),
-        subtitle = if (writing) "$repoName · ${tr("保存中…")}" else repoName,
+        subtitle = if (writing) "$repoName  ${tr("保存中…")}" else repoName,
         closeDescription = tr("关闭"),
         onDismiss = { if (saving || writing) closeAfterWrite = true else onDismiss() },
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),

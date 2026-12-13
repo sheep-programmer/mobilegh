@@ -15,7 +15,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -33,6 +33,7 @@ import com.mobilegh.ui.theme.MobileGhTheme
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -43,6 +44,44 @@ class ImageLifecycleTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val animatedGif = "R0lGODlhDAAIAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAHgAAACwAAAAADAAIAAAIEgABCBxIsKDBgwgTKlzIsGHBgAAh+QQBHgABACwAAAAADAAIAIEAAP8AAAAAAAAAAAAIEgABCBxIsKDBgwgTKlzIsGHBgAA7"
     private val stillGif = Base64.decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", Base64.DEFAULT)
+
+    @Test fun tallReadmePreviewKeepsTheOriginalWidthDespiteACachedThumbnail() {
+        val bitmap = Bitmap.createBitmap(607, 2317, Bitmap.Config.ARGB_8888)
+        val bytes = ByteArrayOutputStream().use { output ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+            bitmap.recycle()
+            output.toByteArray()
+        }
+        LoopbackApi.media { LoopbackApi.Response(200, "image/png", bytes) }.use { server ->
+            val source = "${server.base}/${UUID.randomUUID()}.png"
+            val thumbnail = kotlinx.coroutines.runBlocking { requireNotNull(Images.load(source, 1024)) }
+            assertTrue(thumbnail.width < 200)
+            val nav = Navigator()
+            try {
+                compose.setContent {
+                    CompositionLocalProvider(LocalNav provides nav) {
+                        MobileGhTheme {
+                            HtmlView("""<p align="center"><img src="$source" alt="flow" width="340"></p>""", allowTranslation = false)
+                        }
+                    }
+                }
+                compose.waitUntil(5_000) { compose.onNodeWithContentDescription("flow").isDisplayed() }
+                val preview = requireNotNull(Images.cached(source, 64, fitWidth = true))
+                assertEquals(607, preview.width)
+                assertEquals(2317, preview.height)
+                assertEquals(1, server.requests.size)
+            } finally {
+                compose.runOnUiThread { nav.dispose() }
+            }
+        }
+    }
+
+    @Test fun veryTallPreviewRespectsPixelAndEdgeLimits() {
+        val svg = """<svg xmlns="http://www.w3.org/2000/svg" width="600" height="16000"></svg>"""
+        val preview = requireNotNull(Images.decode(svg.toByteArray(), 1024, fitWidth = true))
+        assertTrue(preview.width * preview.height <= 4_194_304)
+        assertTrue(preview.height in 8000..8192)
+    }
 
     @Test fun singleTapOpensThenClosesTheFullScreenPhoto() = withViewer {
         closeWithTap()
@@ -226,7 +265,7 @@ class ImageLifecycleTest {
             }
         }
         try {
-            compose.waitUntil(5_000) { Images.cached(source, 1024) != null }
+            compose.waitUntil(5_000) { Images.cached(source, 64, fitWidth = true) != null }
             compose.waitForIdle()
             check(compose.onNodeWithTag("readme"))
         } finally {

@@ -1,14 +1,17 @@
 package com.mobilegh.data
 
 import java.io.File
+import java.io.Writer
 
 /** 把诊断文本写成独立日志文件，供系统分享面板作为附件发送。 */
 object LogExport {
-    fun write(directory: File, kind: String, content: String): File {
+    fun write(directory: File, kind: String, content: String): File = write(directory, kind) { it.write(content) }
+
+    fun write(directory: File, kind: String, content: (Writer) -> Unit): File {
         check((directory.exists() || directory.mkdirs()) && directory.isDirectory) { "日志导出目录不可用" }
         val file = File.createTempFile("mobilegh-$kind-${System.currentTimeMillis()}-", ".log", directory)
         return try {
-            file.writeText(content, Charsets.UTF_8)
+            file.bufferedWriter(Charsets.UTF_8).use(content)
             prune(directory, System.currentTimeMillis(), current = file)
             file
         } catch (e: Exception) {

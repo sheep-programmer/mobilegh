@@ -134,7 +134,7 @@ class ActionRunnersCachesUiTest {
             waitForText("self-hosted-1")
             compose.onNodeWithText("self-hosted-1").assertIsDisplayed()
             compose.onNodeWithText("#42", substring = true).assertIsDisplayed()
-            compose.onNodeWithText("linux · online · busy · ephemeral", substring = true).assertIsDisplayed()
+            listOf("linux", "online", "busy", "ephemeral").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
             compose.onNodeWithText("self-hosted, Linux, X64", substring = true).assertIsDisplayed()
             compose.onNodeWithText("9.9.9-test-only").assertDoesNotExist()
 
@@ -341,8 +341,8 @@ class ActionRunnersCachesUiTest {
         }
         val nav = show(ActionsSettingsSection.Caches)
         try {
-            waitForText("活跃缓存：2 · 2.0 KB")
-            compose.onNodeWithText("活跃缓存：2 · 2.0 KB").assertIsDisplayed()
+            waitForText("活跃缓存：2（2.0 KB）")
+            compose.onNodeWithText("活跃缓存：2（2.0 KB）").assertIsDisplayed()
             waitForText("npm-cache")
             compose.onNodeWithText("npm-cache").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("refs/heads/main", substring = true).performScrollTo().assertIsDisplayed()
@@ -363,7 +363,7 @@ class ActionRunnersCachesUiTest {
             }
             waitForText("暂无 Caches")
             compose.onNodeWithText("暂无 Caches").performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText("活跃缓存：2 · 2.0 KB").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("活跃缓存：2（2.0 KB）").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("14 天", substring = true).performScrollTo().assertIsDisplayed()
         } finally {
             compose.runOnUiThread { nav.dispose() }
@@ -537,7 +537,7 @@ class ActionRunnersCachesUiTest {
             compose.onNodeWithText("按 key 删除").performScrollTo().performClick()
             dialogFields()[0].performTextReplacement("npm cache")
             compose.onNodeWithText("删除").performClick()
-            waitForText("活跃缓存：0 · 0 B")
+            waitForText("活跃缓存：0（0 B）")
             compose.onNodeWithText("按 key 删除").performScrollTo()
             compose.onAllNodes(isDialog()).assertCountEquals(0)
             compose.onNodeWithText("删除 Cache 返回无效响应").assertDoesNotExist()
@@ -617,15 +617,15 @@ class ActionRunnersCachesUiTest {
         }
         val nav = show(ActionsSettingsSection.Caches)
         try {
-            waitForText("活跃缓存：2 · 2.0 KB")
+            waitForText("活跃缓存：2（2.0 KB）")
             compose.onNodeWithContentDescription("删除 Cache npm-cache").performScrollTo().performClick()
             compose.onNodeWithText("删除").performClick()
-            waitForText("活跃缓存：1 · 1.0 KB")
+            waitForText("活跃缓存：1（1.0 KB）")
 
             compose.onNodeWithText("按 key 删除").performScrollTo().performClick()
             dialogFields()[0].performTextReplacement("remaining cache")
             compose.onNodeWithText("删除").performClick()
-            waitForText("活跃缓存：0 · 0 B")
+            waitForText("活跃缓存：0（0 B）")
         } finally {
             compose.runOnUiThread { nav.dispose() }
         }

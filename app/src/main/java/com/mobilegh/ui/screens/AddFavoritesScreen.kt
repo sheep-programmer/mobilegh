@@ -69,6 +69,8 @@ import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.ButtonRowAdaptive
 import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.Loading
+import com.mobilegh.ui.components.loadingItem
+import androidx.compose.foundation.lazy.rememberLazyListState
 import com.mobilegh.ui.components.MenuAction
 import com.mobilegh.ui.components.MoreMenu
 import com.mobilegh.ui.components.Oc
@@ -143,12 +145,13 @@ fun AddFavoritesScreen() {
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             CompactSearchField(input, { input = it }, tr("搜索仓库"), Modifier.padding(12.dp), hint = tr("仓库名或 owner/name"))
-            ScrollbarLazyColumn(Modifier.fillMaxSize()) {
+            val listState = rememberLazyListState()
+            ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState) {
                 if (query.isNotBlank()) {
                     item { SectionTitle(tr("搜索结果")) }
                     val list = search.data
                     when {
-                        list == null && search.loading -> item { Loading(Modifier.fillMaxWidth().padding(24.dp)) }
+                        list == null && search.loading -> loadingItem(listState)
                         search.error != null -> item { Text(search.error!!, Modifier.padding(16.dp), color = g.danger, fontSize = 13.sp) }
                         list.isNullOrEmpty() -> item { Text(tr("没有找到匹配的仓库"), Modifier.padding(16.dp), color = g.fgMuted, fontSize = 13.sp) }
                         else -> items(list, key = { "s:" + it.fullName }) { repo ->

@@ -79,8 +79,8 @@ class NetworkSettingsUiTest {
 
         compose.onAllNodesWithText("自动（推荐）").onFirst().performClick()
         compose.onAllNodesWithText("手动选择").onLast().performClick()
-        compose.onAllNodesWithText("jsDelivr · jsdmirror.com").onFirst().performClick()
-        compose.onAllNodesWithText("jsDelivr · Fastly").onLast().performScrollTo().performClick()
+        compose.onAllNodesWithText("jsDelivr jsdmirror.com").onFirst().performClick()
+        compose.onAllNodesWithText("jsDelivr Fastly").onLast().performScrollTo().performClick()
         compose.runOnIdle {
             assertEquals(1, Net.rawMode)
             assertEquals("jsd-fastly", Net.manualRawId)

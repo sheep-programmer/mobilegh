@@ -47,7 +47,7 @@ fun OrgDiagnosticsScreen() {
             item {
                 Card {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("${Session.login} · $kind", fontWeight = FontWeight.SemiBold, color = g.fg)
+                        Text("${Session.login} ($kind)", fontWeight = FontWeight.SemiBold, color = g.fg)
                         Text(trf("权限：{0}", directory.data?.scopes?.ifBlank { tr("此类 Token 不返回 scopes；请检查资源所有者和授权仓库") } ?: tr("未读取到 scopes")), color = g.fgMuted, fontSize = 13.sp)
                         Text(tr("登录和两步验证只确认身份。组织应用批准、仓库权限、PAT 策略与 SSO 仍由 GitHub 控制。"), fontSize = 13.sp, color = g.fgMuted)
                     }

@@ -35,6 +35,17 @@ class LogExportTest {
         assertEquals("第二次导出", second.readText())
     }
 
+    @Test fun interruptedStreamDoesNotLeaveAPartialExport() {
+        val result = runCatching {
+            LogExport.write(tmp.root, "all") { output ->
+                output.appendLine("first")
+                error("stream interrupted")
+            }
+        }
+        assertTrue(result.isFailure)
+        assertTrue(tmp.root.listFiles().orEmpty().isEmpty())
+    }
+
     @Test fun ageBoundaryKeepsFileAtExactlyThirtyDays() {
         val now = 40L * 24 * 60 * 60 * 1000
         val expired = log("expired", now - 30L * 24 * 60 * 60 * 1000 - 1)

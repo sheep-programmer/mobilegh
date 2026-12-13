@@ -1,13 +1,13 @@
 package com.mobilegh.data
 
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -97,6 +97,7 @@ class SegmentedTransfer(
         resolvedUrl: String = url,
         resolvedHeaders: Map<String, String> = headers,
         initialResponse: Response? = null,
+        initialCall: Call? = null,
         onProgress: (Long, Long) -> Unit,
     ): TransferResult = withContext(Dispatchers.IO) {
         if (total <= 0) {
@@ -114,7 +115,7 @@ class SegmentedTransfer(
         val target = TargetSource(resolvedUrl, resolvedHeaders, url, headers)
 
         try {
-            fetchAll(target, work, state, rejectHtml, initialResponse)
+            fetchAll(target, work, state, rejectHtml, initialResponse, initialCall)
         } catch (e: CancellationException) {
             state.save(plan)
             throw e
@@ -140,15 +141,13 @@ class SegmentedTransfer(
         private val fallbackUrl: String,
         private val fallbackHeaders: Map<String, String>,
     ) {
-        @Volatile private var currentUrl = resolvedUrl
-        @Volatile private var currentHeaders = resolvedHeaders
+        @Volatile private var source = resolvedUrl to resolvedHeaders
 
-        fun current(): Pair<String, Map<String, String>> = currentUrl to currentHeaders
+        fun current(): Pair<String, Map<String, String>> = source
 
         @Synchronized fun fallbackOnRedirectExpiry(usedUrl: String): Boolean {
-            if (usedUrl == fallbackUrl || currentUrl == fallbackUrl) return false
-            currentUrl = fallbackUrl
-            currentHeaders = fallbackHeaders
+            if (usedUrl == fallbackUrl) return false
+            source = fallbackUrl to fallbackHeaders
             return true
         }
     }
@@ -160,6 +159,7 @@ class SegmentedTransfer(
         state: PieceState,
         rejectHtml: Boolean,
         initialResponse: Response?,
+        initialCall: Call?,
     ) = coroutineScope {
         val pending = state.pending()
         val useInitial = initialResponse != null && pending.firstOrNull() == 0 && state.done(0) == 0L
@@ -171,22 +171,23 @@ class SegmentedTransfer(
             launch {
                 if (useInitial && workerId == 0) {
                     val initResp = checkNotNull(initialResponse)
+                    if (initialCall != null) state.registerCall(0, initialCall)
                     state.startPrimary(0)
                     try {
-                        consumeInitialPiece0(initResp, work, state)
-                        if (!state.isDone(0)) {
-                            downloadPiece(target, work, 0, state, rejectHtml)
+                        try {
+                            initResp.use { readPiece(it, initialCall, work, 0, 0L, state) }
+                        } catch (_: IOException) {
+                            currentCoroutineContext().ensureActive()
+                        } finally {
+                            if (initialCall != null) state.unregisterCall(0, initialCall)
                         }
-                    } catch (_: IOException) {
-                        currentCoroutineContext().ensureActive()
-                        if (!state.isDone(0)) {
-                            downloadPiece(target, work, 0, state, rejectHtml)
-                        }
+                        if (!state.isDone(0)) downloadPiece(target, work, 0, state, rejectHtml)
                     } finally {
                         state.endPrimary(0)
                     }
                 }
                 while (true) {
+                    currentCoroutineContext().ensureActive()
                     val index = queue.poll()
                     if (index != null) {
                         state.startPrimary(index)
@@ -218,23 +219,22 @@ class SegmentedTransfer(
         }
     }
 
-    /** 直接消费探测请求已经打开的 0 号分块流，省掉一次完整往返和 302 跳转 */
-    private fun consumeInitialPiece0(resp: Response, work: File, state: PieceState) {
-        val piece0Len = state.pieces[0].let { it.last - it.first + 1 }
-        resp.use { r ->
-            RandomAccessFile(work, "rw").use { raf ->
-                raf.seek(0L)
-                r.body.byteStream().use { input ->
-                    val buf = ByteArray(BUFFER)
-                    var written = 0L
-                    while (written < piece0Len) {
-                        if (state.isDone(0)) return
-                        val n = input.read(buf, 0, minOf(buf.size.toLong(), piece0Len - written).toInt())
-                        if (n < 0) break
-                        raf.write(buf, 0, n)
-                        written += n
-                        state.set(0, written)
-                    }
+    private fun readPiece(response: Response, call: Call?, work: File, index: Int, have: Long, state: PieceState) {
+        val range = state.pieces[index]
+        val offset = range.first + have
+        val input = response.body.byteStream()
+        if (response.code == 200) skipFully(input, offset)
+        RandomAccessFile(work, "rw").use { file ->
+            file.seek(offset)
+            val buffer = ByteArray(BUFFER)
+            var position = offset
+            while (position <= range.last && !state.isDone(index)) {
+                val count = input.read(buffer, 0, minOf(buffer.size.toLong(), range.last - position + 1).toInt())
+                if (count < 0) break
+                file.write(buffer, 0, count)
+                position += count
+                if (state.set(index, position - range.first)) {
+                    state.cancelOtherCalls(index, call)
                 }
             }
         }
@@ -261,8 +261,6 @@ class SegmentedTransfer(
                 if (state.isDone(index)) return
                 currentCoroutineContext().ensureActive()
                 if (++failures >= SEGMENT_ATTEMPTS) throw e
-                // 网络切换或断开后空闲连接已经失效：丢掉，下一次重新建连
-                client.connectionPool.evictAll()
                 delay(retryBaseMillis shl (failures - 1))
             }
         }
@@ -275,11 +273,11 @@ class SegmentedTransfer(
         index: Int,
         state: PieceState,
         rejectHtml: Boolean,
-    ) = coroutineScope {
+    ) {
         val range = state.pieces[index]
         val have = state.done(index)
         val offset = range.first + have
-        if (offset > range.last) return@coroutineScope
+        if (offset > range.last) return
         val (requestUrl, requestHeaders) = target.current()
         val request = Request.Builder().url(requestUrl)
             .header("Accept-Encoding", "identity")
@@ -287,13 +285,12 @@ class SegmentedTransfer(
             .apply { requestHeaders.forEach { (n, v) -> header(n, v) } }
             .build()
         val call = client.newCall(request)
-        state.registerCall(index, call)
-        // 协程取消时关闭 Call：阻塞中的读取立即失败（与 ResumableTransfer 相同的做法）
-        val watcher = launch { try { awaitCancellation() } finally { call.cancel() } }
+        if (!state.registerCall(index, call)) return
         try {
-            call.await().use { resp ->
+            call.useTransferResponse { resp ->
                 when (resp.code) {
-                    200, 206 -> Unit
+                    200 -> if (rejectHtml) throw FatalSegmentException("proxy ignored Range")
+                    206 -> if (resp.rangeTotal(offset) != state.total) throw FatalSegmentException("Unexpected file size")
                     // 文件内容与记录对不上（如上游文件已被替换）：这一块从头重来
                     416 -> { state.reset(index); throw IOException("HTTP 416") }
                     401, 403, 404 -> {
@@ -305,34 +302,11 @@ class SegmentedTransfer(
                     else -> throw FatalSegmentException("HTTP ${resp.code}", resp.code)
                 }
                 if (rejectHtml && isHtmlResponse(resp)) throw FatalSegmentException("HTML response")
-                RandomAccessFile(work, "rw").use { raf ->
-                    raf.seek(offset)
-                    resp.body.byteStream().use { input ->
-                        // 服务器忽略了 Range 并返回整文件（200）：跳过文件开头到本块起点的字节，只写本块需要的部分
-                        if (resp.code == 200) skipFully(input, offset)
-                        val want = range.last - offset + 1
-                        val buf = ByteArray(BUFFER)
-                        var written = 0L
-                        while (written < want) {
-                            if (state.isDone(index)) return@use
-                            val n = input.read(buf, 0, minOf(buf.size.toLong(), want - written).toInt())
-                            if (n < 0) break
-                            raf.write(buf, 0, n)
-                            written += n
-                            // 先写盘、再记账：记录的字节一定已经在文件里
-                            if (state.set(index, have + written)) {
-                                state.cancelOtherCalls(index, call)
-                            }
-                        }
-                        if (written < want && !state.isDone(index)) {
-                            throw IOException("piece $index ended at ${have + written} of ${range.last - range.first + 1}")
-                        }
-                    }
-                }
+                readPiece(resp, call, work, index, have, state)
+                if (!state.isDone(index)) throw IOException("piece $index ended early")
             }
         } finally {
             state.unregisterCall(index, call)
-            watcher.cancel()
         }
     }
 
@@ -369,7 +343,7 @@ class SegmentedTransfer(
         private val lastProgressNanos = LongArray(pieces.size)
         private val primaryActive = BooleanArray(pieces.size)
         private val hedging = BooleanArray(pieces.size)
-        private val calls = Array(pieces.size) { LinkedHashSet<okhttp3.Call>() }
+        private val calls = Array(pieces.size) { LinkedHashSet<Call>() }
         private var lastReport = 0L
 
         private fun pieceLen(index: Int): Long = pieces[index].let { it.last - it.first + 1 }
@@ -418,15 +392,15 @@ class SegmentedTransfer(
             lastProgressNanos[index] = System.nanoTime()
         }
 
-        @Synchronized fun registerCall(index: Int, call: okhttp3.Call) {
-            calls[index].add(call)
+        @Synchronized fun registerCall(index: Int, call: Call): Boolean {
+            return !isDone(index) && calls[index].add(call)
         }
 
-        @Synchronized fun unregisterCall(index: Int, call: okhttp3.Call) {
+        @Synchronized fun unregisterCall(index: Int, call: Call) {
             calls[index].remove(call)
         }
 
-        fun cancelOtherCalls(index: Int, except: okhttp3.Call) {
+        fun cancelOtherCalls(index: Int, except: Call?) {
             val victims = synchronized(this) { calls[index].filter { it !== except } }
             victims.forEach { it.cancel() }
         }

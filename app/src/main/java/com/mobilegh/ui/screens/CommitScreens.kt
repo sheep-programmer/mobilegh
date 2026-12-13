@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,8 +22,12 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +59,7 @@ import com.mobilegh.ui.components.MoreMenu
 import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.PagedList
+import com.mobilegh.ui.components.Segmented
 import com.mobilegh.ui.components.copy
 import com.mobilegh.ui.components.DiffModeToggle
 import com.mobilegh.ui.components.diffLines
@@ -69,56 +73,111 @@ import com.mobilegh.ui.components.MdText
 import com.mobilegh.ui.theme.Gh
 import com.mobilegh.ui.theme.GhColors
 import com.mobilegh.i18n.tr
+import com.mobilegh.i18n.trc
 import com.mobilegh.i18n.trf
 
 @Composable
 fun CommitsScreen(owner: String, name: String, ref: String?, path: String?, author: String? = null, since: String? = null, until: String? = null) {
     val nav = LocalNav.current
-    val pager = rememberBrowsePager(browseKey("commits", ref, path, author, since, until), repoGroup(owner, name)) { p, f ->
-        GitHub.commits(owner, name, ref, path, p, f, author, since, until)
+    var tree by rememberSaveable { mutableStateOf(true) }
+    var selectedRef by rememberSaveable(ref) { mutableStateOf(ref) }
+    var picking by remember { mutableStateOf(false) }
+    val currentRef = selectedRef
+    val historyKey = browseKey("commits", currentRef, path, author, since, until)
+    val pager = rememberBrowsePager(historyKey, repoGroup(owner, name)) { page, force ->
+        GitHub.commits(owner, name, currentRef, path, page, force, author, since, until)
+    }
+    val branches = rememberBranchRefs(owner, name)
+    val tags = rememberTagRefs(owner, name)
+    val branchNames = remember(branches.items.toList()) { branches.items.groupBy({ it.second }, { it.first }) }
+    val tagNames = remember(tags.items.toList()) { tags.items.groupBy({ it.second }, { it.first }) }
+    val filtered = path != null || author != null || since != null || until != null
+    val commits = pager.items.toList()
+    val branch = currentRef ?: if (filtered) null else branchNames[commits.firstOrNull()?.sha]?.singleOrNull()
+    val graph = remember(commits, pager.end, filtered) { CommitGraph(commits, !filtered && !pager.end) }
+    fun refreshRefs() {
+        branches.refresh()
+        tags.refresh()
     }
     Page(
         tr("提交历史"),
-        subtitle = listOfNotNull("$owner/$name", ref, path, author).joinToString(" / "),
+        subtitle = listOfNotNull("$owner/$name", path, author).joinToString(" / "),
         onSubtitleClick = { nav.push(Screen.Repo(owner, name)) },
         actions = {
             com.mobilegh.ui.components.OcButton(R.drawable.oc_repo, { nav.push(Screen.Repo(owner, name)) }, description = tr("打开仓库"))
-            MoreMenu(listOf(MenuAction(tr("刷新")) { pager.refresh() }))
+            MoreMenu(listOf(MenuAction(tr("刷新")) { pager.refresh(); refreshRefs() }))
         },
     ) { pad ->
-        PagedList(pager, Modifier.padding(pad), itemKey = { it.sha }, header = {
-            if (since != null || until != null) item {
-                Text(trf("{0} 至 {1} · 按提交时间精确筛选（UTC）", since?.take(10) ?: tr("不限"), until?.take(10) ?: tr("不限")),
-                    Modifier.padding(16.dp), fontSize = 12.sp, color = Gh.c.fgMuted)
+        Column(Modifier.padding(pad)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(Gh.c.btnBg)
+                        .border(1.dp, Gh.c.border, RoundedCornerShape(8.dp))
+                        .clickable(onClickLabel = tr("切换分支 / 标签")) { picking = true }.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Oc(R.drawable.oc_git_branch, Gh.c.fgMuted, 16.dp)
+                    Text(branch ?: tr("默认分支"), Modifier.weight(1f), fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                        color = Gh.c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Oc(R.drawable.oc_chevron_down, Gh.c.fgMuted, 12.dp)
+                }
+                Spacer(Modifier.width(12.dp))
+                Segmented(listOf(tr("树图"), trc("列表", "git")), if (tree) 0 else 1, Modifier.width(144.dp)) { tree = it == 0 }
             }
-        }) { CommitRow(owner, name, it) }
+            HDivider()
+            PagedList(
+                pager, Modifier.weight(1f), state = rememberEntryLazyListState(historyKey),
+                itemKey = { it.sha }, boxed = !tree, divider = false, onRefresh = ::refreshRefs,
+                itemSort = if (tree) graph.order else null,
+                header = {
+                    if (since != null || until != null) item {
+                        Text(trf("{0} 至 {1}（按提交时间筛选，UTC）", since?.take(10) ?: tr("不限"), until?.take(10) ?: tr("不限")),
+                            Modifier.padding(16.dp), fontSize = 12.sp, color = Gh.c.fgMuted)
+                    }
+                },
+            ) { commit ->
+                val row = graph.rows[commit.sha]
+                if (tree && row != null) {
+                    GraphCommitRow(row, graph.laneCount, commit, branchNames[commit.sha].orEmpty(), tagNames[commit.sha].orEmpty()) {
+                        nav.push(Screen.CommitDetail(owner, name, commit.sha))
+                    }
+                } else CommitRow(owner, name, commit)
+            }
+        }
+    }
+    if (picking) BranchPicker(owner, name, branch.orEmpty(), onDismiss = { picking = false }) {
+        if (it != branch) selectedRef = it
+        picking = false
     }
 }
 
 @Composable
 fun CommitRow(owner: String, name: String, c: Commit) {
     val nav = LocalNav.current
-    val g = Gh.c
     // 提交说明独占整行，作者与 SHA 放在下一行：长标题不会被 SHA 徽章挤成窄列
     Column(
         Modifier.fillMaxWidth().clickable { nav.push(Screen.CommitDetail(owner, name, c.sha)) }.padding(horizontal = 16.dp, vertical = 12.dp),
-    ) {
-        MdText(c.commit.message.lineSequence().first(), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2)
-        Spacer(Modifier.height(6.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Avatar(c.author?.avatarUrl, 18.dp)
-            Spacer(Modifier.width(6.dp))
-            Text(
-                trf("{0} 提交于 {1}", c.author?.login ?: c.commit.author?.name ?: "", relTime(c.commit.author?.date)),
-                fontSize = 12.sp, color = g.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                c.sha.take(7),
-                Modifier.background(g.neutralMuted, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
-                fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = g.fg,
-            )
-        }
+    ) { CommitSummary(c) }
+}
+
+@Composable
+internal fun CommitSummary(commit: Commit) {
+    val colors = Gh.c
+    MdText(commit.commit.message.lineSequence().first(), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2)
+    Spacer(Modifier.height(6.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Avatar(commit.author?.avatarUrl, 18.dp)
+        Spacer(Modifier.width(6.dp))
+        Text(
+            trf("{0} 提交于 {1}", commit.author?.login ?: commit.commit.author?.name ?: "", relTime(commit.commit.author?.date)),
+            fontSize = 12.sp, color = colors.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            commit.sha.take(7),
+            Modifier.background(colors.neutralMuted, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+            fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = colors.fg,
+        )
     }
 }
 
@@ -187,7 +246,7 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
                             )
                         }
                         if (c.committer?.login != null && c.committer.login != c.author?.login) {
-                            Text(trf("由 {0} 合入 · {1}", c.committer.login, fmtDateTime(c.commit.committer?.date)), fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.padding(top = 4.dp))
+                            Text(trf("{0} 于 {1} 合入", c.committer.login, fmtDateTime(c.commit.committer?.date)), fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.padding(top = 4.dp))
                         }
                         Spacer(Modifier.height(8.dp))
                         Text("SHA  $sha", fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.clickable { ctx.copy(sha) })

@@ -134,8 +134,7 @@ private class UploadState {
 
     /** 底部一行：文件数 + 合计大小 + 被排除的数量 */
     fun lineSummary(): String {
-        val size = if (usable.isEmpty()) "" else " · " + fmtSize(bytes)
-        return trf("{0} 个文件{1}", usable.size, size) + if (skipped > 0) trf(" · {0} 项不上传", skipped) else ""
+        return GitUpload.summary(usable.size, bytes, skipped)
     }
 }
 
@@ -255,7 +254,7 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
 
     Page(
         tr("上传文件"),
-        subtitle = "${t?.baseRef ?: ref ?: tr("默认分支")} · $owner/$name" + if (path.isEmpty()) "" else " · $path/",
+        subtitle = "${t?.baseRef ?: ref ?: tr("默认分支")}  $owner/$name" + if (path.isEmpty()) "" else "/$path/",
         onBack = { if (st.busy || st.raw.isNotEmpty()) st.confirmLeave = true else nav.pop() },
         actions = {
             if (st.raw.isNotEmpty() && !st.busy) OcButton(R.drawable.oc_trash, { st.confirmClear = true }, g.fgMuted, description = tr("清空已选"))
@@ -429,7 +428,7 @@ internal fun UploadProgressCard(p: UploadProgress?) {
             Spacer(Modifier.height(6.dp))
             Text(
                 (p?.let {
-                    if (determinateProgress(it)) trf("{0}/{1} 个文件 · {2} / {3}", it.done, it.total, fmtSize(it.bytesDone), fmtSize(it.totalBytes))
+                    if (determinateProgress(it)) trf("{0}/{1} 个文件  {2} / {3}", it.done, it.total, fmtSize(it.bytesDone), fmtSize(it.totalBytes))
                     else trf("{0}/{1} 个文件", it.done, it.total)
                 } ?: tr("准备中…")) +
                     if (p != null && p.current.isNotEmpty()) "\n${p.current}" else "",

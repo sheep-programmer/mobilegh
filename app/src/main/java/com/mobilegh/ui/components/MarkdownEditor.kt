@@ -258,7 +258,7 @@ private fun AttachStrip(
             if (attachments.isNotEmpty() && uploading == null) {
                 Spacer(Modifier.weight(1f))
                 Text(
-                    trf("{0} 个附件 · 点击预览", attachments.size),
+                    trf("{0} 个附件，点击预览", attachments.size),
                     fontSize = 12.sp,
                     color = g.accent,
                     modifier = Modifier

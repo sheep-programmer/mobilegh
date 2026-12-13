@@ -141,7 +141,6 @@ import com.mobilegh.ui.components.ReadmeZoomResetPill
 import com.mobilegh.ui.components.IconText
 import com.mobilegh.ui.components.LanguageBar
 import com.mobilegh.ui.components.Loading
-import com.mobilegh.ui.components.LoadingSkeleton
 import com.mobilegh.ui.components.MenuAction
 import com.mobilegh.ui.components.MenuRow
 import com.mobilegh.ui.components.MenuGroup
@@ -214,11 +213,11 @@ internal suspend fun defaultReadmeHtml(owner: String, name: String, force: Boole
 }
 
 @Composable
-internal fun rememberReadmeLoader(owner: String, name: String, ref: String? = null): Loader<LoadedReadme?> {
+internal fun rememberReadmeLoader(owner: String, name: String, ref: String? = null, verifyCached: Boolean = false): Loader<LoadedReadme?> {
     val readme = retain(browseKey("readme", owner, name, ref)) { current ->
         Loader(current.scope) { force ->
             GitHub.readme(owner, name, ref, force)?.let(::LoadedReadme)
-        }.cached(readmeSlot(owner, name, ref)).also { it.load() }
+        }.cached(readmeSlot(owner, name, ref), verifyCached).also { it.load() }
     }
     val checked = retain(browseKey("readme-token", owner, name, ref)) { booleanArrayOf(false) }
     LaunchedEffect(readme, readme.data) {
@@ -233,12 +232,14 @@ internal fun rememberReadmeLoader(owner: String, name: String, ref: String? = nu
 }
 
 @Composable
-internal fun rememberRepoInfo(owner: String, name: String): Loader<Repo> = retain("repo") { entry ->
-    val slot = BrowseCache.slot<Repo>(repoGroup(owner, name, RepoWrite.REPOS), "repo")
+internal fun rememberRepoInfo(owner: String, name: String, verifyCached: Boolean = false): Loader<Repo> = retain("repo") { entry ->
+    val slot = repoSlot(owner, name)
     if (slot?.peek() == null) Net.deferImageMirrors(owner, name)
     Loader(entry.scope) { force -> GitHub.repo(owner, name, force) }
-        .cached(slot, verifyCached = Net.visibilityPending(owner, name)).also { it.load() }
+        .cached(slot, verifyCached = verifyCached || Net.visibilityPending(owner, name)).also { it.load() }
 }
+
+internal fun repoSlot(owner: String, name: String) = BrowseCache.slot<Repo>(repoGroup(owner, name, RepoWrite.REPOS), "repo")
 
 @Composable
 fun RepoScreen(owner: String, name: String) {
@@ -246,11 +247,12 @@ fun RepoScreen(owner: String, name: String) {
     val entry = LocalEntry.current
     val ctx = rememberCtx()
     val g = Gh.c
-    val repo = rememberRepoInfo(owner, name)
+    val revisiting = remember(entry) { repoSlot(owner, name)?.mayHaveSnapshot() == true }
+    val repo = rememberRepoInfo(owner, name, verifyCached = true)
     val group = repoGroup(owner, name)
     val ref = retain("ref") { mutableStateOf<String?>(null) }
     val requestedRef = ref.value
-    val readme = rememberReadmeLoader(owner, name, requestedRef)
+    val readme = rememberReadmeLoader(owner, name, requestedRef, verifyCached = revisiting || requestedRef != null)
     var requestedImageRefresh by remember(readme) { mutableIntStateOf(0) }
     val refreshedImages = remember(readme, readme.successVersion) {
         if (requestedImageRefresh > 0 && readme.successVersion >= requestedImageRefresh) ReadmeImageRefresh() else null
@@ -271,7 +273,9 @@ fun RepoScreen(owner: String, name: String) {
         }
     }
     val langs = rememberBrowseLoader("langs", group) { detailsReady.await(); GitHub.languages(owner, name, it) }
-    val openPulls = rememberBrowseLoader("open-pulls", repoGroup(owner, name, RepoWrite.ISSUES)) { detailsReady.await(); GitHub.openPullCount(owner, name, it) }
+    val openPulls = rememberBrowseLoader("open-pulls", repoGroup(owner, name, RepoWrite.ISSUES), verifyCached = true) {
+        detailsReady.await(); GitHub.openPullCount(owner, name, it)
+    }
     // 发布、讨论、贡献者的计数，显示在对应入口的角标上（0 不显示）
     val releaseCount = rememberBrowseLoader("release-count", group) { detailsReady.await(); GitHub.releaseCount(owner, name, it) }
     val discussionInfo = rememberBrowseLoader("discussion-info", repoGroup(owner, name, RepoWrite.DISCUSSIONS)) { detailsReady.await(); GitHub.discussionInfo(owner, name, it) }
@@ -329,27 +333,18 @@ fun RepoScreen(owner: String, name: String) {
         }
     }
 
-    // Settings writes do not all publish a repository change.
     val settingsScreen = Screen.RepoSettings(owner, name)
-    val settingsVisited = retain("repo-settings-visited") { booleanArrayOf(false) }
-    fun openSettings() {
-        settingsVisited[0] = true
-        nav.push(settingsScreen)
-    }
+    fun openSettings() = nav.push(settingsScreen)
+    val visited = retain("repo-visited") { booleanArrayOf(false) }
     val top = nav.top
-    LaunchedEffect(top) {
-        val settings = top.screen as? Screen.RepoSettings
-        when {
-            settings != null && owner.equals(settings.owner, ignoreCase = true) &&
-                name.equals(settings.name, ignoreCase = true) -> settingsVisited[0] = true
-            top === entry && settingsVisited[0] -> {
-                snapshotFlow { canRefreshRepo() }.first { it }
-                if (entry.sameAccount()) {
-                    repo.refreshSilently()
-                    settingsVisited[0] = false
-                }
-            }
+    LaunchedEffect(entry, top) {
+        if (top !== entry || entry.generation != Session.generation) return@LaunchedEffect
+        if (visited[0]) {
+            if (canRefreshRepo()) repo.refresh()
+            if (!readme.loading && !readme.silentRefreshing) readme.refresh()
+            if (!openPulls.loading && !openPulls.silentRefreshing) openPulls.refresh()
         }
+        visited[0] = true
     }
     // Refresh the retained default README when metadata reports a new default branch.
     val defaultBranch = repo.data?.defaultBranch
@@ -737,7 +732,7 @@ fun RepoScreen(owner: String, name: String) {
                                             linkedImagesOpenLink = true, translate = translate,
                                         )
                                     }
-                                    html != null || readme.loading -> LoadingSkeleton(Modifier.padding(horizontal = 16.dp), animated = false)
+                                    html != null || readme.loading -> Loading(Modifier.fillMaxWidth().height(120.dp))
                                     readme.error != null -> ErrorState(readme.error!!, Modifier.fillMaxWidth()) { readme.load(true) }
                                     else -> Text(tr("该仓库没有 README"), Modifier.padding(16.dp), color = g.fgMuted)
                                 }
@@ -1362,6 +1357,18 @@ internal fun ReadmeTocSheet(headings: List<ReadmeHeading>, onDismiss: () -> Unit
     }
 }
 
+@Composable
+internal fun rememberBranchRefs(owner: String, name: String) =
+    rememberBrowsePager("pick:branches", repoGroup(owner, name), 100) { page, force ->
+        GitHub.branches(owner, name, page, force).map { it.name to it.commit.sha }
+    }
+
+@Composable
+internal fun rememberTagRefs(owner: String, name: String) =
+    rememberBrowsePager("pick:tags", repoGroup(owner, name), 100) { page, force ->
+        GitHub.tags(owner, name, page, force).map { it.name to it.commit.sha }
+    }
+
 /**
  * 分支 / 标签选择：底部弹层，顶部分段切换，中间是紧凑搜索框和带分隔线的列表。
  * 当前选中的一项高亮并打勾，右侧显示提交的短 SHA，方便区分同名的分支和标签。
@@ -1373,8 +1380,8 @@ fun BranchPicker(owner: String, name: String, current: String, onDismiss: () -> 
     val g = Gh.c
     var tab by rememberSaveable { mutableStateOf(0) }
     var q by rememberSaveable { mutableStateOf("") }
-    val branches = rememberBrowsePager("pick:branches", repoGroup(owner, name), 100) { p, f -> GitHub.branches(owner, name, p, f).map { b -> b.name to b.commit.sha } }
-    val tags = rememberBrowsePager("pick:tags", repoGroup(owner, name), 100) { p, f -> GitHub.tags(owner, name, p, f).map { t -> t.name to t.commit.sha } }
+    val branches = rememberBranchRefs(owner, name)
+    val tags = rememberTagRefs(owner, name)
     val pager = if (tab == 0) branches else tags
     // 过滤只作用于已加载的条目，所以当前标签页要读完全部分页；出错后不自动重试，由按钮触发
     LaunchedEffect(tab, pager.canLoadMore, pager.error) {

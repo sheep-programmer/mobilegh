@@ -87,7 +87,7 @@ fun AuthenticatorScreen(onBack: (() -> Unit)? = null) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("GitHub · $login", color = g.fg, fontWeight = FontWeight.SemiBold)
+                            Text("GitHub @$login", color = g.fg, fontWeight = FontWeight.SemiBold)
                             MoreMenu(listOf(MenuAction(tr("移除密钥"), danger = true) { deleting = login }))
                         }
                         Text(code?.let { "${it.take(3)} ${it.takeLast(3)}" } ?: tr("密钥无法解密"), color = if (code == null) g.danger else g.accent,

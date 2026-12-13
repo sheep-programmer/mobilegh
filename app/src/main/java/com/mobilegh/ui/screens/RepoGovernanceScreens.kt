@@ -87,24 +87,24 @@ fun SecurityAlertsScreen(owner: String, name: String) {
                     val pkg = a.dependency?.pkg
                     val title = a.securityAdvisory?.summary?.takeIf { it.isNotBlank() } ?: pkg?.name.orEmpty()
                     val subtitle = listOfNotNull(
-                        pkg?.let { "${it.ecosystem} · ${it.name}" },
+                        pkg?.let { "${it.ecosystem}  ${it.name}" },
                         a.dependency?.manifestPath,
                         a.securityAdvisory?.cveId,
-                    ).joinToString(" · ")
+                    ).joinToString("  ")
                     AlertRow(dependabotLevel(a), title, subtitle, a.htmlUrl) { ctx.openBrowser(it) }
                 }
                 AlertSection(tr("代码扫描（Code scanning）"), code, tr("没有开放的代码扫描告警")) { a: CodeScanningAlert ->
                     val loc = a.mostRecentInstance?.location
                     val where = loc?.path?.takeIf { it.isNotBlank() }?.let { p -> loc.startLine?.let { "$p:$it" } ?: p }
                     val subtitle = listOfNotNull(a.tool?.name?.takeIf { it.isNotBlank() }, where, a.createdAt?.let { relTime(it) })
-                        .joinToString(" · ")
+                        .joinToString("  ")
                     AlertRow(codeScanLevel(a), a.rule?.description?.takeIf { it.isNotBlank() } ?: tr("代码扫描告警"), subtitle, a.htmlUrl) { ctx.openBrowser(it) }
                 }
                 AlertSection(tr("密钥泄露（Secret scanning）"), secret, tr("没有开放的密钥泄露告警")) { a: SecretAlert ->
                     AlertRow(
                         AlertLevel.High,
                         a.secretTypeDisplayName?.takeIf { it.isNotBlank() } ?: tr("疑似泄露的密钥"),
-                        listOfNotNull("#${a.number}", a.createdAt?.let { relTime(it) }).joinToString(" · "),
+                        listOfNotNull("#${a.number}", a.createdAt?.let { relTime(it) }).joinToString("  "),
                         a.htmlUrl,
                     ) { ctx.openBrowser(it) }
                 }
@@ -299,7 +299,7 @@ private fun ProtectionCard(branch: String, rules: BranchProtection?) {
                 }
                 RuleLine(
                     tr("合并前需要审查"),
-                    if (reviewExtras.isEmpty()) reviewBase else reviewBase + " · " + reviewExtras.joinToString(" · "),
+                    if (reviewExtras.isEmpty()) reviewBase else reviewBase + "  " + reviewExtras.joinToString("  "),
                 )
                 HDivider()
                 val checks = rules.requiredStatusChecks

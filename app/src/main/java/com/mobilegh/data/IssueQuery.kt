@@ -155,7 +155,7 @@ data class IssueQuery(
         add(state.label)
         addAll(activeFilters().map { it.text })
         if (sort != IssueSort.Newest) add(sort.label)
-    }.joinToString(" · ")
+    }.joinToString("  ")
 
     companion object {
         const val MAX_LABELS = 10

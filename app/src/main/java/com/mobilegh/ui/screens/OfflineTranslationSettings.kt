@@ -142,7 +142,7 @@ internal fun OfflineTranslationSettings() {
     if (modelPicker) {
         val names = languages.map { code ->
             val name = OfflineTranslation.languageName(code)
-            if (code in downloaded.orEmpty()) trf("{0} · 已下载", name) else name
+            if (code in downloaded.orEmpty()) trf("{0}（已下载）", name) else name
         }
         GhDialog(tr("下载其他翻译语言"), onDismiss = { modelPicker = false }, confirm = tr("下载"),
             confirmEnabled = language in languages,
@@ -200,7 +200,7 @@ private fun DownloadedLanguages(downloaded: List<String>?, loaded: Boolean) {
             Text(tr("已下载的语言"), color = g.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            LanguageChip(trf("{0} · 内置", OfflineTranslation.languageName("en")), ready = true)
+            LanguageChip(trf("{0}（内置）", OfflineTranslation.languageName("en")), ready = true)
             downloaded?.forEach { code ->
                 LanguageChip(OfflineTranslation.languageName(code), ready = true)
             }

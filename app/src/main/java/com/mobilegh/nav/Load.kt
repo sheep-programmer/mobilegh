@@ -577,9 +577,10 @@ internal inline fun <reified T> rememberBrowseLoader(
     group: String,
     cacheKey: String = key,
     freshMs: Long = BrowseCache.FRESH_MS,
+    verifyCached: Boolean = false,
     noinline block: suspend (force: Boolean) -> T,
 ): Loader<T> = retain(key) { entry ->
-    Loader(entry.scope, block).cached(BrowseCache.slot<T>(group, cacheKey, freshMs)).also { it.load() }
+    Loader(entry.scope, block).cached(BrowseCache.slot<T>(group, cacheKey, freshMs), verifyCached).also { it.load() }
 }
 
 @Composable

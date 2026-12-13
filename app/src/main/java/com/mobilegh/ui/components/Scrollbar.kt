@@ -1,5 +1,6 @@
 package com.mobilegh.ui.components
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.DecayAnimationSpec
 import androidx.compose.animation.core.animateDecay
@@ -7,6 +8,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,16 +45,13 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
-import kotlin.math.abs
-import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,36 +65,43 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.i18n.tr
 import com.mobilegh.ui.theme.Gh
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.filterNotNull
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** 指数阻尼惯性滑动参数：平滑减速、自然渐停，不突兀急刹 */
 internal const val DAMPED_FLING_FRICTION = 0.72f
 internal const val DAMPED_FLING_VELOCITY_THRESHOLD = 12f
+private const val LAST_ITEM_END_OFFSET = Int.MAX_VALUE / 2
 
 internal class DampedFlingBehavior(
     private val decay: DecayAnimationSpec<Float>,
 ) : FlingBehavior {
     override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
+        if (!initialVelocity.isFinite()) return 0f
         if (abs(initialVelocity) <= DAMPED_FLING_VELOCITY_THRESHOLD) return initialVelocity
-        var velocityLeft = initialVelocity
+        var velocityLeft = 0f
         var lastValue = 0f
         AnimationState(initialValue = 0f, initialVelocity = initialVelocity)
             .animateDecay(decay) {
                 val delta = value - lastValue
-                val consumed = scrollBy(delta)
                 lastValue = value
-                velocityLeft = velocity
-                if (abs(delta - consumed) > 0.5f) cancelAnimation()
+                if (delta != 0f && abs(delta - scrollBy(delta)) > 0.5f) {
+                    velocityLeft = velocity
+                    cancelAnimation()
+                }
             }
         return velocityLeft
     }
@@ -122,12 +128,93 @@ fun rememberDampedFlingBehavior(
  * - 显示期间按住滑块上下拖动可以快速定位（长讨论、长文件不用一直甩）；
  * - 直接画在列表上（绘制阶段读取滚动位置），滚动时不会触发额外的重组。
  */
-private class ScrollbarGeometry {
-    var trackTop = 0f
-    var trackHeight = 0f
-    var thumbTop = 0f
-    var thumbHeight = 0f
-    var width = 0f
+private class ScrollbarThumb(val persistent: Boolean = false) {
+    val idleAlpha = if (persistent) 0.45f else 0f
+    val opacity = Animatable(idleAlpha)
+    var start = 0f
+    var length = 0f
+    var travel = 0f
+    var dragging by mutableStateOf(false)
+    var dragFraction by mutableFloatStateOf(0f)
+}
+
+@Composable
+private fun ScrollbarVisibility(
+    state: ScrollableState,
+    thumb: ScrollbarThumb,
+    recentAlpha: Float,
+) {
+    val active = thumb.dragging || state.isScrollInProgress
+    LaunchedEffect(thumb, active) {
+        val opacity = thumb.opacity
+        if (active) {
+            opacity.animateTo(1f)
+        } else if (opacity.targetValue != thumb.idleAlpha || opacity.value != thumb.idleAlpha) {
+            if (opacity.value != recentAlpha) launch { opacity.animateTo(recentAlpha) }
+            delay(1200)
+            opacity.animateTo(thumb.idleAlpha)
+        }
+    }
+}
+
+@Composable
+private fun Modifier.thumbDrag(
+    state: ScrollableState,
+    thumb: ScrollbarThumb,
+    vertical: Boolean,
+    onDrag: (Float) -> Unit,
+    onDragStateChange: ((ScrollbarDragState) -> Unit)? = null,
+): Modifier = key(state) {
+    ScrollbarVisibility(state, thumb, recentAlpha = if (vertical) 1f else 0.85f)
+    val drag by rememberUpdatedState(onDrag)
+    val notifyDrag by rememberUpdatedState(onDragStateChange)
+    pointerInput(thumb, vertical) {
+        val touchWidth = (if (vertical) 32.dp else 30.dp).toPx()
+        val slack = (if (vertical) 24.dp else 20.dp).toPx()
+        val inset = (if (vertical) 8.dp else 6.dp).toPx()
+        coroutineScope {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                if (down.isConsumed || currentEvent.changes.size != 1) return@awaitEachGesture
+                if (!thumb.persistent && thumb.opacity.value <= 0.5f) return@awaitEachGesture
+                val distance = if (vertical) size.width - down.position.x else size.height - down.position.y
+                val origin = if (vertical) down.position.y else down.position.x
+                val travel = thumb.travel
+                if (distance < 0f || distance > touchWidth || thumb.length <= 0f || travel <= 0f ||
+                    origin < thumb.start - slack || origin > thumb.start + thumb.length + slack
+                ) return@awaitEachGesture
+
+                down.consume()
+                if (state.isScrollInProgress) {
+                    launch(start = CoroutineStart.UNDISPATCHED) { state.stopScroll(MutatePriority.UserInput) }
+                }
+                val length = thumb.length
+                val center = thumb.start + length / 2f
+                val start = scrollbarFraction(center, inset, travel + length, length)
+                thumb.dragFraction = start
+                thumb.dragging = true
+                try {
+                    notifyDrag?.invoke(ScrollbarDragState(true, start))
+                    while (true) {
+                        val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
+                        if (change.id != down.id || change.isConsumed || thumb.length <= 0f) break
+                        change.consume()
+                        val position = if (vertical) change.position.y else change.position.x
+                        val fraction = scrollbarFraction(center + (position - origin), inset, travel + length, length)
+                        if (fraction != thumb.dragFraction) {
+                            thumb.dragFraction = fraction
+                            drag(fraction)
+                            notifyDrag?.invoke(ScrollbarDragState(true, fraction))
+                        }
+                        if (!change.pressed) break
+                    }
+                } finally {
+                    thumb.dragging = false
+                    notifyDrag?.invoke(ScrollbarDragState(false, thumb.dragFraction))
+                }
+            }
+        }
+    }
 }
 
 /** 拖动位置换算成滑块进度（0 顶部，1 底部）：手指对准滑块中心 */
@@ -143,28 +230,6 @@ internal fun scrollbarFraction(touchY: Float, trackTop: Float, trackHeight: Floa
  */
 internal fun estimateScrollTarget(total: Int, knownSizes: Map<Int, Int>, viewportPx: Float, fraction: Float): Pair<Int, Int> =
     ScrollMeasurements(knownSizes).target(total, viewportPx, fraction)
-
-private class ListScrollbarSizes {
-    private val known = HashMap<Int, Int>()
-    private var count = 0
-    var current = ScrollMeasurements(known)
-        private set
-    var frozen: ScrollMeasurements? = null
-
-    fun update(info: androidx.compose.foundation.lazy.LazyListLayoutInfo): ScrollMeasurements {
-        var changed = info.totalItemsCount < count
-        if (changed) known.keys.removeAll { it >= info.totalItemsCount }
-        count = info.totalItemsCount
-        info.visibleItemsInfo.forEach { item ->
-            if (known[item.index] != item.size) {
-                known[item.index] = item.size
-                changed = true
-            }
-        }
-        if (changed) current = ScrollMeasurements(known)
-        return current
-    }
-}
 
 /** 滚动条上的章节节点（例如 README 大纲标题），仅在直接拖拽滚动条且处于对应区间时展开圆点与大纲。 */
 @Immutable
@@ -299,8 +364,6 @@ private fun Modifier.scrollbar(
     state: ScrollableState,
     progress: () -> ScrollProgress?,
     onDrag: (Float) -> Unit,
-    onDragStart: (() -> Unit)? = null,
-    onDragEnd: (() -> Unit)? = null,
     compact: Boolean = false,
     sectionNodes: List<ScrollbarSectionNode> = emptyList(),
     showSectionNodes: () -> Boolean = { false },
@@ -309,38 +372,22 @@ private fun Modifier.scrollbar(
 ): Modifier {
     val g = Gh.c
     val density = LocalDensity.current
-    var dragging by remember { mutableStateOf(false) }
-    var dragFraction by remember { mutableStateOf<Float?>(null) }
-    var dragThumbHeight by remember { mutableFloatStateOf(0f) }
-    var shown by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    val active = state.isScrollInProgress || dragging
-    LaunchedEffect(active) {
-        if (active) {
-            shown = true
-        } else {
-            delay(1200)
-            shown = false
-        }
+    val geo = remember(state) { ScrollbarThumb() }
+    val showExpandedTrack = sectionNodes.isNotEmpty() && geo.dragging && showSectionNodes()
+    var lastActiveSection by remember(state, sectionNodes) { mutableIntStateOf(-1) }
+    if (showExpandedTrack) {
+        val current = activeSectionIndex()
+        if (current >= 0) lastActiveSection = current
     }
-    val alpha by animateFloatAsState(if (shown) 1f else 0f, label = "scrollbar")
-    val latestNodes by rememberUpdatedState(sectionNodes)
-    val latestShowNodes by rememberUpdatedState(showSectionNodes)
-    val latestActiveIndex by rememberUpdatedState(activeSectionIndex)
-    val latestOnDragState by rememberUpdatedState(onDragStateChange)
-    val startDrag by rememberUpdatedState(onDragStart)
-    val drag by rememberUpdatedState(onDrag)
-    val endDrag by rememberUpdatedState(onDragEnd)
-    var lastActiveSection by remember { mutableIntStateOf(-1) }
-    val currentActive = latestActiveIndex()
-    if (currentActive >= 0) lastActiveSection = currentActive
-    val showExpandedTrack = dragging && latestNodes.isNotEmpty() && latestShowNodes()
-    val expandAlpha by animateFloatAsState(
+    val activeIdx = lastActiveSection
+    val markers = remember(sectionNodes.size, activeIdx) {
+        sampleTrackMarkerIndices(sectionNodes.size, activeIdx)
+    }
+    val expansion = if (sectionNodes.isEmpty()) null else animateFloatAsState(
         targetValue = if (showExpandedTrack) 1f else 0f,
         animationSpec = tween(durationMillis = if (showExpandedTrack) 160 else 280),
         label = "scrollbarExpand",
     )
-    val geo = remember { ScrollbarGeometry() }
     val color = g.fgMuted
     val railFill = g.canvas
     val railBorder = g.border
@@ -360,77 +407,39 @@ private fun Modifier.scrollbar(
     val activeDotRadius = with(density) { 4.5.dp.toPx() }
     val activeHaloRadius = with(density) { 7.5.dp.toPx() }
     val strokeW = with(density) { 1.25.dp.toPx() }
+    val stroke = remember(strokeW) { Stroke(width = strokeW) }
     val minThumb = with(density) { 26.dp.toPx() }
-    val touchWidth = with(density) { 32.dp.toPx() }
-    val touchSlack = with(density) { 24.dp.toPx() }
     return this
-        .pointerInput(state) {
-            awaitEachGesture {
-                // 在 Initial 阶段先于列表拿到按下事件：只有落在可见的滑块上才接管，其余触摸照常交给列表
-                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                val onThumb = alpha > 0.5f && geo.thumbHeight > 0f &&
-                    down.position.x >= size.width - touchWidth &&
-                    down.position.y in (geo.thumbTop - touchSlack)..(geo.thumbTop + geo.thumbHeight + touchSlack)
-                if (!onThumb) return@awaitEachGesture
-                down.consume()
-                if (state.isScrollInProgress) scope.launch { state.stopScroll() }
-                dragging = true
-                val frozenTrackTop = geo.trackTop
-                val frozenTrackHeight = geo.trackHeight
-                val frozenThumbHeight = geo.thumbHeight
-                dragThumbHeight = frozenThumbHeight
-                val startFraction = scrollbarFraction(geo.thumbTop + frozenThumbHeight / 2f, frozenTrackTop, frozenTrackHeight, frozenThumbHeight)
-                dragFraction = startFraction
-                startDrag?.invoke()
-                latestOnDragState?.invoke(ScrollbarDragState(dragging = true, fraction = startFraction))
-                try {
-                    // 按下的位置相对滑块中心的偏差；在拖拽过程中冻结滑块与轨道几何属性，避免异步布局重排改变映射比例导致滑块跳动或向下滑动
-                    val grab = down.position.y - (geo.thumbTop + frozenThumbHeight / 2f)
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
-                            change.consume()
-                            break
-                        }
-                        change.consume()
-                        val fraction = scrollbarFraction(change.position.y - grab, frozenTrackTop, frozenTrackHeight, frozenThumbHeight)
-                        dragFraction = fraction
-                        latestOnDragState?.invoke(ScrollbarDragState(dragging = true, fraction = fraction))
-                        drag(fraction)
-                    }
-                } finally {
-                    val endFraction = dragFraction ?: 0f
-                    dragging = false
-                    dragFraction = null
-                    dragThumbHeight = 0f
-                    latestOnDragState?.invoke(ScrollbarDragState(dragging = false, fraction = endFraction))
-                    endDrag?.invoke()
-                }
-            }
-        }
+        .thumbDrag(state, geo, vertical = true, onDrag, onDragStateChange)
         .drawWithContent {
             drawContent()
-            if (alpha <= 0f) return@drawWithContent
-            val p = progress() ?: run { geo.thumbHeight = 0f; return@drawWithContent }
+            val alpha = geo.opacity.value
             val track = size.height - inset * 2
-            if (track <= 0f) return@drawWithContent
+            if (alpha <= 0f || track <= 0f || (!state.canScrollForward && !state.canScrollBackward)) {
+                geo.length = 0f
+                return@drawWithContent
+            }
             val isCompact = compact || size.height < compactHeightThreshold
-            val maxThumb = if (isCompact) minOf(track * 0.20f, maxThumbCompact) else minOf(track * 0.26f, maxThumbNormal)
-            val thumb = if (dragging && dragThumbHeight > 0f) dragThumbHeight else computeScrollbarThumbLength(track, p.size, minThumb, maxThumb)
-            val offset = if (dragging && dragFraction != null) dragFraction!! else p.offset
-            val top = inset + (track - thumb) * offset
+            val dragging = geo.dragging
+            val offset = if (dragging) {
+                geo.dragFraction
+            } else {
+                val position = progress() ?: run { geo.length = 0f; return@drawWithContent }
+                val maxThumb = if (isCompact) minOf(track * 0.20f, maxThumbCompact) else minOf(track * 0.26f, maxThumbNormal)
+                geo.length = computeScrollbarThumbLength(track, position.size, minThumb, maxThumb)
+                position.offset
+            }
+            val thumb = geo.length.coerceAtMost(track)
+            geo.travel = track - thumb
+            val top = inset + geo.travel * offset
             val w = if (isCompact) {
                 if (dragging) thickCompact else thinCompact
             } else {
                 if (dragging) thickNormal else thinNormal
             }
-            geo.trackTop = inset
-            geo.trackHeight = track
-            geo.thumbTop = top
-            geo.thumbHeight = thumb
-            geo.width = w
-            val nodes = latestNodes
+            geo.start = top
+            val nodes = sectionNodes
+            val expandAlpha = expansion?.value ?: 0f
             if (expandAlpha > 0.01f && nodes.isNotEmpty() && track > thumb) {
                 val railLeft = size.width - expandedRailW - expandedMargin
                 val railCenterX = railLeft + expandedRailW / 2f
@@ -447,7 +456,7 @@ private fun Modifier.scrollbar(
                     topLeft = Offset(railLeft, inset),
                     size = Size(expandedRailW, track),
                     cornerRadius = railCorner,
-                    style = Stroke(width = strokeW),
+                    style = stroke,
                 )
                 // 轨道内当前滑块区段高亮
                 drawRoundRect(
@@ -457,10 +466,9 @@ private fun Modifier.scrollbar(
                     cornerRadius = CornerRadius(expandedRailW / 2f, expandedRailW / 2f),
                 )
                 // 绘制 README 章节圆点节点
-                val activeIdx = latestActiveIndex().let { if (it >= 0) it else lastActiveSection }
                 val usableRange = track - thumb
-                val markers = sampleTrackMarkerIndices(nodes.size, activeIdx)
-                for (mIdx in markers) {
+                for (marker in markers.indices) {
+                    val mIdx = markers[marker]
                     val node = nodes[mIdx]
                     val cy = inset + thumb / 2f + usableRange * node.fraction.coerceIn(0f, 1f)
                     if (mIdx == activeIdx) {
@@ -484,7 +492,7 @@ private fun Modifier.scrollbar(
                             color = color.copy(alpha = 0.85f * expandAlpha),
                             radius = dotRadius * expandAlpha,
                             center = Offset(railCenterX, cy),
-                            style = Stroke(width = strokeW),
+                            style = stroke,
                         )
                     }
                 }
@@ -508,45 +516,57 @@ fun Modifier.lazyScrollbar(
     activeSectionIndex: () -> Int = { -1 },
     onDragStateChange: ((ScrollbarDragState) -> Unit)? = null,
 ): Modifier {
-    // 见过的项高度按下标记下来（滚出屏幕的项也保留），供估算使用
-    val sizes = remember(state) { ListScrollbarSizes() }
-    var target by remember(state) { mutableStateOf<Pair<Int, Int>?>(null) }
-    // 拖动目标只保留最新一个：快速拖动时不会排队滚动
-    LaunchedEffect(state) {
-        snapshotFlow { target }.filterNotNull().collectLatest { (index, offset) -> state.scrollToItem(index, offset) }
-    }
+    val sizes = remember(state) { ScrollMeasurements() }
     return scrollbar(
         state = state,
-        onDragStart = {
-            sizes.frozen = sizes.current
-            target = null
-        },
-        onDragEnd = {
-            sizes.frozen = null
-        },
         sectionNodes = sectionNodes,
         showSectionNodes = showSectionNodes,
         activeSectionIndex = activeSectionIndex,
         onDragStateChange = onDragStateChange,
         progress = {
             val info = state.layoutInfo
-            val measurements = sizes.frozen ?: sizes.update(info)
-            measurements.progress(
+            sizes.updateLayout(
+                total = info.totalItemsCount,
+                widthPx = info.viewportSize.width,
+                spacingPx = info.mainAxisItemSpacing,
+                paddingPx = info.beforeContentPadding + info.afterContentPadding,
+            )
+            val visible = info.visibleItemsInfo
+            for (position in visible.indices) {
+                val item = visible[position]
+                sizes.record(item.index, item.size)
+            }
+            val progress = sizes.progress(
                 total = info.totalItemsCount,
                 viewportPx = (info.viewportEndOffset - info.viewportStartOffset).toFloat(),
                 firstIndex = state.firstVisibleItemIndex,
                 firstOffsetPx = state.firstVisibleItemScrollOffset,
                 atEnd = !state.canScrollForward,
             )
+            if (info.reverseLayout && progress != null) progress.copy(offset = 1f - progress.offset) else progress
         },
         onDrag = { fraction ->
             val info = state.layoutInfo
-            target = (sizes.frozen ?: sizes.current).target(
-                info.totalItemsCount,
-                (info.viewportEndOffset - info.viewportStartOffset).toFloat(), fraction,
-            )
+            val total = info.totalItemsCount
+            val target = if (info.reverseLayout) 1f - fraction else fraction
+            if (total > 0 && target == 1f) {
+                state.requestScrollToItem(total - 1, LAST_ITEM_END_OFFSET)
+            } else if (total > 0) {
+                val viewport = (info.viewportEndOffset - info.viewportStartOffset).toFloat()
+                val (index, offset) = sizes.target(total, viewport, target)
+                if (index != state.firstVisibleItemIndex || offset != state.firstVisibleItemScrollOffset) {
+                    state.requestScrollToItem(index, offset)
+                }
+            }
         },
     )
+}
+
+private fun ScrollState.dragToFraction(fraction: Float) {
+    val max = maxValue
+    if (max !in 1 until Int.MAX_VALUE) return
+    val delta = (fraction * max).roundToInt() - value
+    if (delta != 0) dispatchRawDelta(delta.toFloat())
 }
 
 /** verticalScroll 页面的滚动条：放在 verticalScroll 之前，画在可视区域上 */
@@ -563,13 +583,7 @@ fun Modifier.columnScrollbar(state: ScrollState, compact: Boolean = false): Modi
             offset = (state.value.toFloat() / max).coerceIn(0f, 1f),
         )
     },
-    onDrag = { fraction ->
-        val max = state.maxValue
-        if (max in 1 until Int.MAX_VALUE) {
-            val target = (fraction * max).roundToInt()
-            state.dispatchRawDelta((target - state.value).toFloat())
-        }
-    },
+    onDrag = state::dragToFraction,
 )
 
 /** 带滚动条的 verticalScroll（使用指数阻尼惯性渐停） */
@@ -578,20 +592,11 @@ fun Modifier.verticalScrollWithBar(
     state: ScrollState = rememberScrollState(),
     enabled: Boolean = true,
     compact: Boolean = false,
-): Modifier = columnScrollbar(state, compact = compact).verticalScroll(state, enabled = enabled, flingBehavior = rememberDampedFlingBehavior())
-
-private class HScrollbarGeometry {
-    var trackLeft = 0f
-    var trackWidth = 0f
-    var thumbLeft = 0f
-    var thumbWidth = 0f
-    var height = 0f
-}
+): Modifier = (if (enabled) columnScrollbar(state, compact = compact) else this)
+    .verticalScroll(state, enabled = enabled, flingBehavior = rememberDampedFlingBehavior())
 
 internal fun hScrollbarFraction(touchX: Float, trackLeft: Float, trackWidth: Float, thumbWidth: Float): Float {
-    val range = trackWidth - thumbWidth
-    if (range <= 0f) return 0f
-    return ((touchX - trackLeft - thumbWidth / 2f) / range).coerceIn(0f, 1f)
+    return scrollbarFraction(touchX, trackLeft, trackWidth, thumbWidth)
 }
 
 /**
@@ -609,28 +614,8 @@ fun Modifier.horizontalScrollbar(
 ): Modifier {
     val g = Gh.c
     val density = LocalDensity.current
-    var dragging by remember { mutableStateOf(false) }
-    var dragFraction by remember { mutableStateOf<Float?>(null) }
-    var dragThumbWidth by remember { mutableFloatStateOf(0f) }
-    var scrollingRecently by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    val active = state.isScrollInProgress || dragging
-    LaunchedEffect(active) {
-        if (active) {
-            scrollingRecently = true
-        } else {
-            delay(1200)
-            scrollingRecently = false
-        }
-    }
-    val targetAlpha = when {
-        active -> 1f
-        scrollingRecently -> 0.85f
-        persistent -> 0.45f
-        else -> 0f
-    }
-    val alpha by animateFloatAsState(targetAlpha, label = "hScrollbarAlpha")
-    val geo = remember { HScrollbarGeometry() }
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val geo = remember(state, persistent) { ScrollbarThumb(persistent) }
     val color = g.fgMuted
     val trackBg = g.borderMuted
     val margin = with(density) { 1.5.dp.toPx() }
@@ -638,71 +623,37 @@ fun Modifier.horizontalScrollbar(
     val thin = with(density) { 2.dp.toPx() }
     val thick = with(density) { 4.dp.toPx() }
     val minThumb = with(density) { 24.dp.toPx() }
-    val touchHeight = with(density) { 30.dp.toPx() }
-    val touchSlack = with(density) { 20.dp.toPx() }
 
     return this
-        .pointerInput(state) {
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                val onThumb = geo.thumbWidth > 0f &&
-                    down.position.y >= size.height - touchHeight &&
-                    down.position.x in (geo.thumbLeft - touchSlack)..(geo.thumbLeft + geo.thumbWidth + touchSlack)
-                if (!onThumb) return@awaitEachGesture
-                down.consume()
-                if (state.isScrollInProgress) scope.launch { state.stopScroll() }
-                dragging = true
-                val frozenTrackLeft = geo.trackLeft
-                val frozenTrackWidth = geo.trackWidth
-                val frozenThumbWidth = geo.thumbWidth
-                dragThumbWidth = frozenThumbWidth
-                try {
-                    val grab = down.position.x - (geo.thumbLeft + frozenThumbWidth / 2f)
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
-                            change.consume()
-                            break
-                        }
-                        change.consume()
-                        val fraction = hScrollbarFraction(change.position.x - grab, frozenTrackLeft, frozenTrackWidth, frozenThumbWidth)
-                        dragFraction = fraction
-                        val max = state.maxValue
-                        if (max in 1 until Int.MAX_VALUE) {
-                            val targetPx = (fraction * max).roundToInt()
-                            state.dispatchRawDelta((targetPx - state.value).toFloat())
-                        }
-                    }
-                } finally {
-                    dragging = false
-                    dragFraction = null
-                    dragThumbWidth = 0f
-                }
-            }
-        }
+        .thumbDrag(
+            state, geo, vertical = false,
+            onDrag = { state.dragToFraction(if (rtl) 1f - it else it) },
+        )
         .drawWithContent {
             drawContent()
+            val alpha = geo.opacity.value
             val max = state.maxValue
             val viewport = state.viewportSize
-            if (max <= 0 || max == Int.MAX_VALUE || viewport <= 0 || alpha <= 0f) {
-                geo.thumbWidth = 0f
+            val track = size.width - inset * 2
+            if (max <= 0 || max == Int.MAX_VALUE || viewport <= 0 || alpha <= 0f || track <= 0f) {
+                geo.length = 0f
                 return@drawWithContent
             }
-            val track = size.width - inset * 2
-            if (track <= 0f) return@drawWithContent
-            val progressSize = (viewport.toFloat() / (viewport + max)).coerceIn(0.05f, 1f)
-            val progressOffset = (state.value.toFloat() / max).coerceIn(0f, 1f)
-            val thumb = if (dragging && dragThumbWidth > 0f) dragThumbWidth else (track * progressSize).coerceIn(minThumb.coerceAtMost(track), track)
-            val offset = if (dragging && dragFraction != null) dragFraction!! else progressOffset
-            val left = inset + (track - thumb) * offset
+            val dragging = geo.dragging
+            val offset = if (dragging) {
+                geo.dragFraction
+            } else {
+                val progressSize = (viewport.toFloat() / (viewport + max)).coerceIn(0.05f, 1f)
+                geo.length = (track * progressSize).coerceIn(minThumb.coerceAtMost(track), track)
+                val progress = (state.value.toFloat() / max).coerceIn(0f, 1f)
+                if (rtl) 1f - progress else progress
+            }
+            val thumb = geo.length.coerceAtMost(track)
+            geo.travel = track - thumb
+            val left = inset + geo.travel * offset
             val h = if (dragging) thick else thin
             val top = size.height - h - margin
-            geo.trackLeft = inset
-            geo.trackWidth = track
-            geo.thumbLeft = left
-            geo.thumbWidth = thumb
-            geo.height = h
+            geo.start = left
 
             // 绘制横向轨道底色，直观展示横向总长度
             drawRoundRect(
@@ -746,7 +697,7 @@ fun ScrollbarLazyColumn(
     content: LazyListScope.() -> Unit,
 ) {
     LazyColumn(
-        modifier = modifier.lazyScrollbar(
+        modifier = if (!userScrollEnabled) modifier else modifier.lazyScrollbar(
             state = state,
             sectionNodes = sectionNodes,
             showSectionNodes = showSectionNodes,

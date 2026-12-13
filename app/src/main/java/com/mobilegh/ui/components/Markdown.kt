@@ -56,6 +56,7 @@ private val SHORTCODE = Regex(""":([a-z0-9_+\-]+):""")
 
 /** 行内 Markdown：`代码`、**粗体**、*斜体*、~~删除线~~、[链接](url)、:emoji: */
 fun mdInline(text: String, g: GhColors): AnnotatedString {
+    if (text.none { it in "\\`*_~[:\r" }) return AnnotatedString(text)
     val b = AnnotatedString.Builder()
     parse(text.replace("\r", ""), b, g)
     return b.toAnnotatedString()
@@ -174,7 +175,7 @@ fun MdText(
     trailingInlineId: String? = null,
 ) {
     val g = Gh.c
-    val a = remember(text, g.dark, trailingInlineId) {
+    val annotated = remember(text, g, trailingInlineId) {
         val base = mdInline(text, g)
         if (trailingInlineId != null) {
             buildAnnotatedString {
@@ -184,8 +185,10 @@ fun MdText(
             }
         } else base
     }
-    val layoutRef = remember { AtomicReference<TextLayoutResult?>(null) }
-    val linkModifier = if (!linkLongPress) Modifier else Modifier.pointerInput(a) {
+    val layoutRef = if (linkLongPress && annotated.hasStringAnnotations(MD_LINK_TAG, 0, annotated.length)) {
+        remember { AtomicReference<TextLayoutResult?>(null) }
+    } else null
+    val linkModifier = if (layoutRef == null) Modifier else Modifier.pointerInput(annotated) {
         awaitEachGesture {
             // 只观察按下，不消费：普通点按仍然交给父级（比如整行的点击）
             val down = awaitFirstDown(requireUnconsumed = false)
@@ -194,7 +197,7 @@ fun MdText(
             if (ended != null) return@awaitEachGesture
             val layout = layoutRef.get() ?: return@awaitEachGesture
             val offset = layout.getOffsetForPosition(down.position)
-            val url = a.getStringAnnotations(MD_LINK_TAG, offset, offset).firstOrNull()?.item ?: return@awaitEachGesture
+            val url = annotated.getStringAnnotations(MD_LINK_TAG, offset, offset).firstOrNull()?.item ?: return@awaitEachGesture
             if (!url.startsWith("https://") && !url.startsWith("http://")) return@awaitEachGesture
             LinkMenu.show(url)
             down.consume()
@@ -206,10 +209,10 @@ fun MdText(
         }
     }
     Text(
-        a,
+        annotated,
         modifier.then(linkModifier),
         color = color, fontSize = fontSize, fontWeight = fontWeight, maxLines = maxLines, overflow = TextOverflow.Ellipsis, lineHeight = lineHeight,
         inlineContent = inlineContent,
-        onTextLayout = { layoutRef.set(it) },
+        onTextLayout = if (layoutRef == null) ({}) else layoutRef::set,
     )
 }

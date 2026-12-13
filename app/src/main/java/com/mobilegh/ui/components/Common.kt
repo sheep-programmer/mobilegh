@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -77,6 +78,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawOutline
@@ -107,6 +109,8 @@ import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Loader
 import com.mobilegh.nav.Pager
 import com.mobilegh.ui.theme.Gh
+import com.mobilegh.ui.theme.Dimens
+import com.mobilegh.ui.theme.TextSizes
 import com.mobilegh.ui.theme.parseHex
 import java.time.Duration
 import java.time.Instant
@@ -258,12 +262,15 @@ fun Page(
                     TopAppBar(
                         title = {
                             Column {
-                                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
+                                Text(
+                                    title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    style = if (!back && subtitle == null) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+                                )
                                 if (subtitle != null) Text(
                                     subtitle,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    fontSize = 12.sp,
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = if (onSubtitleClick != null) Gh.c.accent else Gh.c.fgMuted,
                                     modifier = if (onSubtitleClick != null) {
                                         Modifier.clip(RoundedCornerShape(4.dp)).clickable(onClick = onSubtitleClick).padding(vertical = 1.dp)
@@ -309,20 +316,27 @@ fun ErrorState(
     msg: String,
     modifier: Modifier = Modifier.fillMaxSize(),
     retry: (() -> Unit)? = null,
-    action: String? = null,
-    onAction: (() -> Unit)? = null,
+) = ErrorState(msg, modifier, retry, action = null, onAction = null)
+
+@Composable
+fun ErrorState(
+    msg: String,
+    modifier: Modifier,
+    retry: (() -> Unit)?,
+    action: String?,
+    onAction: (() -> Unit)?,
 ) {
-    Column(modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Oc(R.drawable.oc_alert, Gh.c.attention, 32.dp)
-        Spacer(Modifier.height(12.dp))
-        Text(msg, color = Gh.c.fgMuted, textAlign = TextAlign.Center)
+    Column(modifier.padding(horizontal = 24.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        Oc(R.drawable.oc_alert, Gh.c.attention, 26.dp)
+        Spacer(Modifier.height(8.dp))
+        Text(msg, color = Gh.c.fgMuted, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
         if (action != null && onAction != null) {
             Spacer(Modifier.height(16.dp))
             GhButton(action, primary = true, onClick = onAction)
         }
         if (retry != null) {
             Spacer(Modifier.height(if (action != null && onAction != null) 8.dp else 16.dp))
-            GhButton(tr("重试"), onClick = retry)
+            GhButton(tr("重试"), icon = R.drawable.oc_sync, onClick = retry)
         }
     }
 }
@@ -362,6 +376,10 @@ fun EmptyState(
 private const val EMPTY_KEY = "__empty__"
 private const val FOOTER_KEY = "__footer__"
 private const val GROUP_KEY = "__group__"
+
+internal fun LazyListScope.loadingItem(state: LazyListState) {
+    item(key = EMPTY_KEY) { Loading(Modifier.fillMaxWidth().heightIn(min = remainingHeight(state, EMPTY_KEY))) }
+}
 
 /** Compose uses this value as a reusable slot type for rows in heterogeneous lazy lists. */
 internal fun lazyContentType(value: Any?): String = value?.let {
@@ -479,15 +497,23 @@ fun <T> PagedList(
     item: @Composable LazyItemScope.(T) -> Unit,
 ) {
     RegisterScrollTop(state)
-    val near by remember(state) {
-        derivedStateOf {
-            val li = state.layoutInfo
-            li.totalItemsCount > 0 && (li.visibleItemsInfo.lastOrNull()?.index ?: 0) >= li.totalItemsCount - 10
-        }
-    }
     LaunchedEffect(pager, state, autoLoad) {
-        snapshotFlow { autoLoad && near && pager.canLoadMore && pager.error == null }
-            .collect { if (it) pager.loadMore() }
+        if (!autoLoad) return@LaunchedEffect
+        snapshotFlow {
+            val li = state.layoutInfo
+            pager.canLoadMore && pager.error == null && li.totalItemsCount > 0 &&
+                (li.visibleItemsInfo.lastOrNull()?.index ?: 0) >= li.totalItemsCount - 10
+        }.collect { if (it) pager.loadMore() }
+    }
+    val shown by remember(pager, extraItems, itemFilter, itemSort, itemReverse, itemKey) {
+        derivedStateOf {
+            val snapshot = pager.items.toList()
+            val combined = if (extraItems.isEmpty()) snapshot else snapshot + extraItems
+            val filtered = if (itemFilter == null) combined else combined.filter(itemFilter)
+            val ordered = if (itemSort == null) filtered else filtered.sortedWith(itemSort)
+            val directed = if (itemReverse) ordered.asReversed() else ordered
+            if (itemKey == null) directed else directed.distinctBy(itemKey)
+        }
     }
     val refresh = {
         onRefresh()
@@ -498,11 +524,7 @@ fun <T> PagedList(
     RefreshBox(pager.refreshing, refresh, modifier.clipToBounds(), pager.error.takeIf { pager.items.isNotEmpty() }) {
         ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = contentPadding) {
             header()
-            val combined = pager.items + extraItems
-            val filtered = if (itemFilter == null) combined else combined.filter(itemFilter)
-            val ordered = if (itemSort == null) filtered else filtered.sortedWith(itemSort)
-            val directed = if (itemReverse) ordered.reversed() else ordered
-            val shown = if (itemKey == null) directed else directed.distinctBy(itemKey)
+            val visibleRows = shown
             fun rows(list: List<T>) = itemsIndexed(
                 list,
                 key = if (itemKey == null) null else { _, value -> itemKey(value) },
@@ -515,30 +537,30 @@ fun <T> PagedList(
                     if (divider) HDivider()
                 }
             }
-            if (groupKey == null) rows(shown)
-            else shown.groupBy(groupKey).forEach { (k, list) ->
+            if (groupKey == null) rows(visibleRows)
+            else visibleRows.groupBy(groupKey).forEach { (k, list) ->
                 item(key = "$GROUP_KEY$k") { groupHeader(list) }
                 rows(list)
             }
             // 空列表占位项不能与常态 footer 共用 key：LazyColumn 按 key 锚定滚动位置，
             // 首批数据插到占位项上方时会跟随它滚到列表中部/底部，而不是停在顶部
-            val footerKey = if (shown.isEmpty()) EMPTY_KEY else FOOTER_KEY
-            item(key = footerKey) {
+            val footerKey = if (visibleRows.isEmpty()) EMPTY_KEY else FOOTER_KEY
+            item(key = footerKey, contentType = FOOTER_KEY) {
                 // 首屏加载、空状态与首屏错误在剩余可见区域居中。
-                val fill = if (shown.isEmpty()) Modifier.fillMaxWidth().heightIn(min = remainingHeight(state, footerKey)) else Modifier.fillMaxWidth()
+                val fill = if (visibleRows.isEmpty()) Modifier.fillMaxWidth().heightIn(min = remainingHeight(state, footerKey)) else Modifier.fillMaxWidth()
                 when {
                     pager.error != null && pager.items.isEmpty() -> ErrorState(pager.error!!, fill, retry = pager::retry)
                     pager.error != null -> Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                         SectionActionChip(tr("加载失败，点击重试")) { pager.retry() }
                     }
                     pager.loading && !pager.refreshing -> Loading(fill.padding(24.dp))
-                    !autoLoad && !pager.loading && !pager.end && shown.isEmpty() -> EmptyState(
+                    !autoLoad && !pager.loading && !pager.end && visibleRows.isEmpty() -> EmptyState(
                         filteredEmpty, emptyIcon, fill, tr("加载更多"), { pager.loadMore() },
                     )
                     !autoLoad && !pager.loading && !pager.end -> Box(
                         Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center,
                     ) { SectionActionChip(tr("加载更多")) { pager.loadMore() } }
-                    pager.end && shown.isEmpty() -> EmptyState(
+                    pager.end && visibleRows.isEmpty() -> EmptyState(
                         if (pager.items.isEmpty()) empty else filteredEmpty, emptyIcon, fill, emptyAction,
                         onEmptyAction ?: refresh,
                     )
@@ -625,7 +647,7 @@ fun GhButton(
         // 按钮文字始终单行：窄屏下宁可省略，也不逐字断行（如「同步 GitHub 置 / 顶」）
         Text(text, fontWeight = FontWeight.Medium, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
-    val shape = ButtonDefaults.shape
+    val shape = RoundedCornerShape(Dimens.radius)
     val pad = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
     if (onLongClick != null) {
         // Material 的 Button 不支持长按；需要长按的按钮（如 Star 长按加入列表）用 Surface 复刻同款样式
@@ -729,6 +751,18 @@ fun Counter(n: Int, modifier: Modifier = Modifier) {
 }
 
 @Composable
+fun MetadataRow(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    ProvideTextStyle(androidx.compose.ui.text.TextStyle(color = Gh.c.fgMuted, fontSize = 12.sp, lineHeight = 17.sp)) {
+        FlowRow(
+            modifier = modifier,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) { content() }
+    }
+}
+
+@Composable
 fun Pill(text: String, color: Color = Gh.c.fgMuted, modifier: Modifier = Modifier) {
     Text(
         text,
@@ -800,28 +834,29 @@ fun stateVisual(s: IssueState): Triple<Int, Color, String> {
 @Composable
 fun StateBadge(s: IssueState) {
     val (icon, color, text) = stateVisual(s)
+    val foreground = if (Gh.c.dark) Gh.c.canvas else Color.White
     Row(
         Modifier.background(color, RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Oc(icon, Color.White, 14.dp)
+        Oc(icon, foreground, 14.dp)
         Spacer(Modifier.width(4.dp))
-        Text(text, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Text(text, color = foreground, fontSize = 13.sp, fontWeight = FontWeight.Medium)
     }
 }
 
 @Composable
 fun SectionTitle(text: String, modifier: Modifier = Modifier, trailing: @Composable RowScope.() -> Unit = {}) {
-    Row(modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 20.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().padding(start = Dimens.pagePadding, end = Dimens.pagePadding, top = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
             text,
             fontWeight = FontWeight.SemiBold,
-            fontSize = 16.sp,
+            fontSize = TextSizes.section,
             color = Gh.c.fg,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
+            modifier = Modifier.weight(1f),
         )
         Spacer(Modifier.width(8.dp))
         trailing()
@@ -844,17 +879,18 @@ fun SectionActionChip(
     GhTooltip(tooltip ?: text) {
         Box(
             modifier
-                .pressScale(enabled)
-                .clip(RoundedCornerShape(50))
-                .background(g.canvasSubtle)
-                .border(1.dp, g.border, RoundedCornerShape(50))
+                .clip(RoundedCornerShape(Dimens.radiusSmall))
+                .background(g.btnBg)
+                .border(1.dp, g.border, RoundedCornerShape(Dimens.radiusSmall))
                 .clickable(enabled = enabled, onClick = onClick)
+                .heightIn(min = 30.dp)
                 .padding(horizontal = 10.dp, vertical = 4.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text,
                 fontSize = 12.sp,
+                lineHeight = 16.sp,
                 fontWeight = FontWeight.Medium,
                 color = if (enabled) g.fg else g.fgMuted,
                 maxLines = 1,
@@ -937,12 +973,12 @@ fun MenuRow(
 
 @Composable
 fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(Dimens.cardRadius)
     Box(
         modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(Gh.c.canvas, shape)
+            .background(Gh.c.canvas)
             .border(1.dp, Gh.c.border, shape),
     ) { content() }
 }
@@ -972,19 +1008,31 @@ fun IconText(
 
 /** 列表分组框中的一行：首行圆角上边，末行圆角下边，行间只画一条分隔线 */
 fun Modifier.groupItem(first: Boolean, last: Boolean, border: Color, bg: Color): Modifier {
-    val r = 8.dp
-    val shape = RoundedCornerShape(topStart = if (first) r else 0.dp, topEnd = if (first) r else 0.dp, bottomStart = if (last) r else 0.dp, bottomEnd = if (last) r else 0.dp)
+    if (!first && !last) {
+        return padding(horizontal = Dimens.pagePadding).background(bg).drawWithContent {
+            drawContent()
+            val stroke = 1.dp.toPx()
+            drawRect(border, size = androidx.compose.ui.geometry.Size(stroke, size.height))
+            drawRect(border, androidx.compose.ui.geometry.Offset(size.width - stroke, 0f), androidx.compose.ui.geometry.Size(stroke, size.height))
+            drawRect(border, androidx.compose.ui.geometry.Offset(0f, size.height - stroke), androidx.compose.ui.geometry.Size(size.width, stroke))
+        }
+    }
+    val topRadius = if (first) Dimens.cardRadius else 0.dp
+    val bottomRadius = if (last) Dimens.cardRadius else 0.dp
+    val shape = RoundedCornerShape(topRadius, topRadius, bottomRadius, bottomRadius)
     return this
-        .padding(horizontal = 16.dp)
+        .padding(horizontal = Dimens.pagePadding)
         .clip(shape)
         .background(bg)
-        .drawWithContent {
-            drawContent()
+        .drawWithCache {
             val sw = 1.dp.toPx()
             val outline = shape.createOutline(size, layoutDirection, this)
-            drawOutline(outline, border, style = androidx.compose.ui.graphics.drawscope.Stroke(sw * 2))
-            // 非首行：擦掉上边线，由上一行的下边线充当分隔线
-            if (!first) drawRect(bg, androidx.compose.ui.geometry.Offset(sw, 0f), androidx.compose.ui.geometry.Size(size.width - sw * 2, sw))
+            val stroke = androidx.compose.ui.graphics.drawscope.Stroke(sw * 2)
+            onDrawWithContent {
+                drawContent()
+                drawOutline(outline, border, style = stroke)
+                if (!first) drawRect(bg, androidx.compose.ui.geometry.Offset(sw, 0f), androidx.compose.ui.geometry.Size((size.width - sw * 2).coerceAtLeast(0f), sw))
+            }
         }
 }
 
@@ -1003,7 +1051,7 @@ fun MenuGroup(modifier: Modifier = Modifier.padding(horizontal = 16.dp), content
     Card(modifier) {
         androidx.compose.ui.layout.Layout(
             content,
-            Modifier.clip(RoundedCornerShape(8.dp)).drawWithContent {
+            Modifier.drawWithContent {
                 drawContent()
                 ys.forEach { y -> drawLine(g.borderMuted, androidx.compose.ui.geometry.Offset(0f, y.toFloat()), androidx.compose.ui.geometry.Offset(size.width, y.toFloat()), 1.dp.toPx()) }
             },

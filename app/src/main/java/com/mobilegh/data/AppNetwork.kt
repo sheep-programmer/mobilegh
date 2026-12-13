@@ -66,8 +66,9 @@ object AppNetwork {
     private class ReadRoute(val available: Boolean, val changed: CompletableDeferred<Unit> = CompletableDeferred())
     @Volatile private var readRoute = ReadRoute(true)
     internal val routeChange: Deferred<Unit> get() = readRoute.changed
+    internal val routeAvailable: Boolean get() = readRoute.available
 
-    val description: String get() = if (config.mode == ProxyMode.System) tr("跟随系统代理 / VPN") else "${config.mode.label} · ${config.host}:${config.port}"
+    val description: String get() = if (config.mode == ProxyMode.System) tr("跟随系统代理 / VPN") else "${config.mode.label} (${config.host}:${config.port})"
 
     fun init(context: Context) {
         this.context = context.applicationContext
@@ -85,8 +86,9 @@ object AppNetwork {
     private fun registerNetworkWatcher() {
         if (callbackRegistered || !::context.isInitialized) return
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val initialNetwork = runCatching { cm.activeNetwork }
         val callback = object : ConnectivityManager.NetworkCallback() {
-            private var active = runCatching { cm.activeNetwork }.getOrNull()
+            private var active = initialNetwork.getOrNull()
             private var capabilities = runCatching { active?.let(cm::getNetworkCapabilities) }.getOrNull()
             private var links = runCatching { active?.let(cm::getLinkProperties) }.getOrNull()
             private var previous = signature()
@@ -136,9 +138,10 @@ object AppNetwork {
             }
         }
         runCatching {
+            if (initialNetwork.isSuccess && initialNetwork.getOrNull() == null) readRoute = ReadRoute(false)
             cm.registerDefaultNetworkCallback(callback)
             callbackRegistered = true
-        }
+        }.onFailure { readRoute = ReadRoute(true) }
     }
 
     internal suspend fun awaitReconnect() {

@@ -1,39 +1,38 @@
 package com.mobilegh.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.data.BuiltinShortcut
+import com.mobilegh.data.Downloads
+import com.mobilegh.data.FavoriteRepo
 import com.mobilegh.data.GitHub
+import com.mobilegh.data.GitHubStarList
+import com.mobilegh.data.HomeLayout
 import com.mobilegh.data.HomePrefs
 import com.mobilegh.data.InvitationChanges
 import com.mobilegh.data.Involvement
 import com.mobilegh.data.IssueQuery
+import com.mobilegh.data.ProjectOwnerKind
+import com.mobilegh.data.Repo
+import com.mobilegh.data.RepoWrite
 import com.mobilegh.data.Session
 import com.mobilegh.data.StarListAccount
 import com.mobilegh.data.UserLists
@@ -42,16 +41,15 @@ import com.mobilegh.data.UserStatusApi
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import com.mobilegh.nav.LocalNav
-import com.mobilegh.nav.RepoKind
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.Tab
 import com.mobilegh.nav.friendly
-import com.mobilegh.nav.rememberLoader
 import com.mobilegh.nav.rememberBrowseLoader
-import com.mobilegh.data.RepoWrite
+import com.mobilegh.nav.rememberLoader
 import com.mobilegh.nav.retain
 import com.mobilegh.ui.Badges
 import com.mobilegh.ui.components.*
+import com.mobilegh.ui.theme.Dimens
 import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -59,7 +57,6 @@ import kotlinx.coroutines.launch
 @Composable
 fun HomeScreen() {
     val nav = LocalNav.current
-    val g = Gh.c
     val login = Session.login ?: return
     val me = rememberBrowseLoader("me", RepoWrite.SOCIAL, "user:$login") { GitHub.viewer(it) }
     val lists = rememberStarListCatalog(login)
@@ -72,55 +69,41 @@ fun HomeScreen() {
         }
     }
     RefreshProfileOnChange(me)
-    com.mobilegh.nav.OnRepoChanged(com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.SOCIAL) { me.refreshSilently() }
-    com.mobilegh.nav.OnRepoChanged(com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.REPOS) { me.refreshSilently() }
+    com.mobilegh.nav.OnRepoChanged(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.SOCIAL) { me.refreshSilently() }
+    com.mobilegh.nav.OnRepoChanged(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.REPOS) { me.refreshSilently() }
     val userStatus = rememberBrowseLoader("home-status:$login", RepoWrite.SOCIAL, "status:$login") { UserStatusApi.getStatus(login, isViewer = true) }
     var showStatusSheet by remember { mutableStateOf(false) }
     var showProfilePopup by remember { mutableStateOf(false) }
     val (repoInvites, orgInvites) = rememberInvitations()
     val hiddenInvites by InvitationChanges.hidden.collectAsState()
     val homeGeneration = Session.generation
-    val visibleRepoInvites = repoInvites.data.orEmpty().count { !InvitationChanges.isHidden(hiddenInvites, homeGeneration, "r", it.id.toString()) }
-    val visibleOrgInvites = orgInvites.data.orEmpty().count {
-        val orgLogin = it.organization.login
-        orgLogin.isBlank() || !InvitationChanges.isHidden(hiddenInvites, homeGeneration, "o", orgLogin)
+    val invitationCount = remember(repoInvites.data, orgInvites.data, hiddenInvites, homeGeneration) {
+        val repositoryCount = repoInvites.data.orEmpty().count {
+            !InvitationChanges.isHidden(hiddenInvites, homeGeneration, "r", it.id.toString())
+        }
+        val organizationCount = orgInvites.data.orEmpty().count {
+            val orgLogin = it.organization.login
+            orgLogin.isBlank() || !InvitationChanges.isHidden(hiddenInvites, homeGeneration, "o", orgLogin)
+        }
+        (repositoryCount + organizationCount).takeIf { it > 0 }
     }
-    val invitationCount = (visibleRepoInvites + visibleOrgInvites).takeIf { it > 0 }
     val pinned = rememberBrowseLoader("home-pinned:$login", RepoWrite.SOCIAL, "pinned:$login") { GitHub.pinned(login) }
     val state = rememberLazyListState()
     val layout = HomePrefs.layout()
+    val workLayout = remember(layout.shortcuts, layout.searches) {
+        HomeLayout(shortcuts = layout.shortcuts, searches = layout.searches)
+    }
     // 首次进入或未同步过时，自动将 GitHub 官方置顶仓库同步至收藏夹
     LaunchedEffect(pinned.data, layout.pinnedSynced) {
         val pins = pinned.data
         if (pins != null && !layout.pinnedSynced) {
             if (pins.isNotEmpty() && layout.favorites.isEmpty()) {
-                HomePrefs.syncWithPinned(pins, merge = false)
+                HomePrefs.syncWithPinned(pins, merge = true)
             } else {
                 HomePrefs.markPinnedSynced()
             }
         }
     }
-    val shortcuts = arrangedShortcuts(
-        layout,
-        homeShortcuts(
-            onActivity = { nav.push(Screen.Feed) },
-            onIssues = { nav.push(Screen.MyIssues(false)) },
-            onPulls = { nav.push(Screen.MyIssues(true)) },
-            onRepos = { nav.select(Tab.Repos) },
-            onOrgs = { nav.push(Screen.Orgs) },
-            onStars = { nav.select(Tab.Star) },
-            onLists = { nav.push(Screen.StarLists(login)) },
-            onGists = { nav.push(Screen.Gists(null)) },
-            onRecent = { nav.push(Screen.RecentRepositories) },
-            onFavorites = { nav.push(Screen.Favorites) },
-            onSaved = { nav.push(Screen.Saved) },
-            onProjects = { nav.push(Screen.Projects(com.mobilegh.data.ProjectOwnerKind.User, login)) },
-            onDrafts = { nav.push(Screen.Drafts) },
-            onSettings = { nav.push(Screen.Settings) },
-            onInvitations = { nav.push(Screen.Invitations) },
-            invitationsCount = invitationCount,
-        ),
-    ) { nav.push(savedSearchScreen(it.query)) }
     com.mobilegh.nav.OnTabReselect(Tab.Home) { state.animateScrollToItem(0) }
     var creatingList by remember { mutableStateOf(false) }
     var showCreateSheet by remember { mutableStateOf(false) }
@@ -130,8 +113,40 @@ fun HomeScreen() {
     var syncingPinned by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    val unread by Badges.unreadFlow.collectAsState()
-    val loaders = listOf(me, userStatus, lists, pinned, repoInvites, orgInvites)
+    val context = rememberCtx()
+    val loaders = remember(me, userStatus, lists, pinned, repoInvites, orgInvites) {
+        listOf(me, userStatus, lists, pinned, repoInvites, orgInvites)
+    }
+
+    fun syncPinned(addIfEmpty: Boolean) {
+        if (syncingPinned) return
+        syncingPinned = true
+        scope.launch {
+            val message = try {
+                val pins = GitHub.pinned(login)
+                if (Session.generation != homeGeneration) return@launch
+                when {
+                    pins.isNotEmpty() -> {
+                        HomePrefs.syncWithPinned(pins, merge = true)
+                        trf("已同步 {0} 个 GitHub 置顶仓库", pins.size)
+                    }
+                    addIfEmpty -> {
+                        context.toast(tr("GitHub 暂无置顶仓库，去添加常用仓库"))
+                        nav.push(Screen.AddFavorites)
+                        return@launch
+                    }
+                    else -> tr("GitHub 暂无置顶仓库")
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                trf("同步失败：{0}", failure.friendly())
+            } finally {
+                syncingPinned = false
+            }
+            snackbar.showSnackbar(message)
+        }
+    }
 
     Page(
         title = tr("首页"),
@@ -139,42 +154,12 @@ fun HomeScreen() {
         contentWindowInsets = WindowInsets(0),
         snackbar = snackbar,
         actions = {
-            // 搜索
             OcButton(R.drawable.oc_search, { nav.push(Screen.Search()) }, description = tr("搜索"))
-            // 创建
             OcButton(R.drawable.oc_plus, { showCreateSheet = true }, description = tr("新建"))
             HomeDownloadsButton()
-            // 消息（带未读角标）
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .clickable { nav.push(Screen.Notifications) },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (unread > 0) {
-                    BadgedBox(badge = {
-                        Badge(containerColor = g.accent) {
-                            Text(if (unread > 99) "99+" else "$unread", fontSize = 9.sp)
-                        }
-                    }) {
-                        Oc(R.drawable.oc_bell, g.fg, 20.dp)
-                    }
-                } else {
-                    Oc(R.drawable.oc_bell, g.fg, 20.dp)
-                }
-            }
-            Spacer(Modifier.width(2.dp))
-            // 我的（圆形头像按钮，点击弹出个人信息悬浮窗）
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .clickable { showProfilePopup = true }
-                    .testTag("home_avatar_btn"),
-                contentAlignment = Alignment.Center,
-            ) {
-                Avatar(me.data?.avatarUrl ?: Session.avatar, size = 28.dp)
+            HomeNotificationsButton { nav.push(Screen.Notifications) }
+            IconButton(onClick = { showProfilePopup = true }, modifier = Modifier.testTag("home_avatar_btn")) {
+                Avatar(me.data?.avatarUrl?.ifBlank { null } ?: Session.avatar, size = 28.dp, contentDescription = tr("我的"))
             }
         },
     ) { pad ->
@@ -187,203 +172,80 @@ fun HomeScreen() {
             ScrollbarLazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 state = state,
+                contentPadding = PaddingValues(bottom = 32.dp),
             ) {
-                item {
-                    AnimatedVisibility(
-                        visible = invitationCount != null,
-                        enter = fadeIn() + expandVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
-                        exit = fadeOut() + shrinkVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
-                    ) {
-                        HomeInviteBanner(invitationCount ?: 0) { nav.push(Screen.Invitations) }
+                item(key = "invitations") {
+                    AnimatedContent(
+                        targetState = invitationCount,
+                        contentKey = { it != null },
+                        label = "home-invitations",
+                    ) { count ->
+                        if (count != null) HomeInviteBanner(count) { nav.push(Screen.Invitations) }
                     }
                 }
-
-                // 1. 我的工作区块（排在最上方）
-                val displayShortcuts = shortcuts.filterNot {
-                    it.id == BuiltinShortcut.Favorites.id || it.id == BuiltinShortcut.Lists.id
-                }
-                item {
-                    SectionTitle(tr("我的工作")) {
-                        SectionActionChip(tr("编辑"), tooltip = tr("自定义我的工作入口")) {
+                item(key = "work") {
+                    HomeSectionHeader(tr("我的工作")) {
+                        SectionActionChip(tr("编辑"), tooltip = tr("自定义快捷入口")) {
                             nav.push(Screen.HomeCustomize)
                         }
                     }
+                    HomeWorkGrid(login, workLayout, invitationCount)
                 }
-                item {
-                    if (displayShortcuts.isEmpty()) {
-                        Text(
-                            tr("所有入口都已隐藏，点「编辑」可重新显示"),
-                            Modifier.padding(horizontal = 16.dp),
-                            fontSize = 13.sp,
-                            color = g.fgMuted,
+                item(key = "favorites-header") {
+                    HomeSectionHeader(tr("收藏夹")) {
+                        SectionActionChip(tr("同步"), tooltip = tr("同步 GitHub 置顶仓库"), enabled = !syncingPinned) {
+                            syncPinned(addIfEmpty = false)
+                        }
+                        SectionActionChip(tr("添加"), tooltip = tr("添加收藏")) { nav.push(Screen.AddFavorites) }
+                        if (layout.favorites.isNotEmpty()) {
+                            SectionActionChip(tr("整理"), tooltip = tr("整理收藏")) { nav.push(Screen.FavoritesOrganize) }
+                        }
+                        if (layout.favorites.size > HOME_FAVORITES_MAX) {
+                            SectionActionChip(tr("全部"), tooltip = trf("查看全部 {0} 个收藏", layout.favorites.size)) {
+                                nav.push(Screen.Favorites)
+                            }
+                        }
+                    }
+                }
+                item(key = "favorites") {
+                    if (layout.favorites.isEmpty()) {
+                        EmptyHomeFavorites(
+                            syncing = syncingPinned,
+                            onSync = { syncPinned(addIfEmpty = true) },
+                            onAdd = { nav.push(Screen.AddFavorites) },
                         )
                     } else {
-                        HomeShortcuts(displayShortcuts)
+                        Column(Modifier.fillMaxWidth().padding(horizontal = Dimens.pagePadding).homeCard()) {
+                            val favorites = layout.favorites
+                            repeat(minOf(favorites.size, HOME_FAVORITES_MAX)) { index ->
+                                val repo = favorites[index]
+                                key(repo.fullName) {
+                                    if (index > 0) HDivider(Modifier.padding(start = 48.dp))
+                                    RepoPrefetch.Readme(repo.owner, repo.name)
+                                    HomeFavoriteRow(
+                                        repo = repo,
+                                        canUp = index > 0,
+                                        canDown = index < favorites.lastIndex,
+                                        onOpen = { nav.push(Screen.Repo(repo.owner, repo.name)) },
+                                        onMove = { delta -> HomePrefs.moveFavorite(index, delta) },
+                                        onRemove = { removeFavoriteWithUndo(scope, snackbar, index, repo) },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
-                // 2. 收藏夹区块（常用工作仓库直达）
-                item {
-                    SectionTitle(
-                        tr("收藏夹"),
-                        trailing = {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                SectionActionChip(tr("同步"), tooltip = tr("同步 GitHub 置顶仓库"), enabled = !syncingPinned) {
-                                    if (syncingPinned) return@SectionActionChip
-                                    syncingPinned = true
-                                    scope.launch {
-                                        try {
-                                            val pins = GitHub.pinned(login)
-                                            if (pins.isNotEmpty()) {
-                                                HomePrefs.syncWithPinned(pins, merge = true)
-                                                snackbar.showSnackbar(trf("已同步 {0} 个 GitHub 置顶仓库", pins.size))
-                                            } else {
-                                                snackbar.showSnackbar(tr("GitHub 暂无置顶仓库"))
-                                            }
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (e: Throwable) {
-                                            snackbar.showSnackbar(trf("同步失败：{0}", e.friendly()))
-                                        } finally {
-                                            syncingPinned = false
-                                        }
-                                    }
-                                }
-                                SectionActionChip(tr("添加"), tooltip = tr("添加收藏")) { nav.push(Screen.AddFavorites) }
-                                // 整理进入只含收藏夹的整理视图，不涉及「我的工作」；超过 8 个时最右上角展示「全部」查看
-                                if (layout.favorites.isNotEmpty()) {
-                                    SectionActionChip(tr("整理"), tooltip = tr("整理收藏")) { nav.push(Screen.FavoritesOrganize) }
-                                }
-                                if (layout.favorites.size > HOME_FAVORITES_MAX) {
-                                    SectionActionChip(tr("全部"), tooltip = trf("查看全部 {0} 个收藏", layout.favorites.size)) { nav.push(Screen.Favorites) }
-                                }
-                            }
-                        },
+                item(key = "star-lists") {
+                    HomeStarListsSection(
+                        catalog = lists.data?.takeUnless { it.isEmpty() && lists.loading },
+                        error = lists.error,
+                        onList = { nav.push(Screen.StarLists(login, it.id)) },
+                        onAll = { nav.push(Screen.StarLists(login)) },
+                        onCreate = { creatingList = true },
+                        onRetry = { lists.load(true) },
                     )
                 }
-                item {
-                    if (layout.favorites.isEmpty()) {
-                        Card(Modifier.padding(horizontal = 16.dp)) {
-                            Column(Modifier.fillMaxWidth().padding(14.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Oc(R.drawable.oc_bookmark, g.attention, 18.dp)
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(
-                                        tr("添加常用仓库到收藏夹以便快速直达，支持与 GitHub 官方置顶仓库同步。"),
-                                        fontSize = 12.sp,
-                                        color = g.fgMuted,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                                Spacer(Modifier.height(10.dp))
-                                ButtonRowAdaptive {
-                                    GhButton(
-                                        tr("同步 GitHub 置顶"),
-                                        icon = R.drawable.oc_sync,
-                                        primary = true,
-                                        enabled = !syncingPinned,
-                                    ) {
-                                        if (syncingPinned) return@GhButton
-                                        syncingPinned = true
-                                        scope.launch {
-                                            try {
-                                                val pins = GitHub.pinned(login)
-                                                if (pins.isNotEmpty()) {
-                                                    HomePrefs.syncWithPinned(pins, merge = true)
-                                                    snackbar.showSnackbar(trf("已同步 {0} 个 GitHub 置顶仓库", pins.size))
-                                                } else {
-                                                    snackbar.showSnackbar(tr("GitHub 暂无置顶仓库，去添加常用仓库"))
-                                                    nav.push(Screen.AddFavorites)
-                                                }
-                                            } catch (e: CancellationException) {
-                                                throw e
-                                            } catch (e: Throwable) {
-                                                snackbar.showSnackbar(trf("同步失败：{0}", e.friendly()))
-                                            } finally {
-                                                syncingPinned = false
-                                            }
-                                        }
-                                    }
-                                    GhButton(
-                                        tr("添加收藏"),
-                                        icon = R.drawable.oc_plus,
-                                    ) {
-                                        nav.push(Screen.AddFavorites)
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        Card(Modifier.padding(horizontal = 16.dp)) {
-                            Column {
-                                // 首页最多显示 8 个，其余通过右上角「全部」查看
-                                layout.favorites.take(HOME_FAVORITES_MAX).forEachIndexed { i, f ->
-                                    if (i > 0) HDivider()
-                                    RepoPrefetch.Readme(f.owner, f.name)
-                                    HomeFavoriteRow(
-                                        repo = f,
-                                        canUp = i > 0,
-                                        canDown = i < layout.favorites.lastIndex,
-                                        onOpen = { nav.push(Screen.Repo(f.owner, f.name)) },
-                                        onMove = { d -> HomePrefs.moveFavorite(i, d) },
-                                        onRemove = { removeFavoriteWithUndo(scope, snackbar, i, f) },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 3. Star 列表区块（极简横卡展示，点「全部」进入完整管理）
-                val allLists = lists.data.orEmpty()
-                if (allLists.isNotEmpty() || lists.loading) {
-                    item {
-                        SectionTitle(tr("Star 列表")) {
-                            SectionActionChip(tr("全部"), tooltip = tr("全部 Star 列表")) {
-                                nav.push(Screen.StarLists(login))
-                            }
-                        }
-                    }
-                    item {
-                        HomeLists(
-                            allLists.take(8),
-                            allLists.size,
-                            lists.error,
-                            onList = { nav.push(Screen.StarLists(login, it.id)) },
-                            onAll = { nav.push(Screen.StarLists(login)) },
-                            onCreate = { creatingList = true },
-                            onRetry = { lists.load(true) },
-                        )
-                    }
-                } else {
-                    item {
-                        SectionTitle(tr("Star 列表")) {
-                            SectionActionChip(tr("创建"), tooltip = tr("新建 Star 列表")) {
-                                creatingList = true
-                            }
-                        }
-                    }
-                    item {
-                        Card(Modifier.padding(horizontal = 16.dp)) {
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable { creatingList = true }
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Oc(R.drawable.oc_checklist, g.accent, 18.dp)
-                                Spacer(Modifier.width(10.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(tr("创建 Star 列表"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
-                                    Text(tr("将 Star 的开源项目分类归纳整理"), fontSize = 11.sp, color = g.fgMuted)
-                                }
-                                Oc(R.drawable.oc_plus, g.accent, 14.dp)
-                            }
-                        }
-                    }
-                }
-                item { Spacer(Modifier.height(32.dp)) }
             }
         }
     }
@@ -449,6 +311,91 @@ fun HomeScreen() {
 }
 
 @Composable
+internal fun HomeWorkGrid(login: String, layout: HomeLayout, invitationCount: Int?) {
+    val nav = LocalNav.current
+    val builtins = homeShortcuts(
+        onActivity = { nav.push(Screen.Feed) },
+        onIssues = { nav.push(Screen.MyIssues(false)) },
+        onPulls = { nav.push(Screen.MyIssues(true)) },
+        onRepos = { nav.select(Tab.Repos) },
+        onOrgs = { nav.push(Screen.Orgs) },
+        onStars = { nav.select(Tab.Star) },
+        onLists = { nav.push(Screen.StarLists(login)) },
+        onGists = { nav.push(Screen.Gists(null)) },
+        onRecent = { nav.push(Screen.RecentRepositories) },
+        onFavorites = { nav.push(Screen.Favorites) },
+        onSaved = { nav.push(Screen.Saved) },
+        onProjects = { nav.push(Screen.Projects(ProjectOwnerKind.User, login)) },
+        onDrafts = { nav.push(Screen.Drafts) },
+        onSettings = { nav.push(Screen.Settings) },
+        onInvitations = { nav.push(Screen.Invitations) },
+        invitationsCount = invitationCount,
+    )
+    val shortcuts = arrangedShortcuts(layout, builtins) { nav.push(savedSearchScreen(it.query)) }
+    val displayed = shortcuts.filterNot { shortcut ->
+        (shortcut.id == BuiltinShortcut.Favorites.id || shortcut.id == BuiltinShortcut.Lists.id) &&
+            layout.shortcuts?.any { it.id == shortcut.id && it.visible } != true
+    }
+    if (displayed.isEmpty()) {
+        Text(
+            tr("所有快捷入口都已隐藏，点「编辑」可重新显示"),
+            Modifier.fillMaxWidth().padding(horizontal = Dimens.pagePadding).homeCard().padding(Dimens.cardPadding),
+            fontSize = 13.sp, lineHeight = 18.sp, color = Gh.c.fgMuted,
+        )
+    } else {
+        HomeShortcuts(displayed)
+    }
+}
+
+@Composable
+private fun EmptyHomeFavorites(syncing: Boolean, onSync: () -> Unit, onAdd: () -> Unit) {
+    val colors = Gh.c
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = Dimens.pagePadding).homeCard().padding(Dimens.cardPadding),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Oc(R.drawable.oc_bookmark, colors.fgMuted, 20.dp)
+            Text(
+                tr("将仓库加入收藏夹以便随时快速访问，而无需搜索"),
+                fontSize = 13.sp, lineHeight = 18.sp, color = colors.fgMuted,
+            )
+        }
+        ButtonRowAdaptive {
+            GhButton(tr("同步 GitHub 置顶"), icon = R.drawable.oc_sync, primary = true, enabled = !syncing, onClick = onSync)
+            GhButton(tr("添加收藏"), icon = R.drawable.oc_plus, onClick = onAdd)
+        }
+    }
+}
+
+@Composable
+internal fun HomeStarListsSection(
+    catalog: List<GitHubStarList>?,
+    error: String?,
+    onList: (GitHubStarList) -> Unit,
+    onAll: () -> Unit,
+    onCreate: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    HomeSectionHeader(tr("Star 列表")) {
+        if (catalog != null && catalog.isEmpty() && error == null) {
+            SectionActionChip(tr("创建"), tooltip = tr("新建 Star 列表"), onClick = onCreate)
+        } else {
+            SectionActionChip(tr("全部"), tooltip = tr("全部 Star 列表"), onClick = onAll)
+        }
+    }
+    HomeLists(
+        shown = remember(catalog) { catalog?.take(8) },
+        total = catalog?.size ?: 0,
+        error = error,
+        onList = onList,
+        onAll = onAll,
+        onCreate = onCreate,
+        onRetry = onRetry,
+    )
+}
+
+@Composable
 private fun HomeCreateSheet(
     canCreateList: Boolean,
     onDismiss: () -> Unit,
@@ -460,23 +407,16 @@ private fun HomeCreateSheet(
     onCreateList: () -> Unit,
     onNewShortcut: () -> Unit,
 ) {
-    val g = Gh.c
     FilterSheet(
         title = tr("新建"),
         subtitle = tr("选择要创建的内容"),
         closeDescription = tr("关闭"),
         onDismiss = onDismiss,
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(horizontal = Dimens.pagePadding, vertical = Dimens.cardPadding),
         contentSpacing = 0.dp,
         footer = {},
     ) {
-        val shape = RoundedCornerShape(12.dp)
-        Column(
-            Modifier.fillMaxWidth()
-                .clip(shape)
-                .background(g.canvas, shape)
-                .border(1.dp, g.border, shape),
-        ) {
+        Column(Modifier.fillMaxWidth().homeCard()) {
             CreateActionRow(R.drawable.oc_issue_opened, tr("新建 Issue"), tr("选择仓库并提交新的 Issue"), onClick = onNewIssue)
             HDivider(Modifier.padding(start = 52.dp))
             CreateActionRow(R.drawable.oc_repo, tr("新建仓库"), tr("创建一个新的个人或组织仓库"), onClick = onCreateRepo)
@@ -505,16 +445,14 @@ private fun CreateActionRow(
 ) {
     val g = Gh.c
     Row(
-        Modifier.fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().homeClickable(onClick = onClick).padding(Dimens.cardPadding),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        IconBadge(icon, g.accent, g.accentSubtle, 36)
-        Spacer(Modifier.width(12.dp))
+        IconBadge(icon, g.accent, g.accentSubtle, 28)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
-            Text(subtitle, fontSize = 12.sp, color = g.fgMuted)
+            Text(title, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
+            Text(subtitle, fontSize = 12.sp, lineHeight = 16.sp, color = g.fgMuted)
         }
         Oc(R.drawable.oc_chevron_right, g.fgMuted, 16.dp)
     }
@@ -522,7 +460,7 @@ private fun CreateActionRow(
 
 @Composable
 private fun HomeNewIssueRepoPicker(
-    favorites: List<com.mobilegh.data.FavoriteRepo>,
+    favorites: List<FavoriteRepo>,
     onDismiss: () -> Unit,
     onPick: (owner: String, name: String) -> Unit,
 ) {
@@ -531,19 +469,21 @@ private fun HomeNewIssueRepoPicker(
     val mine = rememberLoader("home-new-issue-repos") {
         GitHub.myRepos("owner,collaborator,organization_member", "pushed", "all", 1, it)
     }
-    var remoteResults by remember { mutableStateOf<List<com.mobilegh.data.Repo>>(emptyList()) }
-    var searching by remember { mutableStateOf(false) }
     val trimmed = query.trim()
+    var remoteResults by remember(trimmed) { mutableStateOf<List<Repo>>(emptyList()) }
+    var searching by remember(trimmed) { mutableStateOf(trimmed.length >= 2) }
     LaunchedEffect(trimmed) {
-        if (trimmed.length < 2) {
-            remoteResults = emptyList()
-            searching = false
-            return@LaunchedEffect
-        }
+        if (trimmed.length < 2) return@LaunchedEffect
         kotlinx.coroutines.delay(300)
-        searching = true
-        remoteResults = runCatching { GitHub.searchRepos(trimmed, null, 1, false).items }.getOrDefault(emptyList())
-        searching = false
+        try {
+            remoteResults = GitHub.searchRepos(trimmed, null, 1, false).items
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            remoteResults = emptyList()
+        } finally {
+            searching = false
+        }
     }
     val localCandidates = remember(favorites, mine.data) {
         val seen = HashSet<String>()
@@ -576,8 +516,8 @@ private fun HomeNewIssueRepoPicker(
         subtitle = tr("选择要提交 Issue 的仓库"),
         closeDescription = tr("关闭"),
         onDismiss = onDismiss,
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        contentSpacing = 10.dp,
+        contentPadding = PaddingValues(horizontal = Dimens.pagePadding, vertical = Dimens.cardPadding),
+        contentSpacing = 12.dp,
         footer = {},
     ) {
         GhField(query, { query = it }, tr("搜索仓库 (owner/name)"), singleLine = true)
@@ -587,26 +527,21 @@ private fun HomeNewIssueRepoPicker(
             shown.isEmpty() ->
                 Text(tr("没有匹配的仓库，试试输入完整仓库名"), fontSize = 13.sp, color = g.fgMuted, modifier = Modifier.padding(vertical = 8.dp))
             else -> {
-                val shape = RoundedCornerShape(10.dp)
-                Column(
-                    Modifier.fillMaxWidth()
-                        .heightIn(max = 340.dp)
-                        .clip(shape)
-                        .background(g.canvas, shape)
-                        .border(1.dp, g.border, shape)
-                        .verticalScrollWithBar(),
+                ScrollbarLazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp).homeCard(),
+                    state = key(trimmed) { rememberLazyListState() },
                 ) {
-                    shown.forEachIndexed { index, (owner, name) ->
-                        if (index > 0) HDivider(Modifier.padding(start = 42.dp))
+                    itemsIndexed(shown, key = { _, repo -> "${repo.first}/${repo.second}" }) { index, (owner, name) ->
+                        if (index > 0) HDivider(Modifier.padding(start = 40.dp))
                         Row(
                             Modifier.fillMaxWidth()
-                                .clickable { onPick(owner, name) }
-                                .padding(horizontal = 12.dp, vertical = 11.dp),
+                                .homeClickable { onPick(owner, name) }
+                                .heightIn(min = 48.dp).padding(Dimens.cardPadding),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Oc(R.drawable.oc_repo, g.fgMuted, 16.dp)
-                            Spacer(Modifier.width(10.dp))
-                            Text("$owner / $name", Modifier.weight(1f), fontSize = 14.sp, color = g.fg)
+                            Text("$owner / $name", Modifier.weight(1f), fontSize = 14.sp, lineHeight = 20.sp, color = g.fg)
                             Oc(R.drawable.oc_chevron_right, g.fgMuted, 14.dp)
                         }
                     }
@@ -618,11 +553,35 @@ private fun HomeNewIssueRepoPicker(
 
 @Composable
 internal fun HomeDownloadsButton() {
-    val count = com.mobilegh.data.Downloads.activeCount
-    BadgedBox(badge = {
-        if (count > 0) Badge { Text(if (count > 99) "99+" else count.toString(), fontSize = 9.sp) }
-    }) {
-        OcButton(R.drawable.oc_download, com.mobilegh.data.Downloads::openHistory, description = tr("下载记录"))
+    HomeCountButton(R.drawable.oc_download, tr("下载记录"), Downloads.activeCount, Gh.c.danger, Downloads::openHistory)
+}
+
+@Composable
+private fun HomeNotificationsButton(onClick: () -> Unit) {
+    val unread by Badges.unreadFlow.collectAsState()
+    HomeCountButton(R.drawable.oc_bell, tr("通知"), unread, Gh.c.accent, onClick)
+}
+
+@Composable
+private fun HomeCountButton(icon: Int, label: String, count: Int, badgeColor: Color, onClick: () -> Unit) {
+    GhTooltip(label) {
+        Box {
+            IconButton(
+                onClick = onClick,
+                modifier = Modifier.semantics { if (count > 0) stateDescription = count.toString() },
+            ) {
+                Oc(icon, Gh.c.fg, 20.dp, contentDescription = label)
+            }
+            if (count > 0) {
+                Badge(
+                    modifier = Modifier.align(Alignment.TopEnd).clearAndSetSemantics {},
+                    containerColor = badgeColor,
+                    contentColor = Gh.c.canvas,
+                ) {
+                    Text(if (count > 99) "99+" else count.toString(), fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1)
+                }
+            }
+        }
     }
 }
 

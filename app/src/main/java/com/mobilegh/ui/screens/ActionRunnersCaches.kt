@@ -131,16 +131,12 @@ private fun RunnerRow(runner: ActionRunner, onDelete: () -> Unit) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(runner.name, fontWeight = FontWeight.Medium, fontSize = 14.sp)
             Text("#${runner.id}", color = Gh.c.fgMuted, fontSize = 12.sp)
-            Text(
-                buildList {
-                    add(runner.os)
-                    add(runner.status)
-                    if (runner.busy) add("busy")
-                    if (runner.ephemeral) add("ephemeral")
-                }.joinToString(" · "),
-                color = Gh.c.fgMuted,
-                fontSize = 12.sp,
-            )
+            com.mobilegh.ui.components.MetadataRow {
+                Text(runner.os)
+                Text(runner.status, color = if (runner.status == "online") Gh.c.success else Gh.c.fgMuted)
+                if (runner.busy) Text("busy", color = Gh.c.attention)
+                if (runner.ephemeral) Text("ephemeral")
+            }
             if (runner.labels.isNotEmpty()) {
                 Text(runner.labels.joinToString(", ") { it.name }, color = Gh.c.fgMuted, fontSize = 12.sp)
             }
@@ -265,7 +261,7 @@ internal fun CachesSettings(owner: String, name: String) {
         })
         usage.data?.let {
             Text(
-                trf("活跃缓存：{0} · {1}", it.activeCachesCount, formatActionBytes(it.activeCachesSizeInBytes)),
+                trf("活跃缓存：{0}（{1}）", it.activeCachesCount, formatActionBytes(it.activeCachesSizeInBytes)),
                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
         }

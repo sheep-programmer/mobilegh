@@ -16,24 +16,30 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.R
+import com.mobilegh.data.AppLog
 import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Navigator
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.Tab
 import com.mobilegh.ui.components.MenuRow
+import com.mobilegh.ui.screens.LogsScreen
 import com.mobilegh.ui.screens.SettingsScreen
 import com.mobilegh.ui.theme.MobileGhTheme
 import org.junit.Assert.assertEquals
@@ -48,7 +54,7 @@ class SettingsAdaptiveLayoutTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun longSummaryWrapsBelowTitleAtLargeFontSize() {
-        val summary = "文件 自动（推荐） · 下载 自动（推荐） · 自定义镜像 example.org"
+        val summary = "文件 自动（推荐）  下载 自动（推荐）  自定义镜像 example.org"
         compose.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, 1.5f)) {
@@ -88,6 +94,50 @@ class SettingsAdaptiveLayoutTest {
         compose.onNodeWithText("网络与加速").performClick()
         compose.onNodeWithText("文件与图片").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("下载与克隆").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun developerSettingsTogglePersistsAndOpensDiagnostics() {
+        val nav = Navigator()
+        val original = AppLog.autoCleanup
+        val prefs = compose.activity.getSharedPreferences("diagnostics", android.content.Context.MODE_PRIVATE)
+        try {
+            compose.runOnUiThread { AppLog.changeAutoCleanup(true) }
+            compose.setContent {
+                CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.root) {
+                    MobileGhTheme { SettingsScreen() }
+                }
+            }
+            compose.onNodeWithText("开发者设置").performScrollTo().performClick()
+            val toggle = compose.onNodeWithText("自动清理日志")
+            toggle.assertIsOn().performClick()
+            toggle.assertIsOff()
+            assertTrue(!prefs.getBoolean("auto_cleanup", true))
+            compose.onNodeWithText("重新开启后", substring = true).assertIsDisplayed()
+            toggle.performClick().assertIsOn()
+            assertTrue(prefs.getBoolean("auto_cleanup", false))
+            compose.onNodeWithText("保留最近 ${AppLog.RETAINED_ENTRIES} 条日志", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("查看日志").performClick()
+            compose.runOnIdle { assertEquals(Screen.Logs, nav.stack.last().screen) }
+        } finally {
+            compose.runOnUiThread { AppLog.changeAutoCleanup(original) }
+        }
+    }
+
+    @Test fun logSearchFindsEntriesOutsideTheInMemoryPreview() {
+        val marker = "archived-${System.nanoTime()}"
+        AppLog.info("test", "old $marker")
+        repeat(AppLog.PAGE_SIZE) { index -> AppLog.info("test", "newer $index") }
+        AppLog.info("test", "preview ready $marker")
+        compose.waitUntil(15_000) { AppLog.entries.any { it.message == "preview ready $marker" } }
+        assertTrue(AppLog.entries.none { it.message == "old $marker" })
+        val nav = Navigator()
+        compose.setContent {
+            CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.root) {
+                MobileGhTheme { LogsScreen() }
+            }
+        }
+        compose.onNodeWithText("筛选日志").performTextInput(marker)
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("old $marker").fetchSemanticsNodes().isNotEmpty() }
     }
 
     @Test fun wideLayoutUsesFullWidthAndReturnsToBottomNavigationInNarrowWindow() {

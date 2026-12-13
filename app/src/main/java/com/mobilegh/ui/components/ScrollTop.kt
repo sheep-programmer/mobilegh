@@ -18,6 +18,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -49,15 +50,20 @@ fun RegisterScrollTop(state: LazyListState) {
     }
 }
 
-/** 向下翻过第一屏（顶部项已滑出）后显示；点按平滑滚回顶部。 */
+/** 首项滑出或在超长首项内翻过一屏后显示，点按平滑滚回顶部。 */
 @Composable
 fun ScrollToTopButton(target: ScrollTopTarget) {
     // 默认不显示：在「设置 → 外观与语言」里打开后才出现
     if (!com.mobilegh.data.Session.scrollToTopButton) return
     val g = Gh.c
     val state = target.list
-    val scope = rememberCoroutineScope()
-    val away by remember(state) { derivedStateOf { state != null && state.firstVisibleItemIndex > 0 } }
+    val scope = key(state) { rememberCoroutineScope() }
+    val away by remember(state) {
+        derivedStateOf {
+            state != null && (state.firstVisibleItemIndex > 0 ||
+                state.firstVisibleItemScrollOffset >= state.layoutInfo.viewportSize.height.coerceAtLeast(1))
+        }
+    }
     AnimatedVisibility(
         visible = away,
         enter = fadeIn(tween(120)) + scaleIn(
@@ -78,9 +84,9 @@ fun ScrollToTopButton(target: ScrollTopTarget) {
         SmallFloatingActionButton(
             onClick = {
                 scope.launch {
-                    val s = state ?: return@launch
-                    if (s.firstVisibleItemIndex > 18) s.scrollToItem(12)
-                    s.animateScrollToItem(0)
+                    if (state == null || target.list !== state) return@launch
+                    if (state.firstVisibleItemIndex > 18) state.scrollToItem(12)
+                    state.animateScrollToItem(0)
                 }
             },
             containerColor = g.canvas,

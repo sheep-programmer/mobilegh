@@ -454,7 +454,7 @@ private fun <T> SettingsList(
 
 @Composable
 private fun ActionMetadata(createdAt: String?, updatedAt: String?) {
-    val metadata = listOfNotNull(createdAt, updatedAt).joinToString(" · ")
+    val metadata = listOfNotNull(createdAt, updatedAt).joinToString("  ")
     if (metadata.isNotEmpty()) {
         Text(metadata, color = Gh.c.fgMuted, fontSize = 12.sp)
     }

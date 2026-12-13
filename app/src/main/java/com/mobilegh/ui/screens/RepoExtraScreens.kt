@@ -84,6 +84,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.ui.text.input.TextFieldValue
 import com.mobilegh.ui.components.Avatar
+import com.mobilegh.ui.components.MetadataRow
 import com.mobilegh.ui.components.BarChart
 import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.SectionActionChip
@@ -279,14 +280,15 @@ private fun ReleaseCard(owner: String, name: String, r: Release, first: Boolean,
                     MoreMenu(menu, g.fgMuted)
                 }
             }
-            Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Oc(R.drawable.oc_tag, g.fgMuted, 14.dp)
-                Spacer(Modifier.width(4.dp))
-                Text(r.tagName, fontSize = 12.sp, color = g.fgMuted)
-                Spacer(Modifier.width(10.dp))
-                Avatar(r.author?.avatarUrl, 16.dp)
-                Spacer(Modifier.width(4.dp))
-                Text("${r.author?.login ?: ""} · ${fmtDate(r.publishedAt ?: r.createdAt)}", fontSize = 12.sp, color = g.fgMuted)
+            MetadataRow(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                com.mobilegh.ui.components.IconText(R.drawable.oc_tag, r.tagName)
+                r.author?.let { author ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Avatar(author.avatarUrl, 16.dp)
+                        Text(author.login, Modifier.padding(start = 4.dp))
+                    }
+                }
+                Text(fmtDate(r.publishedAt ?: r.createdAt))
             }
             if (!r.body.isNullOrBlank() || !r.bodyHtml.isNullOrBlank()) {
                 if (expanded) {
@@ -335,7 +337,10 @@ private fun ReleaseCard(owner: String, name: String, r: Release, first: Boolean,
                         Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             ReleaseAssetFilename(a.name)
-                            Text(trf("{0} · {1} 次下载", fmtSize(a.size), fmtCount(a.downloadCount)), fontSize = 11.sp, color = g.fgMuted)
+                            MetadataRow {
+                                Text(fmtSize(a.size), fontSize = 11.sp)
+                                Text(trf("{0} 次下载", fmtCount(a.downloadCount)), fontSize = 11.sp)
+                            }
                         }
                     }
                 }
@@ -642,7 +647,7 @@ fun InsightsScreen(owner: String, name: String) {
                                 ?: com.mobilegh.ui.components.ExternalLinkDialog.show(url, p.path)
                         }.padding(horizontal = 16.dp, vertical = 6.dp)) {
                             Text(p.path, fontSize = 13.sp, color = g.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(trf("{0} 次浏览 · {1} 位访客", p.count, p.uniques), fontSize = 12.sp, color = g.fgMuted)
+                            Text(trf("{1} 位访客共浏览 {0} 次", p.count, p.uniques), fontSize = 12.sp, color = g.fgMuted)
                         }
                     }
                 }
@@ -1368,7 +1373,7 @@ fun CollaboratorsScreen(owner: String, name: String) {
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(i.invitee?.login ?: tr("邮箱邀请"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(trf("权限：{0} · {1}", permZh(i.permissions), if (i.expired) tr("已过期") else relTime(i.createdAt)), fontSize = 12.sp, color = if (i.expired) g.attention else g.fgMuted)
+                                Text(trf("权限：{0}（{1}）", permZh(i.permissions), if (i.expired) tr("已过期") else relTime(i.createdAt)), fontSize = 12.sp, color = if (i.expired) g.attention else g.fgMuted)
                             }
                             GhButton(tr("撤销"), danger = true) { cancelingInvite = i }
                         }

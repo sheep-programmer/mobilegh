@@ -23,8 +23,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,7 +46,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -109,12 +106,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryScrollableTabRow
-import androidx.compose.material3.Tab
-import androidx.compose.ui.focus.onFocusChanged
+import com.mobilegh.ui.components.GhTopTabBar
+import com.mobilegh.ui.theme.Dimens
 import com.mobilegh.data.Session
 import com.mobilegh.data.searchCompletion
 import com.mobilegh.ui.components.Card
@@ -263,29 +258,28 @@ private fun SearchBar(
         if (field.text != input) field = TextFieldValue(input, TextRange(input.length))
     }
     Row(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+        Modifier.fillMaxWidth().padding(horizontal = Dimens.pagePadding, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        OutlinedTextField(
-            value = field,
+        CompactSearchField(
+            field = field,
             onValueChange = {
                 field = it
                 onInput(it.text)
             },
-            modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused }.semantics { contentDescription = trf("搜索 {0}", SearchType.labels[type]) },
-            placeholder = { Text(placeholder(type), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            leadingIcon = { Oc(R.drawable.oc_search, MaterialTheme.colorScheme.onSurfaceVariant, 20.dp) },
-            trailingIcon = {
-                if (input.isNotEmpty()) IconButton(
-                    onClick = onClearInput,
-                    modifier = Modifier.semantics { contentDescription = tr("清空关键词") },
-                ) { Oc(R.drawable.oc_x, MaterialTheme.colorScheme.onSurfaceVariant, 18.dp) }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(28.dp),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
-        )
+            label = trf("搜索 {0}", SearchType.labels[type]),
+            modifier = Modifier.weight(1f),
+            hint = placeholder(type),
+            onSearch = onSubmit,
+            onFocus = { focused = it },
+            showLeadingIcon = false,
+        ) {
+            if (input.isNotEmpty()) {
+                IconButton(onClick = onClearInput, modifier = Modifier.size(40.dp)) {
+                    Oc(R.drawable.oc_x, Gh.c.fgMuted, 18.dp, contentDescription = tr("清空关键词"))
+                }
+            }
+        }
         Spacer(Modifier.width(4.dp))
         IconButton(onClick = onSubmit) {
             Oc(R.drawable.oc_search, Gh.c.accent, 20.dp, contentDescription = tr("搜索"))
@@ -312,17 +306,7 @@ private fun SearchBar(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TypeTabs(type: Int, onSelect: (Int) -> Unit) {
-    PrimaryScrollableTabRow(selectedTabIndex = type, edgePadding = 12.dp) {
-        SearchType.labels.forEachIndexed { i, label ->
-            Tab(
-                selected = i == type,
-                onClick = { onSelect(i) },
-                selectedContentColor = Gh.c.accent,
-                unselectedContentColor = Gh.c.fgMuted,
-                text = { Text(label, maxLines = 1) },
-            )
-        }
-    }
+    GhTopTabBar(SearchType.labels, type, onSelect = onSelect)
 }
 
 /** 记录一次搜索：完整查询用于显示，关键词和筛选分开存，回填时才能恢复到筛选面板。 */
@@ -471,7 +455,7 @@ private fun CodeResults(query: String, state: LazyListState) {
         header = {
             item {
                 Text(
-                    tr("搜索默认分支中的代码") + if (total > 0) trf(" · {0} 个结果", total) else "",
+                    tr("搜索默认分支中的代码") + if (total > 0) trf("，共 {0} 个结果", total) else "",
                     Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Gh.c.fgMuted, fontSize = 12.sp,
                 )
                 if (total > 0 && (incomplete || total > 1000)) {
@@ -565,11 +549,11 @@ internal fun SearchFilterDialog(type: Int, initial: SearchFilters, onApply: (Sea
     val g = Gh.c
     var f by rememberSaveable(type, stateSaver = SearchFiltersSaver) { mutableStateOf(initial) }
     FilterSheet(
-        trf("筛选 · {0}", SearchType.labels[type]), tr("条件之间为「并且」，应用后立即收窄结果"), tr("关闭筛选"), onDismiss,
+        trf("筛选 {0}", SearchType.labels[type]), tr("条件之间为「并且」，应用后立即收窄结果"), tr("关闭筛选"), onDismiss,
         footer = {
             GhButton(tr("重置"), enabled = f.hasActive(type)) { f = f.cleared(type) }
             GhButton(tr("取消"), onClick = onDismiss)
-            GhButton(trc("应用", "action") + if (f.activeCount(type) > 0) " · ${f.activeCount(type)}" else "", primary = true) { onApply(f) }
+            GhButton(trc("应用", "action") + if (f.activeCount(type) > 0) " (${f.activeCount(type)})" else "", primary = true) { onApply(f) }
         },
     ) {
         FilterGroup(tr("范围")) {

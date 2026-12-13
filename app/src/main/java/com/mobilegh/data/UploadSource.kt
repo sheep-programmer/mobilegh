@@ -57,7 +57,7 @@ object UploadSource {
             }
         }
         if (unreadable > 0) notes.add(trf("{0} 项读不到，已跳过", unreadable))
-        Group(out.limit(notes, truncated), notes.joinToString(" · ").ifBlank { null })
+        Group(out.limit(notes, truncated), notes.joinToString("\n").ifBlank { null })
     }
 
     /** 递归读取用户选中的文件夹；文件夹名成为顶层目录 */
@@ -70,7 +70,7 @@ object UploadSource {
         val notes = ArrayList<String>()
         var truncated = false
         walk(ctx, root, treeId, name, 0, out, notes) { truncated = true }
-        Group(out.limit(notes, truncated), notes.joinToString(" · ").ifBlank { null })
+        Group(out.limit(notes, truncated), notes.joinToString("\n").ifBlank { null })
     }
 
     internal fun List<Entry>.limit(notes: MutableList<String>, truncated: Boolean = false): List<Entry> =

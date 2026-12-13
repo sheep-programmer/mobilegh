@@ -1177,6 +1177,7 @@ fun orderDownloadTargets(
     val ordered = candidates.filter { it.type == NodeType.Prefix }.sortedWith(
         compareBy<CdnNode>(
             { it.id in failedNodes },
+            { (latency[it.id] ?: 0L) < 0L },
             { speeds[it.id] == null },
             { -(speeds[it.id] ?: 0L) },
             { it.id != preferredId },

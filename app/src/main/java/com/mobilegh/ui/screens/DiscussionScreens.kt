@@ -104,6 +104,9 @@ import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trc
 import com.mobilegh.i18n.trf
 import com.mobilegh.ui.components.CompactSearchField
+import com.mobilegh.ui.components.Avatar
+import com.mobilegh.ui.components.IconText
+import com.mobilegh.ui.components.MetadataRow
 
 /** One retained pager per connection; filter changes replace its window and cancel old requests. */
 internal class DiscussionCursorPager<T>(
@@ -338,7 +341,8 @@ fun DiscussionsScreen(
                         slot = BrowseCache.slot<List<DiscussionPage<Discussion>>>(group, browseKey("list", category, answered)))
                 }
                 val allowed = repo.canWrite(canWrite && Session.token != null && !Session.authExpired)
-                val shown = discussions.items.filter { it.matches(query) }
+                val loaded = discussions.items
+                val shown = remember(loaded, query) { if (query.isBlank()) loaded else loaded.filter { it.matches(query) } }
                 val listState = rememberLazyListState()
                 ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState) {
                     item {
@@ -354,20 +358,25 @@ fun DiscussionsScreen(
                                 GhButton(tr("新讨论"), enabled = allowed && categories.items.isNotEmpty()) { composing = true }
                             }
                             CursorFooter(categories, tr("加载更多分类"), tr("分类"))
-                            CompactSearchField(query, { query = it }, tr("搜索已加载讨论"))
-                            Text(trf("搜索标题、作者、分类和编号 · 已加载 {0}/{1}", discussions.items.size, discussions.totalCount), color = g.fgMuted, fontSize = 12.sp)
+                            CompactSearchField(query, { query = it }, tr("搜索已加载讨论"), hint = tr("搜索标题、作者、分类或编号"))
                             if (!allowed) Text(if (repo.archived) tr("仓库已归档，仅可阅读") else tr("当前账号仅可阅读讨论"), color = g.fgMuted, fontSize = 12.sp)
                         }
-                        Chips(listOf(tr("全部"), tr("未解答"), tr("已解答")), answeredFilter) { answeredFilter = it }
-                        HDivider(Modifier.padding(top = 8.dp))
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Chips(listOf(tr("全部"), tr("未解答"), tr("已解答")), answeredFilter, Modifier.weight(1f)) { answeredFilter = it }
+                            if (discussions.loaded) {
+                                val counter = when {
+                                    query.isNotBlank() -> trf("匹配 {0}/{1}", shown.size, loaded.size)
+                                    discussions.totalCount > loaded.size -> trf("已加载 {0}/{1}", loaded.size, discussions.totalCount)
+                                    else -> trf("共 {0} 条", loaded.size)
+                                }
+                                Text(counter, Modifier.padding(end = 16.dp), fontSize = 12.sp, color = g.fgMuted)
+                            }
+                        }
+                        HDivider(Modifier.padding(top = 12.dp))
                     }
                     items(shown, key = { it.id }) { discussion ->
-                        Column(Modifier.fillMaxWidth().clickable {
+                        DiscussionRow(discussion) {
                             nav.push(Screen.DiscussionDetail(owner, name, discussion.number))
-                        }.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(discussion.title, color = g.fg, fontWeight = FontWeight.SemiBold, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                            DiscussionStats(discussion, "#${discussion.number} · ${discussion.category.name}")
-                            Text("${discussion.author?.login ?: "ghost"} · ${relTime(discussion.updatedAt)}${if (discussion.answered) tr(" · 已解答") else ""}${if (discussion.closed) tr(" · 已关闭") else ""}${if (discussion.locked) tr(" · 已锁定") else ""}", color = g.fgMuted, fontSize = 12.sp)
                         }
                         HDivider()
                     }
@@ -576,7 +585,7 @@ fun DiscussionDetailScreen(
                 item(key = "header") {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(discussion.title, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
-                        DiscussionStats(discussion, discussion.category.name)
+                        DiscussionStats(discussion, detail = true)
                     }
                 }
                 item(key = "body") {
@@ -847,14 +856,47 @@ private fun DiscussionComposeDialog(
     }
 }
 
-/** 分类 + 评论数 + 点赞数 + 解答状态，图标与列表其他元信息一致 */
 @Composable
-private fun DiscussionStats(discussion: Discussion, lead: String) {
+private fun DiscussionRow(discussion: Discussion, onClick: () -> Unit) {
     val g = Gh.c
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(lead, color = g.fgMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        com.mobilegh.ui.components.IconText(R.drawable.oc_comment, discussion.commentCount.toString())
-        com.mobilegh.ui.components.IconText(R.drawable.oc_arrow_up, discussion.upvoteCount.toString())
-        if (discussion.answered) com.mobilegh.ui.components.IconText(R.drawable.oc_check_circle, tr("已解答"), g.success)
+    Column(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(discussion.title, color = g.fg, fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        DiscussionStats(discussion, detail = false)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                val author = discussion.author
+                if (!author?.avatarUrl.isNullOrBlank()) {
+                    Avatar(author.avatarUrl, 18.dp)
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(author?.login ?: "ghost", Modifier.weight(1f, fill = false), fontSize = 12.sp, color = g.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(relTime(discussion.updatedAt), Modifier.padding(start = 10.dp), fontSize = 12.sp, color = g.fgMuted)
+            }
+            DiscussionCounts(discussion)
+        }
     }
+}
+
+@Composable
+private fun DiscussionStats(discussion: Discussion, detail: Boolean) {
+    val g = Gh.c
+    MetadataRow {
+        if (!detail) Text("#${discussion.number}")
+        Text(discussion.category.name, Modifier.background(g.neutralMuted, RoundedCornerShape(6.dp)).padding(horizontal = 7.dp, vertical = 2.dp),
+            fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (discussion.answered) IconText(R.drawable.oc_check_circle, tr("已解答"), g.success)
+        if (detail) DiscussionCounts(discussion) else {
+            if (discussion.closed) Text(tr("已关闭"))
+            if (discussion.locked) IconText(R.drawable.oc_lock, tr("已锁定"))
+        }
+    }
+}
+
+@Composable
+private fun DiscussionCounts(discussion: Discussion) {
+    IconText(R.drawable.oc_comment, discussion.commentCount.toString())
+    IconText(R.drawable.oc_arrow_up, discussion.upvoteCount.toString())
 }

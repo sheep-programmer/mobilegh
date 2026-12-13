@@ -12,6 +12,41 @@ import org.junit.Test
 class SlowDownloadTest {
     private val mb = 1024L * 1024L
 
+    @Test fun simultaneousDownloadsHaveIndependentIdleTimersAfterProgress() {
+        val idle = DownloadPace(mb, 0)
+        val active = DownloadPace(0, 0)
+        for (tick in 1..15L) {
+            idle.sample(tick * 500, 2 * mb)
+            active.sample(tick * 500, tick * mb)
+            assertEquals(tick >= 12, idle.stalled(hasNext = true, retried = false))
+            assertFalse(active.stalled(hasNext = true, retried = false))
+        }
+        idle.sample(8_000, 3 * mb)
+        assertFalse(idle.stalled(hasNext = true, retried = false))
+        assertEquals(2 * mb, active.speed)
+    }
+
+    @Test fun noProgressWhileWaitingForHeadersIsBoundedEvenWithNoMirrors() {
+        val pace = DownloadPace(0, 0)
+        pace.sample(5_500, 0)
+        assertTrue(pace.stalled(hasNext = true, retried = false))
+        assertFalse(pace.stalled(hasNext = false, retried = false))
+        pace.sample(8_000, 0)
+        assertTrue(pace.stalled(hasNext = false, retried = false))
+        assertFalse(pace.stalled(hasNext = false, retried = true))
+        pace.sample(12_000, 0)
+        assertTrue(pace.stalled(hasNext = false, retried = true))
+    }
+
+    @Test fun resumedBytesDoNotInflateTheMeasuredSpeedAndNearCompleteDownloadsStayPut() {
+        val pace = DownloadPace(50 * mb, 0)
+        for (tick in 1..15L) pace.sample(tick * 1_000, 50 * mb + tick * 1024L)
+        assertEquals(1024L, pace.speed)
+        assertFalse(pace.slow(50 * mb + 20 * 1024L, hasNext = true))
+        for (tick in 16..30L) pace.sample(tick * 1_000, 50 * mb + tick * 1024L)
+        assertTrue(pace.slow(55 * mb, hasNext = true))
+    }
+
     @Test fun fastDownloadIsLeftAlone() {
         assertFalse(isSlowDownload(windowMs = SLOW_WINDOW_MS, windowBytes = 20 * mb, remainingBytes = null, hasNextCandidate = true))
     }

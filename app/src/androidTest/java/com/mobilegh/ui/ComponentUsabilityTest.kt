@@ -19,6 +19,10 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.data.Reactions
+import com.mobilegh.nav.Loader
+import com.mobilegh.ui.components.ErrorState
+import com.mobilegh.ui.components.GhTopTabBar
+import com.mobilegh.ui.components.LoadBox
 import com.mobilegh.ui.components.CardDropdownMenu
 import com.mobilegh.ui.components.DropdownButton
 import com.mobilegh.ui.components.GhButton
@@ -39,6 +43,58 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ComponentUsabilityTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun failedLoadCanBeRetriedOnceAndReplacedWithContent() {
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        compose.setContent {
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            val loader = androidx.compose.runtime.remember {
+                Loader(scope) { force ->
+                    attempts.incrementAndGet()
+                    if (!force) error("Unavailable")
+                    "Loaded"
+                }
+            }
+            androidx.compose.runtime.LaunchedEffect(loader) { loader.load() }
+            MobileGhTheme { LoadBox(loader) { androidx.compose.material3.Text(it) } }
+        }
+        compose.waitUntil(5_000) { compose.onNodeWithText("重试").isDisplayed() }
+        compose.onNodeWithText("重试").performClick()
+        compose.waitUntil(5_000) { compose.onNodeWithText("Loaded").isDisplayed() }
+        compose.onNodeWithText("重试").assertDoesNotExist()
+        assertEquals(2, attempts.get())
+    }
+
+    @Test fun authorizationAndRetryUseIndependentActions() {
+        var retried = 0
+        var authorized = 0
+        compose.setContent {
+            MobileGhTheme {
+                ErrorState("Unavailable", Modifier, { retried++ }, "Authorize") { authorized++ }
+            }
+        }
+        compose.onNodeWithText("Authorize").performClick()
+        compose.runOnIdle { assertEquals(1, authorized); assertEquals(0, retried) }
+        compose.onNodeWithText("重试").performClick()
+        compose.runOnIdle { assertEquals(1, authorized); assertEquals(1, retried) }
+    }
+
+    @Test fun selectedTabFollowsProgrammaticChangesOnNarrowScreens() {
+        val selected = mutableStateOf(0)
+        val labels = List(9) { "Category $it" }
+        compose.setContent {
+            MobileGhTheme {
+                GhTopTabBar(labels, selected.value, Modifier.width(192.dp)) { selected.value = it }
+            }
+        }
+        compose.onNodeWithText(labels.first()).assertIsDisplayed().assertIsSelected()
+        compose.runOnIdle { selected.value = labels.lastIndex }
+        compose.waitUntil(5_000) { compose.onNodeWithText(labels.last()).isDisplayed() }
+        compose.onNodeWithText(labels.last()).assertIsSelected()
+        compose.runOnIdle { selected.value = 0 }
+        compose.waitUntil(5_000) { compose.onNodeWithText(labels.first()).isDisplayed() }
+        compose.onNodeWithText(labels.first()).assertIsSelected()
+    }
 
     @Test fun repositoryMenuShowsAllElevenActionsWhenTheyFit() {
         val labels = listOf("刷新", "复制链接", "分享", "在浏览器打开", "克隆地址…", "下载源码 zip",

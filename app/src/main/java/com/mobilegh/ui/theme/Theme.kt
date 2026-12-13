@@ -1,6 +1,7 @@
 package com.mobilegh.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -9,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -167,15 +169,21 @@ object Gh {
 
 val Mono = FontFamily.Monospace
 
-/** 统一的圆角与间距：页面内容左右 16dp，卡片 8dp 圆角，按钮 6dp，标签胶囊用 50% */
 object Dimens {
-    val page = 16.dp
+    val pagePadding = 16.dp
+    val cardPadding = 12.dp
+    val cardRadius = 10.dp
     val radiusSmall = 6.dp
     val radius = 8.dp
-    val radiusLarge = 12.dp
 }
 
-/** 字号层级：页面标题 20 · 区块标题 16 · 列表标题 15 · 正文 14 · 次要 13 · 说明 12 · 角标 11 */
+val GhColors.navIndicator: Color
+    get() = when (accent) {
+        LightGh.accent -> Color(0xFFFD8C73)
+        DarkGh.accent -> Color(0xFFF78166)
+        else -> accent
+    }
+
 object TextSizes {
     val display = 24.sp
     val title = 20.sp
@@ -194,75 +202,71 @@ fun isDarkMode(): Boolean = when (Session.themeMode) {
     else -> isSystemInDarkTheme()
 }
 
-private object NoIndication : androidx.compose.foundation.IndicationNodeFactory {
-    override fun create(interactionSource: androidx.compose.foundation.interaction.InteractionSource): androidx.compose.ui.Modifier.Node {
-        return object : androidx.compose.ui.Modifier.Node() {}
-    }
-    override fun equals(other: Any?): Boolean = other === this
-    override fun hashCode(): Int = 0
+private val appTypography = Typography().run {
+    copy(
+        titleLarge = titleLarge.copy(fontWeight = FontWeight.SemiBold, fontSize = TextSizes.title, lineHeight = 26.sp),
+        titleMedium = titleMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = TextSizes.section, lineHeight = 22.sp, letterSpacing = 0.sp),
+        titleSmall = titleSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = TextSizes.body, lineHeight = 20.sp, letterSpacing = 0.sp),
+        bodyLarge = bodyLarge.copy(fontSize = TextSizes.item, lineHeight = 22.sp, letterSpacing = 0.sp),
+        bodyMedium = bodyMedium.copy(fontSize = TextSizes.body, lineHeight = 20.sp, letterSpacing = 0.sp),
+        bodySmall = bodySmall.copy(fontSize = TextSizes.caption, lineHeight = 16.sp, letterSpacing = 0.sp),
+        labelLarge = labelLarge.copy(fontSize = TextSizes.body, lineHeight = 20.sp, letterSpacing = 0.sp),
+        labelMedium = labelMedium.copy(fontSize = TextSizes.caption, lineHeight = 16.sp, letterSpacing = 0.sp),
+    )
 }
 
 @Composable
 fun MobileGhTheme(content: @Composable () -> Unit) {
     val dark = isDarkMode()
-    val g = withAccent(if (dark) DarkGh else LightGh, Session.accentStyle)
-    val onAccent = if (dark && Session.accentStyle != AccentStyle.Default) g.canvas else Color.White
+    val style = Session.accentStyle
+    val palette = remember(dark, style) { withAccent(if (dark) DarkGh else LightGh, style) }
+    val scheme = remember(palette) { palette.materialColors() }
+    CompositionLocalProvider(LocalGh provides palette) {
+        MaterialTheme(colorScheme = scheme, typography = appTypography, content = content)
+    }
+}
+
+private fun GhColors.materialColors(): ColorScheme {
+    val onAccent = if (dark) canvas else Color.White
     val base = if (dark) darkColorScheme() else lightColorScheme()
-    val scheme = base.copy(
-        primary = g.accent,
+    return base.copy(
+        primary = accent,
         onPrimary = onAccent,
-        primaryContainer = g.accentSubtle,
-        onPrimaryContainer = g.accent,
-        secondary = g.fgMuted,
-        secondaryContainer = g.neutralMuted,
-        onSecondaryContainer = g.fg,
-        background = g.canvas,
-        onBackground = g.fg,
-        surface = g.canvas,
-        onSurface = g.fg,
-        surfaceVariant = g.canvasSubtle,
-        onSurfaceVariant = g.fgMuted,
-        surfaceContainer = g.canvasSubtle,
-        surfaceContainerLow = g.canvas,
-        surfaceContainerLowest = g.canvas,
-        surfaceContainerHigh = g.canvasSubtle,
-        surfaceContainerHighest = g.canvasSubtle,
-        surfaceBright = g.canvasSubtle,
-        outline = g.border,
-        outlineVariant = g.borderMuted,
+        primaryContainer = accentSubtle,
+        onPrimaryContainer = accent,
+        secondary = fgMuted,
+        secondaryContainer = neutralMuted,
+        onSecondaryContainer = fg,
+        background = canvas,
+        onBackground = fg,
+        surface = canvas,
+        onSurface = fg,
+        surfaceVariant = canvasSubtle,
+        onSurfaceVariant = fgMuted,
+        surfaceContainer = canvasSubtle,
+        surfaceContainerLow = canvas,
+        surfaceContainerLowest = canvas,
+        surfaceContainerHigh = canvasSubtle,
+        surfaceContainerHighest = canvasSubtle,
+        surfaceBright = canvasSubtle,
+        outline = border,
+        outlineVariant = borderMuted,
         // 下面这些不映射就会沿用 Material 默认的紫色 / 粉色：tertiary 与 errorContainer 会出现在
         // Chip、Radio、进度条、对话框等组件里，surfaceTint 会给有阴影的面板染上紫色。
         // Primer 的界面是扁平的，所以 surfaceTint 置为透明。
-        tertiary = g.accent,
+        tertiary = accent,
         onTertiary = onAccent,
-        tertiaryContainer = g.accentSubtle,
-        onTertiaryContainer = g.accent,
-        error = g.danger,
-        onError = Color.White,
-        errorContainer = g.dangerSubtle,
-        onErrorContainer = g.danger,
+        tertiaryContainer = accentSubtle,
+        onTertiaryContainer = accent,
+        error = danger,
+        onError = onAccent,
+        errorContainer = dangerSubtle,
+        onErrorContainer = danger,
         surfaceTint = Color.Transparent,
-        inverseSurface = g.fg,
-        inverseOnSurface = g.canvas,
-        inversePrimary = g.accentSubtle,
+        inverseSurface = fg,
+        inverseOnSurface = canvas,
+        inversePrimary = accentSubtle,
     )
-    val t = Typography()
-    val typo = t.copy(
-        titleLarge = t.titleLarge.copy(fontWeight = FontWeight.SemiBold, fontSize = 20.sp),
-        titleMedium = t.titleMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 16.sp),
-        titleSmall = t.titleSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.sp),
-        bodyLarge = t.bodyLarge.copy(fontSize = 15.sp, lineHeight = 22.sp),
-        bodyMedium = t.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
-        bodySmall = t.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
-        labelMedium = t.labelMedium.copy(fontSize = 12.sp),
-    )
-    CompositionLocalProvider(LocalGh provides g) {
-        MaterialTheme(colorScheme = scheme, typography = typo) {
-            CompositionLocalProvider(androidx.compose.foundation.LocalIndication provides NoIndication) {
-                content()
-            }
-        }
-    }
 }
 
 internal fun withAccent(colors: GhColors, style: AccentStyle): GhColors {

@@ -163,7 +163,7 @@ private fun ProjectRow(p: ProjectSummary, onClick: () -> Unit) {
             }
             p.shortDescription?.let { Text(it, color = g.fgMuted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
             val parts = listOfNotNull("#${p.number}", p.itemCount?.let { "$it 个条目" }, p.updatedAt?.let { "更新于 ${relTime(it)}" })
-            Text(parts.joinToString(" · "), color = g.fgMuted, fontSize = 12.sp)
+            com.mobilegh.ui.components.MetadataRow { parts.forEach { Text(it) } }
         }
     }
 }
@@ -221,7 +221,7 @@ fun ProjectDetailScreen(id: String, title: String) {
         if (seeded.value != null && items.loaded && items.hasMore && !items.loading && items.error == null) items.loadMore()
     }
     Page(
-        d?.title ?: title, subtitle = d?.let { "项目 #${it.number}" + if (it.closed) " · 已关闭" else "" },
+        d?.title ?: title, subtitle = d?.let { "项目 #${it.number}" + if (it.closed) "（已关闭）" else "" },
         actions = {
             if (d != null && d.url.isNotBlank()) MoreMenu(listOf(
                 MenuAction("刷新") { project.refresh() },
@@ -323,7 +323,7 @@ private fun ProjectBody(
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (d.views.isNotEmpty() && view != null) {
-                    Dropdown(view.name.ifBlank { "视图 ${view.number}" }, d.views.map { "${it.name.ifBlank { "视图 ${it.number}" }} · ${layoutLabel(it.layout)}" }, {
+                    Dropdown(view.name.ifBlank { "视图 ${view.number}" }, d.views.map { "${it.name.ifBlank { "视图 ${it.number}" }} (${layoutLabel(it.layout)})" }, {
                         viewIndex = it
                         mode = null
                     }, Modifier.weight(1f, false))
@@ -344,7 +344,7 @@ private fun ProjectBody(
                     if (pager.loading) add("加载中…")
                     if (!d.viewerCanUpdate) add("只读")
                 }
-                Text(status.joinToString(" · "), Modifier.weight(1f), color = g.fgMuted, fontSize = 12.sp)
+                com.mobilegh.ui.components.MetadataRow(Modifier.weight(1f)) { status.forEach { Text(it) } }
                 if (canUpdate && !board) SectionActionChip("添加草稿") { addTarget = AddTarget(null) }
             }
             if (view?.layout == ProjectLayout.Roadmap && mode == null) Text("路线图视图暂以列表显示", color = g.fgMuted, fontSize = 12.sp)

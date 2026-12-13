@@ -749,7 +749,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                                 val reviewerLogin = e.user?.login
                                 Avatar(e.user?.avatarUrl, 20.dp, if (reviewerLogin != null) Modifier.clickable { nav.push(Screen.Profile(reviewerLogin)) } else Modifier)
                                 Spacer(Modifier.width(6.dp))
-                                Text("${e.user?.login ?: ""} $label · ${relTime(e.submittedAt)}", fontSize = 13.sp, color = g.fgMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text("${e.user?.login ?: ""} $label  ${relTime(e.submittedAt)}", fontSize = 13.sp, color = g.fgMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -1139,13 +1139,10 @@ private fun ThreadHeader(
             if (editable) OcButton(R.drawable.oc_pencil, onEditTitle, description = tr("编辑标题和正文"))
         }
         Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        com.mobilegh.ui.components.MetadataRow {
             StateBadge(st)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                trf("{0} 开启于 {1} · {2} 条评论", i.user?.login ?: "", relTime(i.createdAt), i.comments),
-                fontSize = 13.sp, color = g.fgMuted, maxLines = 2,
-            )
+            Text(trf("{0} 开启于 {1}", i.user?.login ?: "", relTime(i.createdAt)), fontSize = 13.sp)
+            com.mobilegh.ui.components.IconText(R.drawable.oc_comment, trf("{0} 条评论", i.comments))
         }
         if (pr != null) {
             Spacer(Modifier.height(12.dp))
@@ -1411,7 +1408,7 @@ private fun EditHistoryDialog(nodeId: String, title: String, onDismiss: () -> Un
                         ) {
                             val timeText = when {
                                 r.isDeleted -> trf("{0} 编辑于 {1}（已删除）", r.editor ?: "—", relTime(r.createdAt))
-                                i == 0 -> trf("{0} 编辑于 {1} · 最新", r.editor ?: "—", relTime(r.createdAt))
+                                i == 0 -> trf("{0} 编辑于 {1}（最新）", r.editor ?: "—", relTime(r.createdAt))
                                 else -> trf("{0} 编辑于 {1}", r.editor ?: "—", relTime(r.createdAt))
                             }
                             Text(timeText, fontSize = 12.sp, color = g.fgMuted)

@@ -1,6 +1,5 @@
 package com.mobilegh.ui.components
 
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.height
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
@@ -52,13 +51,11 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -74,13 +71,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.ui.theme.Gh
+import com.mobilegh.ui.theme.Dimens
+import com.mobilegh.ui.theme.navIndicator
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.unit.LayoutDirection
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import androidx.compose.ui.text.style.TextAlign
@@ -88,10 +89,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 
 /** 筛选标签选项（支持图标） */
 data class IconChipOption(
@@ -100,7 +97,6 @@ data class IconChipOption(
 )
 
 /** 可横向滑动且支持首部图标的筛选标签 */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun IconChips(
     options: List<IconChipOption>,
@@ -109,102 +105,66 @@ fun IconChips(
     enabled: Boolean = true,
     onSelect: (Int) -> Unit,
 ) {
+    FilterOptions(modifier, options.size, selected, enabled, onSelect, { options[it].label }, { options[it].icon })
+}
+
+@Composable
+fun Chips(options: List<String>, selected: Int, modifier: Modifier = Modifier, enabled: Boolean = true, onSelect: (Int) -> Unit) {
+    FilterOptions(modifier, options.size, selected, enabled, onSelect, { options[it] }, { null })
+}
+
+@Composable
+private fun FilterOptions(
+    modifier: Modifier,
+    count: Int,
+    selected: Int,
+    enabled: Boolean,
+    onSelect: (Int) -> Unit,
+    label: (Int) -> String,
+    icon: (Int) -> Int?,
+) {
     Row(
-        modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp),
+        modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Dimens.pagePadding),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        options.forEachIndexed { i, opt ->
-            val chipSelected = i == selected
-            val container by animateColorAsState(
-                if (chipSelected) (if (Gh.c.dark) Color(0xFF28303C) else Gh.c.accent.copy(alpha = 0.12f)) else Gh.c.canvasSubtle,
-                tween(180),
-                label = "icon-chip-container-$i",
-            )
-            val contentColor by animateColorAsState(
-                if (chipSelected) (if (Gh.c.dark) Gh.c.fg else Gh.c.accent) else Gh.c.fgMuted,
-                tween(180),
-                label = "icon-chip-content-$i",
-            )
-            val borderColor by animateColorAsState(
-                if (chipSelected) (if (Gh.c.dark) Color(0xFF444C56) else Gh.c.accent.copy(alpha = 0.4f)) else Gh.c.borderMuted,
-                tween(180),
-                label = "icon-chip-border-$i",
-            )
-            FilterChip(
-                selected = chipSelected,
-                onClick = { onSelect(i) },
-                enabled = enabled,
-                colors = FilterChipDefaults.filterChipColors(
-                    containerColor = container,
-                    labelColor = contentColor,
-                    selectedContainerColor = container,
-                    selectedLabelColor = contentColor,
-                ),
-                border = FilterChipDefaults.filterChipBorder(
-                    enabled = enabled,
-                    selected = chipSelected,
-                    borderColor = borderColor,
-                    selectedBorderColor = borderColor,
-                ),
-                leadingIcon = opt.icon?.let { ic ->
-                    { Oc(ic, contentColor, 14.dp) }
-                },
-                label = { Text(opt.label) },
-            )
+        repeat(count) { index ->
+            FilterOption(label(index), index == selected, enabled, icon(index)) { onSelect(index) }
         }
     }
 }
 
-/** 可横向滑动的筛选标签 */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun Chips(options: List<String>, selected: Int, modifier: Modifier = Modifier, enabled: Boolean = true, onSelect: (Int) -> Unit) {
-    // 与筛选页一致：标准筛选胶囊，选中项填充色，整行可横向滑动
-    Row(
-        modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        options.forEachIndexed { i, s ->
-            val chipSelected = i == selected
-            val container by animateColorAsState(
-                if (chipSelected) (if (Gh.c.dark) Color(0xFF28303C) else Gh.c.accent.copy(alpha = 0.12f)) else Gh.c.canvasSubtle,
-                tween(180),
-                label = "chip-container-$i",
-            )
-            val contentColor by animateColorAsState(
-                if (chipSelected) (if (Gh.c.dark) Gh.c.fg else Gh.c.accent) else Gh.c.fgMuted,
-                tween(180),
-                label = "chip-content-$i",
-            )
-            val borderColor by animateColorAsState(
-                if (chipSelected) (if (Gh.c.dark) Color(0xFF444C56) else Gh.c.accent.copy(alpha = 0.4f)) else Gh.c.borderMuted,
-                tween(180),
-                label = "chip-border-$i",
-            )
-            FilterChip(
-                selected = chipSelected,
-                onClick = { onSelect(i) },
-                enabled = enabled,
-                label = { Text(s) },
-                colors = FilterChipDefaults.filterChipColors(
-                    containerColor = container,
-                    labelColor = contentColor,
-                    selectedContainerColor = container,
-                    selectedLabelColor = contentColor,
-                ),
-                border = FilterChipDefaults.filterChipBorder(
-                    enabled = enabled,
-                    selected = chipSelected,
-                    borderColor = borderColor,
-                    selectedBorderColor = borderColor,
-                ),
-            )
-        }
-    }
+internal fun FilterOption(
+    text: String,
+    selected: Boolean,
+    enabled: Boolean = true,
+    icon: Int? = null,
+    onClick: () -> Unit,
+) {
+    val palette = Gh.c
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(Dimens.radiusSmall),
+        colors = FilterChipDefaults.filterChipColors(
+            containerColor = palette.canvas,
+            labelColor = palette.fgMuted,
+            selectedContainerColor = palette.accentSubtle,
+            selectedLabelColor = palette.accent,
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = enabled,
+            selected = selected,
+            borderColor = palette.border,
+            selectedBorderColor = palette.accent.copy(alpha = 0.38f),
+        ),
+        leadingIcon = icon?.let { resource ->
+            { Oc(resource, if (selected) palette.accent else palette.fgMuted, 14.dp) }
+        },
+        label = { Text(text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+    )
 }
 
 /** 下拉选择按钮；active 时以强调色显示（表示已设置筛选） */
@@ -231,27 +191,24 @@ fun Dropdown(
             scrollState = scrollState,
             modifier = Modifier.widthIn(min = 180.dp, max = 280.dp).menuScrollbar(open, scrollState),
             shape = RoundedCornerShape(12.dp),
-            containerColor = if (g.dark) Color(0xFF1C2128) else g.canvas,
-            border = BorderStroke(1.dp, g.borderMuted.copy(alpha = 0.5f)),
+            containerColor = if (g.dark) g.canvasSubtle else g.canvas,
+            border = BorderStroke(1.dp, g.border),
             shadowElevation = 0.dp,
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 options.forEachIndexed { i, s ->
                     val optDisplay = optionLabels?.getOrNull(i) ?: s
                     val optAliases = optionAliases?.getOrNull(i).orEmpty()
                     val isSelected = s == label || optDisplay == label
-                    val cardBg = if (isSelected) g.accent.copy(alpha = 0.12f) else g.canvasSubtle
-                    val cardBorder = if (isSelected) g.accent.copy(alpha = 0.35f) else g.borderMuted
                     val textFg = if (isSelected) g.accent else g.fg
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(cardBg)
-                            .border(1.dp, cardBorder, RoundedCornerShape(9.dp))
+                            .clip(RoundedCornerShape(Dimens.radiusSmall))
+                            .background(if (isSelected) g.accentSubtle else Color.Transparent)
                             .clickable(enabled = enabled) {
                                 open = false
                                 onSelect(i)
@@ -349,8 +306,8 @@ fun MultiSelectDropdown(
             scrollState = scrollState,
             modifier = Modifier.widthIn(min = 210.dp, max = 310.dp).menuScrollbar(open, scrollState),
             shape = RoundedCornerShape(12.dp),
-            containerColor = if (g.dark) Color(0xFF1C2128) else g.canvas,
-            border = BorderStroke(1.dp, g.borderMuted.copy(alpha = 0.5f)),
+            containerColor = if (g.dark) g.canvasSubtle else g.canvas,
+            border = BorderStroke(1.dp, g.border),
             shadowElevation = 0.dp,
         ) {
             Column(
@@ -435,16 +392,13 @@ fun MultiSelectDropdown(
 
                 options.forEach { opt ->
                     val isSelected = opt.id in tempSelected
-                    val cardBg = if (isSelected) g.accent.copy(alpha = 0.12f) else g.canvasSubtle
-                    val cardBorder = if (isSelected) g.accent.copy(alpha = 0.35f) else g.borderMuted
                     val textFg = if (isSelected) g.accent else g.fg
 
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(cardBg)
-                            .border(1.dp, cardBorder, RoundedCornerShape(9.dp))
+                            .clip(RoundedCornerShape(Dimens.radiusSmall))
+                            .background(if (isSelected) g.accentSubtle else Color.Transparent)
                             .clickable(enabled = enabled) {
                                 if (opt.id in tempSelected) {
                                     tempSelected.remove(opt.id)
@@ -522,7 +476,7 @@ fun MultiSelectDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = if (g.dark) Color(0xFF1C2128) else g.canvas,
+        containerColor = if (g.dark) g.canvasSubtle else g.canvas,
         titleContentColor = g.fg,
         textContentColor = g.fg,
         shape = RoundedCornerShape(16.dp),
@@ -729,34 +683,14 @@ fun DropdownButton(
     onClick: () -> Unit,
 ) {
     val g = Gh.c
-    val borderColor by animateColorAsState(
-        targetValue = if (active) g.accent.copy(alpha = 0.5f) else g.borderMuted,
-        animationSpec = tween(180),
-        label = "dropdown-border",
-    )
-    val containerColor by animateColorAsState(
-        targetValue = if (active) g.accent.copy(alpha = 0.08f) else Color.Transparent,
-        animationSpec = tween(180),
-        label = "dropdown-container",
-    )
-    val textColor by animateColorAsState(
-        targetValue = when {
-            !enabled -> g.fgMuted.copy(alpha = 0.55f)
-            active -> g.accent
-            else -> g.fg
-        },
-        animationSpec = tween(180),
-        label = "dropdown-text",
-    )
-    val chevronColor by animateColorAsState(
-        targetValue = when {
-            !enabled -> g.fgMuted.copy(alpha = 0.45f)
-            active -> g.accent
-            else -> g.fgMuted
-        },
-        animationSpec = tween(180),
-        label = "dropdown-chevron",
-    )
+    val borderColor = if (active) g.accent.copy(alpha = 0.5f) else g.border
+    val containerColor = if (active) g.accentSubtle else g.btnBg
+    val textColor = when {
+        !enabled -> g.fgMuted.copy(alpha = 0.55f)
+        active -> g.accent
+        else -> g.fg
+    }
+    val chevronColor = if (enabled && !active) g.fgMuted else textColor
     Box(modifier) {
         Box(
             modifier = Modifier
@@ -782,7 +716,7 @@ fun DropdownButton(
                     color = textColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.semantics {
+                    modifier = Modifier.weight(1f, fill = false).semantics {
                         if (!labelAliases.isNullOrEmpty()) {
                             set(SemanticsProperties.Text, listOf(AnnotatedString(label)) + labelAliases.map { AnnotatedString(it) })
                         }
@@ -855,42 +789,21 @@ fun MenuActionItem(
 ) {
     val g = Gh.c
     val iconRes = a.icon ?: inferActionIcon(a.text, a.danger)
-    val itemFg by animateColorAsState(
-        targetValue = when {
-            !a.enabled -> g.fgMuted.copy(alpha = 0.45f)
-            a.danger -> g.danger
-            else -> g.fg
-        },
-        animationSpec = tween(160),
-        label = "menu-action-text",
-    )
-    val iconFg by animateColorAsState(
-        targetValue = when {
-            !a.enabled -> g.fgMuted.copy(alpha = 0.45f)
-            a.danger -> g.danger
-            iconRes == R.drawable.oc_check -> g.success
-            else -> g.fgMuted
-        },
-        animationSpec = tween(160),
-        label = "menu-action-icon",
-    )
-    val itemBg by animateColorAsState(
-        targetValue = if (a.checked == true) g.accent.copy(alpha = 0.09f) else Color.Transparent,
-        animationSpec = tween(180),
-        label = "menu-action-container",
-    )
-    val itemBorder by animateColorAsState(
-        targetValue = if (a.checked == true) g.accent.copy(alpha = 0.24f) else Color.Transparent,
-        animationSpec = tween(180),
-        label = "menu-action-border",
-    )
-
+    val itemFg = when {
+        !a.enabled -> g.fgMuted.copy(alpha = 0.45f)
+        a.danger -> g.danger
+        else -> g.fg
+    }
+    val iconFg = when {
+        !a.enabled || a.danger -> itemFg
+        iconRes == R.drawable.oc_check -> g.success
+        else -> g.fgMuted
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(itemBg)
-            .border(1.dp, itemBorder, RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(Dimens.radiusSmall))
+            .background(if (a.checked == true) g.accentSubtle else Color.Transparent)
             .semantics(mergeDescendants = true) {
                 if (!a.enabled) disabled()
             }
@@ -946,8 +859,8 @@ fun CardDropdownMenu(
         scrollState = scrollState,
         modifier = modifier.widthIn(min = 200.dp, max = 280.dp),
         shape = RoundedCornerShape(12.dp),
-        containerColor = if (g.dark) Color(0xFF1C2128) else g.canvas,
-        border = BorderStroke(1.dp, g.borderMuted.copy(alpha = 0.5f)),
+        containerColor = if (g.dark) g.canvasSubtle else g.canvas,
+        border = BorderStroke(1.dp, g.border),
         shadowElevation = 0.dp,
     ) {
         Column(
@@ -1092,22 +1005,20 @@ fun Segmented(
     onSelect: (Int) -> Unit,
 ) {
     val g = Gh.c
-    val trackBg = if (g.dark) Color(0xFF161B22) else Color(0xFFEFF1F4)
-    val selectedBg = if (g.dark) Color(0xFF28303C) else Color.White
-    val selectedBorder = if (g.dark) Color(0xFF38434F) else Color(0xFFD0D7DE)
+    val trackBg = g.canvasSubtle
+    val selectedBg = if (g.dark) g.btnBg else g.canvas
+    val selectedBorder = g.border
     val hasSelection = selected in options.indices
     val targetIndex = if (hasSelection) selected.toFloat() else 0f
     val indicatorIndex by animateFloatAsState(
         targetValue = targetIndex,
-        animationSpec = if (animateSelection) androidx.compose.animation.core.spring(
-            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
-            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
-        ) else snap(),
+        animationSpec = if (animateSelection) tween(160) else snap(),
         label = "segment-indicator",
     )
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
+            .selectableGroup()
             .background(trackBg)
             .border(1.dp, g.borderMuted, RoundedCornerShape(8.dp))
             .padding(2.dp)
@@ -1116,7 +1027,8 @@ fun Segmented(
                 val count = options.size
                 val gapPx = 2.dp.toPx()
                 val segWidth = ((size.width - gapPx * (count - 1)) / count).coerceAtLeast(0f)
-                val left = (segWidth + gapPx) * indicatorIndex
+                val position = if (layoutDirection == LayoutDirection.Rtl) count - 1 - indicatorIndex else indicatorIndex
+                val left = (segWidth + gapPx) * position.coerceIn(0f, count - 1f)
                 val corner = CornerRadius(6.dp.toPx())
                 val strokeWidth = 1.dp.toPx()
                 drawRoundRect(
@@ -1141,11 +1053,11 @@ fun Segmented(
     ) {
         options.forEachIndexed { i, label ->
             val isSelected = i == selected
-            val textColor by animateColorAsState(
-                targetValue = if (isSelected) (if (g.dark) Color.White else g.accent) else g.fgMuted,
-                animationSpec = if (animateSelection) tween(180) else snap(),
-                label = "segment-text",
-            )
+            val textColor = when {
+                !enabled -> g.fgMuted.copy(alpha = 0.55f)
+                isSelected -> g.fg
+                else -> g.fgMuted
+            }
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -1154,8 +1066,6 @@ fun Segmented(
                         selected = isSelected,
                         enabled = enabled,
                         role = Role.Tab,
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
                     ) { onSelect(i) }
                     .padding(vertical = 6.dp, horizontal = 4.dp),
                 contentAlignment = Alignment.Center,
@@ -1183,50 +1093,42 @@ fun GhTopTabBar(
     tabAliases: List<List<String>>? = null,
     onSelect: (Int) -> Unit,
 ) {
-    val g = Gh.c
+    val palette = Gh.c
+    val reveal = remember { BringIntoViewRequester() }
+    LaunchedEffect(selected, tabs.size) {
+        if (selected in tabs.indices) reveal.bringIntoView()
+    }
     Column(modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup().padding(horizontal = 6.dp),
         ) {
             tabs.forEachIndexed { index, title ->
-                val isSelected = index == selected
-                val indicatorScale by animateFloatAsState(
-                    if (isSelected) 1f else 0f,
-                    androidx.compose.animation.core.spring(
-                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
-                        stiffness = androidx.compose.animation.core.Spring.StiffnessMedium,
-                    ),
-                    label = "tab-indicator",
-                )
+                val active = index == selected
                 val aliases = tabAliases?.getOrNull(index).orEmpty()
-                Column(
-                    modifier = Modifier
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) { onSelect(index) }
-                        .padding(top = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                val progress by animateFloatAsState(if (active) 1f else 0f, tween(150), label = "tab-indicator")
+                Box(
+                    Modifier.then(if (active) Modifier.bringIntoViewRequester(reveal) else Modifier)
+                        .heightIn(min = 48.dp)
+                        .selectable(selected = active, role = Role.Tab) { onSelect(index) }
+                        .drawBehind {
+                            if (progress <= 0f) return@drawBehind
+                            val width = (size.width - 8.dp.toPx()).coerceAtLeast(0f) * progress
+                            val height = 2.dp.toPx()
+                            drawRoundRect(palette.navIndicator, Offset((size.width - width) / 2, size.height - height),
+                                Size(width, height), CornerRadius(height / 2))
+                        }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = title,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (isSelected) g.accent else g.fgMuted,
-                        modifier = Modifier.padding(bottom = 8.dp).semantics {
+                        title, fontSize = 14.sp, maxLines = 1,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (active) palette.fg else palette.fgMuted,
+                        modifier = Modifier.semantics {
                             if (aliases.isNotEmpty()) {
                                 set(SemanticsProperties.Text, listOf(AnnotatedString(title)) + aliases.map { AnnotatedString(it) })
                             }
                         },
-                    )
-                    Box(
-                        Modifier
-                            .height(2.5.dp)
-                            .width(36.dp)
-                            .graphicsLayer { scaleX = indicatorScale }
-                            .clip(RoundedCornerShape(1.dp))
-                            .background(g.accent)
                     )
                 }
             }
@@ -1370,7 +1272,7 @@ fun GhDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(dismissOnClickOutside = dismissOnClickOutside),
-        containerColor = if (g.dark) Color(0xFF1C2128) else g.canvas,
+        containerColor = if (g.dark) g.canvasSubtle else g.canvas,
         titleContentColor = g.fg,
         textContentColor = g.fg,
         shape = RoundedCornerShape(16.dp),

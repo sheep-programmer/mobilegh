@@ -88,6 +88,12 @@ class DownloadTargetsTest {
         )
     }
 
+    @Test fun failedProbeOutweighsAnOldSpeedMeasurementAndPreferredNode() {
+        val targets = order(listOf(nodeA, nodeB, nodeC), latency = mapOf("a" to -1L, "b" to 280L),
+            speeds = mapOf("a" to 5_000_000L))
+        assertEquals(listOf("b", "c", "a", "direct"), targets)
+    }
+
     @Test fun prefixNodeKeepsTheOriginalUrlAsItsPath() {
         val targets = orderDownloadTargets(listOf(nodeA), url, emptyMap(), emptySet(), "a", direct)
         assertEquals(

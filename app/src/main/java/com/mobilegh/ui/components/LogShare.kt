@@ -13,15 +13,24 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.Writer
 
 /** 日志内容只写入 EXTRA_STREAM 指向的 .log 文件，不再塞进有长度限制的 EXTRA_TEXT。 */
 fun Context.shareLog(scope: CoroutineScope, kind: String, content: suspend () -> String) {
+    shareLogFile(scope, kind) { directory -> LogExport.write(directory, kind, content()) }
+}
+
+internal fun Context.shareLogStream(scope: CoroutineScope, kind: String, content: (Writer) -> Unit) {
+    shareLogFile(scope, kind) { directory -> LogExport.write(directory, kind, content) }
+}
+
+private fun Context.shareLogFile(scope: CoroutineScope, kind: String, create: suspend (File) -> File) {
     scope.launch {
         try {
             val file = withContext(Dispatchers.IO) {
-                LogExport.write(File(cacheDir, "log-exports"), kind, content())
+                create(File(cacheDir, "log-exports"))
             }
-            val uri = FileProvider.getUriForFile(this@shareLog, packageName + ".fileprovider", file)
+            val uri = FileProvider.getUriForFile(this@shareLogFile, packageName + ".fileprovider", file)
             val send = Intent(Intent.ACTION_SEND)
                 .setType("text/plain")
                 .putExtra(Intent.EXTRA_STREAM, uri)

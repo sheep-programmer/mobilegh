@@ -121,7 +121,7 @@ class ScrollTopAndPillTest {
                 Box(Modifier.fillMaxSize()) { DownloadPill(3, 0) {} }
             }
         }
-        val pill = compose.onNodeWithText("下载中 · 3")
+        val pill = compose.onNodeWithText("下载中 (3)")
         val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
         val before = pill.fetchSemanticsNode().boundsInRoot
 

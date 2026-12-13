@@ -184,7 +184,7 @@ fun EditFileScreen(owner: String, name: String, ref: String?, path: String?, dir
     else "https://github.com/$owner/$name/edit/${ref ?: t?.repo?.defaultBranch ?: "HEAD"}/$path"
     Page(
         title = if (creating) tr("新建文件") else trf("编辑 {0}", path?.substringAfterLast('/').orEmpty()),
-        subtitle = "${t?.baseRef ?: ref ?: tr("默认分支")} · ${if (creating) "$owner/$name" else path}",
+        subtitle = "${t?.baseRef ?: ref ?: tr("默认分支")}  ${if (creating) "$owner/$name" else path}",
         onBack = { if (dirty) leaving = true else nav.pop() },
         actions = { OcButton(R.drawable.oc_check, { commitOpen = true }, g.accent, enabled = canCommit) },
         bottomBar = {
@@ -197,7 +197,7 @@ fun EditFileScreen(owner: String, name: String, ref: String?, path: String?, dir
                         var line = 1
                         for (k in 0 until caret) if (v.text[k] == '\n') line++
                         Text(
-                            trf("{0} 行 · 第 {1} 行 · {2}", RepoWrite.lineCount(v.text), line, fmtSize(v.text.length.toLong())) + (if (e.crlf) " · CRLF" else "") + (if (dirty) tr(" · 已修改") else ""),
+                            trf("第 {1} 行，共 {0} 行  {2}", RepoWrite.lineCount(v.text), line, fmtSize(v.text.length.toLong())) + (if (e.crlf) "  CRLF" else "") + (if (dirty) tr("（已修改）") else ""),
                             fontSize = 12.sp, color = g.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         if (tooLarge) Text(tr("文件较大，草稿不会保存在本机"), fontSize = 11.sp, color = g.attention)

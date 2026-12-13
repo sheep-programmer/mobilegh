@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -37,14 +38,21 @@ class AppLogThreadingTest {
 
     @Test fun clearDoesNotResurrectAnAlreadyQueuedBackgroundEntry() {
         val message = "queued before clear fixture"
+        val afterClear = "after clear fixture ${System.nanoTime()}"
         compose.runOnUiThread {
             val worker = thread(name = "fixture-okhttp-clear") { AppLog.info("test", message) }
             worker.join(10_000)
             assertTrue("background logger did not finish", !worker.isAlive)
             AppLog.clear()
+            AppLog.info("test", afterClear)
         }
+        compose.waitUntil(10_000) { AppLog.entries.any { it.message == afterClear } }
         compose.runOnIdle {
             assertTrue("cleared entry returned to Compose state", AppLog.entries.none { it.message == message })
         }
+        val filter = LogFilter("test", "clear fixture")
+        assertEquals(afterClear, AppLog.page(filter, 10).entries.single().message)
+        val text = buildString { AppLog.export(filter, this) }
+        assertTrue(afterClear in text && message !in text)
     }
 }

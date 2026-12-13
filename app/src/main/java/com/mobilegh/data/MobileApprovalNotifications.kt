@@ -69,7 +69,7 @@ object MobileApprovalNotifications {
         channels(context)
         if (!allowed(context)) return false
         val notification = NotificationCompat.Builder(context, REQUEST_CHANNEL).setSmallIcon(R.drawable.oc_shield_lock)
-            .setContentTitle(tr("GitHub 验证请求")).setContentText(trf("@{0} · 点击输入浏览器显示的数字", device.login))
+            .setContentTitle(tr("GitHub 验证请求")).setContentText(trf("@{0}，点击输入浏览器显示的数字", device.login))
             .setContentIntent(intent(context, request.id)).setAutoCancel(true).setOnlyAlertOnce(true)
             .setTimeoutAfter(120_000).setPriority(NotificationCompat.PRIORITY_DEFAULT).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setCategory(NotificationCompat.CATEGORY_STATUS).build()

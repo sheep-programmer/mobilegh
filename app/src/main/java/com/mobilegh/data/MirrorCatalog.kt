@@ -47,7 +47,7 @@ internal object MirrorCatalog {
             if ('@' in address.removePrefix("https://").substringBefore('/')) return null
             val base = url.toString().trimEnd('/')
             if (!addresses.add(base)) return null
-            nodes.add(CdnNode(id, name, type, if (type == NodeType.Prefix) "$base/" else base))
+            nodes.add(CdnNode(id, name.replace(" · ", " "), type, if (type == NodeType.Prefix) "$base/" else base))
         }
         return nodes.toList()
     }

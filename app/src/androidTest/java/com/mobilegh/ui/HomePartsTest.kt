@@ -5,9 +5,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -15,24 +19,37 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.isRoot
 import java.io.File
 import android.graphics.Bitmap
+import com.mobilegh.data.BuiltinShortcut
 import com.mobilegh.data.GitHubStarList
 import com.mobilegh.data.Event
 import com.mobilegh.data.EventActor
 import com.mobilegh.data.EventRepo
 import com.mobilegh.data.FavoriteRepo
+import com.mobilegh.data.HomeLayout
+import com.mobilegh.data.IssueQuery
+import com.mobilegh.data.SavedSearch
+import com.mobilegh.data.ShortcutSlot
+import com.mobilegh.data.UserStatus
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import com.mobilegh.nav.LocalEntry
+import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Navigator
 import com.mobilegh.nav.RepoKind
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.Tab
 import com.mobilegh.data.Session
 import com.mobilegh.data.User
+import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.screens.HomeAchievementsRow
 import com.mobilegh.ui.screens.HomeCustomizeScreen
+import com.mobilegh.ui.screens.HomeFavoriteRow
+import com.mobilegh.ui.screens.HomeProfileDialog
 import com.mobilegh.ui.screens.HomeScreen
+import com.mobilegh.ui.screens.HomeSectionHeader
+import com.mobilegh.ui.screens.HomeStarListsSection
+import com.mobilegh.ui.screens.HomeWorkGrid
 import com.mobilegh.ui.screens.ExploreScreen
 import com.mobilegh.ui.screens.FreeDraggableFavoritesList
 import com.mobilegh.ui.screens.NewShortcutScreen
@@ -54,6 +71,111 @@ class HomePartsTest {
     private val nav = Navigator()
     private val list = GitHubStarList("list-1", "Learning", "", false, "learning", "mona", 8)
     @After fun dispose() { compose.runOnUiThread { nav.dispose() } }
+
+    @Test fun workGridKeepsFourColumnsAndHonorsSavedSlotsAtLargeFont() {
+        val layout = mutableStateOf(HomeLayout())
+        val search = SavedSearch("reviews", "Mobile review requests", query = IssueQuery(pulls = true))
+        compose.setContent {
+            MobileGhTheme {
+                CompositionLocalProvider(LocalNav provides nav, LocalDensity provides Density(LocalDensity.current.density, 1.6f)) {
+                    Column(Modifier.width(320.dp)) { HomeWorkGrid("mona", layout.value, 125) }
+                }
+            }
+        }
+        fun bounds(label: String) = compose.onNodeWithContentDescription("打开$label").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val firstRow = listOf("动态", "Issues", "Pull Requests", "稍后阅读").map { bounds(it) }
+        assertTrue(firstRow.all { it.top == firstRow.first().top })
+        assertTrue(firstRow.zipWithNext().all { (left, right) -> left.right <= right.left })
+        assertTrue(bounds("仓库").top >= firstRow.maxOf { it.bottom })
+        compose.onNodeWithContentDescription("打开收藏夹").assertDoesNotExist()
+        compose.onNodeWithContentDescription("打开Star 列表").assertDoesNotExist()
+
+        val visible = listOf(HomeLayout.searchSlotId(search.id), BuiltinShortcut.Lists.id, BuiltinShortcut.Favorites.id, BuiltinShortcut.Invitations.id)
+        val hidden = BuiltinShortcut.entries.filterNot { it.id in visible }.map { ShortcutSlot(it.id, visible = false) }
+        compose.runOnIdle {
+            layout.value = HomeLayout(shortcuts = visible.map { ShortcutSlot(it) } + hidden, searches = listOf(search))
+        }
+        assertTrue(bounds(search.name).left < bounds("Star 列表").left)
+        assertTrue(bounds("Star 列表").left < bounds("收藏夹").left)
+        compose.onNodeWithContentDescription("打开待处理邀请").assert(hasStateDescription("125"))
+        compose.onNodeWithContentDescription("打开动态").assertDoesNotExist()
+        compose.onNodeWithContentDescription("打开${search.name}").performClick()
+        compose.runOnIdle {
+            assertEquals(Screen.MyIssues(true, search.query), nav.top.screen)
+            layout.value = HomeLayout(shortcuts = BuiltinShortcut.entries.map { ShortcutSlot(it.id, visible = false) })
+        }
+        compose.onNodeWithText("所有快捷入口都已隐藏", substring = true).assertIsDisplayed()
+    }
+
+    @Test fun favoritesHeaderWrapsActionsWithoutCrowdingOutTheHeading() {
+        val actions = listOf("同步", "添加", "整理", "全部")
+        var selected = ""
+        compose.setContent {
+            MobileGhTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                    Column(Modifier.width(280.dp)) {
+                        HomeSectionHeader("收藏夹") {
+                            actions.forEach { label -> SectionActionChip(label) { selected = label } }
+                        }
+                    }
+                }
+            }
+        }
+        val title = compose.onNodeWithText("收藏夹").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        actions.forEach { label ->
+            val action = compose.onNodeWithText(label).assertIsDisplayed()
+            val bounds = action.fetchSemanticsNode().boundsInRoot
+            assertTrue(bounds.left >= title.right || bounds.top >= title.bottom)
+            action.performClick()
+            compose.runOnIdle { assertEquals(label, selected) }
+        }
+    }
+
+    @Test fun favoriteMenuAndLongPressOperateOnTheSameRepository() {
+        var opens = 0
+        var moved = 0
+        var removed = false
+        compose.setContent {
+            MobileGhTheme {
+                HomeFavoriteRow(
+                    FavoriteRepo("octo", "mobile"), canUp = false, canDown = true,
+                    onOpen = { opens++ }, onMove = { moved = it }, onRemove = { removed = true },
+                )
+            }
+        }
+        compose.onNodeWithText("mobile").performClick()
+        compose.onNodeWithContentDescription("调整收藏 octo/mobile").performClick()
+        compose.onNodeWithText("上移").assertDoesNotExist()
+        compose.onNodeWithText("下移").performClick()
+        compose.onNodeWithText("mobile").performTouchInput { longClick() }
+        compose.onNodeWithText("移出收藏").performClick()
+        compose.runOnIdle {
+            assertEquals(1, opens)
+            assertEquals(1, moved)
+            assertTrue(removed)
+        }
+    }
+
+    @Test fun largeProfileKeepsBusyStatusAndProfileActionReachable() {
+        val actions = mutableListOf<String>()
+        compose.setContent {
+            MobileGhTheme {
+                CompositionLocalProvider(LocalNav provides nav, LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                    HomeProfileDialog(
+                        login = "mona", user = User(login = "mona", name = "A long display name for a small screen"),
+                        avatar = null, status = UserStatus(indicatesLimitedAvailability = true),
+                        onSetStatus = { actions.add("status") },
+                        onViewProfile = { actions.add("profile") },
+                        onDismiss = { actions.add("dismiss") },
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("@mona").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("忙碌").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithText("查看个人主页").performScrollTo().assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(listOf("dismiss", "status", "dismiss", "profile"), actions) }
+    }
 
     @Test fun favoriteCanBeDraggedAcrossSeveralSlotsAndBackWithoutExtraMoves() {
         val favorites = androidx.compose.runtime.mutableStateOf(List(5) { FavoriteRepo("octo", "repo-$it") })
@@ -105,29 +227,71 @@ class HomePartsTest {
         compose.onNodeWithContentDescription("打开列表 Learning").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(Screen.StarLists("mona", "list-1"), nav.top.screen) }
     }
+    @Test fun starPreviewKeepsEightListsAndOpensTheFullCatalog() {
+        val catalog = (1..9).map { number -> list.copy(id = "list-$number", name = "List $number") }
+        compose.setContent {
+            MobileGhTheme {
+                Column(Modifier.width(320.dp)) {
+                    HomeStarListsSection(
+                        catalog, error = null, onList = {},
+                        onAll = { nav.push(Screen.StarLists("mona")) }, onCreate = {}, onRetry = {},
+                    )
+                }
+            }
+        }
+        val preview = compose.onNode(hasScrollAction())
+        preview.performScrollToNode(hasContentDescription("打开列表 List 8"))
+        compose.onNodeWithContentDescription("打开列表 List 8").assertIsDisplayed()
+        preview.performScrollToNode(hasContentDescription("打开 Star 列表"))
+        compose.onNodeWithContentDescription("打开列表 List 9").assertDoesNotExist()
+        compose.onNodeWithText("9 个列表").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(Screen.StarLists("mona"), nav.top.screen) }
+    }
     @Test fun achievementsAreVisibleAndOpenTheirNativePage() {
         show()
         compose.onNodeWithContentDescription("打开我的成就", substring = true).assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(Screen.Achievements("mona"), nav.top.screen) }
     }
     @Test fun entriesRemainUsableIfTheirPreviewsCannotBeLoaded() {
+        val catalog = mutableStateOf<List<GitHubStarList>?>(null)
+        val error = mutableStateOf<String?>(null)
         var retried = false
+        var created = false
         compose.setContent {
             MobileGhTheme {
-                HomeLists(
-                    shown = null,
-                    total = 0,
-                    error = "unavailable",
-                    onList = {},
-                    onAll = { nav.push(Screen.StarLists("mona")) },
-                    onCreate = {},
-                    onRetry = { retried = true },
-                )
+                Column {
+                    HomeStarListsSection(
+                        catalog = catalog.value,
+                        error = error.value,
+                        onList = { nav.push(Screen.StarLists("mona", it.id)) },
+                        onAll = { nav.push(Screen.StarLists("mona")) },
+                        onCreate = { created = true },
+                        onRetry = { retried = true },
+                    )
+                }
             }
         }
+        compose.onNodeWithText("创建").assertDoesNotExist()
+        compose.onNodeWithText("重试").assertDoesNotExist()
+        compose.runOnIdle { error.value = "unavailable" }
         compose.onNodeWithText("列表暂时无法读取").assertIsDisplayed()
+        compose.onNodeWithText("新建 Star 列表").assertDoesNotExist()
         compose.onNodeWithText("重试").performClick()
-        assertTrue(retried)
+        compose.runOnIdle {
+            assertTrue(retried)
+            error.value = null
+            catalog.value = emptyList()
+        }
+        compose.onNodeWithText("创建").assertIsDisplayed()
+        compose.onNodeWithText("新建 Star 列表").performClick()
+        compose.runOnIdle {
+            assertTrue(created)
+            catalog.value = listOf(list)
+            error.value = "offline"
+        }
+        compose.onNodeWithText("重试").assertDoesNotExist()
+        compose.onNodeWithContentDescription("打开列表 Learning").performClick()
+        compose.runOnIdle { assertEquals(Screen.StarLists("mona", list.id), nav.top.screen) }
     }
 
     @Test fun homeCustomizeScreenRendersBlocks() {
@@ -236,6 +400,8 @@ class HomePartsTest {
                 }
             }
         }
+        compose.onNodeWithTag("home_avatar_btn").assertContentDescriptionEquals("我的").assertHasClickAction()
+        compose.onNodeWithContentDescription("通知").assertHasClickAction()
         compose.onNodeWithContentDescription("搜索").performClick()
         compose.runOnIdle {
             assertEquals(Screen.Search(0, ""), nav.top.screen)

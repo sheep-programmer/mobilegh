@@ -288,7 +288,7 @@ private fun RenderBlock(block: HtmlBlock, muted: Boolean) {
         is HtmlBlock.Code -> CodeBlock(block.text, block.language)
         is HtmlBlock.Quote -> QuoteBlock(block)
         is HtmlBlock.Table -> TableBlock(block)
-        is HtmlBlock.Image -> BlockImage(block)
+        is HtmlBlock.Image -> BoxWithConstraints { BlockImage(block, maxWidth) }
         is HtmlBlock.ImageRow -> ImageRowBlock(block)
         is HtmlBlock.Video -> VideoTile(block.src)
         is HtmlBlock.YouTube -> YouTubeTile(block)
@@ -602,19 +602,20 @@ private data class ReadmeImage(
 }
 
 @Composable
-private fun rememberReadmeImage(src: String, requestKey: String, visible: Boolean, attempt: Int): ReadmeImage {
+private fun rememberReadmeImage(src: String, requestKey: String, visible: Boolean, attempt: Int, width: Dp): ReadmeImage {
     val refresh = LocalReadmeImageRefresh.current
-    var image by remember(requestKey) { mutableStateOf(ReadmeImage(Images.cached(src, 1024))) }
+    val pixels = Images.previewWidth(with(LocalDensity.current) { width.roundToPx() })
+    var image by remember(requestKey, pixels) { mutableStateOf(ReadmeImage(Images.cached(src, pixels, fitWidth = true))) }
     var everVisible by remember(requestKey) { mutableStateOf(false) }
     if (visible) everVisible = true
-    LaunchedEffect(requestKey, attempt, everVisible, refresh) {
+    LaunchedEffect(requestKey, pixels, attempt, everVisible, refresh) {
         if (!everVisible) return@LaunchedEffect
         val revalidate = refresh != null && attempt == 0
         if (image.failed) image = ReadmeImage()
         val bitmap = when {
-            revalidate -> Images.refreshReadme(src, 1024, refresh)
+            revalidate -> Images.refreshReadme(src, pixels, refresh, fitWidth = true)
             image.bitmap != null -> image.bitmap
-            else -> Images.loadWithRecovery(src, 1024, force = attempt > 0)
+            else -> Images.loadWithRecovery(src, pixels, force = attempt > 0, fitWidth = true)
         }
         if (bitmap == null) {
             val missing = ImageFetch.isMissing(src)
@@ -626,7 +627,7 @@ private fun rememberReadmeImage(src: String, requestKey: String, visible: Boolea
         if (image.bitmap == null && image.svg == null) image = ReadmeImage(bitmap)
         image = when (Images.animationKind(bitmap)) {
             Images.AnimationKind.Svg -> ReadmeImage(bitmap, svg = Images.loadAnimatedSvg(src))
-            Images.AnimationKind.Raster -> ReadmeImage(bitmap, drawable = Images.loadAnimatedDrawable(src, 1024))
+            Images.AnimationKind.Raster -> ReadmeImage(bitmap, drawable = Images.loadAnimatedDrawable(src, pixels, fitWidth = true))
             null -> ReadmeImage(bitmap)
         }
     }
@@ -634,13 +635,14 @@ private fun rememberReadmeImage(src: String, requestKey: String, visible: Boolea
 }
 
 @Composable
-private fun BlockImage(block: HtmlBlock.Image) {
+private fun BlockImage(block: HtmlBlock.Image, maxWidth: Dp) {
     val g = Gh.c
     val src = if (g.dark && !block.darkSrc.isNullOrBlank()) block.darkSrc else block.src
     val requestKey = ImageFetch.cacheKey(src)
     var visible by remember { mutableStateOf(false) }
     var attempt by remember(requestKey, LocalReadmeImageRefresh.current) { mutableIntStateOf(0) }
-    val image = rememberReadmeImage(src, requestKey, visible, attempt)
+    val width = block.width?.takeIf { it > 0 }?.dp?.coerceAtMost(maxWidth) ?: maxWidth
+    val image = rememberReadmeImage(src, requestKey, visible, attempt, width)
     val (loaded, animDrawable, svgData, failed, missing) = image
     val w = block.width
     val h = block.height
@@ -787,14 +789,15 @@ private fun ImageRowBlock(block: HtmlBlock.ImageRow) {
 }
 
 @Composable
-private fun RowImage(img: Inline.Image, maxWidth: Dp = Dp.Unspecified) {
+private fun RowImage(img: Inline.Image, maxWidth: Dp) {
     val g = Gh.c
     val effectiveSrc = if (g.dark && !img.darkSrc.isNullOrBlank()) img.darkSrc else img.src
     val requestKey = ImageFetch.cacheKey(effectiveSrc)
     var visible by remember { mutableStateOf(false) }
     val viewport = Modifier.widthIn(max = maxWidth).onImageVisibilityChanged { visible = it }
     var retry by remember(requestKey, LocalReadmeImageRefresh.current) { mutableIntStateOf(0) }
-    val image = rememberReadmeImage(effectiveSrc, requestKey, visible, retry)
+    val width = img.width?.takeIf { it > 0 }?.dp?.coerceAtMost(maxWidth) ?: maxWidth
+    val image = rememberReadmeImage(effectiveSrc, requestKey, visible, retry, width)
     val (loaded, animDrawable, svgData, failed, missing) = image
     val link = img.link
     val isBadge = HtmlParser.isInlineImage(img)

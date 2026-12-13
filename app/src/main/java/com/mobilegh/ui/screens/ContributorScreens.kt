@@ -270,7 +270,7 @@ fun ContributorsScreen(owner: String, name: String) {
                             }
                             item {
                                 Text(
-                                    trf("{0} · {1} 位贡献者", if (range == ContributionRange.All) tr("累计提交排名") else tr("所选整周提交排名"), visible.size),
+                                    trf("{0}（{1} 位贡献者）", if (range == ContributionRange.All) tr("累计提交排名") else tr("所选整周提交排名"), visible.size),
                                     Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                                     color = g.fgMuted, fontSize = 12.sp,
                                 )
@@ -354,8 +354,8 @@ private fun ContributionOverview(summary: ContributionSummary, range: Contributi
                 ContributionMetric(tr("贡献者"), if (summary.rangeUnavailable ||
                     (snapshot.records.isEmpty() && snapshot.status != ContributionStatus.Empty)) null else summary.contributors.size.toLong(), g.fg),
                 ContributionMetric(if (range == ContributionRange.All) tr("累计提交") else tr("整周提交"), summary.commits, g.accent),
-                ContributionMetric(trf("新增行 · {0}", linesLabel), summary.additions, g.success, "+"),
-                ContributionMetric(trf("删除行 · {0}", linesLabel), summary.deletions, g.danger, "−"),
+                ContributionMetric(trf("新增行（{0}）", linesLabel), summary.additions, g.success, "+"),
+                ContributionMetric(trf("删除行（{0}）", linesLabel), summary.deletions, g.danger, "−"),
             ))
             if (summary.additions == null || summary.deletions == null) {
                 MutedText(tr("— 表示数据不可用。大仓库可能不提供增删行数；未返回的指标不会显示为零。"))
@@ -432,15 +432,15 @@ private fun ContributorDetailCard(
                 Column(Modifier.weight(1f)) {
                     Text(displayName, color = g.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text("#$rank${if (login.isNotBlank()) tr(" · 查看个人主页") else tr(" · 未关联 GitHub 账号")}", color = g.fgMuted, fontSize = 11.sp)
+                    Text("#$rank${if (login.isNotBlank()) tr("  查看个人主页") else tr("  未关联 GitHub 账号")}", color = g.fgMuted, fontSize = 11.sp)
                 }
             }
             val commitsMetric = ContributionMetric(if (range == ContributionRange.All) tr("累计提交") else tr("整周提交"), contributor.commits, g.fg)
             ContributionMetricGrid(if (listOnly) listOf(commitsMetric) else listOf(
                 commitsMetric,
-                ContributionMetric(tr("活跃周 · 返回数据"), contributor.activeWeeks?.toLong(), g.accent),
-                ContributionMetric(tr("新增行 · 返回周数据"), contributor.additions, g.success, "+"),
-                ContributionMetric(tr("删除行 · 返回周数据"), contributor.deletions, g.danger, "−"),
+                ContributionMetric(tr("活跃周（返回数据）"), contributor.activeWeeks?.toLong(), g.accent),
+                ContributionMetric(tr("新增行（返回周数据）"), contributor.additions, g.success, "+"),
+                ContributionMetric(tr("删除行（返回周数据）"), contributor.deletions, g.danger, "−"),
             ))
             val share = contributor.share
             MutedText("${if (truncated) tr("已加载列表提交占比") else tr("返回贡献者提交占比")}：${share?.let { String.format(Locale.getDefault(), "%.1f%%", it * 100) } ?: "—"}")
@@ -701,7 +701,7 @@ internal fun WeeklyContributionGraph(
     }
     if (visible.size == 1) {
         val point = visible.single()
-        MutedText(trf("{0}（周起始，UTC） · {1}", point.start, point.commits?.let { trf("{0} 次提交", contributionCount(it)) } ?: tr("数据缺失")))
+        MutedText(trf("{0} 起的一周（UTC）：{1}", point.start, point.commits?.let { trf("{0} 次提交", contributionCount(it)) } ?: tr("数据缺失")))
         return
     }
     val peak = visible.mapNotNull { it.commits }.maxOrNull()
@@ -720,7 +720,7 @@ internal fun WeeklyContributionGraph(
     // 选中的周：默认不选中；点按选中某一周，再点一次同一周取消选中；亦可左右拖动或前后切换
     var selected by remember(visible) { mutableStateOf<Int?>(visible.lastIndex) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        MutedText(trf("每周提交{0} · 已知最高 {1}", if (points.size > 52) tr(" · 最近 52 个返回周") else trf(" · {0} 周", visible.size), peakLabel))
+        MutedText(trf("最近 {0} 周的提交记录，单周最高 {1} 次", visible.size, peakLabel))
         Canvas(
             Modifier.fillMaxWidth().height(height + labelHeight + 4.dp + ChartBubbleSpace).semantics { contentDescription = description }
                 .pointerInput(visible) {
@@ -803,7 +803,7 @@ internal fun WeeklyContributionGraph(
                         point.commits?.let { trf("{0} 次提交", contributionCount(it)) } ?: tr("数据缺失"),
                         color = g.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                     )
-                    MutedText(trf("{0} 起的一周（UTC） · 点按关闭", point.start))
+                    MutedText(trf("{0} 起的一周（UTC），点按关闭", point.start))
                 }
                 IconButton({ selected = (sel + 1).coerceAtMost(visible.lastIndex) }, enabled = canGoRight) {
                     Oc(R.drawable.oc_arrow_right, if (canGoRight) g.fg else g.borderMuted, 16.dp)
@@ -811,7 +811,7 @@ internal fun WeeklyContributionGraph(
             }
         }
         val recent = visible.takeLast(12).mapNotNull { it.commits }
-        MutedText(trf("点按或左右拖动图表查看某一周 · 最近 {0} 周共 {1} 次 · {2} 至 {3}", visible.takeLast(12).size, contributionCount(recent.sum()), visible.first().start, visible.last().start))
+        MutedText(trf("{2} 至 {3}，最近 {0} 周共提交 {1} 次。点按或拖动图表查看每周数据。", visible.takeLast(12).size, contributionCount(recent.sum()), visible.first().start, visible.last().start))
         if (missing > 0) MutedText(tr("灰色竖线表示缺失周数据；零提交周留空。"))
     }
 }
@@ -889,7 +889,7 @@ internal fun ContributorPreview(owner: String, name: String, loader: com.mobileg
                     }
                 }
                 // 只说明数据来源，不写「最多」：展示的已是提交数最多的三位
-                MutedText(tr("按累计提交数排序 · 数据来自 GitHub，缓存可能延迟。"))
+                MutedText(tr("按累计提交数排序。GitHub 缓存的数据可能有延迟。"))
             }
         }
     }

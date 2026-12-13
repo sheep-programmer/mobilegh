@@ -65,6 +65,8 @@ import com.mobilegh.nav.rememberBrowseLoader
 import com.mobilegh.data.repoGroup
 import com.mobilegh.ui.components.addLinkActions
 import com.mobilegh.ui.components.Avatar
+import com.mobilegh.ui.components.MetadataRow
+import com.mobilegh.ui.components.IconText
 import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.Chips
 import com.mobilegh.ui.components.Dropdown
@@ -235,14 +237,21 @@ private fun RunRow(owner: String, name: String, r: Run) {
         Column(Modifier.weight(1f)) {
             MdText(r.displayTitle ?: r.name ?: "", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2)
             Spacer(Modifier.height(3.dp))
-            Text("${r.name ?: ""} #${r.runNumber} · ${eventZh(r.event)} · ${r.headBranch ?: ""}", fontSize = 12.sp, color = g.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Avatar(r.actor?.avatarUrl, 14.dp)
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    "${r.actor?.login ?: ""} · ${relTime(r.createdAt)} · ${fmtDuration(r.runStartedAt ?: r.createdAt, if (r.status == "completed") r.updatedAt else null)}",
-                    fontSize = 12.sp, color = g.fgMuted,
-                )
+            MetadataRow {
+                Text("${r.name.orEmpty()} #${r.runNumber}".trimStart(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(eventZh(r.event))
+                r.headBranch?.takeIf { it.isNotBlank() }?.let { IconText(R.drawable.oc_git_branch, it) }
+            }
+            MetadataRow(Modifier.padding(top = 4.dp)) {
+                r.actor?.let { actor ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Avatar(actor.avatarUrl, 16.dp)
+                        Text(actor.login, Modifier.padding(start = 5.dp))
+                    }
+                }
+                Text(relTime(r.createdAt))
+                val duration = fmtDuration(r.runStartedAt ?: r.createdAt, if (r.status == "completed") r.updatedAt else null)
+                if (duration.isNotBlank()) IconText(R.drawable.oc_clock, duration)
             }
         }
     }
@@ -295,7 +304,7 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
                 val debug = rerunDebug
                 rerunFailedOnly = null
                 entry.act({ ctx.toast(it) }) {
-                    AppLog.info("actions", (if (failedOnly) tr("重跑失败任务 Run #") else tr("重新运行 Run #")) + runId + " · debug=$debug")
+                    AppLog.info("actions", (if (failedOnly) tr("重跑失败任务 Run #") else tr("重新运行 Run #")) + runId + " (debug=$debug)")
                     GitHub.rerun(owner, name, runId, failedOnly, debug)
                     ctx.toast(if (failedOnly) tr("已重跑失败任务") else tr("已重新运行"))
                     delay(2000)
@@ -341,10 +350,13 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
                             MdText(rr.displayTitle ?: rr.name ?: "", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Spacer(Modifier.height(8.dp))
-                        Text(
-                            trf("{0} · {1} 触发 · {2} · 耗时 {3}", statusZh(rr.status, rr.conclusion), eventZh(rr.event), relTime(rr.createdAt), fmtDuration(rr.runStartedAt, if (rr.status == "completed") rr.updatedAt else null)),
-                            fontSize = 13.sp, color = g.fgMuted,
-                        )
+                        MetadataRow {
+                            Text(statusZh(rr.status, rr.conclusion), color = color)
+                            Text(trf("{0} 触发", eventZh(rr.event)))
+                            Text(relTime(rr.createdAt))
+                            val duration = fmtDuration(rr.runStartedAt, if (rr.status == "completed") rr.updatedAt else null)
+                            if (duration.isNotBlank()) IconText(R.drawable.oc_clock, duration)
+                        }
                         Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                             Oc(R.drawable.oc_git_branch, g.fgMuted, 14.dp)
                             Spacer(Modifier.width(4.dp))
@@ -383,7 +395,7 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
                                 reviewingDeployment = true
                                 entry.act({ ctx.toast(it) }) {
                                     try {
-                                        AppLog.info("actions", (if (approve) tr("批准部署 Run #") else tr("拒绝部署 Run #")) + runId + " · environments=${input.environmentIds.size}")
+                                        AppLog.info("actions", (if (approve) tr("批准部署 Run #") else tr("拒绝部署 Run #")) + runId + " (environments=${input.environmentIds.size})")
                                         GitHub.reviewDeployments(input, approve)
                                         com.mobilegh.data.RepoWrite.changed(owner, name, com.mobilegh.data.RepoWrite.ACTIONS)
                                         deployments.accept(pendingReviews.orEmpty().filterNot { it.environmentId in input.environmentIds })
@@ -409,7 +421,7 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
                                 nav.push(Screen.JobLog(owner, name, failedJob.id, failedJob.name, runId, failedStep?.number ?: 0, focusFailure = true))
                             }.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(tr("定位首个失败"), color = g.danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                Text(listOfNotNull(failedJob.name, failedStep?.name).joinToString(" · "), color = g.fg, fontSize = 13.sp)
+                                Text(listOfNotNull(failedJob.name, failedStep?.name).joinToString(" / "), color = g.fg, fontSize = 13.sp)
                             }
                         }
                     }
@@ -504,7 +516,7 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(art.name, fontSize = 14.sp, color = g.fg)
-                                Text(fmtSize(art.sizeInBytes) + if (art.expired) tr(" · 已过期") else "", fontSize = 12.sp, color = g.fgMuted)
+                                Text(fmtSize(art.sizeInBytes) + if (art.expired) tr("（已过期）") else "", fontSize = 12.sp, color = g.fgMuted)
                             }
                             if (!art.expired) OcButton(R.drawable.oc_download, {
                                 com.mobilegh.data.Downloads.start(
@@ -887,7 +899,8 @@ private fun JobLiveRunningView(
                         )
                         job.startedAt?.let {
                             Text(
-                                " · " + tr("已耗时 ") + fmtDuration(it, null),
+                                trf("已耗时 {0}", fmtDuration(it, null)),
+                                modifier = Modifier.padding(start = 8.dp),
                                 fontSize = 12.sp,
                                 color = g.fgMuted,
                             )
@@ -991,7 +1004,7 @@ private fun JobLiveRunningView(
                                 s.startedAt?.let { st ->
                                     val dur = fmtDuration(st, s.completedAt)
                                     if (dur.isNotBlank()) {
-                                        Text(" · $dur", fontSize = 11.sp, color = g.fgMuted)
+                                        Text(dur, Modifier.padding(start = 8.dp), fontSize = 11.sp, color = g.fgMuted)
                                     }
                                 }
                             }
@@ -1108,7 +1121,7 @@ private fun JobLogTroubleshootingView(
                                 Text(statusZh(s.status, s.conclusion), fontSize = 11.sp, color = scol)
                                 s.startedAt?.let { st ->
                                     val dur = fmtDuration(st, s.completedAt)
-                                    if (dur.isNotBlank()) Text(" · $dur", fontSize = 11.sp, color = g.fgMuted)
+                                    if (dur.isNotBlank()) Text(dur, Modifier.padding(start = 8.dp), fontSize = 11.sp, color = g.fgMuted)
                                 }
                             }
                         }

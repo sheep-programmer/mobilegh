@@ -243,7 +243,7 @@ private fun CompareSummary(c: Comparison, fileCount: Int) {
         "ahead" -> trf("目标领先 {0} 个提交，可以直接合入基准", c.aheadBy) to g.success
         "behind" -> trf("目标落后基准 {0} 个提交", c.behindBy) to g.attention
         "diverged" -> trf("已分叉：目标领先 {0} 个、落后 {1} 个提交", c.aheadBy, c.behindBy) to g.attention
-        else -> trf("领先 {0} · 落后 {1}", c.aheadBy, c.behindBy) to g.fgMuted
+        else -> trf("领先 {0}，落后 {1}", c.aheadBy, c.behindBy) to g.fgMuted
     }
     Card(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
         Column {

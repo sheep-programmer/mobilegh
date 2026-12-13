@@ -1,7 +1,10 @@
 package com.mobilegh.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -78,7 +81,8 @@ import com.mobilegh.data.RepoWrite
 import com.mobilegh.data.repoFileDownloadUrl
 import androidx.compose.runtime.remember
 import com.mobilegh.ui.components.Avatar
-import com.mobilegh.ui.components.LoadingSkeleton
+import com.mobilegh.ui.components.Loading
+import com.mobilegh.ui.components.RefreshBox
 import com.mobilegh.ui.components.ErrorState
 import com.mobilegh.ui.components.Chips
 import com.mobilegh.ui.components.CodeView
@@ -198,18 +202,51 @@ internal class DirectoryListing(
     private val version = slot?.version()
     private val opened = kotlinx.coroutines.CompletableDeferred<Unit>()
     val pageSize = if (Session.token == null) DirectoryCommits.GUEST_BATCH_SIZE else DirectoryCommits.BATCH_SIZE
-    private val pages = mutableMapOf<Int, Pair<List<Content>, Loader<Map<String, Commit>>>>()
+    private data class CommitPage(
+        val rows: List<Content>,
+        val revision: Int,
+        val loader: Loader<Map<String, Commit>>,
+        val fallback: Map<String, Commit>,
+    )
+    data class Snapshot(
+        val rows: List<Content>,
+        val commits: Map<String, Commit>,
+        val hasMore: Boolean,
+        val revision: Int,
+    )
+    private val pages = mutableMapOf<Int, CommitPage>()
+    private var requestedPages by mutableIntStateOf(1)
+    private var pullRevision by mutableIntStateOf(-1)
+    var snapshot by mutableStateOf<Snapshot?>(null)
+        private set
+    val refreshing get() = items.refreshing || (pullRevision == items.successVersion && snapshot?.revision != pullRevision)
     val items = Loader(entry.scope) { force ->
         GitHub.contents(owner, name, path, ref, force)
             .sortedWith(compareBy<Content> { it.type != "dir" }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
     }.cached(slot).also { it.load() }
 
     init {
-        entry.scope.launch {
-            val rows = items.data ?: snapshotFlow { items.data to items.loading }
-                .first { it.first != null || !it.second }.first
-            if (!rows.isNullOrEmpty() && entry.generation == Session.generation && slot?.current() != false) {
-                page(rows, 0)
+        entry.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            snapshotFlow { Triple(items.data, items.successVersion, requestedPages) }.collectLatest { (rows, revision, count) ->
+                if (rows == null || entry.generation != Session.generation || slot?.current() == false) {
+                    snapshot = null
+                    return@collectLatest
+                }
+                val visible = rows.take(count * pageSize)
+                val prior = snapshot?.takeIf { it.revision != revision }
+                val unchanged = prior?.let { DirectoryCommits.unchanged(it.rows, visible, it.commits) }.orEmpty()
+                val batches = visible.chunked(pageSize).mapIndexed { number, batch ->
+                    page(batch, number, revision, unchanged)
+                }
+                pages.keys.removeAll { it >= batches.size }
+                snapshotFlow {
+                    if (batches.any { it.loader.loading || (prior != null && it.loader.silentRefreshing) }) null
+                    else batches.map { it.loader.data ?: it.fallback }
+                }.filterNotNull().collect { results ->
+                    if (entry.generation != Session.generation || slot?.current() == false) return@collect
+                    val commits = buildMap { results.forEach { putAll(it) } }
+                    snapshot = Snapshot(visible, commits, visible.size < rows.size, revision)
+                }
             }
         }
     }
@@ -220,36 +257,40 @@ internal class DirectoryListing(
 
     fun open() {
         opened.complete(Unit)
-        pages.values.forEach { (_, loader) -> if (loader.error != null) loader.refresh() }
+        pages.values.forEach { if (it.loader.error != null) it.loader.refresh() }
     }
 
-    fun page(list: List<Content>, number: Int): Loader<Map<String, Commit>> {
-        val start = number * pageSize
-        val rows = list.subList(start, minOf(start + pageSize, list.size))
+    fun loadMore() {
+        val current = snapshot ?: return
+        if (current.hasMore && current.revision == items.successVersion) {
+            requestedPages = current.rows.size / pageSize + 1
+        }
+    }
+
+    private fun page(rows: List<Content>, number: Int, revision: Int, unchanged: Map<String, Commit>): CommitPage {
         val previous = pages[number]
-        if (previous?.first == rows) return previous.second
+        if (previous?.rows == rows) {
+            if (previous.revision == revision) return previous
+            if (!previous.loader.loading && !previous.loader.silentRefreshing) previous.loader.refresh()
+            return previous.copy(revision = revision).also { pages[number] = it }
+        }
         val paths = buildList {
             if (number == 0) add(path)
             rows.forEach { add(it.path) }
         }
         val cacheKey = browseKey("directory-commits", ref, path, number, rows.joinToString("") { browseKey(it.path, it.sha) })
         val cache = BrowseCache.slot<Map<String, Commit>>(group, cacheKey, 20_000)
-        val retained = previous?.let { (oldRows, oldLoader) ->
-            DirectoryCommits.unchanged(oldRows, rows, oldLoader.data.orEmpty())
-        }.orEmpty()
+        val retained = buildMap { rows.forEach { row -> unchanged[row.path]?.let { put(row.path, it) } } }
         val loader = Loader(entry.scope) { force ->
             DirectoryCommits.load(owner, name, ref, paths, force, opened, retained + cache?.peek()?.data.orEmpty())
-        }.cached(cache).also {
-            if (retained.isNotEmpty()) it.data = retained
-            it.load()
-        }
-        pages[number] = rows to loader
-        return loader
+        }.cached(cache)
+        loader.load(force = previous != null)
+        return CommitPage(rows, revision, loader, retained).also { pages[number] = it }
     }
 
     fun refresh(fromPull: Boolean = false) {
+        pullRevision = if (fromPull) items.successVersion + 1 else -1
         items.refresh(fromPull)
-        pages.values.forEach { it.second.refresh() }
     }
 }
 
@@ -293,24 +334,26 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
             })
         },
     ) { pad ->
-        if (items.data == null && items.error == null) {
-            LoadingSkeleton(Modifier.padding(pad).padding(16.dp), list = true, animated = false)
+        val body = Modifier.padding(pad).fillMaxSize()
+        val snapshot = directory.snapshot
+        if (snapshot == null || items.data == null) {
+            val error = items.error
+            if (error == null) Loading(body) else ErrorState(error, body) { refreshDirectory() }
             return@Page
         }
-        LoadBox(items, Modifier.padding(pad).fillMaxSize(), { refreshDirectory(fromPull = true) }) { list ->
+        RefreshBox(directory.refreshing, { refreshDirectory(fromPull = true) }, body, items.error) {
             var details by remember { mutableStateOf<Content?>(null) }
-            val first = directory.page(list, 0)
-            val last = first.data?.get(path)
-            val hasLast = last != null || (first.loading && list.isNotEmpty())
+            val list = snapshot.rows
+            val last = snapshot.commits[path]
+            val hasLast = last != null
             val hasUp = path.isNotEmpty()
             val total = (if (hasLast) 1 else 0) + (if (hasUp) 1 else 0) + list.size
             val upIdx = if (hasLast) 1 else 0
             val base = upIdx + if (hasUp) 1 else 0
             fun box(i: Int) = Modifier.groupItem(i == 0, i == total - 1, g.border, if (i == 0 && hasLast) g.canvasSubtle else g.canvas)
             val listState = rememberEntryLazyListState(readingPositionKey("DIRECTORY", owner, name, "${readingPositionRef(ref)}:$path"))
-            LaunchedEffect(directory, list, first, base) {
+            LaunchedEffect(directory, snapshot.revision, base) {
                 if (Session.token == null || list.none { it.type == "dir" }) return@LaunchedEffect
-                snapshotFlow { first.data != null || !first.loading }.first { it }
                 delay(250)
                 if (nav.top !== current || current.generation != Session.generation || listState.isScrollInProgress) return@LaunchedEffect
                 listState.layoutInfo.visibleItemsInfo.asSequence()
@@ -324,18 +367,14 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                         }
                     }
             }
-            LaunchedEffect(list, listState, base) {
-                if (Session.token == null) return@LaunchedEffect
-                androidx.compose.runtime.snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
-                    .collect { index ->
-                        val next = ((index ?: return@collect) - base + directory.pageSize * 2 / 5) / directory.pageSize
-                        if (next > 0 && next * directory.pageSize < list.size) directory.page(list, next)
-                    }
+            LaunchedEffect(directory, snapshot.revision, list.size, base) {
+                if (!snapshot.hasMore) return@LaunchedEffect
+                val ahead = if (Session.token == null) 0 else directory.pageSize * 2 / 5
+                snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+                    .first { it >= base + list.lastIndex - ahead }
+                directory.loadMore()
             }
             ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)) {
-                if (hasLast && last == null) item {
-                    Spacer(box(0).fillMaxWidth().height(40.dp))
-                }
                 last?.let { c ->
                     item {
                         Row(
@@ -360,8 +399,7 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                     }
                 }
                 itemsIndexed(list, key = { _, it -> it.path }) { idx, c ->
-                    val recent = if (idx < directory.pageSize) first else directory.page(list, idx / directory.pageSize)
-                    val commit = recent.data?.get(c.path)
+                    val commit = snapshot.commits[c.path]
                     Row(
                         box(base + idx).fillMaxWidth().combinedClickable(
                             onClick = {
@@ -390,7 +428,7 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                             Text(c.name, color = g.fg, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             val message = fileCommitMessage(commit)
                             val date = fileCommitDate(commit)
-                            if (recent.loading || message.isNotBlank() || date != null) {
+                            if (message.isNotBlank() || date != null) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         message,
@@ -402,7 +440,7 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                                         Text(relTime(it), color = g.fgMuted, fontSize = 11.sp, maxLines = 1)
                                     }
                                 }
-                            }
+                            } else Text(tr("暂时无法获取提交信息"), color = g.fgMuted, fontSize = 12.sp)
                         }
                         if (c.type == "file") {
                             Spacer(Modifier.width(8.dp))
@@ -410,11 +448,11 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                         }
                     }
                 }
+                if (snapshot.hasMore) item { Loading(Modifier.fillMaxWidth().height(56.dp)) }
                 if (list.isEmpty()) emptyItem(listState, tr("空目录"), R.drawable.oc_file_directory)
             }
             details?.let { content ->
-                val index = list.indexOf(content)
-                val commit = if (index < 0) null else directory.page(list, index / directory.pageSize).data?.get(content.path)
+                val commit = snapshot.commits[content.path]?.takeIf { content in list }
                 FileEntryDetailsDialog(
                     content = content,
                     commit = commit,
@@ -524,7 +562,7 @@ fun FileViewScreen(owner: String, name: String, path: String, ref: String?, line
     // 可见性未知时不能猜成公开，否则私有文件地址会被送给公共镜像且不带凭据。
     val downloadReady = repo.data != null
     Page(
-        fileName, subtitle = "${ref ?: tr("默认分支")} · $path",
+        fileName, subtitle = "${ref ?: tr("默认分支")}  $path",
         translationInMenu = body.data is FileBody.Html && !mdSource,
         actions = {
             val b = body.data
@@ -673,7 +711,7 @@ fun FileViewScreen(owner: String, name: String, path: String, ref: String?, line
                         )
                     }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(trf("{0} 行 · {1}", b.lines.size, fmtSize(b.text.length.toLong())), fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.weight(1f))
+                        Text(trf("{0} 行  {1}", b.lines.size, fmtSize(b.text.length.toLong())), fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.weight(1f))
                         if (b.text.length > 400_000) Pill(tr("过大，仅显示前 400KB"), g.attention)
                     }
                     HDivider()

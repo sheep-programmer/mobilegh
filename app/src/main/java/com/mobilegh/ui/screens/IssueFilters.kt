@@ -201,7 +201,7 @@ fun IssueFilterBar(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Str
                     selected = query.assignee != null,
                 ) { dialog = FilterDialog.Assignee }
                 FilterValueChip(
-                    label = if (query.labels.isEmpty()) tr("标签") else trf("标签 · {0}", query.labels.size),
+                    label = if (query.labels.isEmpty()) tr("标签") else trf("标签 ({0})", query.labels.size),
                     description = trf("{0}：{1}", tr("标签"), if (query.labels.isEmpty()) tr("不限") else trf("已选 {0} 项", query.labels.size)),
                     selected = query.labels.isNotEmpty(),
                 ) { dialog = FilterDialog.Labels }

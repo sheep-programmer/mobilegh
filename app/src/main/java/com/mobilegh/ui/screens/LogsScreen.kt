@@ -13,17 +13,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -35,15 +36,17 @@ import androidx.compose.foundation.layout.width
 import com.mobilegh.R
 import com.mobilegh.data.AppLog
 import com.mobilegh.data.AppLogEntry
-import com.mobilegh.nav.LocalNav
+import com.mobilegh.data.LogFilter
+import com.mobilegh.data.LogPage
 import com.mobilegh.ui.components.Card
-import com.mobilegh.ui.components.Chips
 import com.mobilegh.ui.components.Dropdown
 import com.mobilegh.ui.components.EmptyState
+import com.mobilegh.ui.components.ErrorState
 import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.GhDialog
 import com.mobilegh.ui.components.GhField
 import com.mobilegh.ui.components.HDivider
+import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.MenuAction
 import com.mobilegh.ui.components.MoreMenu
 import com.mobilegh.ui.components.Page
@@ -51,9 +54,14 @@ import com.mobilegh.ui.components.Pill
 import com.mobilegh.ui.components.copy
 import com.mobilegh.ui.components.rememberCtx
 import com.mobilegh.ui.components.shareLog
+import com.mobilegh.ui.components.shareLogStream
 import com.mobilegh.ui.components.toast
 import com.mobilegh.ui.theme.Gh
 import com.mobilegh.i18n.tr
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val LOG_CATEGORIES = listOf(
     "all" to tr("全部"),
@@ -81,24 +89,38 @@ fun LogsScreen(onBack: (() -> Unit)? = null) {
     var query by rememberSaveable { mutableStateOf("") }
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
-    val _version = AppLog.version.intValue
-    val all = AppLog.entries.toList()
-    val filtered = all.filter { entry ->
-        (category == "all" || entry.category == category) &&
-            (query.isBlank() || entry.message.contains(query, true) || entry.detail?.contains(query, true) == true)
+    val all = remember { LogFilter() }
+    val filter = remember(category, query) { LogFilter(category, query) }
+    var limit by rememberSaveable(category, query) { mutableIntStateOf(AppLog.PAGE_SIZE) }
+    var history by remember(filter) { mutableStateOf<LogPage?>(null) }
+    var failed by remember(filter) { mutableStateOf(false) }
+    val preview = filter.selection == null && limit == AppLog.PAGE_SIZE
+    if (!preview && !failed) LaunchedEffect(filter, limit) {
+        snapshotFlow { AppLog.version.intValue }.conflate().collect {
+            val result = withContext(Dispatchers.IO) { runCatching { AppLog.page(filter, limit) } }
+            history = result.getOrNull()
+            failed = result.isFailure
+        }
     }
-    // 日志以 id 作为 LazyColumn 的 key，任何来源的重复 id 都会让整页抛异常，渲染前再去重一次
-    val unique = AppLog.dedupeById(filtered)
+    val page = history ?: if (filter.selection == null) LogPage(AppLog.entries, AppLog.entryCount) else null
+
+    fun copyLogs(selection: LogFilter) {
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { buildString { AppLog.export(selection, this) } } }
+            result.onSuccess { ctx.copy(it) }.onFailure { ctx.toast(it.message ?: tr("读取日志失败")) }
+        }
+    }
+
     Page(
         tr("日志与诊断"),
-        subtitle = unique.size.toString() + tr(" 条"),
+        subtitle = page?.let { it.total.toString() + tr(" 条") },
         onBack = onBack,
         actions = {
             MoreMenu(listOf(
-                MenuAction(tr("复制全部日志")) { ctx.copy(AppLog.export(all)) },
-                MenuAction(tr("复制当前筛选")) { ctx.copy(AppLog.export(unique)) },
-                MenuAction(tr("导出当前筛选")) { ctx.shareLog(scope, "filtered") { AppLog.export(unique) } },
-                MenuAction(tr("导出全部日志")) { ctx.shareLog(scope, "all") { AppLog.export(all) } },
+                MenuAction(tr("复制全部日志")) { copyLogs(all) },
+                MenuAction(tr("复制当前筛选")) { copyLogs(filter) },
+                MenuAction(tr("导出当前筛选")) { ctx.shareLogStream(scope, "filtered") { AppLog.export(filter, it) } },
+                MenuAction(tr("导出全部日志")) { ctx.shareLogStream(scope, "all") { AppLog.export(all, it) } },
                 MenuAction(tr("导出崩溃历史")) {
                     val history = AppLog.crashHistoryText()
                     if (history.isBlank()) ctx.toast(tr("暂无历史崩溃记录"))
@@ -132,14 +154,22 @@ fun LogsScreen(onBack: (() -> Unit)? = null) {
                 Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp),
                 placeholder = tr("搜索错误、请求路径或文件名"),
             )
-            if (unique.isEmpty()) {
+            if (failed) {
+                ErrorState(tr("读取日志失败"), retry = { failed = false })
+            } else if (page == null) {
+                Loading()
+            } else if (page.entries.isEmpty()) {
                 EmptyState(if (query.isBlank()) tr("暂无日志") else tr("没有匹配的日志"), R.drawable.oc_log, action = if (query.isBlank()) null else tr("清除搜索"), onAction = { query = "" })
             } else {
                 ScrollbarLazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
-                    items(unique, key = { it.id }) { entry ->
+                    items(page.entries, key = { it.id }) { entry ->
                         LogRow(entry, expanded = expanded == entry.id) {
                             expanded = if (expanded == entry.id) null else entry.id
                         }
+                    }
+                    if (page.entries.size < page.total) item {
+                        LaunchedEffect(page.entries.size) { limit = maxOf(limit, page.entries.size + AppLog.PAGE_SIZE) }
+                        Loading(Modifier.fillMaxWidth().height(44.dp))
                     }
                 }
             }

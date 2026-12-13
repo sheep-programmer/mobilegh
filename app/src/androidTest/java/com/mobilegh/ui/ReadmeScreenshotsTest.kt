@@ -110,7 +110,7 @@ class ReadmeScreenshotsTest {
         """{"id":"$i","unread":$unread,"reason":"$reason","updated_at":"${ago(i)}","subject":{"title":"$title","type":"$type","url":"https://api.github.com/repos/mona/mobilegh/issues/$i"},"repository":${repo("mona", "mobilegh", "x", "Kotlin", 1)}}"""
 
     private fun event(i: Int, type: String, actor: String, repoName: String, payload: String) =
-        """{"id":"$i","type":"$type","actor":{"login":"$actor","avatar_url":"https://avatars.githubusercontent.com/u/${i + 10}?v=4"},"repo":{"name":"$repoName"},"payload":$payload,"created_at":"${ago(i)}"}"""
+        """{"id":"$i","type":"$type","actor":{"login":"$actor","avatar_url":"https://avatars.githubusercontent.com/$actor"},"repo":{"name":"$repoName"},"payload":$payload,"created_at":"${ago(i)}"}"""
 
     private val patch = """@@ -1,7 +1,9 @@\n package app\n \n-import old.Thing\n+import new.Thing\n+import new.Other\n \n fun main() {\n-    println(\"old value that is quite long and wraps around\")\n+    println(\"hello\")\n+    run()\n }"""
 
@@ -127,9 +127,32 @@ class ReadmeScreenshotsTest {
     ).joinToString("\n")
     private val sampleReadme = "# demo\n\nHello **world**, a [rendered](https://github.com) README.\n"
 
+    private fun commitHistory(): String {
+        fun change(sha: String, message: String, hours: Int, author: Int, vararg parents: String): String {
+            val login = listOf("mona", "octocat", "hubot")[author - 1]
+            val refs = parents.joinToString(",") { """{"sha":"$it"}""" }
+            return """{"sha":"$sha","commit":{"message":"$message","author":{"date":"${ago(hours)}"}},"author":${user(login, id = author)},"parents":[$refs]}"""
+        }
+        return listOf(
+            change("ae27810", "Refresh repository info on open", 1, 1, "7188ef4"),
+            change("7188ef4", "Merge branch 'feature/history'", 3, 1, "bb65719", "ad62e83"),
+            change("ad62e83", "Show branch and tag labels", 4, 2, "3aa09ec"),
+            change("bb65719", "Merge branch 'fix/previews'", 5, 1, "63f0da9", "591ac29"),
+            change("591ac29", "Keep cached previews while offline", 6, 3, "63f0da9"),
+            change("3aa09ec", "Draw merge paths in the commit graph", 8, 2, "e4c19f2"),
+            change("63f0da9", "Update release notes", 13, 1, "e4c19f2"),
+            change("e4c19f2", "Remember the selected branch", 24, 2, "05bbf14"),
+            change("05bbf14", "Improve scrolling on small screens", 29, 1, "fa73182"),
+            change("fa73182", "Add repository browser", 48, 3),
+        ).joinToString(",", "[", "]")
+    }
+
     private fun route(method: String, path: String, accept: String?, body: String): String {
         val p = path
         return when {
+            p == "/repos/mona/atlas/commits" -> commitHistory()
+            p == "/repos/mona/atlas/branches" -> """[{"name":"main","commit":{"sha":"ae27810"}},{"name":"feature/history","commit":{"sha":"ad62e83"}},{"name":"fix/previews","commit":{"sha":"591ac29"}}]"""
+            p == "/repos/mona/atlas/tags" -> """[{"name":"v1.3.0","commit":{"sha":"63f0da9"}}]"""
             // 文件内容：原始地址（raw 主机）与 contents 接口的 raw 形式都返回原文；README 的 html 形式返回渲染结果
             // 原始地址可能经镜像（如 jsDelivr 的 /gh/owner/repo@ref/ 路径），所以只按文件名结尾匹配
             p.endsWith("/src/Main.kt") -> sampleCode
@@ -144,6 +167,7 @@ class ReadmeScreenshotsTest {
             p == "/repos/mona/mobilegh/events" -> """[{"id":"1","type":"PushEvent","actor":{"login":"mona","avatar_url":"https://avatars.githubusercontent.com/u/1?v=4"},"repo":{"name":"mona/mobilegh"},"payload":{"ref":"refs/heads/feature/login","head":"abcdef1234567","size":3,"commits":[{"sha":"111","message":"older change"},{"sha":"abcdef1234567","message":"Fix login redirect"}]},"created_at":"${ago(3)}"},{"id":"2","type":"PushEvent","actor":{"login":"hubot","avatar_url":"https://avatars.githubusercontent.com/u/2?v=4"},"repo":{"name":"mona/mobilegh"},"payload":{"ref":"refs/heads/main","head":"fedcba9876543","size":1,"commits":[{"sha":"fedcba9876543","message":"Bump version"}]},"created_at":"${ago(9)}"}]"""
             p == "/user" -> user("mona", "Mona Lisa")
             p == "/graphql" -> when {
+                body.contains("MobileGHStarFeed(") -> starFeedGraphql()
                 body.contains("MobileGHRepositoryLists(") -> repoListsGraphql()
                 body.contains("MobileGHLists(") -> listsGraphql()
                 body.contains("pinnedItems") && body.contains("repositoryOwner") -> pinnedGraphql()
@@ -159,7 +183,7 @@ class ReadmeScreenshotsTest {
             ).joinToString(",") + "]"
             p.endsWith("/received_events") || p.endsWith("/events") -> "[" + listOf(
                 event(1, "WatchEvent", "octocat", "mona/mobilegh", "{}"),
-                event(2, "PushEvent", "mona", "mona/mobilegh", """{"ref":"refs/heads/main","size":2,"commits":[{"message":"fix: harden file and folder uploads"},{"message":"docs: update"}]}"""),
+                event(2, "PushEvent", "mona", "mona/mobilegh", """{"ref":"refs/heads/main","size":2,"before":"0c31bd3","head":"b7c9443","commits":[{"sha":"b7c9443","message":"fix: harden file and folder uploads"},{"sha":"ac98a12","message":"docs: update"}]}"""),
                 event(3, "IssuesEvent", "hubot", "mona/mobilegh", """{"action":"opened","issue":{"number":42,"title":"Crash when opening the repository list"}}"""),
                 event(4, "ForkEvent", "octocat", "mona/dotfiles", """{"forkee":{"full_name":"octocat/dotfiles"}}"""),
                 event(6, "ReleaseEvent", "mona", "mona/mobilegh", """{"release":{"tag_name":"v0.27.9","name":"MobileGH v0.27.9"}}"""),
@@ -255,6 +279,26 @@ class ReadmeScreenshotsTest {
         return ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
     }
 
+    private fun starFeedGraphql(): String {
+        val edges = repos.mapIndexed { index, json ->
+            val repo = org.json.JSONObject(json)
+            val owner = repo.getJSONObject("owner")
+            val node = org.json.JSONObject()
+                .put("databaseId", repo.getInt("id"))
+                .put("name", repo.getString("name"))
+                .put("nameWithOwner", repo.getString("full_name"))
+                .put("isPrivate", repo.getBoolean("private"))
+                .put("description", repo.getString("description"))
+                .put("owner", owner.put("avatarUrl", owner.getString("avatar_url")))
+                .put("pushedAt", repo.getString("pushed_at"))
+                .put("stargazerCount", repo.getInt("stargazers_count"))
+                .put("forkCount", repo.getInt("forks_count"))
+            if (!repo.isNull("language")) node.put("primaryLanguage", org.json.JSONObject().put("name", repo.getString("language")))
+            """{"starredAt":"${ago(index + 1)}","node":$node}"""
+        }
+        return """{"data":{"viewer":{"login":"mona"},"repositoryOwner":{"__typename":"User","login":"mona","starredRepositories":{"edges":[${edges.joinToString()}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}"""
+    }
+
     @Before fun install() {
         assumeTrue("只在 -e readmeShots true 时生成截图", args.getString("readmeShots") == "true")
         val fake = OkHttpClient.Builder().addInterceptor { chain ->
@@ -262,7 +306,12 @@ class ReadmeScreenshotsTest {
             val url = req.url
             // 头像与成就徽章图都返回测试用的 PNG（徽章路径不是数字，用路径哈希作为颜色种子）
             val resp = if (url.host.contains("avatars") || url.encodedPath.endsWith(".png")) {
-                val seed = url.pathSegments.lastOrNull()?.toIntOrNull() ?: url.encodedPath.hashCode()
+                val seed = when (val identifier = url.pathSegments.lastOrNull()) {
+                    "mona" -> 1
+                    "octocat", "octokit" -> 2
+                    "hubot" -> 3
+                    else -> identifier?.toIntOrNull() ?: url.encodedPath.hashCode()
+                }
                 Response.Builder().body(avatar(seed).toResponseBody("image/png".toMediaType()))
             } else {
                 val buf = okio.Buffer().also { req.body?.writeTo(it) }.readUtf8()
@@ -284,7 +333,7 @@ class ReadmeScreenshotsTest {
                 .apply()
         }
         I18n.select(if (lang == "en") AppLanguage.English else AppLanguage.Chinese)
-        Session.themeMode = 1
+        Session.themeMode = if (args.getString("dark") == "true") 2 else 1
         compose.runOnUiThread {
             Session.signIn(
                 "fixture-token",
@@ -374,6 +423,7 @@ class ReadmeScreenshotsTest {
         saveScreen("01b-home-create-sheet")
     }
     @Test fun exploreTab() = shot("28-explore") { it.tab = Tab.Explore }
+    @Test fun feed() = shot("feed") { it.push(Screen.Feed) }
     @Test fun repos() = shot("02-repos") { it.tab = Tab.Repos }
     @Test fun starTab() = shot("03-star-tab") { it.tab = Tab.Star }
     @Test fun reposFilter() {
@@ -399,6 +449,10 @@ class ReadmeScreenshotsTest {
         saveScreen("14-search-filter")
     }
     @Test fun repo() = shot("03-repo") { it.push(Screen.Repo("mona", "mobilegh")) }
+    @Test fun commitViews() = shot("commit-list", after = {
+        save("commit-graph")
+        compose.onNodeWithText(if (lang == "en") "List" else "列表").performClick()
+    }) { it.push(Screen.Commits("mona", "atlas", null)) }
     @Test fun readmeToc() {
         val headings = listOf(
             ReadmeHeading(1, "mobilegh", "mobilegh"),

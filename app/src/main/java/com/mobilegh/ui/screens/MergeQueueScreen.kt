@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -50,10 +49,13 @@ fun MergeQueueScreen(owner: String, name: String) {
     val error = queue.error
     Page(tr("合并队列"), subtitle = "$owner/$name") { pad ->
         RefreshBox(queue.refreshing, { queue.refresh(fromPull = true) }, Modifier.padding(pad), error) {
+            if (info == null && error == null) {
+                Loading()
+                return@RefreshBox
+            }
             Column(Modifier.fillMaxSize().verticalScrollWithBar().padding(bottom = 24.dp)) {
                 when {
-                    info == null && error != null -> Text(error, Modifier.padding(16.dp), fontSize = 13.sp, color = g.danger)
-                    info == null -> Loading(Modifier.fillMaxWidth().heightIn(min = 200.dp))
+                    info == null -> Text(error.orEmpty(), Modifier.padding(16.dp), fontSize = 13.sp, color = g.danger)
                     !info.enabled -> Text(
                         tr("这个仓库的默认分支没有启用合并队列。"),
                         Modifier.padding(16.dp), fontSize = 13.sp, color = g.fgMuted,

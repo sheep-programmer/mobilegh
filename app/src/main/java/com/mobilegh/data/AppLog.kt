@@ -17,6 +17,9 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import com.mobilegh.BuildConfig
 import kotlinx.serialization.Serializable
@@ -53,18 +56,19 @@ data class Breadcrumb(
 
 /**
  * 应用内诊断日志：不记录 Token、Cookie、密码或请求响应正文，只记录类别、状态和错误摘要。
- * 文件超过 2 MiB 时保留末尾内容，避免日志影响应用存储。
  *
  * 崩溃相关记录分四层，任何一层都不依赖「进程还活着」：
- * 1. Java 未捕获异常：同步写入独立的崩溃文件与崩溃历史，同时立刻追加写入日志文件，下次启动时展示在顶部；
+ * 1. Java 未捕获异常：同步写入独立的崩溃文件与崩溃历史，下次启动时展示在顶部；
  * 2. 系统退出原因（Android 11+）：能看到原生崩溃、ANR、被系统杀掉，解析信号、内存与系统 trace；
  * 3. 主线程卡顿看门狗：主线程阻塞超过 5 秒时立刻抓取主线程堆栈，ANR 之前就能看到卡在哪里；
  * 4. 心跳与会话快照：操作轨迹实时落盘，下次启动能还原「上一次运行最后在做什么」。
  */
 object AppLog {
     private const val TAG = "MobileGH"
-    private const val MAX_BYTES = 2L * 1024 * 1024
-    private const val MAX_ENTRIES = 3000
+    const val RETAINED_ENTRIES = 5000
+    internal const val PAGE_SIZE = 200
+    private const val CLEANUP_KEY = "auto_cleanup"
+    private const val MAX_CLIPBOARD_CHARS = 400_000
     private const val MAX_DETAIL = 12000
     private const val MAX_CRASH_REPORT = 128 * 1024
     private const val MAX_CRASH_HISTORY = 512L * 1024
@@ -76,12 +80,11 @@ object AppLog {
     private const val STALL_REPORT_GAP_MS = 60_000L
 
     private lateinit var dir: File
-    private lateinit var file: File
+    private var store: AppLogStore? = null
     private lateinit var crashFile: File
     private lateinit var crashHistory: File
     private lateinit var sessionFile: File
     private lateinit var breadcrumbFile: File
-    private val lock = Any()
     private val breadcrumbsLock = Any()
     private val breadcrumbs = ArrayDeque<Breadcrumb>(MAX_BREADCRUMBS + 5)
     private val mainHandler by lazy { runCatching { Handler(Looper.getMainLooper()) }.getOrNull() }
@@ -93,8 +96,13 @@ object AppLog {
         }
     }
 
-    val entries = mutableStateListOf<AppLogEntry>()
+    private val recent = mutableStateListOf<AppLogEntry>()
+    val entries: List<AppLogEntry> get() = recent.toList()
     val version = mutableIntStateOf(0)
+    var entryCount by mutableIntStateOf(0)
+        private set
+    var autoCleanup by mutableStateOf(true)
+        private set
     private var installed = false
 
     private var appContext: Context? = null
@@ -135,7 +143,8 @@ object AppLog {
         installed = true
         appContext = ctx.applicationContext
         dir = File(ctx.filesDir, "logs").also { it.mkdirs() }
-        file = File(dir, "mobilegh.log")
+        autoCleanup = ctx.getSharedPreferences("diagnostics", Context.MODE_PRIVATE).getBoolean(CLEANUP_KEY, true)
+        store = AppLogStore(ctx.applicationContext, dir, json)
         crashFile = File(dir, "last-crash.txt")
         crashHistory = File(dir, "crash-history.log")
         sessionFile = File(dir, "session.json")
@@ -190,11 +199,14 @@ object AppLog {
             saveCrashReport(thread, throwable)
             previous?.uncaughtException(thread, throwable)
         }
-        load()
-        reportPreviousCrash()
+        val cleanup = autoCleanup
+        writeQueue.execute {
+            load(cleanup)
+            reportPreviousCrash()
+        }
         writeSession()
         startWatchdog()
-        info("app", tr("MobileGH 启动") + " · " + deviceSummary(), previousRunSummary())
+        info("app", tr("MobileGH 启动") + "  " + deviceSummary(), previousRunSummary())
         recordExitReasons(ctx)
     }
 
@@ -357,12 +369,12 @@ object AppLog {
                 if (am != null) {
                     val availMb = memInfo.availMem / (1024 * 1024)
                     val totalMb = memInfo.totalMem / (1024 * 1024)
-                    appendLine("系统物理内存: 可用 ${availMb}MB / 总计 ${totalMb}MB · lowMemory=${memInfo.lowMemory} · threshold=${memInfo.threshold / (1024 * 1024)}MB")
+                    appendLine("系统物理内存: 可用 ${availMb}MB / 总计 ${totalMb}MB (lowMemory=${memInfo.lowMemory}, threshold=${memInfo.threshold / (1024 * 1024)}MB)")
                 }
                 runCatching {
                     val own = am?.getProcessMemoryInfo(intArrayOf(Process.myPid()))?.firstOrNull()
                     if (own != null) {
-                        appendLine("本进程内存: PSS=${own.totalPss / 1024}MB · 私有脏页=${own.totalPrivateDirty / 1024}MB")
+                        appendLine("本进程内存: PSS=${own.totalPss / 1024}MB, 私有脏页=${own.totalPrivateDirty / 1024}MB")
                     }
                 }
                 val filesDir = c.filesDir
@@ -392,7 +404,7 @@ object AppLog {
     fun buildSummary(): String = buildString {
         appendLine("应用版本: v${BuildConfig.VERSION_NAME} (versionCode ${BuildConfig.VERSION_CODE}) ${BuildConfig.BUILD_TYPE}")
         appendLine("包名: ${BuildConfig.APPLICATION_ID}")
-        appendLine("系统: Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · 安全补丁 ${safeBuild { Build.VERSION.SECURITY_PATCH } ?: "未知"}")
+        appendLine("系统: Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), 安全补丁 ${safeBuild { Build.VERSION.SECURITY_PATCH } ?: "未知"}")
         appendLine("机型: ${Build.MANUFACTURER} ${Build.BRAND} ${Build.MODEL} (device=${Build.DEVICE}, product=${Build.PRODUCT})")
         appendLine("系统指纹: ${Build.FINGERPRINT}")
         appendLine("构建标签: ${safeBuild { Build.TAGS }?.ifBlank { "无" } ?: "无"}")
@@ -411,7 +423,7 @@ object AppLog {
     /** 进程级状态：线程数、文件描述符、OOM 权重，这些是「被杀」类问题的关键线索 */
     fun processSummary(): String = buildString {
         val pid = runCatching { Process.myPid() }.getOrDefault(-1)
-        appendLine("进程 PID: $pid · Java 线程数: ${Thread.activeCount()}")
+        appendLine("进程 PID: $pid, Java 线程数: ${Thread.activeCount()}")
         procStatus("Threads")?.let { appendLine("/proc/self/status Threads: $it") }
         procStatus("VmPeak")?.let { appendLine("虚拟内存峰值: $it") }
         val fdCount = runCatching { File("/proc/self/fd").list()?.size }.getOrNull()
@@ -594,31 +606,47 @@ object AppLog {
         return unique.values.toList()
     }
 
-    fun clear() {
-        synchronized(lock) {
-            runCatching { file.writeText("") }
-            updateState { entries.clear(); version.intValue++ }
+    fun changeAutoCleanup(enabled: Boolean) {
+        if (enabled == autoCleanup) return
+        autoCleanup = enabled
+        appContext?.getSharedPreferences("diagnostics", Context.MODE_PRIVATE)?.edit()?.putBoolean(CLEANUP_KEY, enabled)?.apply()
+        writeQueue.execute {
+            val count = runCatching { store?.configure(enabled) }.getOrNull() ?: return@execute
+            updateState {
+                entryCount = count
+                version.intValue++
+            }
         }
     }
 
-    fun export(list: List<AppLogEntry>): String = buildString {
+    fun clear() = onWriter {
+        runCatching { store?.clear() }
+        updateState { recent.clear(); entryCount = 0; version.intValue++ }
+    }
+
+    internal fun page(filter: LogFilter, limit: Int): LogPage = checkNotNull(store).page(filter, limit)
+
+    internal fun export(filter: LogFilter, output: Appendable) = with(output) {
+        val history = checkNotNull(store)
         appendLine(tr("MobileGH 日志导出"))
         appendLine(tr("生成时间：") + Instant.now())
         appendLine(tr("设备：") + deviceSummary())
         appendLine(tr("运行时间：") + runCatching { formatUptime(currentElapsedRealtime() - appStartTime) }.getOrDefault("未知"))
-        appendLine(tr("日志数：") + list.size)
-        appendLine()
-        list.asReversed().forEach { e ->
-            append('[').append(e.time).append("] [").append(e.level).append("] [")
-                .append(e.category).append("] ").append(e.message).appendLine()
-            e.detail?.takeIf { it.isNotBlank() }?.let { appendLine(it) }
+        history.forEachEntry(filter, onCount = { total ->
+            appendLine(tr("日志数：") + total)
+            appendLine()
+        }) { entry ->
+            append('[').append(entry.time).append("] [").append(entry.level).append("] [")
+                .append(entry.category).append("] ").append(entry.message).appendLine()
+            entry.detail?.takeIf { it.isNotBlank() }?.let { appendLine(it) }
+            if (output is StringBuilder && output.length > MAX_CLIPBOARD_CHARS) error(tr("日志太长，无法复制，请改用导出。"))
         }
     }
 
     /** 版本、系统与机型，用于判断问题是否只出现在某个系统版本或某种机型上 */
     fun deviceSummary(): String =
-        "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · " +
-            "${Build.MANUFACTURER} ${Build.MODEL} · ${safeBuild { Build.SUPPORTED_ABIS.firstOrNull() }.orEmpty()}"
+        "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}), Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), " +
+            "${Build.MANUFACTURER} ${Build.MODEL} ${safeBuild { Build.SUPPORTED_ABIS.firstOrNull() }.orEmpty()}"
 
     private fun entry(
         level: String,
@@ -669,7 +697,7 @@ object AppLog {
     }
 
     /**
-     * 未捕获异常：同步写入独立的崩溃文件与崩溃历史，同时追加到主日志文件。不取 [lock]、不经过主线程队列，
+     * 未捕获异常：同步写入独立的崩溃文件与崩溃历史，不经过写入队列和主线程，
      * 即使随后进程立刻结束，报告也已经落盘；任何失败都只吞掉，不能影响原本的崩溃流程。
      *
      * 先写一份最小报告（异常 + 堆栈），再补全线程快照等耗时信息：补全过程本身出问题时，
@@ -709,7 +737,6 @@ object AppLog {
     private fun persistCrash(entry: AppLogEntry, replaceLast: Boolean = false, appendHistory: Boolean = true) {
         val encoded = json.encodeToString(AppLogEntry.serializer(), entry)
         crashFile.writeText(encoded)
-        file.parentFile?.mkdirs()
         // 主日志不在这里写：下次启动 reportPreviousCrash 会把同一条（同一个 id）追加进来。
         // 两处都写会让日志里出现两条 id 相同的记录，LazyColumn 的 key 重复会直接抛异常。
         if (appendHistory) {
@@ -731,13 +758,9 @@ object AppLog {
         runCatching {
             if (!crashFile.exists()) return
             val text = crashFile.readText().trim()
-            crashFile.delete()
             val entry = runCatching { json.decodeFromString(AppLogEntry.serializer(), text) }.getOrNull()
-            if (entry != null) {
-                write(entry)
-            } else {
-                write(AppLogEntry(level = "ERROR", category = "crash", message = tr("上次运行发生未捕获异常"), detail = text.take(MAX_DETAIL)))
-            }
+                ?: AppLogEntry(level = "ERROR", category = "crash", message = tr("上次运行发生未捕获异常"), detail = text.take(MAX_DETAIL))
+            if (persist(sanitized(entry)) && crashFile.readText().trim() == text) crashFile.delete()
         }
     }
 
@@ -923,11 +946,11 @@ object AppLog {
             val importanceStr = decodeImportance(info.importance)
             val pssMb = info.pss / 1024
             val rssMb = info.rss / 1024
-            val memSummary = if (pssMb > 0) " · PSS ${pssMb}MB" else ""
+            val memSummary = if (pssMb > 0) ", PSS ${pssMb}MB" else ""
             val sigInfo = decodeSignal(info.status)
             val statusStr = if (sigInfo != null) " ($sigInfo)" else if (info.status != 0) " (status ${info.status})" else ""
 
-            val title = trf("上次进程退出：{0}", "$reasonStr$statusStr · $importanceStr$memSummary")
+            val title = trf("上次进程退出：{0}", "$reasonStr$statusStr ($importanceStr$memSummary)")
 
             val detailReport = buildString {
                 appendLine("=========================================")
@@ -1046,33 +1069,32 @@ object AppLog {
         return out.toString("UTF-8")
     }
 
+    private fun sanitized(raw: AppLogEntry) = if (raw.detail == null) raw else raw.copy(detail = redact(raw.detail))
+
     private fun write(raw: AppLogEntry) {
-        // detail 里可能是异常信息或系统 trace，同样要脱敏（message 在各入口已处理）
-        val entry = if (raw.detail == null) raw else raw.copy(detail = redact(raw.detail))
+        val entry = sanitized(raw)
         if (raw.category != "exit" && raw.category != "crash") {
             breadcrumb(raw.category, raw.message)
         }
         runCatching { Log.println(if (entry.level == "ERROR") Log.ERROR else if (entry.level == "WARN") Log.WARN else Log.INFO, TAG, "[${entry.category}] ${entry.message}") }
-        synchronized(lock) {
-            runCatching {
-                file.parentFile?.mkdirs()
-                file.appendText(json.encodeToString(AppLogEntry.serializer(), entry) + "\n")
-                if (file.length() > MAX_BYTES) {
-                    val bytes = file.readBytes()
-                    file.writeBytes(bytes.copyOfRange((bytes.size - MAX_BYTES / 2).coerceAtLeast(0).toInt(), bytes.size))
-                }
-            }
-            // 文件写入和状态排队必须处于同一临界区，clear 才能得到完全相同的顺序。
-            updateState {
-                // 同一个 id 只保留一条：界面用 id 作为 LazyColumn 的 key，重复会抛
-                // 「Key ... was already used」把整个日志页打崩
-                val dup = entries.indexOfFirst { it.id == entry.id }
-                if (dup >= 0) entries.removeAt(dup)
-                entries.add(0, entry)
-                while (entries.size > MAX_ENTRIES) entries.removeAt(entries.lastIndex)
-                version.intValue++
-            }
+        onWriter { persist(entry) }
+    }
+
+    private fun onWriter(action: () -> Unit) {
+        if (store == null) synchronized(recent, action) else writeQueue.execute(action)
+    }
+
+    private fun persist(entry: AppLogEntry): Boolean {
+        val count = runCatching { store?.append(entry) }.getOrNull()
+        updateState {
+            val dup = recent.indexOfFirst { it.id == entry.id }
+            if (dup >= 0) recent.removeAt(dup)
+            recent.add(0, entry)
+            if (recent.size > PAGE_SIZE) recent.removeAt(recent.lastIndex)
+            entryCount = count ?: recent.size
+            version.intValue++
         }
+        return count != null
     }
 
     /** 所有状态更新按文件操作顺序进入主线程队列，避免后台写入越过随后的 clear。 */
@@ -1083,21 +1105,16 @@ object AppLog {
         if (!posted) runCatching { Snapshot.withMutableSnapshot { update() } }
     }
 
-    private fun load() {
-        synchronized(lock) {
-            val loaded = runCatching {
-                file.takeIf { it.exists() }?.readLines()?.mapNotNull { line ->
-                    runCatching { json.decodeFromString(AppLogEntry.serializer(), line) }.getOrNull()
-                }.orEmpty()
-            }.getOrDefault(emptyList())
-            // 旧版本曾把同一条崩溃同时写进崩溃文件和主日志，日志里因此有重复 id；
-            // 界面用 id 做 LazyColumn 的 key，重复会直接崩溃，所以读取时按 id 去重（保留最后一条）。
-            val trimmed = dedupeById(loaded).takeLast(MAX_ENTRIES)
-            updateState {
-                entries.clear()
-                entries.addAll(trimmed.asReversed())
-                version.intValue++
-            }
+    private fun load(cleanup: Boolean) {
+        val loaded = runCatching {
+            store?.configure(cleanup)
+            page(LogFilter(), PAGE_SIZE)
+        }.getOrNull() ?: return
+        updateState {
+            recent.clear()
+            recent.addAll(loaded.entries)
+            entryCount = loaded.total
+            version.intValue++
         }
     }
 

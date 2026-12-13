@@ -81,7 +81,6 @@ import com.mobilegh.ui.components.Dropdown
 import com.mobilegh.ui.components.EmptyState
 import com.mobilegh.ui.components.ErrorState
 import com.mobilegh.ui.components.EventCat
-import com.mobilegh.ui.components.eventCat
 import com.mobilegh.ui.components.EventItem
 import com.mobilegh.ui.components.FilterCard
 import com.mobilegh.ui.components.FilterEntry
@@ -94,13 +93,13 @@ import com.mobilegh.ui.components.GhDialog
 import com.mobilegh.ui.components.GhField
 import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.Loading
+import com.mobilegh.ui.components.loadingItem
 import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.OcButton
 import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.PagedList
 import com.mobilegh.ui.components.RefreshBox
 import com.mobilegh.ui.components.relTime
-import com.mobilegh.ui.components.parseInstant
 import com.mobilegh.ui.components.rememberCtx
 import com.mobilegh.ui.components.RepoItem
 import com.mobilegh.ui.components.SectionActionChip
@@ -138,7 +137,7 @@ internal fun repoComparator(sortKey: String, descending: Boolean): Comparator<Re
         "forks" -> a.forksCount.compareTo(b.forksCount)
         "updated" -> (a.updatedAt.orEmpty()).compareTo(b.updatedAt.orEmpty())
         "created" -> (a.createdAt.orEmpty()).compareTo(b.createdAt.orEmpty())
-        "full_name" -> a.fullName.lowercase().compareTo(b.fullName.lowercase())
+        "full_name" -> a.fullName.compareTo(b.fullName, ignoreCase = true)
         else -> (a.pushedAt ?: a.updatedAt.orEmpty()).compareTo(b.pushedAt ?: b.updatedAt.orEmpty())
     }
     val ordered = if (descending) -primary else primary
@@ -176,10 +175,16 @@ fun ReposTab() {
     var selectedOrg by rememberSaveable { mutableStateOf<String?>(null) }
     // 组织视图下的标签：0 仓库，1 组织动态
     var orgTab by rememberSaveable { mutableIntStateOf(0) }
-    val directory = rememberBrowseLoader("repo-orgs", RepoWrite.REPOS) { GitHub.orgAccess(it) }
-    val orgs = directory.data?.orgs.orEmpty().map { it.login }
+    val directory = if (filter == 3) {
+        rememberBrowseLoader("repo-orgs", RepoWrite.REPOS) { GitHub.orgAccess(it) }
+    } else null
+    val orgs = remember(directory?.data) { directory?.data?.orgs.orEmpty().map { it.login } }
     val safeOrg = selectedOrg?.takeIf { it in orgs }
+    val keyword = query.trim()
     val sortOption = SORTS[sort.coerceIn(0, SORTS.lastIndex)]
+    val localSort = remember(sortOption.apiSort, descending) {
+        if (sortOption.localOnly) repoComparator(sortOption.apiSort, descending) else null
+    }
     val apiSort = if (sortOption.localOnly) "pushed" else sortOption.apiSort
     val apiDirection = if (sortOption.localOnly) "desc" else if (descending) "desc" else "asc"
     val affiliation = filters[filter].second.takeUnless { filter == 3 }
@@ -193,7 +198,15 @@ fun ReposTab() {
         if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
     }
     val state = rememberLazyListState()
-    com.mobilegh.nav.OnTabReselect(Tab.Repos) { state.animateScrollToItem(0) }
+    LaunchedEffect(pager, nav.reselect) {
+        if (filter == 3 || nav.tab != Tab.Repos || nav.top !== nav.root) return@LaunchedEffect
+        if (!pager.loadedOnce) {
+            snapshotFlow { pager.loadedOnce }.first { it }
+            if (pager.successVersion != 0 || pager.error != null) return@LaunchedEffect
+        }
+        if (pager.committedPages > 0) pager.refreshSilently() else pager.retry()
+    }
+    if (filter != 3) com.mobilegh.nav.OnTabReselect(Tab.Repos) { state.animateScrollToItem(0) }
     // 离开页面或切到组织视图时停掉全量加载；个人/公开/私有/Fork 列表初次加载即边获取边分块展示，输入搜索词时不打断已有加载
     DisposableEffect(pager) { onDispose { pager.cancelLoadAll() } }
     LaunchedEffect(pager, filter, pager.refreshing) {
@@ -209,7 +222,7 @@ fun ReposTab() {
     // 非默认的排序、顺序、可见性、Fork、组织都以可撤销标签展示，一眼能看出当前列表被什么收窄
     val active = buildList {
         if (sort != 0 || descending != sortOption.defaultDescending) {
-            add("sort" to "${sortOption.label} · ${if (descending) tr("倒序") else tr("正序")}")
+            add("sort" to "${sortOption.label}  ${if (descending) tr("倒序") else tr("正序")}")
         }
         if (visibility != 0) add("visibility" to trf("仅{0}", vis[visibility].second))
         if (hideForks) add("forks" to tr("隐藏 Fork"))
@@ -221,7 +234,7 @@ fun ReposTab() {
         OcButton(R.drawable.oc_shield_lock, { nav.push(Screen.OrgDiagnostics) })
     }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 CompactSearchField(
                     query, { query = it }, tr("筛选仓库"), Modifier.weight(1f), hint = tr("名称或描述"),
                     trailing = if (query.isEmpty()) null else { { FieldAction(R.drawable.oc_x, tr("清空筛选关键词")) { query = "" } } },
@@ -231,7 +244,7 @@ fun ReposTab() {
             }
             val filterOptions = filters.map { it.first }
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(tr("类型"), color = Gh.c.fgMuted, fontSize = 13.sp)
@@ -256,7 +269,7 @@ fun ReposTab() {
                 onClear = { sort = 0; descending = SORTS[0].defaultDescending; visibility = 0; hideForks = false; selectedOrg = null },
             )
             HDivider()
-            if (filter == 3) {
+            if (directory != null) {
                 when {
                     directory.data == null && directory.loading -> Loading(Modifier.weight(1f).fillMaxWidth())
                     directory.data == null && directory.error != null -> ErrorState(directory.error!!, Modifier.weight(1f)) { directory.refresh() }
@@ -267,7 +280,7 @@ fun ReposTab() {
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                         ) { orgTab = it }
                         OrganizationReposPanel(if (safeOrg == null) orgs else listOf(safeOrg), vis[visibility].first,
-                            sortOption, descending, query.trim(), hideForks, directory.data?.warnings.orEmpty(), orgTab, Modifier.weight(1f), directory::refresh)
+                            sortOption, descending, keyword, hideForks, directory.data?.warnings.orEmpty(), orgTab, Modifier.weight(1f), directory::refresh)
                     }
                 }
             } else {
@@ -280,10 +293,10 @@ fun ReposTab() {
                             query = ""; hideForks = false; visibility = 0; filter = 0
                         } else nav.push(Screen.CreateRepo)
                     }, autoLoad = query.isBlank(),
-                    itemSort = if (sortOption.localOnly) repoComparator(sortOption.apiSort, descending) else null,
+                    itemSort = localSort,
                     itemKey = { it.id }, itemFilter = {
                     (visibility == 0 || (visibility == 2) == it.isPrivate) && (!hideForks || !it.fork) &&
-                        (query.isBlank() || it.fullName.contains(query.trim(), true) || it.description?.contains(query.trim(), true) == true)
+                        (keyword.isEmpty() || it.fullName.contains(keyword, true) || it.description?.contains(keyword, true) == true)
                 }) { RepoItem(it) }
             }
         }
@@ -293,8 +306,8 @@ fun ReposTab() {
         descending = descending, onDescending = { descending = it },
         visibility = visibility, onVisibility = { visibility = it },
         hideForks = hideForks, onHideForks = { hideForks = it },
-        orgs = if (filter == 3) orgs else null, selectedOrg = safeOrg, orgsLoading = directory.loading,
-        onOrg = { selectedOrg = it }, onRefreshOrgs = { directory.refresh() },
+        orgs = if (directory != null) orgs else null, selectedOrg = safeOrg, orgsLoading = directory?.loading == true,
+        onOrg = { selectedOrg = it }, onRefreshOrgs = { directory?.refresh() },
         canReset = active.isNotEmpty(),
         onReset = { sort = 0; descending = SORTS[0].defaultDescending; visibility = 0; hideForks = false; selectedOrg = null },
         onDismiss = { sheet = false },
@@ -383,10 +396,17 @@ private fun OrganizationReposPanel(
     val nav = LocalNav.current
     val login = Session.login ?: return
     val apiSort = if (sortOption.localOnly) "pushed" else sortOption.apiSort
-    val repos = rememberBrowseLoader("org-repos:${orgs.joinToString(",")}:$apiSort", RepoWrite.REPOS) { GitHub.organizationRepos(orgs, apiSort, it) }
-    val events = rememberBrowseLoader("org-events:${orgs.joinToString(",")}", "events") { GitHub.organizationEvents(login, orgs, it) }
+    val orgKey = remember(orgs) { orgs.joinToString(",") }
+    val repos = rememberBrowseLoader("org-repos:$orgKey:$apiSort", RepoWrite.REPOS) { GitHub.organizationRepos(orgs, apiSort, it) }
+    val events = rememberBrowseLoader("org-events:$orgKey", "events") { GitHub.organizationEvents(login, orgs, it) }
     com.mobilegh.nav.OnRepoChanged(com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.REPOS) {
         repos.refreshSilently()
+    }
+    LaunchedEffect(repos, tab, nav.reselect) {
+        if (nav.tab == Tab.Repos && nav.top === nav.root) {
+            val visible = if (tab == 0) repos else events
+            if (visible.data != null && !visible.silentRefreshing && !visible.loading) visible.refreshSilently()
+        }
     }
     var category by rememberSaveable { mutableStateOf(EventCat.All) }
     val filtered = remember(repos.data, visibility, hideForks, query, sortOption, descending) {
@@ -399,6 +419,15 @@ private fun OrganizationReposPanel(
     val grouped = remember(filtered) {
         filtered.groupBy { it.owner.login }.toSortedMap(String.CASE_INSENSITIVE_ORDER)
     }
+    val listState = rememberEntryLazyListState(
+        if (tab == 0) "org-repos:$login:$orgKey" else "org-events:$login:$orgKey:${category.name}",
+    )
+    com.mobilegh.nav.OnTabReselect(Tab.Repos) { listState.animateScrollToItem(0) }
+    val index = if (tab == 1 && events.data != null) {
+        rememberFeedIndex("org:$login:$orgKey", listState, category) { events.data.orEmpty() }
+    } else null
+    val activity = index?.get(category).orEmpty()
+    val awaitingEvents = activity.isEmpty() && (events.loading || index?.source != events.data)
     RefreshBox(
         repos.refreshing || events.refreshing,
         {
@@ -409,7 +438,7 @@ private fun OrganizationReposPanel(
         modifier.fillMaxWidth(),
         if (tab == 0) repos.error else events.error,
     ) {
-        ScrollbarLazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
+        ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
             if (tab == 0) {
                 item {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -417,7 +446,7 @@ private fun OrganizationReposPanel(
                     }
                 }
                 // 第一次加载时才显示整块加载状态
-                if (repos.loading && repos.data == null) item { Loading(Modifier.fillMaxWidth().height(80.dp)) }
+                if (repos.loading && repos.data == null) loadingItem(listState)
                 repos.error?.let { msg -> item { ErrorState(msg, Modifier.fillMaxWidth()) { repos.refresh() } } }
                 if (filtered.isEmpty() && !repos.loading && repos.error == null) item {
                     EmptyState(if (orgs.isEmpty()) tr("当前授权未返回组织，查看权限诊断或待处理邀请") else tr("没有匹配仓库；私有仓库需相应权限和 SSO 授权"), R.drawable.oc_organization)
@@ -439,13 +468,10 @@ private fun OrganizationReposPanel(
                         }
                     })
                 }
-                val activity = events.data.orEmpty().distinctBy { it.id }
-                    .filter { category == EventCat.All || eventCat(it) == category }
-                    .sortedByDescending { parseInstant(it.createdAt)?.toEpochMilli() ?: Long.MIN_VALUE }
-                boxedItems(activity, key = { "event:${it.id}" }) { EventItem(it) }
-                if (events.loading && events.data == null) item { Loading(Modifier.fillMaxWidth().height(80.dp)) }
+                boxedItems(activity, key = { it.key }) { EventItem(it.event) }
+                if (awaitingEvents) loadingItem(listState)
                 events.error?.let { msg -> item { ErrorState(msg, Modifier.fillMaxWidth()) { events.refresh() } } }
-                if (activity.isEmpty() && !events.loading && events.error == null) item { EmptyState(tr("该分类暂时没有动态"), R.drawable.oc_pulse) }
+                if (activity.isEmpty() && !awaitingEvents && events.error == null) item { EmptyState(tr("该分类暂时没有动态"), R.drawable.oc_pulse) }
                 item { Text(tr("事件由 GitHub 提供，可能延迟；下拉刷新更新。"), Modifier.padding(16.dp), color = g.fgMuted, fontSize = 12.sp) }
             }
         }
@@ -949,7 +975,7 @@ private fun RepoInviteRow(
                         )
                     }
                     Text(
-                        trf("邀请你以「{0}」权限协作 · {1}", permZh(inv.permissions), relTime(inv.createdAt)),
+                        trf("{1} 邀请你以「{0}」权限协作", permZh(inv.permissions), relTime(inv.createdAt)),
                         fontSize = 12.sp,
                         color = g.fgMuted,
                         modifier = Modifier.weight(1f),

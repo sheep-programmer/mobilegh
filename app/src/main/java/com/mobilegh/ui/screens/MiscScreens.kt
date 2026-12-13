@@ -191,7 +191,7 @@ private fun AppLockSection() {
 /** 设置的页面：先是一张分类清单，每个分类再进入自己的子页，不再把所有选项堆在一个长页面里 */
 private enum class SettingsPage(private val titleZh: String) {
     Home("设置"), Appearance("外观与语言"), Security("安全与隐私"), TwoFactor("两步验证与数字批准"),
-    Network("网络与加速"), Quota("Token 与 API 配额"), Storage("存储与诊断"), About("关于与更新");
+    Network("网络与加速"), Quota("Token 与 API 配额"), Storage("存储与诊断"), Developer("开发者设置"), About("关于与更新");
     val title: String get() = tr(titleZh)
 }
 
@@ -248,7 +248,7 @@ fun SettingsScreen() {
                             )
                         }
                         MenuRow(R.drawable.oc_download, tr("下载记录"), count = Downloads.activeCount.takeIf { it > 0 }) { Downloads.showHistory = true }
-                        MenuRow(R.drawable.oc_log, tr("日志与诊断"), value = AppLog.entries.size.toString() + tr(" 条")) { nav.push(Screen.Logs) }
+                        MenuRow(R.drawable.oc_log, tr("日志与诊断"), value = AppLog.entryCount.toString() + tr(" 条")) { nav.push(Screen.Logs) }
                         MenuRow(R.drawable.oc_trash, tr("清除缓存")) {
                             Api.clearCache()
                             com.mobilegh.data.BrowseCache.clear()
@@ -257,6 +257,18 @@ fun SettingsScreen() {
                         }
                     }
                     SettingsBackupSection()
+                }
+                SettingsPage.Developer -> {
+                    SectionTitle(tr("日志与诊断"))
+                    MenuGroup {
+                        SwitchRow(
+                            tr("自动清理日志"),
+                            if (AppLog.autoCleanup) trf("保留最近 {0} 条日志，超出后自动删除最早的记录。", AppLog.RETAINED_ENTRIES)
+                            else trf("日志会持续占用存储空间。重新开启后，只保留最近 {0} 条。", AppLog.RETAINED_ENTRIES),
+                            AppLog.autoCleanup, onChange = AppLog::changeAutoCleanup,
+                        )
+                        MenuRow(R.drawable.oc_log, tr("查看日志"), value = AppLog.entryCount.toString() + tr(" 条")) { nav.push(Screen.Logs) }
+                    }
                 }
                 SettingsPage.About -> {
                     SectionTitle("MobileGH")
@@ -420,7 +432,7 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
                             ) {
                                 val displayName = if (isCurrent) viewer?.name?.takeIf { it.isNotBlank() && !it.equals(acc.login, true) } else null
                                 Text(
-                                    if (displayName != null) "${acc.login} · $displayName" else acc.login,
+                                    if (displayName != null) "$displayName (@${acc.login})" else acc.login,
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 14.sp,
                                     color = g.fg,
@@ -541,7 +553,7 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
 
     SectionTitle(tr("阅读"))
     MenuGroup {
-        MenuRow(R.drawable.oc_sun, tr("外观与语言"), g.accent, value = themeName() + " · " + languageName()) { open(SettingsPage.Appearance) }
+        MenuRow(R.drawable.oc_sun, tr("外观与语言"), g.accent, value = themeName() + "  " + languageName()) { open(SettingsPage.Appearance) }
     }
     SectionTitle(tr("应用锁"))
     MenuGroup {
@@ -559,16 +571,17 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
             R.drawable.oc_globe,
             tr("网络与加速"),
             g.attention,
-            value = accelerationModeLabels()[Net.rawMode.coerceIn(0, 2)] + " · " + trf("{0} 线程", Downloads.threads),
+            value = accelerationModeLabels()[Net.rawMode.coerceIn(0, 2)] + "  " + trf("{0} 线程", Downloads.threads),
         ) { open(SettingsPage.Network) }
         MenuRow(R.drawable.oc_key, tr("Token 与 API 配额"), g.severe) { open(SettingsPage.Quota) }
     }
     SectionTitle(tr("存储"))
     MenuGroup {
-        MenuRow(R.drawable.oc_log, tr("存储与诊断"), g.fgMuted, value = AppLog.entries.size.toString() + tr(" 条日志")) { open(SettingsPage.Storage) }
+        MenuRow(R.drawable.oc_log, tr("存储与诊断"), g.fgMuted, value = AppLog.entryCount.toString() + tr(" 条日志")) { open(SettingsPage.Storage) }
+        MenuRow(R.drawable.oc_code, tr("开发者设置"), g.fgMuted) { open(SettingsPage.Developer) }
         MenuRow(
             R.drawable.oc_info, tr("关于与更新"), g.accent,
-            value = "v${BuildConfig.VERSION_NAME}" + if (Update.available != null) " · ${tr("有新版")}" else "",
+            value = "v${BuildConfig.VERSION_NAME}" + if (Update.available != null) " (${tr("有新版")})" else "",
         ) { open(SettingsPage.About) }
     }
     Spacer(Modifier.height(18.dp))
@@ -794,7 +807,7 @@ internal fun ActionsQuotaCard() {
                         if (a.minutesUsedBreakdown.isNotEmpty()) {
                             val detail = a.minutesUsedBreakdown.entries
                                 .filter { it.value > 0 }
-                                .joinToString(" · ") { "${it.key}: ${it.value}m" }
+                                .joinToString("  ") { "${it.key}: ${it.value}m" }
                             if (detail.isNotEmpty()) {
                                 Text(detail, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = g.fgMuted)
                             }
@@ -805,7 +818,7 @@ internal fun ActionsQuotaCard() {
                     }
                     data.storage?.let { s ->
                         Text(
-                            trf("共享存储预估：{0} GB · 本周期剩余 {1} 天", s.estimatedStorageForMonth, s.daysLeftInBillingCycle),
+                            trf("共享存储预估：{0} GB，本周期剩余 {1} 天", s.estimatedStorageForMonth, s.daysLeftInBillingCycle),
                             fontSize = 12.sp, color = g.fgMuted,
                         )
                     }
@@ -935,7 +948,7 @@ private fun NativeBillingDetailDialog(
             }
             usage?.storage?.let { s ->
                 Text(
-                    trf("共享存储预估：{0} GB · 本周期剩余 {1} 天", s.estimatedStorageForMonth, s.daysLeftInBillingCycle),
+                    trf("共享存储预估：{0} GB，本周期剩余 {1} 天", s.estimatedStorageForMonth, s.daysLeftInBillingCycle),
                     fontSize = 12.sp, color = g.fgMuted,
                 )
             }
@@ -968,7 +981,7 @@ private fun NativeBillingDetailDialog(
                         ) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(
-                                    listOf(item.product, item.sku).filter { it.isNotBlank() }.distinct().joinToString(" · "),
+                                    listOf(item.product, item.sku).filter { it.isNotBlank() }.distinct().joinToString("  "),
                                     fontSize = 13.sp, fontWeight = FontWeight.Medium, color = g.fg,
                                     modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
@@ -982,7 +995,7 @@ private fun NativeBillingDetailDialog(
                                 if (item.date.isNotBlank()) add(item.date.take(10))
                                 if (item.discountAmount > 0) add(trf("额度抵扣 ${'$'}{0}", String.format(java.util.Locale.US, "%.2f", item.discountAmount)))
                                 if (item.netAmount > 0) add(trf("实付 ${'$'}{0}", String.format(java.util.Locale.US, "%.2f", item.netAmount)))
-                            }.joinToString(" · ")
+                            }.joinToString("  ")
                             if (meta.isNotBlank()) {
                                 Text(meta, fontSize = 11.sp, color = g.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
@@ -1205,8 +1218,8 @@ private fun AccelerationNodeRow(node: CdnNode, activeForFiles: Boolean, activeFo
             Text(
                 when (node.type) {
                     NodeType.Direct -> tr("官方地址")
-                    NodeType.JsDelivr -> tr("CDN · 图片/文件（分支内容可能有缓存）")
-                    NodeType.Prefix -> if (node.custom) tr("自定义代理 · 文件/下载/克隆") else tr("代理 · 文件/下载/克隆")
+                    NodeType.JsDelivr -> tr("CDN 加速图片和文件（分支内容可能有缓存）")
+                    NodeType.Prefix -> if (node.custom) tr("自定义代理，支持文件、下载和克隆") else tr("代理加速文件、下载和克隆")
                 },
                 fontSize = 11.sp,
                 color = g.fgMuted,
@@ -1324,7 +1337,7 @@ private fun SettingsImportDialog(onDismiss: () -> Unit) {
                 Text(trf("应用网络代理：{0}", ProxyMode.valueOf(payload.network.mode).label), color = g.fgMuted, fontSize = 13.sp)
                 Text(
                     trf(
-                        "文件 {0} · 下载 {1}",
+                        "文件 {0}  下载 {1}",
                         accelerationModeLabels()[payload.acceleration.mode],
                         accelerationModeLabels()[payload.acceleration.downloadMode],
                     ),

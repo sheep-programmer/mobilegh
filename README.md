@@ -1,121 +1,90 @@
 # MobileGH
 
-MobileGH 是一款原生 Android GitHub 客户端，使用 Kotlin 与 Jetpack Compose 构建。围绕「读代码、处理协作、跟进 CI、管理下载」设计：常用列表先展示本地缓存，正文优先渲染，需要的内容再在后台逐步补齐。
+MobileGH is a native GitHub client for Android built with Kotlin and Jetpack Compose. Browse repositories, read code and commit history, review pull requests, follow Actions runs, and download releases from your phone or tablet.
 
-简体中文 · [English](README.en.md) · [下载最新版](https://github.com/sheep-programmer/mobilegh/releases/latest) · [反馈问题](https://github.com/sheep-programmer/mobilegh/issues)
+[简体中文](README.zh-CN.md) | [Download the latest release](https://github.com/sheep-programmer/mobilegh/releases/latest) | [Report an issue](https://github.com/sheep-programmer/mobilegh/issues)
 
-## 核心亮点
+## Screenshots
 
-- **原生阅读**：README、Issue、PR、Diff 与 Actions 日志均由原生界面呈现，支持目录跳转、代码高亮、图片与表格缩放、视频、公式和 SVG 图表；可选独立组件提供端侧离线翻译。
-- **优先显示缓存**。除首页收藏、Star、仓库列表和探索推荐外，重新打开 README、代码、讨论和 Issue 时也能先看本机保存的内容。讨论和评论会恢复已加载的分页。后台更新或从菜单刷新时，原来的内容仍能阅读。
-- **完整协作**：覆盖 Issue / PR / Discussions、YAML 表单、父子 Issue、依赖关系、Saved Replies、附件预览、行内审查、代码建议、单个 Commit Diff 与已阅状态同步。
-- **Actions 全链路**：定位失败步骤、搜索与导出日志、触发或重跑工作流、审批部署，并管理权限、Secrets、Variables、Runners 与 Caches；可直接查看 Actions 和存储配额。
-- **仓库与组织管理**：源码阅读、Blame、符号大纲、分支比较、Release 管理、多文件与 Git LFS 提交、仓库导入，以及原生组织资料与头像维护。
-- **下载与更新**：Release 附件筛选、断点续传、完整性校验、Actions 产物 APK 提取、分场景镜像加速；应用更新使用独立界面，完成后自动拉起系统安装器。
-- **多账号与安全**：账号列表切换、按账号隔离的 OAuth 与网页会话、Cookie 自动续期、应用锁、本机 TOTP 验证器、通知降噪，以及平板与折叠屏自适应布局。
-
-## 界面预览
-
-以下截图均由 v0.41.0 在模拟器中重新采集，使用虚构账号和本地测试数据，不包含真实账号信息。
+Captured with MobileGH v0.41.7 on an Android emulator using sample accounts and local test data.
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/zh/01-home.png" alt="首页工作台与快捷入口" width="240"><br>首页工作台</td>
-    <td align="center"><img src="docs/screenshots/zh/03-repo.png" alt="仓库详情与快捷操作" width="240"><br>仓库详情</td>
-    <td align="center"><img src="docs/screenshots/zh/28-explore.png" alt="探索热门推荐与仓库预览" width="240"><br>探索推荐</td>
+    <td align="center"><img src="docs/screenshots/en/01-home.png" alt="Home workspace and shortcuts" width="240"><br>Home</td>
+    <td align="center"><img src="docs/screenshots/en/feed.png" alt="Activity feed with event filters" width="240"><br>Activity</td>
+    <td align="center"><img src="docs/screenshots/en/commit-graph.png" alt="Commit graph showing branches, tags, and merge paths" width="240"><br>Commit graph</td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/zh/04-issue.png" alt="Issue 正文与协作操作" width="240"><br>Issue 讨论</td>
-    <td align="center"><img src="docs/screenshots/zh/05-diff-split.png" alt="左右分栏代码对比" width="240"><br>分栏 Diff</td>
-    <td align="center"><img src="docs/screenshots/zh/21-job-log-dark.png" alt="深色模式 Actions 日志" width="240"><br>Actions 日志</td>
-  </tr>
-  <tr>
-    <td align="center"><img src="docs/screenshots/zh/07-notifications.png" alt="通知收件箱与筛选" width="240"><br>通知收件箱</td>
-    <td align="center"><img src="docs/screenshots/zh/12-star-overview.png" alt="Star 列表目录与管理" width="240"><br>Star 列表</td>
-    <td align="center"><img src="docs/screenshots/zh/10-settings.png" alt="多账号列表与应用设置" width="240"><br>多账号与设置</td>
+    <td align="center"><img src="docs/screenshots/en/03-repo.png" alt="Repository details and quick actions" width="240"><br>Repository</td>
+    <td align="center"><img src="docs/screenshots/en/03-star-tab.png" alt="Starred repositories and lists" width="240"><br>Stars</td>
+    <td align="center"><img src="docs/screenshots/en/28-explore.png" alt="Explore recommendations and repository previews" width="240"><br>Explore</td>
   </tr>
 </table>
 
 <details>
-<summary>展开更多截图：原生阅读、代码与分支、Star 管理、搜索、成就及平板横屏</summary>
+<summary>More screenshots (commit history, reading and review, dark mode, tablet)</summary>
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/zh/02-repos.png" alt="仓库列表" width="240"><br>仓库列表</td>
-    <td align="center"><img src="docs/screenshots/zh/18-file-code.png" alt="源码高亮阅读" width="240"><br>源码阅读</td>
-    <td align="center"><img src="docs/screenshots/zh/19-file-readme.png" alt="原生 README 渲染" width="240"><br>原生 README</td>
+    <td align="center"><img src="docs/screenshots/en/02-repos.png" alt="Repository list and search" width="240"><br>Repositories</td>
+    <td align="center"><img src="docs/screenshots/en/commit-list.png" alt="Commit history in list view" width="240"><br>Commit list</td>
+    <td align="center"><img src="docs/screenshots/en/19-file-readme.png" alt="Native README rendering" width="240"><br>Native README</td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/zh/06-compare.png" alt="分支与提交比较" width="240"><br>分支比较</td>
-    <td align="center"><img src="docs/screenshots/zh/03b-branch-picker-sheet.png" alt="分支与标签选择器" width="240"><br>分支选择</td>
-    <td align="center"><img src="docs/screenshots/zh/03c-readme-toc-sheet.png" alt="README 目录跳转" width="240"><br>README 目录</td>
+    <td align="center"><img src="docs/screenshots/en/04-issue.png" alt="Issue description and collaboration actions" width="240"><br>Issue discussion</td>
+    <td align="center"><img src="docs/screenshots/en/05-diff-split.png" alt="Side-by-side code diff" width="240"><br>Split diff</td>
+    <td align="center"><img src="docs/screenshots/en/21-job-log-dark.png" alt="Actions logs in dark mode" width="240"><br>Actions logs</td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/zh/09-star-list.png" alt="Star 列表详情" width="240"><br>Star 列表详情</td>
-    <td align="center"><img src="docs/screenshots/zh/13-star-picker.png" alt="加入 Star 列表" width="240"><br>加入 Star 列表</td>
-    <td align="center"><img src="docs/screenshots/zh/14-new-list.png" alt="新建 Star 列表" width="240"><br>新建列表</td>
-  </tr>
-  <tr>
-    <td align="center"><img src="docs/screenshots/zh/15-search-home.png" alt="搜索首页" width="240"><br>全局搜索</td>
-    <td align="center"><img src="docs/screenshots/zh/16-search-results.png" alt="仓库搜索结果" width="240"><br>搜索结果</td>
-    <td align="center"><img src="docs/screenshots/zh/22-issues.png" alt="Issue 列表与筛选" width="240"><br>Issue 筛选</td>
-  </tr>
-  <tr>
-    <td align="center"><img src="docs/screenshots/zh/23-pushes.png" alt="最近推送记录" width="240"><br>最近推送</td>
-    <td align="center"><img src="docs/screenshots/zh/24-push-detail.png" alt="推送提交与文件改动" width="240"><br>推送详情</td>
-    <td align="center"><img src="docs/screenshots/zh/08-insights.png" alt="贡献统计与提交趋势" width="240"><br>贡献统计</td>
-  </tr>
-  <tr>
-    <td align="center"><img src="docs/screenshots/zh/25-achievements.png" alt="GitHub 成就徽章" width="240"><br>成就徽章</td>
-    <td align="center"><img src="docs/screenshots/zh/27-achievement-dialog.png" alt="成就详情与解锁历史" width="240"><br>成就详情</td>
-    <td align="center"><img src="docs/screenshots/zh/01b-home-create-sheet.png" alt="原生新建菜单" width="240"><br>新建菜单</td>
+    <td align="center"><img src="docs/screenshots/en/dark/home.png" alt="Home shortcuts in dark mode" width="240"><br>Dark Home</td>
+    <td align="center"><img src="docs/screenshots/en/dark/feed.png" alt="Activity feed in dark mode" width="240"><br>Dark activity</td>
   </tr>
 </table>
 
-<img src="docs/screenshots/zh/26-tablet-settings.png" alt="平板横屏左侧导航与全宽设置页" width="800">
+<img src="docs/screenshots/en/26-tablet-settings.png" alt="Landscape tablet with left navigation and a full-width settings page" width="800">
 
 </details>
 
-## 下载与登录
+## Download and sign in
 
-支持 **Android 8.0（API 26）及以上**。当前版本为 **v0.41.7**，ARM64 主安装包和各架构校验值见最新 Release。 [Release 说明](docs/RELEASE_v0.41.7.md)
+Requires **Android 8.0 (API 26) or later**. The current version is **v0.41.7**. See the latest Release for the ARM64 APK and per-ABI checksums. [Release notes](docs/RELEASE_v0.41.7.md)
 
-| 设备 | 安装包 |
+| Device | APK |
 | --- | --- |
-| 大多数安卓手机和平板 | `app-arm64-v8a-release.apk` |
-| 旧款 32 位 ARM 设备 | `app-armeabi-v7a-release.apk` |
-| x86-64 设备或模拟器 | `app-x86_64-release.apk` |
-| 不确定架构 | `app-universal-release.apk` |
+| Most Android phones and tablets | `app-arm64-v8a-release.apk` |
+| Older 32-bit ARM devices | `app-armeabi-v7a-release.apk` |
+| x86-64 devices or emulators | `app-x86_64-release.apk` |
+| Unsure about your architecture | `app-universal-release.apk` |
 
-每个 Release 附有 `SHA256SUMS.txt`。安装后可用 GitHub 授权登录，也可以使用个人访问令牌（PAT）。仓库操作取决于账号权限、授权范围和组织策略。 [下载页](https://github.com/sheep-programmer/mobilegh/releases/latest) · [认证与权限说明](docs/AUTH_CAPABILITIES.md)
+Each release includes `SHA256SUMS.txt`. Sign in with GitHub authorization or a personal access token (PAT). Repository actions depend on your account permissions, granted scopes, and organization policies. [Authentication and permissions](docs/AUTH_CAPABILITIES.md)
 
-## 主要功能
+## Features
 
-| 场景 | 在 MobileGH 中可以做什么 |
+| Area | What you can do |
 | --- | --- |
-| 浏览仓库 | 原生阅读 README（支持目录跳转、`data-path` 相对路径、图片/表格缩放与动态徽章竞速兜底），查找源码、查看逐行归因（Blame），按时间、Star、Watch 或名称排列 Fork。 |
-| 协作与审查 | 阅读和编辑 Issue、PR 与 Discussions，支持 Issue 模板/YAML 表单、Issue Type、父子 Issue、Saved Replies、Markdown 草稿、行内审查、代码建议、统一/分栏 Diff 与 PR 已阅状态同步。 |
-| Actions 与导入 | 查看 Job 和 Step、跳到失败步骤、搜索并导出日志，按权限触发、重跑（含 Debug Logging）或审批部署；原生配置 Actions 权限、Secrets（端侧加密）、Variables、Runners 与 Caches；支持仓库导入。 |
-| 上传与仓库维护 | 编辑文件、创建分支、管理 Release。多选文件或文件夹一次提交，超出 GitHub 普通文件限制时自动走 Git LFS（最高 2 GiB）。 |
-| 日常工作台 | 首页自定义快捷入口与收藏夹；GitHub 与本机 Star 列表、冷启动缓存与后台静默刷新；通知按仓库分组与多选处理；个人主页贡献热力图与成就徽章。 |
-| 账号与安全 | 多账号切换、应用锁、本机 TOTP 验证器、后台通知与工作时间设置；支持诊断日志导出（`.log` 文件）与崩溃现场记录。 |
-| 阅读、加速与更新 | 中英文、深色模式、悬浮底栏、可选离线翻译及平板左侧导航；分场景加速镜像（文件与图片 / 下载与克隆）、Release 筛选、断点续传、SHA-256 校验、独立更新界面与自动安装。 |
+| Browse repositories | Read native READMEs with a table of contents, relative links, zoomable images and tables, video, math, and SVG diagrams. Search source files, navigate symbols, view blame, compare branches, and sort forks. Commit history opens as a graph and can switch to a list. |
+| Collaborate and review | Work with issues, pull requests, and discussions. Use templates and YAML forms, issue types, sub-issues, dependencies, saved replies, drafts, and attachment previews. Review code with inline comments, suggestions, per-commit and split diffs, and viewed-file sync. |
+| GitHub Actions | Jump to failed steps, search and export logs, start or rerun workflows, and approve deployments. Manage permissions, secrets, variables, runners, and caches, and view Actions and storage quotas. |
+| Upload and maintain | Import repositories, edit files, create branches, manage releases, and update organization profiles and avatars. Upload multiple files or folders in one commit. Git LFS handles files over GitHub’s regular limit (up to 2 GiB). |
+| Organize your work | Customize Home shortcuts and favorites, manage GitHub and local star lists, group notifications by repository for bulk actions, and view contribution heatmaps and achievements. Cached repository data appears during background refresh, and discussions and comments reopen with previously loaded pages. |
+| Accounts and security | Switch between accounts with separate OAuth and web sessions. Use app lock, on-device TOTP, notification schedules, and diagnostic log and crash report exports. |
+| Reading, mirrors and updates | Choose English or Chinese, use dark mode and an optional floating bottom bar, or read on a tablet or foldable. Configure mirrors independently for files and downloads, filter release assets, extract APKs from Actions artifacts, and resume interrupted downloads. |
 
-### 离线翻译
+### Offline translation
 
-默认关闭。在「设置 → 外观与语言 → 阅读」开启后，按提示下载并安装独立组件，再下载中英互译模型。模型通过完整性校验和双向试译后，开关才会开启。其他语言可按需下载。
+Translation is off by default. Enable it under **Settings → Appearance & language → Reading**. The app prompts you to download and install the optional component, then downloads the Chinese–English model. The switch turns on after the model passes integrity checks and a translation test in both directions. Other languages can be downloaded on demand.
 
-开启后，页面右上角的「⋯」可在译文和原文之间切换。正文在设备上翻译，译文只在本次会话内存中缓存。独立组件及下载的语言模型保留在设备上，主安装包无需携带翻译引擎。
+Use the page’s **⋯** menu to switch between the translation and the original. Translation runs on the device, with results cached in memory for the current session. The component and downloaded language models are stored separately from the main APK.
 
-### 下载与更新
+### Downloads and updates
 
-从首页右上角可随时打开下载记录。下载详情和记录面板可用右上角横线图标最小化，也可彻底关闭面板，任务和文件仍可从下载记录找回。GitHub 提供 SHA-256 的附件会在保存前校验。
+Open download history from the top-right corner of Home. The dash in the top-right corner of a download panel minimizes it. Closing the panel leaves tasks and files accessible from download history. When GitHub supplies a SHA-256 digest, the app verifies the file before saving it.
 
-应用内在线更新使用独立于普通下载的更新提示与进度界面，更新安装包下载完成后会自动拉起系统安装器。网络设置支持分别配置「文件与图片」和「下载与克隆」加速镜像。
+In-app updates use a dedicated update UI distinct from regular file downloads and automatically launch the system package installer once the update APK finishes downloading. Network settings allow configuring acceleration mirrors independently for files/images and downloads/clones.
 
-## 构建与贡献
+## Build and contribute
 
-需要 JDK 17 或更高版本和 Android SDK 36。仓库包含 `app`（Kotlin、Compose UI 与 GitHub API）及 `translation-plugin`（可单独安装的离线翻译组件）。
+Use JDK 17 or later and Android SDK 36. The repository contains `app` (Kotlin, Compose UI, and GitHub APIs) and `translation-plugin` (the separately installable offline translation component).
 
 ```bash
 ./gradlew :app:assembleDebug
@@ -124,12 +93,14 @@ MobileGH 是一款原生 Android GitHub 客户端，使用 Kotlin 与 Jetpack Co
 ./gradlew :app:assembleRelease :translation-plugin:assembleRelease
 ```
 
-维护 Release 时，将 `translation-plugin/build/outputs/apk/release/translation-plugin-release.apk` 以 `mobilegh-offline-translation.apk` 的名称加入同一 Release。主包与组件须使用同一签名证书，GitHub Release 资产须提供 SHA-256 摘要。构建读取本地 `keystore.properties` 或 `MOBILEGH_*` 签名环境变量，缺少发布密钥时回退到调试签名。
+When preparing a release, attach `translation-plugin/build/outputs/apk/release/translation-plugin-release.apk` to the same GitHub Release as `mobilegh-offline-translation.apk`. Sign both APKs with the same certificate. The component asset must have a SHA-256 digest in GitHub Release metadata. Release signing reads local `keystore.properties` or the `MOBILEGH_*` signing environment variables. With no release key configured, the build uses debug signing.
 
-可用 `tools/readme_screenshots.sh` 在专用模拟器上生成中英文截图。提交问题时请附版本号、Android 版本、复现步骤和截图。 [功能清单](docs/FEATURES.md) · [发布回归清单](docs/RELEASE_REGRESSION.md) · [提交 Issue](https://github.com/sheep-programmer/mobilegh/issues/new/choose)
+Use `tools/readme_screenshots.sh` on a dedicated emulator to run the Chinese and English screenshot suite. Include the app version, Android version, reproduction steps, and screenshots when reporting a problem.
 
-## 许可证
+[Feature list](docs/FEATURES.md) | [Release regression checklist](docs/RELEASE_REGRESSION.md) | [Open an issue](https://github.com/sheep-programmer/mobilegh/issues/new/choose)
 
-MobileGH 项目自有代码采用 **GNU Lesser General Public License v3.0 或更高版本（`LGPL-3.0-or-later`）**。分发修改版本时须遵守许可证的源代码和通知要求。与其他代码链接使用时，适用 LGPL 的附加许可及其条件。 [LGPL 正文](LICENSE) · [GPL v3 基础条款](COPYING)
+## License
 
-第三方代码、依赖和资源沿用各自的许可证或使用条款，包括可选翻译组件使用的 Google ML Kit。 [内置网页资源的第三方声明](app/src/main/assets/web/THIRD_PARTY_LICENSES.txt)
+MobileGH’s original code is licensed under the **GNU Lesser General Public License v3.0 or later (`LGPL-3.0-or-later`)**. Redistribution of a modified version carries the license’s source and notice obligations. The LGPL’s additional permissions and conditions apply when linking with other code. [LGPL text](LICENSE) | [Underlying GPL v3 terms](COPYING)
+
+Third-party code, dependencies, and assets retain their own licenses or terms, including Google ML Kit in the optional translation component. [Bundled web assets and third-party notices](app/src/main/assets/web/THIRD_PARTY_LICENSES.txt)

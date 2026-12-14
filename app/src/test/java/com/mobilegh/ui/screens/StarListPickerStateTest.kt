@@ -7,22 +7,35 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StarListPickerStateTest {
-    @Test fun confirmedMembershipReplacesSelectionWhenThereIsNoNewerEdit() {
-        val picked = starListPickedAfterWrite(
-            wanted = setOf("A", "B"),
-            picked = setOf("A", "B"),
-            confirmed = setOf("B"),
-        )
-        assertEquals(setOf("B"), picked)
+    private fun memberships(vararg ids: String) = RepositoryListMemberships("R_1", true, emptyList(), ids.toSet())
+
+    @Test fun tappingBeforeMembershipsLoadShowsTheSelectionAndPreservesOtherLists() {
+        val state = StarPickerState()
+        state.toggle("A")
+        assertTrue(state.checked("A"))
+        state.accept(memberships("B"), 1, 1)
+        assertTrue(state.pending)
+        assertTrue(state.checked("A"))
+        assertTrue(state.checked("B"))
+        state.accept(memberships("A", "B"), 2, 1)
+        assertFalse(state.pending)
+        assertEquals(setOf("A", "B"), state.applied)
     }
 
     @Test fun aNewerUserEditIsNotOverwrittenByTheWriteResponse() {
-        val picked = starListPickedAfterWrite(
-            wanted = setOf("A", "B"),
-            picked = setOf("B", "D"),
-            confirmed = setOf("A", "B", "C"),
-        )
-        assertEquals(setOf("B", "D"), picked)
+        val state = StarPickerState()
+        state.accept(memberships("A"), 1, 1)
+        state.toggle("B")
+        state.toggle("A")
+        state.toggle("D")
+        state.accept(memberships("A", "B", "C"), 2, 1)
+        assertFalse(state.checked("A"))
+        assertTrue(state.checked("B"))
+        assertTrue(state.checked("C"))
+        assertTrue(state.checked("D"))
+        assertTrue(state.pending)
+        state.accept(memberships("B", "C", "D"), 3, 1)
+        assertFalse(state.pending)
     }
 
     @Test fun creatingAListWithARepositoryRequiresConfirmedAddableMembership() {

@@ -1,8 +1,8 @@
 package com.mobilegh.ui.screens
 
-import androidx.compose.foundation.Canvas
 import com.mobilegh.ui.components.ScrollbarLazyColumn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,9 +13,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -40,28 +40,19 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
+import com.mobilegh.data.BrowseCache
 import com.mobilegh.data.ContributionDates
-import com.mobilegh.data.ContributionPoint
 import com.mobilegh.data.ContributionRange
 import com.mobilegh.data.ContributionSnapshot
 import com.mobilegh.data.ContributionSource
@@ -73,20 +64,23 @@ import com.mobilegh.data.ContributorListState
 import com.mobilegh.data.ContributorPager
 import com.mobilegh.data.ContributorScanPhase
 import com.mobilegh.data.PersonActivity
+import com.mobilegh.data.PersonHistory
+import com.mobilegh.data.commitAuthorKey
 import com.mobilegh.data.aggregateContributions
 import com.mobilegh.data.contributorMatches
 import com.mobilegh.data.normalizeContributorQuery
 import com.mobilegh.data.validateContributionDates
+import com.mobilegh.data.withPreviewTotals
+import com.mobilegh.nav.Loader
+import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.friendly
 import com.mobilegh.data.repoGroup
 import com.mobilegh.nav.rememberBrowseLoader
-import com.mobilegh.ui.components.ChartBubbleSpace
-import com.mobilegh.ui.components.drawValueBubble
+import com.mobilegh.nav.retain
 import com.mobilegh.ui.components.Avatar
 import com.mobilegh.ui.components.Card
-import com.mobilegh.ui.components.Chips
 import com.mobilegh.ui.components.ErrorState
 import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.HDivider
@@ -103,9 +97,40 @@ import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 
 @Composable
+internal fun rememberContributorPreview(owner: String, name: String): Loader<ContributionSnapshot> {
+    val entry = LocalEntry.current
+    val nav = LocalNav.current
+    return remember(entry, owner, name) {
+        val parent = if (entry.screen is Screen.Contributors) nav.stack.lastOrNull {
+            it.generation == entry.generation && it.screen == Screen.Repo(owner, name)
+        } else null
+        val host = parent ?: entry
+        val key = "contributor-preview"
+        @Suppress("UNCHECKED_CAST")
+        host.bag.getOrPut(key) {
+            Loader(host.scope) { ContributionStats.currentPreview(owner, name) }
+                .cached(BrowseCache.slot<ContributionSnapshot>(repoGroup(owner, name), key), verifyCached = true)
+        } as Loader<ContributionSnapshot>
+    }
+}
+
+@Composable
 fun ContributorsScreen(owner: String, name: String) {
     val g = Gh.c
-    val loader = rememberBrowseLoader("contributionDetails:$owner/$name", repoGroup(owner, name)) { ContributionStats.load(owner, name, it) }
+    val preview = rememberContributorPreview(owner, name)
+    LaunchedEffect(preview) {
+        if (!preview.loading && !preview.silentRefreshing) preview.load(force = preview.data != null)
+    }
+    val loader = rememberBrowseLoader("contributionDetails:$owner/$name", repoGroup(owner, name), verifyCached = true) {
+        ContributionStats.load(owner, name, force = true)
+    }
+    val weekRefresh = retain("week-refresh") { mutableIntStateOf(0) }
+    fun refresh(fromPull: Boolean = false) {
+        BrowseCache.expire(repoGroup(owner, name, "contributor-weeks"))
+        weekRefresh.intValue++
+        preview.refresh()
+        loader.refresh(fromPull)
+    }
     var selected by rememberSaveable(owner, name) { mutableIntStateOf(0) }
     val today = Instant.now().atOffset(ZoneOffset.UTC).toLocalDate()
     var startDate by rememberSaveable(owner, name) { mutableStateOf(today.minusDays(29).toString()) }
@@ -127,23 +152,21 @@ fun ContributorsScreen(owner: String, name: String) {
     // 超大仓库（commitPaged）没有贡献者列表：每页读一段最近的提交并按作者合并，只在滚到底时请求下一页
     val commitPaged = current?.commitPaged == true
     val pager = remember(current, owner, name) {
-        // 已列出的登录名：每批读提交时据此判断新作者够不够 30 位
-        val known = HashSet<String>().apply {
-            current?.records?.forEach { r -> r.author?.login?.takeIf { it.isNotBlank() }?.let { add(it.lowercase(Locale.ROOT)) } }
-        }
+        val known = current?.records.orEmpty().mapNotNullTo(HashSet()) { it.author?.commitAuthorKey() }
         ContributorPager(
             scope,
             ContributorListState(records = current?.records.orEmpty(), nextPage = current?.nextPage, mergeByLogin = commitPaged),
             if (commitPaged) { page ->
-                ContributionStats.commitAuthorPage(owner, name, page, known = known).also { result ->
-                    result.records.forEach { r -> r.author?.login?.takeIf { it.isNotBlank() }?.let { known.add(it.lowercase(Locale.ROOT)) } }
+                ContributionStats.commitAuthorPage(owner, name, page, known = known, commitRef = current.commitRef).also { result ->
+                    result.records.mapNotNullTo(known) { it.author?.commitAuthorKey() }
                 }
             } else { page -> ContributionStats.contributorPage(owner, name, page) },
         )
     }
     DisposableEffect(pager) { onDispose { pager.close() } }
     val pagingState by pager.state.collectAsState()
-    val showingList = current?.source == ContributionSource.ContributorList && lastStatistics == null
+    val showingList = current?.source == ContributionSource.ContributorList &&
+        (lastStatistics == null || current.status == ContributionStatus.Ready || current.commitPaged)
     val needle = normalizeContributorQuery(query)
     // Searching scans the remaining pages in the background; the scan stops when the list is not on screen.
     // 超大仓库不做后台全量检索（那等于把整个提交历史读一遍）：搜索只过滤已加载的作者，往下滚会继续加载更早的提交
@@ -157,31 +180,33 @@ fun ContributorsScreen(owner: String, name: String) {
         }.collect { remaining -> if (remaining in 1..LOAD_AHEAD_ITEMS) pager.loadNext() }
     }
     val pagedList = remember(current, showingList, pagingState.records, pagingState.nextPage) {
-        if (showingList && current != null) current.copy(records = pagingState.records, truncated = pagingState.nextPage != null,
+        if (showingList) current.copy(records = pagingState.records, truncated = pagingState.nextPage != null,
             nextPage = pagingState.nextPage) else null
     }
-    val snapshot = when {
-        current?.source == ContributionSource.ContributorList && lastStatistics != null -> lastStatistics
+    val baseSnapshot = when {
         showingList -> pagedList
+        current?.source == ContributionSource.ContributorList && lastStatistics != null -> lastStatistics
         else -> current
     }
     // A paged copy of the list is the current data, not a stale fallback.
-    val stale = (snapshot !== current && !showingList) || loader.error != null
+    val stale = (baseSnapshot !== current && !showingList) || loader.error != null
     // 列表模式只有累计提交数：忽略之前在统计模式里选过的时间范围
-    val range = if (snapshot?.source == ContributionSource.ContributorList) ContributionRange.All
+    val range = if (baseSnapshot?.source == ContributionSource.ContributorList) ContributionRange.All
         else ContributionRange.entries.getOrElse(selected) { ContributionRange.All }
+    val totals = if (range == ContributionRange.All) preview.data else null
+    val snapshot = remember(baseSnapshot, totals) { baseSnapshot?.withPreviewTotals(totals) }
     val summary = remember(snapshot, range, dates.dates, today) {
         snapshot?.let { aggregateContributions(it, range, dates.dates, today.atStartOfDay(ZoneOffset.UTC).toInstant(), keepOrder = it.commitPaged) }
     }
 
     Page(tr("贡献者"), subtitle = "$owner/$name", actions = {
         IconButton(
-            onClick = { loader.refresh() }, enabled = !loader.loading,
+            onClick = { refresh() }, enabled = !loader.loading,
             modifier = Modifier.semantics { contentDescription = tr("刷新贡献统计") },
         ) { Oc(R.drawable.oc_sync, g.fgMuted, 20.dp) }
     }) { pad ->
         when {
-            snapshot == null && loader.error != null -> ErrorState(loader.error!!, Modifier.padding(pad).fillMaxSize()) { loader.load(true) }
+            snapshot == null && loader.error != null -> ErrorState(loader.error!!, Modifier.padding(pad).fillMaxSize()) { refresh() }
             snapshot == null || summary == null -> Column(
                 Modifier.padding(pad).fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
@@ -191,29 +216,17 @@ fun ContributorsScreen(owner: String, name: String) {
                 Text(tr("GitHub 首次计算可能需要一些时间"), Modifier.padding(16.dp), color = g.fgMuted, fontSize = 12.sp)
             }
             else -> PullToRefreshBox(
-                isRefreshing = loader.refreshing, onRefresh = { loader.refresh(fromPull = true) },
+                isRefreshing = loader.refreshing, onRefresh = { refresh(fromPull = true) },
                 modifier = Modifier.padding(pad).fillMaxSize(),
             ) {
                 ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState) {
-                    item {
-                        // 备用列表只有累计提交数，不提供时间筛选，所以只在周统计可用时显示筛选项
-                        val weeklyAvailable = snapshot.source == ContributionSource.Statistics
-                        if (weeklyAvailable) Chips(ContributionRange.entries.map { it.label }, range.ordinal) { selected = it }
-                        if (weeklyAvailable && range == ContributionRange.Custom) {
-                            Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(
-                                    startDate, { startDate = it }, label = { Text(tr("开始日期（UTC）")) },
-                                    placeholder = { Text("YYYY-MM-DD") }, singleLine = true,
-                                    isError = dates.error != null, modifier = Modifier.fillMaxWidth(),
-                                )
-                                OutlinedTextField(
-                                    endDate, { endDate = it }, label = { Text(tr("结束日期（UTC，含当天）")) },
-                                    placeholder = { Text("YYYY-MM-DD") }, singleLine = true,
-                                    isError = dates.error != null, modifier = Modifier.fillMaxWidth(),
-                                )
-                                dates.error?.let { Text(it, color = g.danger, fontSize = 12.sp) }
-                            }
-                        }
+                    if (snapshot.source == ContributionSource.Statistics) item {
+                        ContributionRangeFilter(
+                            range, startDate, endDate, today, dates.error,
+                            onSelect = { selected = it.ordinal },
+                            onStartChange = { startDate = it },
+                            onEndChange = { endDate = it },
+                        )
                     }
                     if (stale || current?.message != null || snapshot.truncated) item {
                         ContributionNotice(
@@ -222,7 +235,7 @@ fun ContributorsScreen(owner: String, name: String) {
                                 else current?.message?.let { add(it) }
                                 if (snapshot.truncated && !snapshot.commitPaged) add(tr("仅汇总已加载的贡献者；占比以此列表为分母"))
                             }.joinToString("\n"), loader.loading,
-                        ) { loader.refresh() }
+                        ) { refresh() }
                     }
                     // 大仓库的列表模式直接从排名开始，不展示统计汇总卡片
                     if (snapshot.source == ContributionSource.Statistics) item { ContributionOverview(summary, range, snapshot) }
@@ -237,12 +250,15 @@ fun ContributorsScreen(owner: String, name: String) {
                                     },
                                     if (snapshot.status == ContributionStatus.Empty) tr("仓库可能为空，或统计尚无数据。可稍后刷新。")
                                     else tr("稍后刷新可重新请求统计。"), loader.loading,
-                                ) { loader.refresh() }
+                                ) { refresh() }
                             }
                             // The list is unavailable (too large, timed out), but an exact login can still be looked up in the repository.
                             if (snapshot.source == ContributionSource.ContributorList && snapshot.status != ContributionStatus.Empty) {
                                 contributorSearchField(query) { query = it; lookup = null }
-                                exactLoginLookup(owner, name, query, lookup, showButton = true) { lookup = it }
+                                exactLoginLookup(owner, name, needle, lookup, showButton = true) { lookup = it }
+                                if (pagingState.nextPage != null) item {
+                                    ContributorLoadMore(pagingState, onLoad = { pager.loadNext() }, onRetry = { pager.resume() })
+                                }
                             }
                         }
                         range == ContributionRange.Custom && dates.error != null -> item {
@@ -270,7 +286,11 @@ fun ContributorsScreen(owner: String, name: String) {
                             }
                             item {
                                 Text(
-                                    trf("{0}（{1} 位贡献者）", if (range == ContributionRange.All) tr("累计提交排名") else tr("所选整周提交排名"), visible.size),
+                                    trf("{0}（{1} 位贡献者）", when {
+                                        commitPaged -> tr("最近活跃作者")
+                                        range == ContributionRange.All -> tr("累计提交排名")
+                                        else -> tr("所选整周提交排名")
+                                    }, visible.size),
                                     Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                                     color = g.fgMuted, fontSize = 12.sp,
                                 )
@@ -283,7 +303,7 @@ fun ContributorsScreen(owner: String, name: String) {
                                         else tr("可以输入完整登录名，在整个仓库中查找。"))
                                 }
                             }
-                            exactLoginLookup(owner, name, query, lookup, showButton = visible.isEmpty()) { lookup = it }
+                            exactLoginLookup(owner, name, needle, lookup, showButton = commitPaged || visible.isEmpty()) { lookup = it }
                             items(visible, key = { it.value.key }) { (index, contributor) ->
                                 val author = contributor.author?.login?.takeIf { it.isNotBlank() }
                                 val nav = LocalNav.current
@@ -291,6 +311,7 @@ fun ContributorsScreen(owner: String, name: String) {
                                     index + 1, contributor, range, snapshot.truncated,
                                     owner = owner, name = name,
                                     listOnly = snapshot.source == ContributionSource.ContributorList,
+                                    commitPaged = commitPaged,
                                     onViewCommits = if (author != null && (range != ContributionRange.Custom || dates.error == null)) ({
                                         val requested = summary.requestedDates
                                         nav.push(Screen.Commits(owner, name, null, author = author,
@@ -307,7 +328,7 @@ fun ContributorsScreen(owner: String, name: String) {
                     item {
                         Text(
                             if (snapshot.source == ContributionSource.Statistics)
-                                tr("统计基于默认分支，排除合并提交与空提交。占比按返回的贡献者提交数计算；未关联账号的贡献可能不在统计中。GitHub 缓存可能延迟更新。")
+                                tr("累计提交按默认分支统计。周趋势不含合并提交和空提交，可能与累计数不同。")
                             else if (snapshot.commitPaged) tr("下滑加载更多，点开某人查看周趋势。")
                             else tr("备用列表只提供累计提交数，不提供增删行数。点开某人可查看其最近一年的周提交趋势。"),
                             Modifier.padding(16.dp), color = g.fgMuted, fontSize = 11.sp,
@@ -405,6 +426,7 @@ private fun ContributorDetailCard(
     owner: String,
     name: String,
     listOnly: Boolean,
+    commitPaged: Boolean,
     onViewCommits: (() -> Unit)? = null,
 ) {
     val g = Gh.c
@@ -435,7 +457,11 @@ private fun ContributorDetailCard(
                     Text("#$rank${if (login.isNotBlank()) tr("  查看个人主页") else tr("  未关联 GitHub 账号")}", color = g.fgMuted, fontSize = 11.sp)
                 }
             }
-            val commitsMetric = ContributionMetric(if (range == ContributionRange.All) tr("累计提交") else tr("整周提交"), contributor.commits, g.fg)
+            val commitsMetric = ContributionMetric(when {
+                commitPaged -> tr("已加载提交")
+                range == ContributionRange.All -> tr("累计提交")
+                else -> tr("整周提交")
+            }, contributor.commits, g.fg)
             ContributionMetricGrid(if (listOnly) listOf(commitsMetric) else listOf(
                 commitsMetric,
                 ContributionMetric(tr("活跃周（返回数据）"), contributor.activeWeeks?.toLong(), g.accent),
@@ -451,15 +477,10 @@ private fun ContributorDetailCard(
             if (listOnly) {
                 if (login.isBlank()) MutedText(tr("未关联账号的贡献者无法查询周趋势。"))
                 else {
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { expanded = !expanded }
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(if (expanded) tr("收起周趋势") else tr("展开查看周趋势（默认最近 3 周）"), Modifier.weight(1f),
-                            color = g.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        Oc(R.drawable.oc_chevron_right, g.accent, 14.dp)
-                    }
+                    ContributionAction(
+                        if (expanded) tr("收起周趋势") else tr("展开查看周趋势（默认最近 3 周）"),
+                        R.drawable.oc_graph, if (expanded) R.drawable.oc_chevron_down else R.drawable.oc_chevron_right,
+                    ) { expanded = !expanded }
                     if (expanded) PersonActivitySection(owner, name, login)
                 }
             } else if (contributor.weekly.isNotEmpty()) {
@@ -473,19 +494,24 @@ private fun ContributorDetailCard(
                 }
             } else MutedText(tr("GitHub 未提供该贡献者的周趋势或增删行数。"))
             if (onViewCommits != null) {
-                HDivider()
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable(onClick = onViewCommits)
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Oc(R.drawable.oc_git_commit, g.accent, 16.dp)
-                    Spacer(Modifier.size(8.dp))
-                    Text(tr("查看逐笔提交"), Modifier.weight(1f), color = g.accent, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Oc(R.drawable.oc_chevron_right, g.fgMuted, 14.dp)
-                }
+                ContributionAction(tr("查看逐笔提交"), R.drawable.oc_git_commit, R.drawable.oc_chevron_right, onViewCommits)
             }
         }
+    }
+}
+
+@Composable
+private fun ContributionAction(label: String, icon: Int, trailing: Int? = null, onClick: () -> Unit) {
+    val palette = Gh.c
+    val shape = RoundedCornerShape(8.dp)
+    Row(
+        Modifier.fillMaxWidth().clip(shape).background(palette.btnBg).border(1.dp, palette.border, shape)
+            .clickable(role = Role.Button, onClick = onClick).heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Oc(icon, palette.accent, 16.dp)
+        Text(label, Modifier.weight(1f), color = palette.fg, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+        if (trailing != null) Oc(trailing, palette.fgMuted, 14.dp)
     }
 }
 
@@ -497,18 +523,39 @@ private fun PersonActivitySection(owner: String, name: String, login: String) {
     var loading by remember(owner, name, login) { mutableStateOf(true) }
     var error by remember(owner, name, login) { mutableStateOf<String?>(null) }
     var attempt by remember(owner, name, login) { mutableIntStateOf(0) }
-    // 已读到的周提交：往回翻时只请求新的 3 周，已经加载的部分不重新请求
-    val history = remember(owner, name, login) { com.mobilegh.data.PersonHistory() }
-    LaunchedEffect(owner, name, login, attempt, weeksCount) {
+    val weekRefresh = retain("week-refresh") { mutableIntStateOf(0) }
+    val today = Instant.now().atOffset(ZoneOffset.UTC).toLocalDate()
+    val currentWeek = ContributionStats.weekStart(today)
+    val slot = remember(owner, name, login, currentWeek) {
+        BrowseCache.slot<List<Long?>>(repoGroup(owner, name, "contributor-weeks"), "$currentWeek:${login.lowercase(Locale.ROOT)}")
+    }
+    val history = remember(slot, owner, name, login, weekRefresh.intValue) { PersonHistory() }
+    LaunchedEffect(history, attempt, weeksCount) {
         loading = true
         error = null
         try {
-            while (history.loadedWeeks < weeksCount) {
-                activity = ContributionStats.personActivityMore(
+            val version = slot?.version()
+            var force = attempt > 0
+            var previous: List<Long?>? = null
+            if (history.loadedWeeks == 0 && slot != null && slot.mayHaveSnapshot()) {
+                val cached = slot.peek() ?: slot.read()
+                if (cached != null && cached.data.size in 1..52 && slot.version() == version) {
+                    force = force || slot.stale(cached)
+                    if (force) previous = cached.data
+                    activity = (if (force) PersonHistory() else history).restore(currentWeek, cached.data)
+                }
+            }
+            val requested = if (weekRefresh.intValue > 0) maxOf(weeksCount, previous.orEmpty().size) else weeksCount
+            while (history.loadedWeeks < requested) {
+                val result = ContributionStats.personActivityMore(
                     owner, name, login, history,
-                    addWeeks = minOf(3, weeksCount - history.loadedWeeks),
-                    onProgress = { activity = it },
+                    addWeeks = minOf(3, requested - history.loadedWeeks), force = force,
+                    onProgress = { if (previous == null) activity = it },
                 )
+                if (previous != null && history.loadedWeeks < requested) continue
+                val updated = previous?.let { history.restore(currentWeek, it) } ?: result
+                activity = updated
+                if (version != null && history.anchor == currentWeek) slot.save(updated.weekly.map { it.commits }, version)
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -519,14 +566,15 @@ private fun PersonActivitySection(owner: String, name: String, login: String) {
         }
     }
     activity?.let { shown ->
-        val hasEarlier = weeksCount < 52
+        val displayed = maxOf(weeksCount, shown.weekly.size)
+        val hasEarlier = displayed < 52
         WeeklyContributionGraph(
             shown.weekly,
             height = 42.dp,
-            hasEarlier = hasEarlier,
+            hasEarlier = hasEarlier && !loading,
             onLoadEarlier = {
                 if (hasEarlier && !loading) {
-                    weeksCount = (weeksCount + 3).coerceAtMost(52)
+                    weeksCount = (displayed + 3).coerceAtMost(52)
                 }
             },
         )
@@ -540,15 +588,9 @@ private fun PersonActivitySection(owner: String, name: String, login: String) {
                 MutedText(tr("正在读取更早的提交…"))
             }
         } else if (hasEarlier) {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MutedText(trf("已显示最近 {0} 周", shown.weekly.size))
-                SectionActionChip(tr("往回加载更早 3 周")) {
-                    if (!loading) weeksCount = (weeksCount + 3).coerceAtMost(52)
-                }
+            MutedText(trf("已显示最近 {0} 周", shown.weekly.size))
+            ContributionAction(tr("往回加载更早 3 周"), R.drawable.oc_history) {
+                weeksCount = (displayed + 3).coerceAtMost(52)
             }
         } else if (shown.truncated) {
             MutedText(tr("提交非常多，只读到了最近的一部分；更早的周显示为缺失。"))
@@ -624,11 +666,11 @@ private fun LazyListScope.exactLoginLookup(
     owner: String, name: String, query: String, lookup: String?,
     showButton: Boolean, onLookup: (String) -> Unit,
 ) {
-    if (showButton && LOGIN_PATTERN.matches(query.trim())) item {
+    if (showButton && lookup == null && LOGIN_PATTERN.matches(query)) item {
         GhButton(
-            trf("在整个仓库中查找 @{0}", query.trim()),
+            trf("在整个仓库中查找 @{0}", query),
             modifier = Modifier.padding(horizontal = 16.dp),
-            onClick = { onLookup(query.trim()) },
+            onClick = { onLookup(query) },
         )
     }
     lookup?.let { login -> item { AuthorLookupCard(owner, name, login) } }
@@ -687,136 +729,6 @@ private fun ContributorLoadMore(state: ContributorListState, onLoad: () -> Unit,
 }
 
 @Composable
-internal fun WeeklyContributionGraph(
-    points: List<ContributionPoint>,
-    height: Dp,
-    hasEarlier: Boolean = false,
-    onLoadEarlier: (() -> Unit)? = null,
-) {
-    val g = Gh.c
-    val visible = remember(points) { points.takeLast(52) }
-    if (visible.isEmpty()) {
-        MutedText(tr("周趋势暂无可用数据"))
-        return
-    }
-    if (visible.size == 1) {
-        val point = visible.single()
-        MutedText(trf("{0} 起的一周（UTC）：{1}", point.start, point.commits?.let { trf("{0} 次提交", contributionCount(it)) } ?: tr("数据缺失")))
-        return
-    }
-    val peak = visible.mapNotNull { it.commits }.maxOrNull()
-    val peakLabel = peak?.let { contributionCount(it) } ?: "—"
-    val missing = visible.count { it.commits == null }
-    val description = trf("{0} 至 {1} 的每周提交，已知最高 {2} 次，{3} 周数据缺失", visible.first().start, visible.last().start, peakLabel, missing)
-    val measurer = rememberTextMeasurer()
-    val density = LocalDensity.current
-    // 保留稀疏数据的数字；先测量，才能给大字体和长数字留足空间。
-    val labels = remember(visible, measurer, density, g.fgMuted) {
-        visible.map { point -> point.commits?.let {
-            measurer.measure(contributionCount(it), TextStyle(fontSize = 11.sp, color = g.fgMuted))
-        } }
-    }
-    val labelHeight = with(density) { (labels.filterNotNull().maxOfOrNull { it.size.height } ?: 0).toDp() }
-    // 选中的周：默认不选中；点按选中某一周，再点一次同一周取消选中；亦可左右拖动或前后切换
-    var selected by remember(visible) { mutableStateOf<Int?>(visible.lastIndex) }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        MutedText(trf("最近 {0} 周的提交记录，单周最高 {1} 次", visible.size, peakLabel))
-        Canvas(
-            Modifier.fillMaxWidth().height(height + labelHeight + 4.dp + ChartBubbleSpace).semantics { contentDescription = description }
-                .pointerInput(visible) {
-                    detectTapGestures { o ->
-                        val tapped = (o.x / (size.width.toFloat() / visible.size)).toInt().coerceIn(0, visible.lastIndex)
-                        selected = if (selected == tapped) null else tapped
-                    }
-                }
-                .pointerInput(visible) {
-                    detectHorizontalDragGestures { change, _ ->
-                        selected = (change.position.x / (size.width.toFloat() / visible.size)).toInt().coerceIn(0, visible.lastIndex)
-                    }
-                },
-        ) {
-            val slot = size.width / visible.size
-            val barWidth = minOf((slot - 2.dp.toPx()).coerceAtLeast(0f), 24.dp.toPx())
-            val chartHeight = height.toPx()
-            val showLabels = visible.size <= 8 && labels.filterNotNull().all { it.size.width + 4.dp.toPx() <= slot }
-            drawLine(g.borderMuted, Offset(0f, size.height), Offset(size.width, size.height))
-            selected?.let { sel ->
-                drawRoundRect(g.accentSubtle, Offset(sel * slot, 0f), Size(slot, size.height), CornerRadius(3.dp.toPx()))
-            }
-            visible.forEachIndexed { index, point ->
-                val count = point.commits
-                if (count == null) {
-                    drawLine(g.fgMuted.copy(alpha = 0.35f), Offset((index + 0.5f) * slot, size.height - chartHeight),
-                        Offset((index + 0.5f) * slot, size.height), strokeWidth = 1.dp.toPx())
-                } else {
-                    val barHeight = if (count > 0) (chartHeight * (count.toDouble() / (peak ?: 1L).coerceAtLeast(1L))).toFloat()
-                        .coerceIn(minOf(2.dp.toPx(), chartHeight), chartHeight) else 0f
-                    val barColor = when {
-                        selected == null -> g.accent
-                        index == selected -> g.accent
-                        else -> g.accent.copy(alpha = 0.55f)
-                    }
-                    if (count > 0 && barWidth > 0) drawRoundRect(barColor,
-                        Offset(index * slot + (slot - barWidth) / 2, size.height - barHeight),
-                        Size(barWidth, barHeight), CornerRadius(1.dp.toPx()))
-                    if (showLabels) labels[index]?.let { layout ->
-                        drawText(layout, topLeft = Offset(index * slot + (slot - layout.size.width) / 2,
-                            size.height - barHeight - layout.size.height - 2.dp.toPx()))
-                    }
-                }
-            }
-            selected?.let { sel ->
-                val selectedPoint = visible[sel]
-                val selectedBar = selectedPoint.commits?.takeIf { it > 0 }?.let {
-                    (chartHeight * (it.toDouble() / (peak ?: 1L).coerceAtLeast(1L))).toFloat().coerceIn(minOf(2.dp.toPx(), chartHeight), chartHeight)
-                } ?: 0f
-                drawValueBubble(
-                    measurer,
-                    listOf(selectedPoint.commits?.let { trf("{0} 次提交", contributionCount(it)) } ?: tr("数据缺失"), trf("{0} 起的一周", selectedPoint.start)),
-                    (sel + 0.5f) * slot, size.height - selectedBar,
-                    g.canvas, g.fg, borderColor = g.border,
-                )
-            }
-        }
-        selected?.let { sel ->
-            val point = visible[sel]
-            val canGoLeft = sel > 0 || (hasEarlier && onLoadEarlier != null)
-            val canGoRight = sel < visible.lastIndex
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(g.canvasSubtle).padding(horizontal = 4.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(
-                    onClick = {
-                        if (sel > 0) selected = sel - 1
-                        else if (hasEarlier && onLoadEarlier != null) onLoadEarlier()
-                    },
-                    enabled = canGoLeft,
-                ) {
-                    Oc(R.drawable.oc_arrow_left, if (canGoLeft) g.fg else g.borderMuted, 16.dp)
-                }
-                Column(
-                    Modifier.weight(1f).clip(RoundedCornerShape(6.dp)).clickable { selected = null },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        point.commits?.let { trf("{0} 次提交", contributionCount(it)) } ?: tr("数据缺失"),
-                        color = g.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                    )
-                    MutedText(trf("{0} 起的一周（UTC），点按关闭", point.start))
-                }
-                IconButton({ selected = (sel + 1).coerceAtMost(visible.lastIndex) }, enabled = canGoRight) {
-                    Oc(R.drawable.oc_arrow_right, if (canGoRight) g.fg else g.borderMuted, 16.dp)
-                }
-            }
-        }
-        val recent = visible.takeLast(12).mapNotNull { it.commits }
-        MutedText(trf("{2} 至 {3}，最近 {0} 周共提交 {1} 次。点按或拖动图表查看每周数据。", visible.takeLast(12).size, contributionCount(recent.sum()), visible.first().start, visible.last().start))
-        if (missing > 0) MutedText(tr("灰色竖线表示缺失周数据；零提交周留空。"))
-    }
-}
-
-@Composable
 private fun ContributionEmpty(title: String, detail: String, loading: Boolean = false, retry: (() -> Unit)? = null) {
     Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -837,7 +749,7 @@ private fun contributionCount(value: Long) = NumberFormat.getIntegerInstance().f
 
 /** Small repository-homepage section; /contributors provides cumulative counts only. */
 @Composable
-internal fun ContributorPreview(owner: String, name: String, loader: com.mobilegh.nav.Loader<ContributionSnapshot>) {
+internal fun ContributorPreview(owner: String, name: String, loader: Loader<ContributionSnapshot>) {
     val g = Gh.c
     val nav = LocalNav.current
     LaunchedEffect(loader) {

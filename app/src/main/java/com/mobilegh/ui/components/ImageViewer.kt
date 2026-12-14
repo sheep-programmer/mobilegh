@@ -272,26 +272,29 @@ private fun ImageViewerContent(url: String, title: String) {
                     modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
                 )
                 if (!link.isNullOrBlank()) {
+                    val nav = com.mobilegh.nav.LocalNav.current
                     Row(
                         Modifier
                             .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
                             .background(Color(0x33FFFFFF))
-                            .clickable { ctx.openBrowser(link) }
+                            .clickable {
+                                ImageViewer.close()
+                                openHtmlLink(ctx, nav, link, title)
+                            }
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Oc(R.drawable.oc_link_external, Color.White, 14.dp)
+                        Oc(R.drawable.oc_link, Color.White, 14.dp)
                         Spacer(Modifier.width(4.dp))
-                        Text(tr("打开外链"), color = Color.White, fontSize = 12.sp)
+                        Text(tr("打开链接"), color = Color.White, fontSize = 12.sp)
                     }
                     Spacer(Modifier.width(4.dp))
                 }
                 MoreMenu(
                     buildList {
-                        add(MenuAction(tr("在浏览器打开")) { ctx.openBrowser(url) })
                         add(MenuAction(tr("复制图片链接")) { ctx.copy(url, tr("链接已复制")) })
                         if (!link.isNullOrBlank()) {
-                            add(MenuAction(tr("复制外链")) { ctx.copy(link, tr("链接已复制")) })
+                            add(MenuAction(tr("复制链接")) { ctx.copy(link, tr("链接已复制")) })
                         }
                     },
                     tint = Color.White,

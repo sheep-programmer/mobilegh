@@ -2,8 +2,6 @@ package com.mobilegh.ui
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -19,6 +17,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.isRoot
 import java.io.File
 import android.graphics.Bitmap
+import com.mobilegh.data.Achievement
 import com.mobilegh.data.BuiltinShortcut
 import com.mobilegh.data.GitHubStarList
 import com.mobilegh.data.Event
@@ -42,6 +41,8 @@ import com.mobilegh.nav.Tab
 import com.mobilegh.data.Session
 import com.mobilegh.data.User
 import com.mobilegh.ui.components.SectionActionChip
+import com.mobilegh.ui.screens.AchievementsStrip
+import com.mobilegh.ui.screens.ProfileDetailsCard
 import com.mobilegh.ui.screens.HomeAchievementsRow
 import com.mobilegh.ui.screens.HomeCustomizeScreen
 import com.mobilegh.ui.screens.HomeFavoriteRow
@@ -184,7 +185,6 @@ class HomePartsTest {
             MobileGhTheme {
                 FreeDraggableFavoritesList(
                     favorites.value,
-                    onDragActiveChange = {},
                     onMove = { from, to ->
                         moves.add(from to to)
                         favorites.value = favorites.value.toMutableList().apply { add(to, removeAt(from)) }
@@ -430,33 +430,12 @@ class HomePartsTest {
         File(outDir, "home_screen_clean.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
-    @Test fun bottomNavigationRendersTelescopeForExplore() {
+    @Test fun bottomNavigationSelectsRepositoriesAndKeepsExploreReachable() {
         compose.setContent {
-            MobileGhTheme {
-                androidx.compose.material3.Surface {
-                    val bottomTabs = listOf(Tab.Home, Tab.Repos, Tab.Star, Tab.Explore)
-                    androidx.compose.material3.NavigationBar {
-                        bottomTabs.forEach { t ->
-                            val sel = nav.tab == t
-                            val icon = when (t) {
-                                Tab.Home -> if (sel) com.mobilegh.R.drawable.oc_home_fill else com.mobilegh.R.drawable.oc_home
-                                Tab.Repos -> com.mobilegh.R.drawable.oc_repo
-                                Tab.Star -> if (sel) com.mobilegh.R.drawable.oc_star_fill else com.mobilegh.R.drawable.oc_star
-                                Tab.Explore -> if (sel) com.mobilegh.R.drawable.oc_telescope_fill else com.mobilegh.R.drawable.oc_telescope
-                                else -> com.mobilegh.R.drawable.oc_dot
-                            }
-                            NavigationBarItem(
-                                selected = sel,
-                                onClick = { nav.select(t) },
-                                icon = { com.mobilegh.ui.components.Oc(icon, Gh.c.fg, 22.dp) },
-                                label = { Text(t.title) },
-                            )
-                        }
-                    }
-                }
-            }
+            MobileGhTheme { RootNavigationBar(nav, floating = false) }
         }
-        compose.waitForIdle()
+        compose.onNodeWithText(Tab.Repos.title).assertIsNotSelected().performClick().assertIsSelected()
+        compose.onNodeWithText(Tab.Home.title).assertIsNotSelected()
         val bmp = compose.onAllNodes(isRoot())[0].captureToImage().asAndroidBitmap()
         val outDir = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
         File(outDir, "bottom_nav.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -556,6 +535,35 @@ class HomePartsTest {
             click(androidx.compose.ui.geometry.Offset(mondayX - bounds.left, mondayY - bounds.top))
         }
         compose.waitForIdle()
+    }
+
+    @Test fun profileHidesEmptyAchievementsAndOpensTheFullListWhenPresent() {
+        val badges = mutableStateOf(emptyList<Achievement>())
+        compose.setContent {
+            MobileGhTheme { CompositionLocalProvider(LocalNav provides nav) { AchievementsStrip("mona", badges.value) } }
+        }
+        compose.onNodeWithText("成就").assertDoesNotExist()
+        compose.onNodeWithText("查看全部").assertDoesNotExist()
+        compose.runOnIdle { badges.value = listOf(Achievement("Quickdraw", "", slug = "quickdraw")) }
+        compose.onNodeWithText("成就").assertIsDisplayed()
+        compose.onNodeWithText("查看全部").performClick()
+        compose.runOnIdle {
+            assertEquals(Screen.Achievements("mona"), nav.top.screen)
+            badges.value = emptyList()
+        }
+        compose.onNodeWithText("成就").assertDoesNotExist()
+    }
+
+    @Test fun profileDetailsKeepPrivateCountsAndDoNotGuessMissingSettings() {
+        val user = User(login = "mona", id = 314, createdAt = "2020-01-01T00:00:00Z", ownedPrivateRepos = 5, totalPrivateRepos = 7)
+        compose.setContent { MobileGhTheme { ProfileDetailsCard(user, isSelf = true) } }
+        compose.onNodeWithText("数字 ID").assertDoesNotExist()
+        compose.onNodeWithText("详细信息").performClick()
+        compose.onNodeWithText("314").assertIsDisplayed()
+        compose.onNodeWithText("5 个自有 / 7 个总计").assertIsDisplayed()
+        compose.onNodeWithText("两步验证").assertDoesNotExist()
+        compose.onNodeWithText("详细信息").performClick()
+        compose.onNodeWithText("数字 ID").assertDoesNotExist()
     }
 
     @Test fun profileScreenHasNoDuplicateSettings() {

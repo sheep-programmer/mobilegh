@@ -71,7 +71,6 @@ import com.mobilegh.data.ThreadAccess
 import com.mobilegh.data.splitSuggestions
 import com.mobilegh.ui.components.DraftBinding
 import com.mobilegh.ui.components.rememberDraft
-import com.mobilegh.nav.Links
 import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
@@ -96,14 +95,13 @@ import com.mobilegh.ui.components.MarkdownEditor
 import com.mobilegh.ui.components.MarkdownPreview
 import com.mobilegh.ui.components.MenuAction
 import com.mobilegh.ui.components.Oc
-import com.mobilegh.ui.components.ExternalLinkDialog
+import com.mobilegh.ui.components.openHtmlLink
 import com.mobilegh.ui.components.TranslationMoreMenu
 import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.Pill
 import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.components.copy
 import com.mobilegh.ui.components.fmtDuration
-import com.mobilegh.ui.components.openBrowser
 import com.mobilegh.ui.components.parsePatch
 import com.mobilegh.ui.components.relTime
 import com.mobilegh.ui.components.rememberCtx
@@ -1319,6 +1317,5 @@ private fun openCheck(ctx: android.content.Context, nav: com.mobilegh.nav.Naviga
         ctx.toast(tr("该项检查没有提供详情链接"))
         return
     }
-    val route = runCatching { Links.route(url) }.getOrNull()
-    if (route != null) nav.pushLink(route) else ExternalLinkDialog.show(url)
+    openHtmlLink(ctx, nav, url)
 }

@@ -6,8 +6,9 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,25 +28,29 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -267,12 +272,10 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
     val nav = LocalNav.current
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val tick = rememberTick()
     val layout = HomePrefs.layout()
     val login = Session.login.orEmpty()
     var organizing by rememberSaveable(initialOrganize) { mutableStateOf(initialOrganize) }
     var syncingPinned by remember { mutableStateOf(false) }
-    var draggingFavorite by remember { mutableStateOf(false) }
 
     fun syncPinned() {
         if (syncingPinned || login.isBlank()) return
@@ -338,12 +341,14 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
                     }
                 }
             } else {
-                ScrollbarLazyColumn(Modifier.fillMaxSize(), userScrollEnabled = !draggingFavorite) {
+                val listState = rememberLazyListState()
+                val reorderScroll = rememberReorderScroll(listState)
+                ScrollbarLazyColumn(Modifier.fillMaxSize().onGloballyPositioned(reorderScroll::measure), state = listState) {
                     item {
                         if (organizing) {
                             FreeDraggableFavoritesList(
                                 favorites = layout.favorites,
-                                onDragActiveChange = { draggingFavorite = it },
+                                reorderScroll = reorderScroll,
                                 onMove = { from, to -> HomePrefs.moveFavoriteTo(from, to) },
                                 onRemove = { index, repo -> removeFavoriteWithUndo(scope, snackbar, index, repo) },
                                 modifier = Modifier.padding(horizontal = 16.dp),
@@ -406,70 +411,70 @@ internal fun freeDragTargetIndex(fromIndex: Int, offsetY: Float, heights: List<F
 @Composable
 internal fun FreeDraggableFavoritesList(
     favorites: List<FavoriteRepo>,
-    onDragActiveChange: (Boolean) -> Unit,
     onMove: (fromIndex: Int, toIndex: Int) -> Unit,
     onRemove: (index: Int, repo: FavoriteRepo) -> Unit,
     modifier: Modifier = Modifier,
+    reorderScroll: ReorderScroll? = null,
 ) {
     val g = Gh.c
     val tick = rememberTick()
+    val move by rememberUpdatedState(onMove)
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val handleWidth = 42.dp
+    val startPadding = 6.dp
     var dragFromIndex by remember { mutableIntStateOf(-1) }
     var dragTargetIndex by remember { mutableIntStateOf(-1) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
-    val rowHeights = remember { mutableStateMapOf<Int, Float>() }
-    var dragHeights by remember { mutableStateOf(emptyList<Float>()) }
+    val rowHeights = remember(favorites.size) { MutableList(favorites.size) { 0f } }
+    val rowTops = remember(favorites.size) { FloatArray(favorites.size) }
 
-    // 列表数量变化（删除/同步）时重置拖拽状态
-    LaunchedEffect(favorites.size) {
-        if (dragFromIndex !in favorites.indices) {
-            dragFromIndex = -1
-            dragTargetIndex = -1
-            dragOffsetY = 0f
-            onDragActiveChange(false)
-        }
-    }
-
-    fun clampOffset(from: Int, rawOffset: Float): Float {
-        val heights = dragHeights
-        if (from !in heights.indices) return 0f
-        var topBefore = 0f
-        for (i in 0 until from) topBefore += heights[i]
-        var below = 0f
-        for (i in (from + 1) until heights.size) below += heights[i]
-        return rawOffset.coerceIn(-topBefore, below)
-    }
-
-    fun startDrag(index: Int) {
-        if (index !in favorites.indices) return
-        dragHeights = List(favorites.size) { rowHeights[it]?.takeIf { height -> height > 0f } ?: 64f }
-        dragFromIndex = index
-        dragTargetIndex = index
-        dragOffsetY = 0f
-        onDragActiveChange(true)
-        tick()
-    }
-
-    fun stepDrag(deltaY: Float) {
-        val from = dragFromIndex
-        if (from !in favorites.indices) return
-        val nextOffset = clampOffset(from, dragOffsetY + deltaY)
-        dragOffsetY = nextOffset
-        val nextTarget = freeDragTargetIndex(from, nextOffset, dragHeights)
-        if (nextTarget != dragTargetIndex) {
-            dragTargetIndex = nextTarget
+    fun Modifier.reorder(index: Int) = pointerInput(favorites, index, rtl, reorderScroll) {
+        awaitEachGesture {
+            val down = awaitFirstDown()
+            val fromStart = if (rtl) size.width - down.position.x else down.position.x
+            val start = if (fromStart <= (startPadding + handleWidth).toPx()) down
+                else awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+            if (dragFromIndex != -1 || currentEvent.changes.size != 1) return@awaitEachGesture
+            start.consume()
+            val heights = rowHeights.toList()
+            val minimum = -heights.take(index).sum()
+            val maximum = heights.drop(index + 1).sum()
+            var pointerY = rowTops[index] + start.position.y
+            var offset = 0f
+            fun shift(delta: Float) {
+                offset += delta
+                dragOffsetY = offset.coerceIn(minimum, maximum)
+                val target = freeDragTargetIndex(index, dragOffsetY, heights)
+                if (target != dragTargetIndex) {
+                    dragTargetIndex = target
+                    tick()
+                }
+                if (offset <= minimum || offset >= maximum) reorderScroll?.stop()
+            }
+            dragFromIndex = index
+            dragTargetIndex = index
             tick()
-        }
-    }
-
-    fun finishDrag(commit: Boolean) {
-        val from = dragFromIndex
-        val to = dragTargetIndex
-        dragFromIndex = -1
-        dragTargetIndex = -1
-        dragOffsetY = 0f
-        onDragActiveChange(false)
-        if (commit && from in favorites.indices && to in favorites.indices && from != to) {
-            onMove(from, to)
+            var dropped = false
+            try {
+                while (true) {
+                    val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                    if (change.id != start.id || change.isConsumed) break
+                    val delta = change.positionChange().y
+                    dropped = change.changedToUp()
+                    change.consume()
+                    pointerY += delta
+                    shift(delta)
+                    if (dropped) break
+                    if (offset > minimum && offset < maximum) reorderScroll?.update(pointerY, ::shift)
+                }
+            } finally {
+                reorderScroll?.stop()
+                val target = dragTargetIndex
+                dragFromIndex = -1
+                dragTargetIndex = -1
+                dragOffsetY = 0f
+                if (dropped && target != index) move(index, target)
+            }
         }
     }
 
@@ -480,7 +485,7 @@ internal fun FreeDraggableFavoritesList(
             .background(g.canvas, shape)
             .border(1.dp, g.border, shape),
     ) {
-        val draggedHeight = dragHeights.getOrNull(dragFromIndex) ?: 64f
+        val draggedHeight = rowHeights.getOrNull(dragFromIndex) ?: 0f
         favorites.forEachIndexed { i, f ->
             val isDragging = dragFromIndex == i
             val targetShift = when {
@@ -507,13 +512,17 @@ internal fun FreeDraggableFavoritesList(
             Column(
                 Modifier
                     .fillMaxWidth()
+                    .onGloballyPositioned {
+                        rowHeights[i] = it.size.height.toFloat()
+                        rowTops[i] = it.positionInRoot().y
+                    }
+                    .reorder(i)
                     .zIndex(if (isDragging) 10f else 0f)
                     .graphicsLayer {
                         translationY = if (isDragging) dragOffsetY else animatedShift
                         scaleX = liftScale
                         scaleY = liftScale
-                    }
-                    .onGloballyPositioned { rowHeights[i] = it.size.height.toFloat() },
+                    },
             ) {
                 if (i > 0) HDivider()
                 Row(
@@ -522,36 +531,13 @@ internal fun FreeDraggableFavoritesList(
                         .shadow(if (isDragging) 10.dp else 0.dp, shape)
                         .background(if (isDragging) g.canvas else Color.Transparent, shape)
                         .then(if (isDragging) Modifier.border(1.5.dp, g.accent, shape) else Modifier)
-                        .pointerInput(favorites.size, i) {
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = { startDrag(i) },
-                                onDrag = { change, amount ->
-                                    change.consume()
-                                    stepDrag(amount.y)
-                                },
-                                onDragEnd = { finishDrag(commit = true) },
-                                onDragCancel = { finishDrag(commit = false) },
-                            )
-                        }
-                        .padding(start = 6.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        .padding(start = startPadding, end = 4.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     androidx.compose.foundation.layout.Box(
                         Modifier
-                            .width(36.dp)
+                            .width(handleWidth)
                             .height(44.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .pointerInput(favorites.size, i) {
-                                detectDragGestures(
-                                    onDragStart = { startDrag(i) },
-                                    onDrag = { change, amount ->
-                                        change.consume()
-                                        stepDrag(amount.y)
-                                    },
-                                    onDragEnd = { finishDrag(commit = true) },
-                                    onDragCancel = { finishDrag(commit = false) },
-                                )
-                            }
                             .semantics { contentDescription = tr("调整收藏") + " " + f.fullName },
                         contentAlignment = Alignment.Center,
                     ) {

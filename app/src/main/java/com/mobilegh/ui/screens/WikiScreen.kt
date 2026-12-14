@@ -1,30 +1,31 @@
 package com.mobilegh.ui.screens
 
-import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Column
-import com.mobilegh.ui.components.verticalScrollWithBar
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.mobilegh.R
-import com.mobilegh.data.GitHub
 import com.mobilegh.data.Wiki
-import com.mobilegh.nav.rememberBrowseLoader
 import com.mobilegh.data.repoGroup
-import com.mobilegh.ui.screens.readingPositionKey
-import com.mobilegh.ui.screens.rememberEntryScrollState
+import com.mobilegh.data.wikiContent
 import com.mobilegh.i18n.tr
+import com.mobilegh.nav.rememberBrowseLoader
 import com.mobilegh.ui.components.EmptyState
+import com.mobilegh.ui.components.ErrorState
 import com.mobilegh.ui.components.HtmlView
+import com.mobilegh.ui.components.InlineError
 import com.mobilegh.ui.components.LoadBox
 import com.mobilegh.ui.components.MenuAction
-import com.mobilegh.ui.components.OcButton
+import com.mobilegh.ui.components.addLinkActions
 import com.mobilegh.ui.components.TranslationMoreMenu
 import com.mobilegh.ui.components.Page
-import com.mobilegh.ui.components.openBrowser
 import com.mobilegh.ui.components.rememberCtx
+import com.mobilegh.ui.components.verticalScrollWithBar
+import kotlinx.coroutines.launch
 
 /**
  * 仓库 Wiki：取原始 Markdown，用 GitHub 的 /markdown 渲染后在应用内显示。
@@ -34,48 +35,53 @@ import com.mobilegh.ui.components.rememberCtx
 fun WikiScreen(owner: String, name: String, page: String?) {
     val ctx = rememberCtx()
     val title = Wiki.title(page)
-    val html = rememberBrowseLoader("wiki:${Wiki.pageName(page)}", repoGroup(owner, name)) { force ->
-        val markdown = try {
-            Wiki.page(owner, name, page, force)
-        } catch (e: Exception) {
-            val msg = e.message.orEmpty()
-            if (msg.contains("404") || msg.contains("Not Found", ignoreCase = true)) ""
-            else throw e
-        }
-        if (markdown.isBlank()) ""
-        else GitHub.renderMarkdown(Wiki.resolveLinks(markdown, owner, name), "$owner/$name")
+    val html = rememberBrowseLoader("wiki-html:${Wiki.pageName(page)}", repoGroup(owner, name)) { force ->
+        wikiContent(owner, name, page, force)
     }
+    val failure = html.panelFailure()
+    val showFailure = failure != null && html.panelData().isNullOrBlank()
+    val refresh = { html.refresh(fromPull = true) }
     Page(
         title,
         subtitle = "$owner/$name  Wiki",
-        translationInMenu = !html.data.isNullOrBlank(),
+        translationInMenu = !showFailure && !html.data.isNullOrBlank(),
         actions = {
-            OcButton(R.drawable.oc_link_external, { ctx.openBrowser(Wiki.webUrl(owner, name, page)) })
-            TranslationMoreMenu(listOf(MenuAction(tr("刷新")) { html.refresh() }))
+            TranslationMoreMenu(buildList {
+                add(MenuAction(tr("刷新"), icon = R.drawable.oc_sync, onClick = refresh))
+                addLinkActions(ctx, Wiki.webUrl(owner, name, page))
+            })
         },
     ) { pad ->
         val positionKey = readingPositionKey("WIKI", owner, name, Wiki.pageName(page))
         val scrollState = rememberEntryScrollState(positionKey)
-        val scope = androidx.compose.runtime.rememberCoroutineScope()
-        val density = androidx.compose.ui.platform.LocalDensity.current
-        LoadBox(html, Modifier.padding(pad).fillMaxSize()) { body ->
+        val scope = rememberCoroutineScope()
+        val density = LocalDensity.current
+        val content = Modifier.padding(pad).fillMaxSize()
+        if (showFailure) {
+            ErrorState(failure, content, retry = refresh)
+            return@Page
+        }
+        LoadBox(html, content, onRefresh = refresh, refreshError = null) { body ->
             if (body.isBlank()) {
                 EmptyState(
-                    msg = tr("该仓库尚未创建 Wiki 页面"),
+                    msg = tr("此 Wiki 页面暂无内容"),
                     icon = R.drawable.oc_book,
-                    action = tr("在浏览器中查看"),
-                    onAction = { ctx.openBrowser(Wiki.webUrl(owner, name, page)) },
+                    action = tr("刷新"),
+                    onAction = refresh,
                 )
             } else {
-                Column(Modifier.fillMaxSize().verticalScrollWithBar(scrollState).padding(vertical = 12.dp)) {
-                    HtmlView(
-                        body,
-                        baseUrl = Wiki.baseUrl(owner, name),
-                        readingPositionKey = positionKey,
-                        onAnchor = { y ->
-                            scope.launch { scrollState.animateScrollTo(with(density) { (y + 12).dp.roundToPx() }) }
-                        },
-                    )
+                Column(Modifier.fillMaxSize()) {
+                    if (failure != null) InlineError(failure, Modifier.padding(horizontal = 16.dp), retry = refresh)
+                    Column(Modifier.fillMaxSize().verticalScrollWithBar(scrollState).padding(vertical = 12.dp)) {
+                        HtmlView(
+                            body,
+                            baseUrl = Wiki.baseUrl(owner, name),
+                            readingPositionKey = positionKey,
+                            onAnchor = { offset ->
+                                scope.launch { scrollState.animateScrollTo(with(density) { (offset + 12).dp.roundToPx() }) }
+                            },
+                        )
+                    }
                 }
             }
         }

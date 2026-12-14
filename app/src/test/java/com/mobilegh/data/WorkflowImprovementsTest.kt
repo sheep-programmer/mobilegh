@@ -10,6 +10,37 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WorkflowImprovementsTest {
+    @Test fun liveActionsFollowTheRunningStepUnlessAnotherStepWasSelected() {
+        listOf("pending", "requested", "queued", "waiting", "in_progress").forEach { assertTrue(actionActive(it)) }
+        assertFalse(actionActive("completed"))
+        assertFalse(actionActive(null))
+        val checkout = Step(number = 1, status = "completed", conclusion = "success")
+        val compile = Step(number = 3, status = "in_progress")
+        val job = Job(steps = listOf(checkout, compile, Step(number = 7, status = "queued")))
+        assertEquals(compile, job.liveStep())
+        assertEquals(checkout, job.liveStep(1))
+        assertNull(job.liveStep(42))
+        assertEquals(7, job.liveStep(7)?.number)
+        assertEquals(checkout, job.copy(steps = listOf(checkout, Step(status = "completed", conclusion = "skipped"))).liveStep())
+        assertNull(Job().liveStep())
+    }
+
+    @Test fun stepSelectionUsesGitHubNumbersAndOnlyReadsLogsForExecutedSteps() {
+        val finished = Step(number = 18, status = "completed", conclusion = "success")
+        val waiting = Step(number = 19, status = "pending")
+        val post = Step(number = 42, status = "completed", conclusion = "skipped")
+        val job = Job(status = "in_progress", steps = listOf(finished, waiting, post))
+        assertEquals(waiting, job.liveStep())
+        assertNull(job.liveStep(3))
+        assertEquals(post, job.liveStep(42))
+        assertFalse(post.hasLogSource())
+        assertFalse(waiting.hasLogSource())
+        assertFalse(finished.copy(number = 0).hasLogSource())
+        assertTrue(waiting.copy(status = "in_progress").hasLogSource())
+        assertTrue(finished.hasLogSource())
+        assertTrue(finished.copy(conclusion = "failure").hasLogSource())
+    }
+
     @Test fun searchCompletionUsesLocalHistoryAndKeepsTextAfterTheCursor() {
         val history = HistoryData(repositories = listOf(RecentRepository("octo", "repo")))
         val query = "fix -repo:octo/typo status:open"

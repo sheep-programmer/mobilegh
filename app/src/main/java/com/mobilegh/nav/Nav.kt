@@ -20,7 +20,9 @@ import com.mobilegh.data.ContribDay
 import com.mobilegh.data.ContribWeek
 import com.mobilegh.data.History
 import com.mobilegh.data.IssueQuery
+import com.mobilegh.data.Job
 import com.mobilegh.data.Repo
+import com.mobilegh.data.SearchFilters
 import com.mobilegh.data.Session
 import com.mobilegh.data.ProjectOwnerKind
 import com.mobilegh.i18n.tr
@@ -43,7 +45,7 @@ sealed interface Screen {
     @Serializable data class FileFinder(val owner: String, val name: String, val ref: String?) : Screen
     @Serializable data class CodeSearch(val owner: String, val name: String) : Screen
     /** 独立搜索页：类型、关键词与组合筛选都在其中 */
-    @Serializable data class Search(val type: Int = 0, val query: String = "") : Screen
+    @Serializable data class Search(val type: Int = 0, val query: String = "", val filters: SearchFilters = SearchFilters()) : Screen
     @Serializable data class Blame(val owner: String, val name: String, val path: String, val ref: String?) : Screen
     /** path == null 表示在 dir 目录下新建文件 */
     @Serializable data class EditFile(val owner: String, val name: String, val ref: String?, val path: String?, val dir: String = "") : Screen
@@ -68,7 +70,7 @@ sealed interface Screen {
     @Serializable data class PullChecks(val owner: String, val name: String, val number: Int, val sha: String) : Screen
     @Serializable data class NewIssue(val owner: String, val name: String, val parentNodeId: String? = null, val parentNumber: Int? = null, val shareId: String? = null) : Screen
     @Serializable data class ShareIssue(val shareId: String) : Screen
-    @Serializable data class Actions(val owner: String, val name: String) : Screen
+    @Serializable data class Actions(val owner: String, val name: String, val workflow: String? = null) : Screen
     @Serializable data class ActionsSettings(
         val owner: String,
         val name: String,
@@ -85,13 +87,13 @@ sealed interface Screen {
     @Serializable data class SecurityAlerts(val owner: String, val name: String) : Screen
     /** 合并队列（网页 /owner/repo/queue） */
     @Serializable data class MergeQueue(val owner: String, val name: String) : Screen
-    @Serializable data class BranchRules(val owner: String, val name: String) : Screen
+    @Serializable data class BranchRules(val owner: String, val name: String, val ruleId: Long? = null) : Screen
     @Serializable data class Contributors(val owner: String, val name: String) : Screen
     @Serializable data class Discussions(val owner: String, val name: String) : Screen
     @Serializable data class DiscussionDetail(val owner: String, val name: String, val number: Int) : Screen
     @Serializable data class RepoSettings(val owner: String, val name: String) : Screen
     /** 用户/组织/仓库的 Projects 列表；kind 为 Repo 时 login 是仓库 owner，name 是仓库名 */
-    @Serializable data class Projects(val kind: ProjectOwnerKind, val login: String, val name: String = "") : Screen
+    @Serializable data class Projects(val kind: ProjectOwnerKind, val login: String, val name: String = "", val number: Int? = null, val view: Int? = null) : Screen
     @Serializable data class ProjectDetail(val id: String, val title: String) : Screen
     @Serializable data class Collaborators(val owner: String, val name: String) : Screen
     @Serializable data class Profile(val login: String) : Screen
@@ -167,7 +169,7 @@ enum class Tab(private val titleZh: String) { Home("首页"), Repos("仓库"), S
 
 private val ids = AtomicLong()
 
-class Entry(val screen: Screen, internal val repoPreview: Repo? = null) {
+class Entry(val screen: Screen, internal val repoPreview: Repo? = null, internal val jobPreview: Job? = null) {
     val id: String = "e${ids.incrementAndGet()}"
     /** 打开页面时的账号；写操作据此确认没有在中途切换账号 */
     val login: String? = Session.login
@@ -203,6 +205,11 @@ class Navigator {
     fun push(s: Screen) = push(Entry(s))
 
     internal fun openRepo(repo: Repo) = push(Entry(Screen.Repo(repo.owner.login, repo.name), repo.copy(permissions = null)))
+
+    internal fun openJob(run: Screen.RunDetail, job: Job, step: Int, focusFailure: Boolean = false) {
+        val screen = Screen.JobLog(run.owner, run.name, job.id, job.name, run.runId, step, focusFailure)
+        push(Entry(screen, jobPreview = job))
+    }
 
     private fun push(entry: Entry) {
         val s = entry.screen

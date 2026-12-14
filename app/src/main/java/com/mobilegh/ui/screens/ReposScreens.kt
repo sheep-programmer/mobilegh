@@ -82,9 +82,8 @@ import com.mobilegh.ui.components.EmptyState
 import com.mobilegh.ui.components.ErrorState
 import com.mobilegh.ui.components.EventCat
 import com.mobilegh.ui.components.EventItem
-import com.mobilegh.ui.components.FilterCard
 import com.mobilegh.ui.components.FilterEntry
-import com.mobilegh.ui.components.FilterSheet
+import com.mobilegh.ui.components.GhTopTabBar
 import com.mobilegh.ui.components.CompactSearchField
 import com.mobilegh.ui.components.FieldAction
 import com.mobilegh.ui.components.GhButton
@@ -180,6 +179,7 @@ fun ReposTab() {
     } else null
     val orgs = remember(directory?.data) { directory?.data?.orgs.orEmpty().map { it.login } }
     val safeOrg = selectedOrg?.takeIf { it in orgs }
+    val activityOnly = filter == 3 && orgTab == 1
     val keyword = query.trim()
     val sortOption = SORTS[sort.coerceIn(0, SORTS.lastIndex)]
     val localSort = remember(sortOption.apiSort, descending) {
@@ -221,12 +221,21 @@ fun ReposTab() {
     var sheet by rememberSaveable { mutableStateOf(false) }
     // 非默认的排序、顺序、可见性、Fork、组织都以可撤销标签展示，一眼能看出当前列表被什么收窄
     val active = buildList {
-        if (sort != 0 || descending != sortOption.defaultDescending) {
+        if (!activityOnly && (sort != 0 || descending != sortOption.defaultDescending)) {
             add("sort" to "${sortOption.label}  ${if (descending) tr("倒序") else tr("正序")}")
         }
-        if (visibility != 0) add("visibility" to trf("仅{0}", vis[visibility].second))
-        if (hideForks) add("forks" to tr("隐藏 Fork"))
+        if (!activityOnly && visibility != 0) add("visibility" to trf("仅{0}", vis[visibility].second))
+        if (!activityOnly && hideForks) add("forks" to tr("隐藏 Fork"))
         if (filter == 3 && safeOrg != null) add("org" to safeOrg)
+    }
+    fun resetFilters() {
+        if (!activityOnly) {
+            sort = 0
+            descending = SORTS.first().defaultDescending
+            visibility = 0
+            hideForks = false
+        }
+        if (filter == 3) selectedOrg = null
     }
     Page(tr("仓库"), back = false, contentWindowInsets = WindowInsets(0), actions = {
         OcButton(R.drawable.oc_repo_push, { nav.push(Screen.ImportRepo) }, description = tr("导入仓库"))
@@ -235,28 +244,17 @@ fun ReposTab() {
     }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                CompactSearchField(
+                if (activityOnly) Text(safeOrg ?: tr("全部组织"), Modifier.weight(1f), fontWeight = FontWeight.SemiBold,
+                    color = Gh.c.fg, fontSize = 15.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                else CompactSearchField(
                     query, { query = it }, tr("筛选仓库"), Modifier.weight(1f), hint = tr("名称或描述"),
                     trailing = if (query.isEmpty()) null else { { FieldAction(R.drawable.oc_x, tr("清空筛选关键词")) { query = "" } } },
                 )
                 Spacer(Modifier.width(8.dp))
                 FilterEntry(active.size) { sheet = true }
             }
-            val filterOptions = filters.map { it.first }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(tr("类型"), color = Gh.c.fgMuted, fontSize = 13.sp)
-                Spacer(Modifier.weight(1f))
-                Dropdown(
-                    label = filterOptions.getOrElse(filter) { tr("全部") },
-                    options = filterOptions,
-                    onSelect = { filter = it },
-                    active = filter != 0,
-                )
-            }
-            if (active.isNotEmpty()) ActiveFilterChips(
+            GhTopTabBar(filters.map { it.first }, filter) { filter = it }
+            if (active.isNotEmpty() && !activityOnly) ActiveFilterChips(
                 active,
                 onRemove = { k ->
                     when (k) {
@@ -266,9 +264,8 @@ fun ReposTab() {
                         "org" -> selectedOrg = null
                     }
                 },
-                onClear = { sort = 0; descending = SORTS[0].defaultDescending; visibility = 0; hideForks = false; selectedOrg = null },
+                onClear = ::resetFilters,
             )
-            HDivider()
             if (directory != null) {
                 when {
                     directory.data == null && directory.loading -> Loading(Modifier.weight(1f).fillMaxWidth())
@@ -301,15 +298,21 @@ fun ReposTab() {
             }
         }
     }
-    if (sheet) ReposFilterSheet(
+    if (sheet) RepositoryFilterSheet(
+        sorts = if (activityOnly) emptyList() else SORTS.map { it.label },
         sort = sort, onSort = { picked -> sort = picked; descending = SORTS[picked].defaultDescending },
         descending = descending, onDescending = { descending = it },
         visibility = visibility, onVisibility = { visibility = it },
         hideForks = hideForks, onHideForks = { hideForks = it },
-        orgs = if (directory != null) orgs else null, selectedOrg = safeOrg, orgsLoading = directory?.loading == true,
-        onOrg = { selectedOrg = it }, onRefreshOrgs = { directory?.refresh() },
+        extra = directory?.let { access ->
+            FilterChoices(
+                tr("组织"), R.drawable.oc_organization, orgs, safeOrg, tr("全部组织"),
+                avatars = remember(access.data) { access.data?.orgs.orEmpty().associate { it.login to it.avatarUrl } },
+                loading = access.loading || access.silentRefreshing, error = access.error, refresh = { access.refresh() },
+            ) { selectedOrg = it }
+        },
         canReset = active.isNotEmpty(),
-        onReset = { sort = 0; descending = SORTS[0].defaultDescending; visibility = 0; hideForks = false; selectedOrg = null },
+        onReset = ::resetFilters,
         onDismiss = { sheet = false },
     )
 }
@@ -347,43 +350,6 @@ private fun FilterStatusLine(text: String, color: Color, action: String?, onActi
     ) {
         Text(text, Modifier.weight(1f), color = color, fontSize = 12.sp)
         if (action != null) SectionActionChip(action, onClick = onAction)
-    }
-}
-
-/** 仓库列表的排序与筛选：选项即时生效，背后的列表同步更新 */
-@Composable
-private fun ReposFilterSheet(
-    sort: Int, onSort: (Int) -> Unit,
-    descending: Boolean, onDescending: (Boolean) -> Unit,
-    visibility: Int, onVisibility: (Int) -> Unit,
-    hideForks: Boolean, onHideForks: (Boolean) -> Unit,
-    orgs: List<String>?, selectedOrg: String?, orgsLoading: Boolean,
-    onOrg: (String?) -> Unit, onRefreshOrgs: () -> Unit,
-    canReset: Boolean, onReset: () -> Unit, onDismiss: () -> Unit,
-) {
-    val g = Gh.c
-    FilterSheet(
-        tr("排序与筛选"), tr("选择后立即生效"), tr("关闭筛选"), onDismiss,
-        footer = {
-            GhButton(tr("重置"), enabled = canReset, onClick = onReset)
-            GhButton(tr("完成"), primary = true) { onDismiss() }
-        },
-    ) {
-        FilterCard(null) {
-            ChoicePicker(tr("排序"), SORTS.map { it.label }, sort, onSort)
-            ChoicePicker(tr("顺序"), listOf(tr("倒序"), tr("正序")), if (descending) 0 else 1) { onDescending(it == 0) }
-        }
-        FilterCard(null) {
-            ChoicePicker(tr("可见性"), listOf(tr("全部"), tr("公开"), tr("私有")), visibility, onVisibility)
-            ChoicePicker("Fork", listOf(tr("包含 Fork"), tr("隐藏 Fork")), if (hideForks) 1 else 0) { onHideForks(it == 1) }
-        }
-        if (orgs != null) FilterCard(tr("组织")) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (orgsLoading) tr("读取中…") else trf("{0} 个组织", orgs.size), Modifier.weight(1f), color = g.fgMuted, fontSize = 13.sp)
-                OcButton(R.drawable.oc_sync, onRefreshOrgs, g.fgMuted, description = tr("刷新组织列表"))
-            }
-            Dropdown(selectedOrg ?: tr("全部组织"), listOf(tr("全部组织")) + orgs, { onOrg(orgs.getOrNull(it - 1)) }, active = selectedOrg != null)
-        }
     }
 }
 

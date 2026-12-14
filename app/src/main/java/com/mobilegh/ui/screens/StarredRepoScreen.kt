@@ -78,14 +78,10 @@ import com.mobilegh.nav.rememberPager
 import com.mobilegh.nav.retain
 import com.mobilegh.ui.components.ActiveFilterChips
 import com.mobilegh.ui.components.Avatar
-import com.mobilegh.ui.components.ChoicePicker
 import com.mobilegh.ui.components.Dropdown
 import com.mobilegh.ui.components.EmptyState
 import com.mobilegh.ui.components.ErrorState
-import com.mobilegh.ui.components.FilterCard
 import com.mobilegh.ui.components.FilterEntry
-import com.mobilegh.ui.components.FilterSheet
-import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.InlineError
 import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.Page
@@ -265,27 +261,40 @@ private fun ColumnScope.StarFeedTab(login: String, isMe: Boolean, signedIn: Bool
         RepoSortOption("full_name", tr("名称"), defaultDescending = false, localOnly = true),
         RepoSortOption("pushed", tr("最近推送"), defaultDescending = true, localOnly = true),
     )
-    val selectedSortChoice = if (localSort in localSortOptions.indices) STAR_SORTS.size + localSort else sortIndex
+    val remoteSorts = if (searching) STAR_SORTS.take(1) else STAR_SORTS
+    val currentSort = if (searching) 0 else sortIndex
+    val selectedSortChoice = if (localSort in localSortOptions.indices) remoteSorts.size + localSort else currentSort
+    val sortLabels = remoteSorts.map { it.label } + localSortOptions.map { it.label }
+    fun pickSort(picked: Int) {
+        if (picked < remoteSorts.size) {
+            localSort = -1
+            index = picked
+            descending = remoteSorts[picked].descending
+        } else {
+            localSort = picked - remoteSorts.size
+            descending = localSortOptions[localSort].defaultDescending
+        }
+    }
     val active = buildList {
         if (localSort in localSortOptions.indices) {
             val opt = localSortOptions[localSort]
             add("sort" to "${opt.label}  ${if (descending) tr("倒序") else tr("正序")}")
-        } else if (sortIndex != 0 || descending != STAR_SORTS[sortIndex].descending) {
-            add("sort" to "${STAR_SORTS[sortIndex].label}  ${if (descending) tr("倒序") else tr("正序")}")
+        } else if (currentSort != 0 || descending != STAR_SORTS[currentSort].descending) {
+            add("sort" to "${STAR_SORTS[currentSort].label}  ${if (descending) tr("倒序") else tr("正序")}")
         }
         if (visibility != 0) add("visibility" to if (visibility == 1) tr("仅公开") else tr("仅私有"))
         if (hideForks) add("forks" to tr("隐藏 Fork"))
         if (safeLang != null) add("lang" to safeLang)
     }
     StarSearchControls(
-        input = input, query = query, index = sortIndex, descending = descending,
-        searching = searching, status = starStatus(query, searching, feed.truncated.value, pager.items.size),
+        input = input, query = query, index = selectedSortChoice, descending = descending,
+        searching = searching && localSort < 0, status = starStatus(query, searching, feed.truncated.value, pager.items.size),
         filterCount = active.size,
         onFilter = { sheet = true },
         onInput = { input = it },
         onApply = { query = input.trim() },
         onClear = { input = ""; query = "" },
-        onPick = { picked -> localSort = -1; index = picked; descending = STAR_SORTS[picked].descending },
+        sortLabels = sortLabels, onPick = ::pickSort,
         onFlip = { descending = !descending },
     )
     if (active.isNotEmpty()) ActiveFilterChips(
@@ -333,44 +342,21 @@ private fun ColumnScope.StarFeedTab(login: String, isMe: Boolean, signedIn: Bool
         AddToStarListsDialog(repo) { listsRepo = null }
     }
     if (sheet) {
-        val sortLabels = STAR_SORTS.map { it.label } + localSortOptions.map { it.label }
-        FilterSheet(
-            tr("排序与筛选"), tr("选择后立即生效"), tr("关闭筛选"), { sheet = false },
-            footer = {
-                GhButton(tr("重置"), enabled = active.isNotEmpty()) {
-                    localSort = -1; index = 0; descending = STAR_SORTS[0].descending
-                    visibility = 0; hideForks = false; selectedLanguage = null
-                }
-                GhButton(tr("完成"), primary = true) { sheet = false }
+        RepositoryFilterSheet(
+            sorts = sortLabels, sort = selectedSortChoice, onSort = ::pickSort,
+            descending = descending, onDescending = { descending = it },
+            visibility = visibility, onVisibility = { visibility = it },
+            hideForks = hideForks, onHideForks = { hideForks = it },
+            extra = if (languages.isEmpty() && safeLang == null) null else FilterChoices(
+                tr("语言"), R.drawable.oc_code, languages, safeLang, tr("全部语言"),
+            ) { selectedLanguage = it },
+            canReset = active.isNotEmpty(),
+            onReset = {
+                localSort = -1; index = 0; descending = STAR_SORTS[0].descending
+                visibility = 0; hideForks = false; selectedLanguage = null
             },
-        ) {
-            FilterCard(null) {
-                ChoicePicker(tr("排序"), sortLabels, selectedSortChoice) { picked ->
-                    if (picked < STAR_SORTS.size) {
-                        localSort = -1
-                        index = picked
-                        descending = STAR_SORTS[picked].descending
-                    } else {
-                        val li = picked - STAR_SORTS.size
-                        localSort = li
-                        descending = localSortOptions[li].defaultDescending
-                    }
-                }
-                ChoicePicker(tr("顺序"), listOf(tr("倒序"), tr("正序")), if (descending) 0 else 1) { descending = (it == 0) }
-            }
-            FilterCard(null) {
-                ChoicePicker(tr("可见性"), listOf(tr("全部"), tr("公开"), tr("私有")), visibility) { visibility = it }
-                ChoicePicker("Fork", listOf(tr("包含 Fork"), tr("隐藏 Fork")), if (hideForks) 1 else 0) { hideForks = (it == 1) }
-            }
-            if (languages.isNotEmpty()) FilterCard(tr("语言")) {
-                Dropdown(
-                    safeLang ?: tr("全部语言"),
-                    listOf(tr("全部语言")) + languages,
-                    { picked -> selectedLanguage = languages.getOrNull(picked - 1) },
-                    active = safeLang != null,
-                )
-            }
-        }
+            onDismiss = { sheet = false },
+        )
     }
 }
 
@@ -394,6 +380,7 @@ internal fun StarSearchControls(
     status: String,
     filterCount: Int = 0,
     onFilter: (() -> Unit)? = null,
+    sortLabels: List<String> = STAR_SORTS.map { it.label },
     onInput: (String) -> Unit,
     onApply: () -> Unit,
     onClear: () -> Unit,
@@ -422,8 +409,9 @@ internal fun StarSearchControls(
             tr("搜索结果按 Star 时间排列"), Modifier.weight(1f), fontSize = 12.sp,
             color = Gh.c.fgMuted, maxLines = 2, overflow = TextOverflow.Ellipsis,
         ) else {
-            Dropdown(STAR_SORTS[index].label, STAR_SORTS.map { it.label }, onPick, active = index != 0)
-            Spacer(Modifier.weight(1f))
+            Box(Modifier.weight(1f)) {
+                Dropdown(sortLabels[index], sortLabels, onPick, active = index != 0)
+            }
         }
         DirectionButton(descending, onClick = onFlip)
     }

@@ -27,10 +27,10 @@ class IssueBatchScreensTest {
     }
 
     @Test fun fileSearchQueryUsesFilenamePathAndExtension() {
-        assertEquals("filename:README repo:o/r", fileSearchQuery("o", "r", "README"))
-        assertEquals("extension:md repo:o/r", fileSearchQuery("o", "r", ".md"))
-        assertEquals("path:.github/workflows repo:o/r", fileSearchQuery("o", "r", ".github/workflows/"))
-        assertEquals("path:src/main filename:App repo:o/r", fileSearchQuery("o", "r", "src/main App"))
+        assertEquals("README in:path filename:README repo:o/r", fileSearchQuery("o", "r", "README"))
+        assertEquals("md in:path extension:md repo:o/r", fileSearchQuery("o", "r", ".md"))
+        assertEquals("workflows in:path path:.github/workflows repo:o/r", fileSearchQuery("o", "r", ".github/workflows/"))
+        assertEquals("main App in:path path:src/main filename:App repo:o/r", fileSearchQuery("o", "r", "src/main App"))
         assertNull(fileSearchQuery("o", "r", "   "))
     }
 

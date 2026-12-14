@@ -7,7 +7,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -15,11 +17,13 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.data.ContributionPoint
+import com.mobilegh.data.ContributionRange
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Navigator
 import com.mobilegh.nav.Screen
 import com.mobilegh.ui.components.ContributionPieScreen
 import com.mobilegh.ui.components.GhTopTabBar
+import com.mobilegh.ui.screens.ContributionRangeFilter
 import com.mobilegh.ui.screens.WeeklyContributionGraph
 import com.mobilegh.ui.theme.MobileGhTheme
 import java.time.LocalDate
@@ -58,7 +62,7 @@ class ContributionGraphTest {
         }
     }
 
-    @Test fun tabSelectionDoesNotShiftShortLabelsWhileTheUnderlineMoves() {
+    @Test fun tabSelectionDoesNotShiftShortLabels() {
         val selected = androidx.compose.runtime.mutableIntStateOf(0)
         compose.setContent {
             MobileGhTheme { GhTopTabBar(listOf("A", "B", "C"), selected.intValue) { selected.intValue = it } }
@@ -72,6 +76,30 @@ class ContributionGraphTest {
     @Test fun emptyWeeksHaveAnEmptyState() {
         compose.setContent { MobileGhTheme { WeeklyContributionGraph(emptyList(), 42.dp) } }
         compose.onNodeWithText("周趋势暂无可用数据").assertIsDisplayed()
+    }
+
+    @Test fun narrowChartFilterKeepsAllRangesAndCustomDatesReachable() {
+        val range = mutableStateOf(ContributionRange.All)
+        val today = LocalDate.of(2026, 1, 29)
+        compose.setContent {
+            MobileGhTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                    Column(Modifier.width(280.dp).verticalScroll(rememberScrollState())) {
+                        ContributionRangeFilter(
+                            range.value, "2026-01-01", today.toString(), today, null,
+                            onSelect = { range.value = it }, onStartChange = {}, onEndChange = {},
+                        )
+                    }
+                }
+            }
+        }
+        for (option in ContributionRange.entries) {
+            val button = compose.onNodeWithText(option.label)
+            button.performScrollTo().performClick().assertIsSelected()
+            button.assertHeightIsAtLeast(48.dp)
+        }
+        compose.onNodeWithText("2026-01-01").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("选择结束日期（UTC，含当天）").performScrollTo().assertHasClickAction()
     }
 
     @Test fun singleWeekShowsItsExactValueWithoutAnUnscaledBar() {
@@ -99,6 +127,51 @@ class ContributionGraphTest {
         compose.onNodeWithText("0 次提交", substring = true).assertExists()
         compose.onAllNodes(hasClickAction())[0].performClick()
         compose.onNodeWithText("9,223,372,036,854,775,807 次提交", substring = true).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun tapDragAndAccessibilityCanInspectAndReopenTheChart() {
+        compose.setContent {
+            MobileGhTheme {
+                WeeklyContributionGraph(listOf(point(1, 4), point(8, 0), point(15, 11)), 42.dp)
+            }
+        }
+        val chart = compose.onNodeWithContentDescription("的每周提交", substring = true)
+        compose.onNodeWithContentDescription("下一周").assertIsNotEnabled()
+        chart.performTouchInput { click(center) }
+        compose.onNodeWithText("0 次提交").assertIsDisplayed()
+        chart.performTouchInput { swipe(center, Offset(width * 0.05f, center.y)) }
+        compose.onNodeWithText("4 次提交").assertIsDisplayed()
+        compose.onNodeWithContentDescription("上一周").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("下一周").performClick()
+        chart.performTouchInput { click(center) }
+        compose.onNodeWithText("0 次提交").assertDoesNotExist()
+        chart.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        compose.onNodeWithText("11 次提交").assertIsDisplayed()
+    }
+
+    @Test fun pagingBackSelectsTheAdjacentWeekAndKeepsTheNewerWeeksReachable() {
+        val weeks = mutableStateOf(listOf(point(22, 3), point(29, 9)))
+        compose.setContent {
+            MobileGhTheme {
+                WeeklyContributionGraph(weeks.value, 42.dp, hasEarlier = weeks.value.size == 2) {
+                    weeks.value = listOf(point(1, 8), point(8, 7), point(15, 6)) + weeks.value
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("上一周").performClick()
+        compose.onNodeWithContentDescription("往回加载更早 3 周").performClick()
+        compose.onNodeWithText("6 次提交").assertIsDisplayed()
+        compose.onNodeWithContentDescription("下一周").performClick()
+        compose.onNodeWithText("3 次提交").assertIsDisplayed()
+    }
+
+    @Test fun recentTotalsDoNotWrapOrTreatMissingWeeksAsZero() {
+        compose.setContent {
+            MobileGhTheme {
+                WeeklyContributionGraph(listOf(point(1, Long.MAX_VALUE), point(8, 1), point(15, null)), 42.dp)
+            }
+        }
+        compose.onNodeWithText("≥9,223,372,036,854,775,808", substring = true).assertExists()
     }
 
     private fun point(day: Int, commits: Long?) = ContributionPoint(

@@ -93,6 +93,7 @@ import com.mobilegh.nav.rememberLoader
 import com.mobilegh.ui.components.Avatar
 import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.GitHubWebLogin
+import com.mobilegh.ui.components.ExternalLinkDialog
 import com.mobilegh.ui.components.MenuIcon
 import com.mobilegh.ui.components.Dropdown
 import com.mobilegh.ui.components.GhButton
@@ -287,9 +288,9 @@ fun SettingsScreen() {
                     }
                     SectionTitle(tr("GitHub 账号设置"))
                     MenuGroup {
-                        MenuRow(R.drawable.oc_link_external, tr("管理 GitHub Token")) { ctx.openBrowser("https://github.com/settings/tokens") }
-                        MenuRow(R.drawable.oc_shield_lock, tr("已授权的 OAuth 应用")) { ctx.openBrowser("https://github.com/settings/applications") }
-                        MenuRow(R.drawable.oc_bell, tr("GitHub 通知设置")) { ctx.openBrowser("https://github.com/settings/notifications") }
+                        MenuRow(R.drawable.oc_link_external, tr("管理 GitHub Token")) { ExternalLinkDialog.show("https://github.com/settings/tokens", tr("管理 GitHub Token")) }
+                        MenuRow(R.drawable.oc_shield_lock, tr("已授权的 OAuth 应用")) { ExternalLinkDialog.show("https://github.com/settings/applications", tr("已授权的 OAuth 应用")) }
+                        MenuRow(R.drawable.oc_bell, tr("GitHub 通知设置")) { ExternalLinkDialog.show("https://github.com/settings/notifications", tr("GitHub 通知设置")) }
                     }
                 }
             }

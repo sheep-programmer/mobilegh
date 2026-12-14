@@ -96,11 +96,10 @@ import com.mobilegh.ui.components.copy
 import com.mobilegh.ui.components.escapeHtml
 import com.mobilegh.ui.components.fmtDateTime
 import com.mobilegh.ui.components.highlightLines
-import com.mobilegh.ui.components.openBrowser
+import com.mobilegh.ui.components.addLinkActions
 import com.mobilegh.ui.components.rememberCtx
 import com.mobilegh.ui.components.rememberDraft
 import com.mobilegh.ui.components.relTime
-import com.mobilegh.ui.components.share
 import com.mobilegh.ui.components.syntaxColors
 import com.mobilegh.ui.components.toast
 import com.mobilegh.ui.theme.CodeStyle
@@ -256,9 +255,7 @@ fun GistDetailScreen(id: String) {
                     }
                 }
                 add(MenuAction(tr("刷新")) { gist.refresh(); starState.load(true); comments.load(true) })
-                add(MenuAction(tr("复制链接")) { ctx.copy(url) })
-                add(MenuAction(tr("分享")) { ctx.share(url) })
-                add(MenuAction(tr("在浏览器打开")) { ctx.openBrowser(url) })
+                addLinkActions(ctx, url)
                 if (mine) add(MenuAction(tr("删除 Gist"), danger = true) { confirmDelete = true })
             })
         },

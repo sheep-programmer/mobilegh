@@ -32,6 +32,30 @@ class ApiRecoveryTest {
 
     private fun server() = MockWebServer().apply { start(InetAddress.getByName("127.0.0.1"), 0) }
 
+    @Test fun readmeRevalidationKeepsTheDocumentOn304AndRenewsExpiredLinks() = runBlocking {
+        val previous = Net.apiProxy
+        try {
+            server().use { server ->
+                Net.apiProxy = server.url("/").toString().trimEnd('/')
+                server.enqueue(MockResponse.Builder().setHeader("ETag", "W/\"first\"").body("old").build())
+                server.enqueue(MockResponse.Builder().code(304).build())
+                server.enqueue(MockResponse.Builder().setHeader("ETag", "\"new\"").body("new").build())
+                server.enqueue(MockResponse.Builder().code(404).build())
+                val cached = requireNotNull(GitHub.readmeBody("demo", "docs", "main", true, null))
+                assertEquals("W/\"first\"", cached.etag)
+                assertTrue(GitHub.readmeBody("demo", "docs", "main", true, cached) === cached)
+                val expired = cached.copy(html = """<img src="https://example.org/a?jwt=a.eyJleHAiOjF9.c">""")
+                val updated = GitHub.readmeBody("demo", "docs", "main", true, expired)
+                assertEquals(ReadmeBody("new", "\"new\""), updated)
+                assertEquals(null, GitHub.readmeBody("demo", "docs", "main", true, updated))
+                val headers = List(4) { requireNotNull(server.takeRequest(1, TimeUnit.SECONDS)).headers["If-None-Match"] }
+                assertEquals(listOf(null, "W/\"first\"", null, "\"new\""), headers)
+            }
+        } finally {
+            Net.apiProxy = previous
+        }
+    }
+
     @Test fun idleReadmeConnectionGetsOneFreshAttemptBeforeNormalReadTimeout() = runBlocking {
         val previous = Net.apiProxy
         try {

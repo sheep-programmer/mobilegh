@@ -218,8 +218,8 @@ internal sealed interface WebLinkAction {
     data object Unsupported : WebLinkAction
 }
 
-internal fun webLinkAction(url: String): WebLinkAction {
-    Links.route(url)?.let { return WebLinkAction.Native(it) }
+internal fun webLinkAction(url: String, activeApiHost: String = "api.github.com"): WebLinkAction {
+    Links.route(url, activeApiHost)?.let { return WebLinkAction.Native(it) }
     return when (externalLinkKind(url)) {
         ExternalLinkKind.Web -> WebLinkAction.Browser
         ExternalLinkKind.Mail, ExternalLinkKind.Phone -> WebLinkAction.System

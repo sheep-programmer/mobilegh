@@ -4,26 +4,39 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.data.Api
 import com.mobilegh.data.ForkSort
 import com.mobilegh.data.Net
+import com.mobilegh.data.ProjectOwnerKind
 import com.mobilegh.data.SearchType
 import com.mobilegh.data.Session
 import com.mobilegh.data.obj
 import com.mobilegh.data.str
 import com.mobilegh.i18n.tr
+import com.mobilegh.i18n.trf
 import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Navigator
 import com.mobilegh.nav.RepoKind
 import com.mobilegh.nav.Screen
+import com.mobilegh.ui.components.ExternalLinkDialog
+import com.mobilegh.ui.components.LinkMenu
+import com.mobilegh.ui.components.LinkMenuHost
 import com.mobilegh.ui.screens.ForkListScreen
+import com.mobilegh.ui.screens.ActionsScreen
+import com.mobilegh.ui.screens.BranchRulesScreen
+import com.mobilegh.ui.screens.ProjectsScreen
+import com.mobilegh.ui.screens.RunDetailScreen
 import com.mobilegh.ui.screens.JobLogScreen
 import com.mobilegh.ui.screens.PullFilesScreen
 import com.mobilegh.ui.screens.SearchScreen
 import com.mobilegh.ui.theme.MobileGhTheme
+import java.time.Instant
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -40,6 +53,8 @@ class WorkflowImprovementsUiTest {
 
     @After fun tearDown() {
         compose.runOnUiThread {
+            LinkMenu.close()
+            ExternalLinkDialog.dismiss()
             nav?.dispose()
             previousProxy?.let { Net.apiProxy = it }
         }
@@ -140,6 +155,294 @@ class WorkflowImprovementsUiTest {
         compose.onNodeWithContentDescription("下一处错误").performClick()
         compose.waitUntil(5_000) { compose.onNodeWithText("Second compiler failure").isDisplayed() }
         compose.onNodeWithText("2/2").assertIsDisplayed()
+    }
+
+    private fun runningBuild(start: Instant) = """{"id":56,"run_id":7,"name":"Build Android","status":"in_progress","labels":["ubuntu-latest"],"started_at":"$start","steps":[
+        {"number":1,"name":"Set up job","status":"completed","conclusion":"success","started_at":"$start","completed_at":"${start.plusSeconds(3)}"},
+        {"number":2,"name":"Checkout repository","status":"completed","conclusion":"success","started_at":"${start.plusSeconds(3)}","completed_at":"${start.plusSeconds(9)}"},
+        {"number":4,"name":"Assemble debug APK","status":"in_progress","started_at":"${start.plusSeconds(9)}"},
+        {"number":5,"name":"Upload APK","status":"queued"},
+        {"number":6,"name":"Post checkout","status":"queued"}]}"""
+
+    @Test fun queuedRunUpdatesAndRunningJobExpandsBeforeArtifactsArrive() {
+        val phase = AtomicInteger(0)
+        val start = Instant.now().minusSeconds(96)
+        serve { _, path, _ ->
+            val current = phase.get()
+            val status = listOf("queued", "in_progress", "completed")[current]
+            val run = """{"id":7,"run_number":128,"name":"Android CI","status":"$status","head_sha":"a6169fea920","head_branch":"main","created_at":"$start","event":"push","display_title":"Refresh workflow progress"${if (current == 2) ",\"conclusion\":\"success\"" else ""}}"""
+            when (path.substringBefore('?').removePrefix("/repos/fixture/ci")) {
+                "" -> 200 to "{}"
+                "/actions/workflows" -> 200 to """{"workflows":[]}"""
+                "/actions/runs" -> 200 to """{"workflow_runs":[$run]}"""
+                "/actions/runs/7" -> 200 to run
+                "/actions/runs/7/jobs" -> {
+                    val build = if (current == 2) """{"id":56,"name":"Build Android","status":"completed","conclusion":"success"}""" else runningBuild(start)
+                    200 to """{"jobs":[{"id":55,"name":"Lint","status":"completed","conclusion":"success"},$build]}"""
+                }
+                "/actions/runs/7/artifacts" -> 200 to if (current == 2) """{"artifacts":[{"id":56,"name":"app-debug.apk"}]}""" else "{}"
+                else -> 404 to "{}"
+            }
+        }
+        show(Screen.Actions("fixture", "ci")) {
+            when (val screen = LocalEntry.current.screen) {
+                is Screen.RunDetail -> RunDetailScreen(screen.owner, screen.name, screen.runId)
+                else -> ActionsScreen("fixture", "ci")
+            }
+        }
+        compose.waitUntil(8_000) { compose.onNodeWithText(tr("排队中")).isDisplayed() }
+        phase.set(1)
+        compose.mainClock.advanceTimeBy(5_100)
+        compose.waitUntil(8_000) { compose.onNodeWithText(tr("运行中")).isDisplayed() }
+        compose.onNodeWithText(tr("运行中")).performClick()
+        compose.waitUntil(8_000) { compose.onNodeWithText("Assemble debug APK").isDisplayed() }
+        compose.onNodeWithText("Checkout repository").assertIsDisplayed()
+        phase.set(2)
+        compose.mainClock.advanceTimeBy(3_100)
+        compose.waitUntil(8_000) { compose.onNodeWithText("app-debug.apk").isDisplayed() }
+        compose.onNodeWithText("Assemble debug APK").assertDoesNotExist()
+    }
+
+    @Test fun tappedStepShowsImmediatelyAndStaysSelectedFromQueueThroughCompletion() {
+        val release = CountDownLatch(1)
+        val phase = AtomicInteger(0)
+        val start = Instant.now().minusSeconds(96)
+        val api = serve { _, path, _ ->
+            when (path.substringBefore('?').removePrefix("/repos/fixture/steps")) {
+                "" -> 200 to "{}"
+                "/actions/runs/7" -> 200 to """{"id":7,"name":"Android CI","status":"in_progress","created_at":"$start"}"""
+                "/actions/runs/7/artifacts" -> 200 to "{}"
+                "/actions/runs/7/jobs" -> 200 to """{"jobs":[${runningBuild(start)}]}"""
+                "/actions/jobs/56" -> {
+                    release.await(10, TimeUnit.SECONDS)
+                    val done = phase.get() == 1
+                    val status = if (done) "completed" else "in_progress"
+                    val result = if (done) ""","conclusion":"success","completed_at":"${start.plusSeconds(95)}"""" else ""
+                    200 to """{"id":56,"run_id":7,"name":"Build Android","status":"$status"$result,"started_at":"$start","steps":[
+                        {"number":4,"name":"Assemble debug APK","status":"completed","conclusion":"success"},
+                        {"number":5,"name":"Upload APK","status":"$status"$result,"started_at":"${start.plusSeconds(45)}"},
+                        {"number":6,"name":"Post checkout","status":"completed","conclusion":"skipped"}]}"""
+                }
+                "/actions/jobs/56/steps/5/logs" -> 200 to if (phase.get() == 1) "Uploaded artifact" else "Uploading app-debug.apk"
+                "/actions/jobs/56/logs" -> 200 to "${start.plusSeconds(55)} Archive for upload"
+                else -> 404 to "{}"
+            }
+        }
+        show(Screen.RunDetail("fixture", "steps", 7)) {
+            when (val screen = LocalEntry.current.screen) {
+                is Screen.JobLog -> JobLogScreen(screen.owner, screen.name, screen.jobId, screen.title, screen.runId, screen.stepNumber)
+                else -> RunDetailScreen("fixture", "steps", 7)
+            }
+        }
+        try {
+            compose.waitUntil(8_000) { compose.onNodeWithText("Upload APK").isDisplayed() }
+            compose.onNodeWithText("Upload APK").performClick()
+            compose.waitUntil(4_000) { compose.onNodeWithText("#5  Upload APK").isDisplayed() }
+            compose.onNodeWithText(tr("排队中")).assertIsDisplayed()
+            assertTrue(api.requests.none { it.endsWith("/logs") })
+        } finally {
+            release.countDown()
+        }
+        compose.waitUntil(8_000) { compose.onNodeWithText("Uploading app-debug.apk").isDisplayed() }
+        compose.onNodeWithText(tr("开始时间"), substring = true).assertIsDisplayed()
+        compose.onNodeWithText(tr("结束时间"), substring = true).assertDoesNotExist()
+        phase.set(1)
+        compose.mainClock.advanceTimeBy(3_100)
+        compose.waitUntil(8_000) { compose.onNodeWithText("Uploaded artifact").isDisplayed() && compose.onNodeWithText(tr("作业日志")).isDisplayed() }
+        compose.onNodeWithText("#5  Upload APK").assertIsDisplayed()
+        compose.onNodeWithText(tr("结束时间"), substring = true).assertIsDisplayed()
+        assertTrue(api.requests.none { it.endsWith("/56/logs") })
+        compose.onNodeWithText(tr("作业日志")).performClick()
+        compose.waitUntil(8_000) { compose.onNodeWithText("Archive for upload").isDisplayed() }
+        compose.onNodeWithText(tr("查看步骤")).performClick()
+        compose.onNodeWithText("#5  Upload APK").assertIsDisplayed()
+        compose.onNodeWithText("Post checkout").performClick()
+        compose.onNodeWithText("#6  Post checkout").assertIsDisplayed()
+        compose.onNodeWithText("Uploaded artifact").assertDoesNotExist()
+        assertTrue(api.requests.none { "/steps/6/logs" in it || "/steps/4/logs" in it })
+    }
+
+    @Test fun jumpLocatesRunningRowInALongTimelineWhileAnotherStepIsPinned() {
+        val steps = (1..24).joinToString(",") { number ->
+            """{"number":$number,"name":"Task $number","status":"completed","conclusion":"success"}"""
+        }
+        serve { _, path, _ ->
+            when (path.removePrefix("/repos/fixture/long/actions/jobs/56")) {
+                "" -> 200 to """{"id":56,"status":"in_progress","steps":[$steps,{"number":42,"name":"Publish","status":"in_progress"}]}"""
+                "/steps/2/logs" -> 200 to "Task 2 output"
+                "/steps/42/logs" -> 200 to "Publishing"
+                else -> 404 to "{}"
+            }
+        }
+        show(Screen.JobLog("fixture", "long", 56, "Job", stepNumber = 2)) {
+            JobLogScreen("fixture", "long", 56, "Job", stepNumber = 2)
+        }
+        compose.waitUntil(8_000) { compose.onNodeWithText("Task 2 output").isDisplayed() }
+        compose.onNodeWithText(trf("正在运行：{0}", "#42  Publish")).assertIsDisplayed()
+        compose.onNodeWithText(trf("定位 #{0}", 42)).performClick()
+        compose.waitUntil(5_000) { compose.onNodeWithText("Publish").isDisplayed() }
+        compose.onNodeWithText("Publish").performClick()
+        compose.waitUntil(5_000) { compose.onNodeWithText("Publishing").isDisplayed() }
+        compose.onNodeWithText("#42  Publish").assertIsDisplayed()
+        compose.onNodeWithText("Task 2 output").assertDoesNotExist()
+    }
+
+    @Test fun missingOrPinnedStepNeverDisplaysAnotherStepsOutput() {
+        val start = Instant.now().minusSeconds(96)
+        val api = serve { _, path, _ ->
+            when (path.removePrefix("/repos/fixture/pinned/actions/jobs/56")) {
+                "" -> 200 to runningBuild(start)
+                "/steps/4/logs" -> 204 to ""
+                "/steps/2/logs" -> 200 to "Previous output"
+                else -> 404 to "{}"
+            }
+        }
+        show(Screen.JobLog("fixture", "pinned", 56, "Build Android", stepNumber = 42)) {
+            JobLogScreen("fixture", "pinned", 56, "Build Android", stepNumber = 42)
+        }
+        compose.waitUntil(8_000) { compose.onNodeWithText(trf("GitHub 尚未返回步骤 #{0}", 42)).isDisplayed() }
+        assertTrue(api.requests.none { it.endsWith("/logs") })
+        compose.onNodeWithText(tr("跟随当前步骤")).performClick()
+        compose.waitUntil(8_000) { compose.onNodeWithText("Previous output").isDisplayed() }
+        compose.onNodeWithText("Assemble debug APK").performClick()
+        compose.waitUntil(8_000) { compose.onNodeWithText(tr("跟随当前步骤")).isDisplayed() }
+        compose.onNodeWithText("Previous output").assertDoesNotExist()
+        compose.onNodeWithText(tr("等待 GitHub 提供输出，可点选下方已完成的步骤查看日志。")).assertIsDisplayed()
+        assertEquals(1, api.requests.count { it.endsWith("/steps/2/logs") })
+    }
+
+    @Test fun liveJobShowsStepOutputAndRetriesUntilTheArchiveIsReady() {
+        val phase = AtomicInteger(0)
+        val archives = AtomicInteger()
+        val start = Instant.now().minusSeconds(96)
+        serve { _, path, _ ->
+            when (path.removePrefix("/repos/fixture/build/actions/jobs/56")) {
+                "" -> 200 to if (phase.get() == 0) runningBuild(start) else """{"id":56,"status":"completed","conclusion":"success"}"""
+                "/steps/4/logs" -> 200 to "2026-12-14T08:00:00Z > Task :app:mergeDebugResources\n> Task :app:compileDebugKotlin\n> Task :app:dexBuilderDebug"
+                "/steps/2/logs" -> 200 to "Checkout complete"
+                "/logs" -> if (archives.incrementAndGet() == 1) 404 to "{}" else 200 to "Build finished"
+                else -> 404 to "{}"
+            }
+        }
+        show(Screen.JobLog("fixture", "build", 56, "Build Android")) { JobLogScreen("fixture", "build", 56, "Build Android") }
+        val output = compose.onNodeWithText("> Task :app:compileDebugKotlin", substring = true)
+        compose.waitUntil(8_000) { output.isDisplayed() }
+        compose.onNodeWithText("网页实时日志").assertDoesNotExist()
+        compose.onNodeWithContentDescription(tr("刷新")).assertIsDisplayed()
+        compose.onNodeWithText("Checkout repository").performClick()
+        compose.waitUntil(8_000) { compose.onNodeWithText("Checkout complete").isDisplayed() }
+        compose.onNodeWithText(tr("跟随当前步骤")).performClick()
+        compose.waitUntil(8_000) { output.isDisplayed() }
+        assertEquals(0, archives.get())
+        phase.set(1)
+        compose.mainClock.advanceTimeBy(3_100)
+        compose.waitUntil(8_000) { compose.onNodeWithText("Build finished").isDisplayed() }
+        assertEquals(2, archives.get())
+        compose.onNodeWithContentDescription(tr("更多")).performClick()
+        compose.onNodeWithText(tr("在浏览器打开")).assertDoesNotExist()
+        compose.onNodeWithText(tr("导出作业日志")).assertIsDisplayed()
+    }
+
+    @Test fun logAccessErrorKeepsNativeTimelineAndRefreshRecoversInPlace() {
+        val allowed = AtomicInteger()
+        val start = Instant.now().minusSeconds(96)
+        serve { _, path, _ ->
+            when (path.removePrefix("/repos/fixture/access/actions/jobs/56")) {
+                "" -> 200 to runningBuild(start)
+                "/steps/4/logs" -> if (allowed.get() == 0) 403 to "{}" else 200 to (1..14).joinToString("\n") { "Line $it" }
+                else -> 404 to "{}"
+            }
+        }
+        show(Screen.JobLog("fixture", "access", 56, "Job #56")) { JobLogScreen("fixture", "access", 56, "Job #56") }
+        compose.waitUntil(8_000) { compose.onNodeWithText(tr("GitHub 拒绝了日志请求，请检查 Actions 读取权限和请求额度。")).isDisplayed() }
+        compose.onNodeWithText("Checkout repository").assertIsDisplayed()
+        compose.onNodeWithText("Build Android").assertIsDisplayed()
+        allowed.set(1)
+        compose.onNodeWithContentDescription(tr("刷新")).performClick()
+        compose.waitUntil(8_000) { compose.onNodeWithText("Line 14", substring = true).isDisplayed() }
+        compose.onNodeWithText("Line 1\n", substring = true).assertDoesNotExist()
+        compose.onNodeWithText(com.mobilegh.i18n.trf("展开最近 {0} 行", 14)).performClick()
+        compose.onNodeWithText("Line 1\n", substring = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription(tr("更多")).performClick()
+        compose.onNodeWithText(tr("在浏览器打开")).assertDoesNotExist()
+        compose.onNodeWithText(tr("运行详情")).performClick()
+        compose.runOnIdle { assertEquals(Screen.RunDetail("fixture", "access", 7), nav?.top?.screen) }
+    }
+
+    @Test fun longPressedActionLinkOpensNativeStepWithoutExternalPrompt() {
+        show(Screen.Profile("fixture")) { LinkMenuHost() }
+        compose.runOnUiThread { LinkMenu.show("https://github.com/fixture/build/actions/runs/7/job/56#step:4:1") }
+        compose.onNodeWithText(tr("在浏览器打开")).assertDoesNotExist()
+        compose.onNodeWithText(tr("打开链接")).performClick()
+        compose.runOnIdle {
+            assertEquals(Screen.JobLog("fixture", "build", 56, "Job #56", 7, 4), nav?.top?.screen)
+            assertEquals(null, ExternalLinkDialog.current)
+        }
+    }
+
+    @Test fun workflowLinkLoadsOnlyTheSelectedWorkflowUntilExplicitlyCleared() {
+        val api = serve { _, path, _ ->
+            when (path.substringBefore('?').removePrefix("/repos/fixture/workflow-link")) {
+                "" -> 200 to "{}"
+                "/actions/workflows" -> 200 to """{"workflows":[{"id":42,"name":"Build Android","path":".github/workflows/build.yml","state":"active"}]}"""
+                "/actions/workflows/build.yml/runs", "/actions/runs" -> 200 to """{"workflow_runs":[]}"""
+                else -> 404 to "{}"
+            }
+        }
+        show(Screen.Actions("fixture", "workflow-link", "build.yml")) { ActionsScreen("fixture", "workflow-link", "build.yml") }
+        compose.waitUntil(8_000) { compose.onNodeWithText("Build Android").isDisplayed() && api.requests.any { "/workflows/build.yml/runs?" in it } }
+        assertTrue(api.requests.none { "/actions/runs?" in it })
+        compose.onNodeWithText("Build Android").performClick()
+        compose.onNodeWithText(tr("全部工作流")).performClick()
+        compose.waitUntil(8_000) { api.requests.any { "/actions/runs?" in it } }
+    }
+
+    @Test fun linkedProjectSelectsTheRequestedNativeView() {
+        serve { _, path, _ ->
+            if (path == "/graphql") 200 to """{"data":{"organization":{"projectV2":{"id":"P4","number":4,"title":"Roadmap","views":{"nodes":[{"id":"V1","number":1,"name":"All","layout":"TABLE"},{"id":"V3","number":3,"name":"Current sprint","layout":"BOARD"}]},"items":{"nodes":[],"totalCount":0,"pageInfo":{"hasNextPage":false}}}}}}"""
+            else 404 to "{}"
+        }
+        show(Screen.Projects(ProjectOwnerKind.Org, "fixture", number = 4, view = 3)) {
+            ProjectsScreen(ProjectOwnerKind.Org, "fixture", "", 4, 3)
+        }
+        compose.waitUntil(8_000) { compose.onNodeWithText("Current sprint").isDisplayed() }
+        compose.onNodeWithText("Roadmap").assertIsDisplayed()
+    }
+
+    @Test fun linkedRuleOpensItsReadOnlyNativeDetails() {
+        serve { _, path, _ ->
+            when (path.substringBefore('?').removePrefix("/repos/fixture/rules")) {
+                "" -> 200 to "{}"
+                "/rulesets" -> 200 to "[]"
+                "/rulesets/12" -> 200 to """{"id":12,"name":"Default protections","enforcement":"active","rules":[{"type":"pull_request"}]}"""
+                else -> 404 to "{}"
+            }
+        }
+        show(Screen.BranchRules("fixture", "rules", 12)) { BranchRulesScreen("fixture", "rules", 12) }
+        compose.waitUntil(8_000) { compose.onNodeWithText("Default protections").isDisplayed() }
+        compose.onNodeWithText("pull request").assertIsDisplayed()
+        compose.onNodeWithText(tr("复制链接")).assertIsDisplayed()
+        compose.onNodeWithText(tr("在浏览器打开")).assertDoesNotExist()
+    }
+
+    @Test fun pendingOutputUsesALabeledPreviousStepAndThenFollowsTheCurrentStep() {
+        val ready = AtomicInteger(0)
+        val start = Instant.now().minusSeconds(96)
+        serve { _, path, _ ->
+            when (path.removePrefix("/repos/fixture/pending/actions/jobs/56")) {
+                "" -> 200 to runningBuild(start)
+                "/steps/4/logs" -> if (ready.get() == 0) 404 to "{}" else 200 to "Running tasks"
+                "/steps/2/logs" -> 200 to "Checked out main"
+                else -> 404 to "{}"
+            }
+        }
+        show(Screen.JobLog("fixture", "pending", 56, "Build Android")) { JobLogScreen("fixture", "pending", 56, "Build Android") }
+        compose.waitUntil(8_000) { compose.onNodeWithText("Checked out main").isDisplayed() }
+        compose.onNodeWithText(" / Checkout repository", substring = true).assertIsDisplayed()
+        ready.set(1)
+        compose.mainClock.advanceTimeBy(12_100)
+        compose.waitUntil(8_000) { compose.onNodeWithText("Running tasks").isDisplayed() }
+        compose.onNodeWithText("Checked out main").assertDoesNotExist()
     }
 
     @Test fun fileViewedStateLoadsFromGitHubAndUnmarkWritesThrough() {

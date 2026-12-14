@@ -5,10 +5,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
@@ -68,9 +73,14 @@ import com.mobilegh.ui.screens.defaultReadmeHtml
 import com.mobilegh.ui.screens.ContribState
 import com.mobilegh.ui.screens.ContributionBody
 import com.mobilegh.ui.screens.CommitsScreen
+import com.mobilegh.ui.screens.AddToStarListsDialog
+import com.mobilegh.ui.screens.ContributorsScreen
+import com.mobilegh.ui.screens.ContributorPreview
+import com.mobilegh.ui.screens.rememberContributorPreview
 import com.mobilegh.ui.screens.DiscussionDetailScreen
 import com.mobilegh.ui.screens.DiscussionsScreen
 import com.mobilegh.ui.screens.FilesScreen
+import com.mobilegh.ui.screens.FileFinderScreen
 import com.mobilegh.ui.screens.FileViewScreen
 import com.mobilegh.ui.screens.IssueDetailScreen
 import com.mobilegh.ui.screens.HomeScreen
@@ -456,6 +466,32 @@ class BrowseLoadingOrderTest {
         }
     }
 
+    @Test fun contributorDetailsShareCurrentTotalsWithTheRepositoryOnReturn() {
+        val total = AtomicInteger(85)
+        val repo = Screen.Repo("loading-fixture", "sync-contributors")
+        LoopbackApi { _, path, _ ->
+            when {
+                path.endsWith("/stats/contributors") -> 200 to """[{"author":{"login":"someone","id":7},"total":72}]"""
+                path.contains("/contributors?") -> 200 to """[{"login":"someone","id":7,"contributions":${total.get()}}]"""
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base; nav.push(repo) }
+            mount {
+                if (nav.top.screen == repo) {
+                    ContributorPreview(repo.owner, repo.name, rememberContributorPreview(repo.owner, repo.name))
+                } else ContributorsScreen(repo.owner, repo.name)
+            }
+            compose.waitUntil(8_000) { compose.onNodeWithText("85 次累计提交").isDisplayed() }
+            total.set(82)
+            compose.onNodeWithText("详细统计").performClick()
+            compose.waitUntil(8_000) { compose.onAllNodesWithText("82").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("72").assertDoesNotExist()
+            compose.runOnIdle { nav.pop() }
+            compose.waitUntil(8_000) { compose.onNodeWithText("82 次累计提交").isDisplayed() }
+        }
+    }
+
     @Test fun repositoryKeepsTheDarkModeCellUnderThePinchAcrossFrames() {
         val repository = "/repos/loading-fixture/table-zoom"
         val thumbnail = solidPng(android.graphics.Color.BLUE)
@@ -508,7 +544,9 @@ class BrowseLoadingOrderTest {
             list.performTouchInput { up(1); up(0) }
             compose.onNodeWithText("%  还原", substring = true).assertDoesNotExist()
             compose.onNodeWithContentDescription("更多").performClick()
-            compose.onNodeWithText("在浏览器打开").assertIsDisplayed()
+            compose.onNodeWithText("复制链接").assertIsDisplayed()
+            compose.onNodeWithText("分享").assertIsDisplayed()
+            compose.onNodeWithText("在浏览器打开").assertDoesNotExist()
             compose.onNodeWithText("仓库设置").assertIsDisplayed()
         }
     }
@@ -1055,19 +1093,130 @@ class BrowseLoadingOrderTest {
         }
     }
 
+    @Test fun starPickerAllowsEarlyTapsAndClosingWhileSavingWithoutReloading() {
+        val membership = CountDownLatch(1)
+        val save = CountDownLatch(1)
+        val visible = mutableStateOf(true)
+        val repo = Repo(953, "mobilegh", "sheep-programmer/mobilegh", User(login = "sheep-programmer"))
+        val names = listOf("Android", "开发工具", "界面设计", "开源项目", "稍后阅读", "Kotlin")
+        val nodes = names.mapIndexed { index, title ->
+            """{"id":"L$index","name":"$title","slug":"list-$index","isPrivate":${index == 3},"user":{"login":"$fixtureLogin"},"items":{"totalCount":${index * 5 + 2}}}"""
+        }
+        val viewer = """{"login":"$fixtureLogin"}"""
+        LoopbackApi { _, path, body ->
+            when {
+                path != "/graphql" -> 404 to "{}"
+                "MobileGHLists(" in body -> 200 to """{"data":{"viewer":$viewer,"user":{"lists":{"totalCount":${nodes.size},"pageInfo":{"hasNextPage":false},"nodes":[${nodes.joinToString()}]}}}}"""
+                "MobileGHRepositoryLists" in body -> {
+                    check(membership.await(20, TimeUnit.SECONDS))
+                    200 to """{"data":{"viewer":$viewer,"repository":{"id":"R1","viewerHasStarred":true,"lists":{"nodes":[${nodes[2]}]}}}}"""
+                }
+                "MobileGHSetListMemberships" in body -> {
+                    check(save.await(20, TimeUnit.SECONDS))
+                    200 to """{"data":{"updateUserListsForItem":{"user":$viewer,"item":{"id":"R1"},"lists":[{"id":"L0"},{"id":"L2"}]}}}"""
+                }
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+                nav.push(Screen.Repo(repo.owner.login, repo.name))
+            }
+            mount { if (visible.value) AddToStarListsDialog(repo) { visible.value = false } }
+            try {
+                compose.waitUntil(8_000) { compose.onNodeWithText("界面设计").isDisplayed() }
+                val first = compose.onNodeWithText("Android")
+                val top = first.getUnclippedBoundsInRoot().top
+                first.assertIsOff().performClick().assertIsOn()
+                compose.onNodeWithText("正在同步当前仓库归属…").assertDoesNotExist()
+                membership.countDown()
+                compose.waitUntil(8_000) { server.requestBodies.any { "MobileGHSetListMemberships" in it } }
+                compose.onNodeWithText("界面设计").assertIsOn()
+                assertEquals(top, first.getUnclippedBoundsInRoot().top)
+                compose.onNodeWithContentDescription("关闭").performClick()
+                compose.runOnIdle { assertFalse(visible.value) }
+                compose.runOnIdle { visible.value = true }
+                compose.waitUntil(5_000) { first.isDisplayed() }
+                first.assertIsOn()
+                compose.onNodeWithContentDescription("保存中…").assertIsDisplayed()
+                save.countDown()
+                compose.waitUntil(8_000) { !compose.onNodeWithContentDescription("保存中…").isDisplayed() }
+                first.assertIsOn()
+                compose.onNodeWithText("界面设计").assertIsOn()
+                compose.onNodeWithContentDescription("关闭").performClick()
+                compose.waitForIdle()
+                compose.runOnIdle { visible.value = true }
+                compose.waitUntil(5_000) { first.isDisplayed() }
+                first.assertIsOn()
+                compose.onNodeWithText("界面设计").assertIsOn()
+                assertEquals(1, server.requestBodies.count { "MobileGHLists(" in it })
+                assertEquals(1, server.requestBodies.count { "MobileGHRepositoryLists" in it })
+                assertEquals(1, server.requestBodies.count { "MobileGHSetListMemberships" in it })
+            } finally {
+                membership.countDown()
+                save.countDown()
+            }
+        }
+    }
+
+    @Test fun starPickerChecksForALostWriteResponseBeforeRetrying() {
+        val saved = AtomicInteger()
+        val repo = Repo(954, "tools", "mona/tools", User(login = "mona"))
+        val viewer = """{"login":"$fixtureLogin"}"""
+        val node = """{"id":"L0","name":"Android","slug":"android","isPrivate":false,"user":$viewer,"items":{"totalCount":2}}"""
+        LoopbackApi { _, path, body ->
+            when {
+                path != "/graphql" -> 404 to "{}"
+                "MobileGHLists(" in body -> 200 to """{"data":{"viewer":$viewer,"user":{"lists":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[$node]}}}}"""
+                "MobileGHRepositoryLists" in body -> {
+                    val joined = if (saved.get() == 0) "" else node
+                    200 to """{"data":{"viewer":$viewer,"repository":{"id":"R2","viewerHasStarred":true,"lists":{"nodes":[$joined]}}}}"""
+                }
+                "MobileGHSetListMemberships" in body -> {
+                    saved.incrementAndGet()
+                    200 to """{"errors":[{"message":"Missing confirmation"}]}"""
+                }
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+                nav.push(Screen.Repo(repo.owner.login, repo.name))
+            }
+            mount { AddToStarListsDialog(repo) {} }
+            val row = compose.onNodeWithText("Android")
+            compose.waitUntil(8_000) { row.isDisplayed() }
+            row.performClick()
+            val retry = compose.onNodeWithText("重试")
+            compose.waitUntil(8_000) { retry.isDisplayed() }
+            row.assertIsOff()
+            retry.performClick()
+            compose.waitUntil(8_000) { !compose.onNodeWithContentDescription("保存中…").isDisplayed() }
+            row.assertIsOn()
+            retry.assertDoesNotExist()
+            assertEquals(1, saved.get())
+        }
+    }
+
     @Test fun commitHistoryStartsWithGraphAndKeepsItsPageWhenSwitchingViews() {
         val root = "/repos/history/graph"
         val history = Screen.Commits("history", "graph", "main")
+        val otherTags = (1..99).joinToString { """{"name":"other-$it","commit":{"sha":"unrelated-$it"}}""" }
         LoopbackApi { _, path, _ ->
             when (path.substringBefore('?')) {
                 "$root/branches" -> 200 to """[{"name":"main","commit":{"sha":"abcdef0"}},{"name":"topic","commit":{"sha":"1234567"}}]"""
-                "$root/tags" -> 200 to """[{"name":"v1.0","commit":{"sha":"1122334"}}]"""
+                "$root/tags" -> 200 to if ("&page=2" in path) {
+                    """[{"name":"v1.0","commit":{"sha":"1122334"}}]"""
+                } else """[{"name":"v1.1.0-rc.2","commit":{"sha":"abcdef0"}},$otherTags]"""
                 "$root/commits" -> 200 to if ("sha=topic" in path) {
                     """[{"sha":"1234567","commit":{"message":"Topic only"}}]"""
                 } else """[
-                    {"sha":"abcdef0","commit":{"message":"Merge topic"},"parents":[{"sha":"1122334"},{"sha":"1234567"}]},
-                    {"sha":"1234567","commit":{"message":"Sample change"},"parents":[{"sha":"1122334"}]},
-                    {"sha":"1122334","commit":{"message":"Initial commit"}}
+                    {"sha":"abcdef0","commit":{"message":"Merge topic","author":{"name":"mona","date":"2026-12-14T01:00:00Z"}},"parents":[{"sha":"ffe1207"},{"sha":"1234567"}]},
+                    {"sha":"1234567","commit":{"message":"Sample change","author":{"name":"octocat","date":"2026-12-13T01:00:00Z"}},"parents":[{"sha":"1122334"}]},
+                    {"sha":"ffe1207","commit":{"message":"Keep repository details visible while updating the cached README","author":{"name":"mona","date":"2026-12-13T00:00:00Z"}},"parents":[{"sha":"1122334"}]},
+                    {"sha":"1122334","commit":{"message":"Initial commit","author":{"name":"mona","date":"2026-12-12T01:00:00Z"}}}
                 ]"""
                 else -> 404 to "{}"
             }
@@ -1077,8 +1226,17 @@ class BrowseLoadingOrderTest {
             compose.waitUntil(8_000) { compose.onNodeWithText("v1.0").isDisplayed() }
             compose.onNodeWithText("树图").assertIsSelected()
             compose.onNodeWithText("topic").assertIsDisplayed()
+            fun assertTagPlacement() {
+                val title = compose.onNodeWithText("Initial commit", useUnmergedTree = true).getUnclippedBoundsInRoot()
+                val tag = compose.onNodeWithText("v1.0", useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
+                val sha = compose.onNodeWithText("1122334", useUnmergedTree = true).getUnclippedBoundsInRoot()
+                assertTrue(tag.top >= title.bottom && tag.left > sha.right)
+                val release = compose.onNodeWithText("v1.1.0-rc.2", useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
+                assertEquals(tag.right, release.right)
+            }
+            assertTagPlacement()
             compose.onNodeWithText("列表").performClick().assertIsSelected()
-            compose.onNodeWithText("v1.0").assertDoesNotExist()
+            assertTagPlacement()
             compose.onNodeWithText("Sample change").assertIsDisplayed()
             compose.onNodeWithText("树图").performClick()
             compose.onNodeWithText("Sample change").performClick()
@@ -1087,10 +1245,143 @@ class BrowseLoadingOrderTest {
                 nav.pop()
             }
             assertEquals(1, server.requests.count { it.startsWith("GET $root/commits?") })
+            assertEquals(2, server.requests.count { it.startsWith("GET $root/tags?") })
             compose.onAllNodesWithText("main").onFirst().performClick()
             compose.onAllNodesWithText("topic").onLast().performClick()
             compose.waitUntil(5_000) { compose.onNodeWithText("Topic only").isDisplayed() }
             assertEquals(2, server.requests.count { it.startsWith("GET $root/commits?") })
+        }
+    }
+
+    @Test fun organizationFilterFindsLongLoginsAndResetsWithoutLosingTheTab() {
+        val longName = "mobile-development-organization-example"
+        LoopbackApi { _, path, _ ->
+            when (path.substringBefore('?')) {
+                "/user/orgs" -> 200 to """[{"login":"android"},{"login":"kotlin"},{"login":"compose"},{"login":"$longName"}]"""
+                "/orgs/$longName/repos" -> 200 to """[{"id":7,"name":"design","full_name":"$longName/design","owner":{"login":"$longName"},"description":"Design tools"}]"""
+                "/orgs/compose/repos" -> 200 to """[{"id":8,"name":"samples","full_name":"compose/samples","owner":{"login":"compose"},"description":"Compose samples"}]"""
+                else -> 200 to "[]"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+                nav.select(Tab.Repos)
+            }
+            mount { ReposTab() }
+            compose.onNodeWithText("组织").performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithText("Design tools").isDisplayed() }
+            compose.onNodeWithContentDescription("筛选").performClick()
+            val forkSwitch = compose.onNode(hasText("隐藏 Fork") and SemanticsMatcher.keyIsDefined(SemanticsProperties.ToggleableState))
+            forkSwitch.assertIsDisplayed()
+            compose.onNodeWithText("全部组织").assertIsDisplayed().performClick()
+            compose.onNodeWithContentDescription("搜索组织").performTextInput("DEVELOPMENT")
+            compose.onNode(hasText(longName) and SemanticsMatcher.expectValue(SemanticsProperties.Selected, false)).performClick()
+            compose.onNodeWithText("最近推送").performClick()
+            compose.onNodeWithText("名称").performClick()
+            compose.onNodeWithText("正序").assertIsSelected()
+            forkSwitch.performClick().assertIsOn()
+            compose.onNodeWithText("完成").performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithText("Design tools").isDisplayed() }
+            compose.onNodeWithText("Compose samples").assertDoesNotExist()
+            compose.onNodeWithContentDescription("筛选，已选 3 项").performClick()
+            compose.onNodeWithText("重置").performClick()
+            forkSwitch.assertIsOff()
+            compose.onNodeWithText("全部组织").assertIsDisplayed()
+            compose.onNodeWithText("完成").performClick()
+            compose.onNode(hasText("组织") and SemanticsMatcher.expectValue(SemanticsProperties.Selected, true)).assertIsDisplayed()
+            compose.waitUntil(10_000) { compose.onNodeWithText("Compose samples").isDisplayed() }
+        }
+    }
+
+    @Test fun unavailableShortcutsStayDisabledAndCodeSearchStaysInTheRepository() {
+        val repository = "/repos/mobile/tools"
+        LoopbackApi { _, path, _ ->
+            when (path.substringBefore('?')) {
+                repository -> 200 to """{"id":71,"name":"tools","full_name":"mobile/tools","owner":{"login":"mobile"},"has_wiki":false,"has_issues":false,"has_projects":false,"permissions":{"pull":true,"push":false}}"""
+                "$repository/languages" -> 200 to "{}"
+                "$repository/readme" -> 200 to "<p>Tools</p>"
+                else -> 200 to "[]"
+            }
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base; nav.push(Screen.Repo("mobile", "tools")) }
+            mount { RepoScreen("mobile", "tools") }
+            compose.waitUntil(10_000) { "GET $repository/languages" in server.requests }
+            compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(2)
+            compose.onNodeWithText("Wiki").assertIsNotEnabled()
+            compose.onNodeWithText("Issues").assertIsNotEnabled()
+            compose.onNodeWithText("安全告警").assertIsNotEnabled()
+            compose.onNodeWithText("搜索代码").performClick()
+            compose.runOnIdle { assertEquals(Screen.CodeSearch("mobile", "tools"), nav.top.screen) }
+        }
+    }
+
+    @Test fun fileFinderShowsShortcutsUntilTheUserTypes() {
+        val hash = "b".repeat(40)
+        LoopbackApi { _, path, _ ->
+            when (path.substringBefore('?')) {
+                "/repos/mobile/tools/commits/docs" -> 200 to """{"sha":"$hash","commit":{"tree":{"sha":"$hash"}}}"""
+                "/repos/mobile/tools/git/trees/$hash" -> 200 to """{"tree":[{"path":"docs/guide.md","type":"blob","sha":"$hash"}]}"""
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base }
+            mount { FileFinderScreen("mobile", "tools", "docs") }
+            compose.onNodeWithText("快速查找").assertIsDisplayed()
+            compose.onNodeWithText("guide.md").assertDoesNotExist()
+            assertTrue(server.requests.isEmpty())
+            compose.onNodeWithContentDescription("输入文件名或路径").performTextInput("guide")
+            compose.waitUntil(10_000) { compose.onNodeWithText("guide.md", substring = true).isDisplayed() }
+            compose.onNodeWithContentDescription("清除输入").performClick()
+            compose.onNodeWithText("快速查找").assertIsDisplayed()
+            assertFalse("GET /repos/mobile/tools" in server.requests)
+        }
+    }
+
+    @Test fun contributionDetailsShowWeeklyTotalsAndAllowCustomDates() {
+        val utc = java.time.ZoneOffset.UTC
+        val firstWeek = com.mobilegh.data.ContributionStats.weekStart(java.time.LocalDate.now(utc)).minusWeeks(12)
+        val weeks = (0L..11).joinToString(",") { offset ->
+            val count = (offset * 13 + 8) % 25
+            val timestamp = firstWeek.plusWeeks(offset).atStartOfDay(utc).toEpochSecond()
+            """{"w":$timestamp,"a":${12 * count},"d":${4 * count},"c":$count}"""
+        }
+        LoopbackApi { _, path, _ ->
+            when {
+                path.endsWith("/stats/contributors") -> 200 to """[{"author":{"login":"mona","id":1},"total":154,"weeks":[$weeks]}]"""
+                path.contains("/contributors?") -> 200 to """[{"login":"mona","id":1,"contributions":154}]"""
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base }
+            mount { ContributorsScreen("octocat", "design-tools") }
+            compose.waitUntil(15_000) { compose.onNodeWithText("自定义").isDisplayed() }
+            compose.onAllNodesWithText("最近 12 周共提交 154 次", substring = true).onFirst().assertIsDisplayed()
+            compose.onNodeWithText("自定义").performClick()
+            compose.onNodeWithContentDescription("开始日期（UTC）").assertIsDisplayed()
+            compose.onNodeWithContentDescription("结束日期（UTC，含当天）").assertIsDisplayed()
+            assertEquals(1, server.requests.count { it.endsWith("/stats/contributors") })
+        }
+    }
+
+    @Test fun exactLookupInAnOversizedRepositorySurvivesPartialLoginMatches() {
+        LoopbackApi { _, path, _ ->
+            when {
+                path.contains("/contributors?") -> 403 to """{"message":"The history or contributor list is too large"}"""
+                path.contains("/commits?author=mona&per_page=1") -> 200 to """[{"sha":"older"}]"""
+                path.contains("/commits?author=") -> 200 to "[]"
+                path.contains("/commits?") -> 200 to """[{"sha":"latest","author":{"id":1,"login":"monalisa"}}]"""
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base }
+            mount { ContributorsScreen("octocat", "large") }
+            compose.waitUntil(10_000) { compose.onNodeWithText("monalisa").isDisplayed() }
+            compose.onNodeWithText("搜索登录名或姓名").performTextInput("@Mona")
+            compose.onNodeWithText("monalisa").assertExists()
+            assertFalse(server.requests.any { it.contains("author=") })
+            compose.onNodeWithText("在整个仓库中查找 @mona").performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithText("默认分支共 1 次提交").isDisplayed() }
         }
     }
 

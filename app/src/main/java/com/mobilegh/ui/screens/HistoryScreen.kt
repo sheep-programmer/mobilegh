@@ -6,7 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.imePadding
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.IconButton
@@ -25,7 +23,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -45,9 +42,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.data.History
+import com.mobilegh.data.SearchFilterCodec
 import com.mobilegh.data.SearchHistoryEntry
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.clip
+import com.mobilegh.data.SearchType
 import androidx.compose.ui.text.font.FontWeight
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
@@ -57,7 +54,12 @@ import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import kotlinx.coroutines.launch
 
-private val searchTypeLabels get() = listOf(tr("仓库"), tr("用户"), "Issue", "PR", tr("代码"))
+private val searchTypeLabels get() = SearchType.labels
+
+internal fun SearchHistoryEntry.searchScreen(): Screen.Search {
+    val restored = SearchFilterCodec.decode(filters) ?: return Screen.Search(type, query)
+    return Screen.Search(type, keyword, restored)
+}
 
 /**
  * 搜索历史列表。
@@ -77,39 +79,12 @@ fun SearchHistorySection(
     val shown = if (collapsed && !expanded) entries.take(3) else entries
     val nav = LocalNav.current
     Column {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(tr("搜索历史"), color = Gh.c.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (collapsed) {
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { nav.push(Screen.SearchHistory) }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(tr("查看全部"), color = Gh.c.accent, fontSize = 13.sp)
-                    }
-                }
-                if (!collapsed || entries.size > 3) {
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(onClick = onClear)
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(tr("清空"), color = Gh.c.fgMuted, fontSize = 13.sp)
-                    }
-                }
+        SectionTitle(tr("搜索历史")) {
+            if (collapsed) {
+                SectionActionChip(tr("查看全部")) { nav.push(Screen.SearchHistory) }
+                Spacer(Modifier.width(6.dp))
             }
+            SectionActionChip(tr("清空"), onClick = onClear)
         }
         shown.forEach { entry ->
             SearchHistoryRow(entry, onOpen, onRemove)
@@ -140,12 +115,20 @@ fun SearchHistorySection(
 }
 
 @Composable
-private fun SearchHistoryRow(entry: SearchHistoryEntry, onOpen: (SearchHistoryEntry) -> Unit, onRemove: (SearchHistoryEntry) -> Unit) {
+internal fun SearchHistoryRow(entry: SearchHistoryEntry, onOpen: (SearchHistoryEntry) -> Unit, onRemove: (SearchHistoryEntry) -> Unit, scoped: Boolean = false) {
+    val filters = remember(entry.filters) { SearchFilterCodec.decode(entry.filters) }
+    val summary = filters?.displayChips(entry.type, scoped)?.values.orEmpty().joinToString("  ")
+    val title = if (filters == null) entry.query else entry.keyword.ifBlank { summary.ifBlank { entry.query } }
     Row(Modifier.fillMaxWidth().clickable { onOpen(entry) }.padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Oc(R.drawable.oc_history, Gh.c.fgMuted)
-        Text(entry.query, Modifier.weight(1f).padding(horizontal = 12.dp), color = Gh.c.fg, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(searchTypeLabels.getOrElse(entry.type) { "" }, color = Gh.c.fgMuted, fontSize = 11.sp)
-        IconButton({ onRemove(entry) }, Modifier.semantics { contentDescription = trf("移除搜索历史：{0}", entry.query) }) { Oc(R.drawable.oc_x) }
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text(title, color = Gh.c.fg, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (summary.isNotBlank() && entry.keyword.isNotBlank()) {
+                Text(summary, color = Gh.c.fgMuted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (!scoped) Text(searchTypeLabels.getOrElse(entry.type) { "" }, color = Gh.c.fgMuted, fontSize = 11.sp)
+        IconButton({ onRemove(entry) }, Modifier.semantics { contentDescription = trf("移除搜索历史：{0}", title) }) { Oc(R.drawable.oc_x) }
     }
 }
 
@@ -242,21 +225,7 @@ fun SearchHistoryScreen() {
                     items(shown, key = { "${it.type}:${it.query}:${it.keyword}:${it.filters.orEmpty()}" }) { entry ->
                         Column(Modifier.animateItem()) {
                             SwipeDeleteRow(onDelete = { removeOne(entry) }) {
-                                Row(
-                                    Modifier.fillMaxWidth().clickable { nav.push(Screen.Search(entry.type, entry.query)) }
-                                        .padding(start = 16.dp, end = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Oc(R.drawable.oc_history, Gh.c.fgMuted)
-                                    Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 10.dp)) {
-                                        Text(entry.query, color = Gh.c.fg, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                        Text(searchTypeLabels.getOrElse(entry.type) { "" }, color = Gh.c.fgMuted, fontSize = 11.sp)
-                                    }
-                                    IconButton(
-                                        { removeOne(entry) },
-                                        Modifier.semantics { contentDescription = trf("移除搜索历史：{0}", entry.query) },
-                                    ) { Oc(R.drawable.oc_x, Gh.c.fgMuted, 18.dp) }
-                                }
+                                SearchHistoryRow(entry, onOpen = { nav.push(it.searchScreen()) }, onRemove = ::removeOne)
                             }
                             HDivider()
                         }

@@ -106,7 +106,8 @@ fun RepoItem(
     ) {
         LinkActionsMenu(menu, { menu = false }, repo.htmlUrl, longPressActions)
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Avatar(repo.owner.avatarUrl, 20.dp, square = repo.owner.type == "Organization")
+            if (repo.owner.avatarUrl.isNullOrBlank()) Oc(R.drawable.oc_repo, g.fgMuted, 20.dp)
+            else Avatar(repo.owner.avatarUrl, 20.dp, square = repo.owner.type == "Organization")
             Spacer(Modifier.width(8.dp))
             Text(
                 buildAnnotatedString {
@@ -145,7 +146,8 @@ fun RepoItem(
             IconText(R.drawable.oc_star, fmtCount(repo.stargazersCount))
             if (repo.forksCount > 0) IconText(R.drawable.oc_repo_forked, fmtCount(repo.forksCount))
             if (repo.fork && repo.parent == null) IconText(R.drawable.oc_repo_forked, "Fork")
-            Text(extra ?: (tr("更新于 ") + relTime(repo.pushedAt ?: repo.updatedAt)), fontSize = 12.sp, color = g.fgMuted)
+            val metadata = extra ?: relTime(repo.pushedAt ?: repo.updatedAt).takeIf { it.isNotEmpty() }?.let { tr("更新于 ") + it }
+            if (!metadata.isNullOrBlank()) Text(metadata, fontSize = 12.sp, color = g.fgMuted)
         }
     }
 }

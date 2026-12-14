@@ -4,7 +4,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -50,20 +52,20 @@ internal fun GraphCommitRow(
     onOpen: () -> Unit,
 ) {
     val colors = Gh.c
-    val pitch = minOf(18f, 76f / (laneCount - 1).coerceAtLeast(1))
-    val gutter = (42f + pitch * (laneCount - 1)).dp
+    val pitch = graphPitchDp(laneCount)
+    val gutter = row.gutterDp(pitch).dp
     val merge = commit.parents.size > 1
     val description = if (merge) tr("合并提交") else null
     Column(
-        Modifier.clickable(onClick = onOpen)
+        Modifier.fillMaxWidth().clickable(onClick = onOpen)
             .semantics { if (description != null) stateDescription = description }
             .drawBehind {
                 fun center(lane: Int): Float {
-                    val start = (22f + lane * pitch).dp.toPx()
+                    val start = (14f + lane * pitch).dp.toPx()
                     return if (layoutDirection == LayoutDirection.Ltr) start else size.width - start
                 }
                 val node = Offset(center(row.lane), size.height / 2f)
-                val stroke = 2.dp.toPx()
+                val stroke = minOf(1.6f, pitch * 0.45f).dp.toPx().coerceAtLeast(1f)
                 fun connect(lane: Int, edge: Float) {
                     val target = center(lane)
                     if (lane == row.lane) {
@@ -86,29 +88,34 @@ internal fun GraphCommitRow(
                 row.outgoing.forEach { connect(it, size.height) }
                 val color = colors.track(row.lane)
                 val tip = branches.isNotEmpty() || tags.isNotEmpty()
-                if (tip) drawCircle(color.copy(alpha = 0.15f), 10.dp.toPx(), node)
-                drawCircle(color, (if (tip || merge) 6.dp else 4.5.dp).toPx(), node)
-                if (merge || tip) drawCircle(colors.canvas, 3.dp.toPx(), node)
+                if (tip) drawCircle(color.copy(alpha = 0.15f), 7.dp.toPx(), node)
+                drawCircle(color, (if (tip || merge) 4.5.dp else 3.5.dp).toPx(), node)
+                if (merge || tip) drawCircle(colors.canvas, 2.2.dp.toPx(), node)
             }
-            .padding(start = gutter, end = 16.dp),
+            .padding(start = gutter, end = 12.dp),
     ) {
         Column(Modifier.padding(vertical = 10.dp)) {
-            if (branches.isNotEmpty() || tags.isNotEmpty()) {
-                Row(Modifier.padding(bottom = 5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (branches.isNotEmpty()) RefBadge(branches, R.drawable.oc_git_branch, colors.track(row.lane), Modifier.weight(1f, false))
-                    if (tags.isNotEmpty()) RefBadge(tags, R.drawable.oc_tag, colors.attention, Modifier.weight(1f, false))
-                }
-            }
-            CommitSummary(commit)
+            CommitSummary(commit, branches, tags, row.lane)
         }
         HDivider()
     }
 }
 
 @Composable
-private fun RefBadge(names: List<String>, icon: Int, tint: Color, modifier: Modifier) {
+internal fun CommitRefs(branches: List<String>, tags: List<String>, lane: Int, modifier: Modifier) {
+    FlowRow(
+        modifier, horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End),
+        verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (branches.isNotEmpty()) RefBadge(branches, R.drawable.oc_git_branch, Gh.c.track(lane))
+        if (tags.isNotEmpty()) RefBadge(tags, R.drawable.oc_tag, Gh.c.attention)
+    }
+}
+
+@Composable
+private fun RefBadge(names: List<String>, icon: Int, tint: Color) {
     Row(
-        modifier.background(tint.copy(alpha = 0.11f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+        Modifier.background(tint.copy(alpha = 0.11f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         Oc(icon, tint, 13.dp)

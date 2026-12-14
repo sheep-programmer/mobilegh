@@ -4,8 +4,10 @@ import com.mobilegh.data.InvitationChanges
 import com.mobilegh.data.Issue
 import com.mobilegh.data.IssueLocalChanges
 import com.mobilegh.data.IssueStateFilter
+import com.mobilegh.data.Repo
 import com.mobilegh.data.RepoChanges
 import com.mobilegh.data.RepoWrite
+import com.mobilegh.data.StarListAccount
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,12 +15,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ScreenStateHelpersTest {
-    // 星标列表选择器：只有写入成功才收起弹层，失败保留弹层与错误
-    @Test fun pickerClosesOnlyAfterSuccessfulWriteThatWasRequested() {
-        assertTrue(pickerDismissesAfterWrite(closeRequested = true, failed = false))
-        assertFalse(pickerDismissesAfterWrite(closeRequested = true, failed = true))
-        assertFalse(pickerDismissesAfterWrite(closeRequested = false, failed = false))
-        assertFalse(pickerDismissesAfterWrite(closeRequested = false, failed = true))
+    @Test fun reopeningPickerKeepsPendingChoiceOnlyForTheSameAccountAndRepo() {
+        val account = StarListAccount("owner", 1)
+        val repo = Repo(id = 123, name = "project")
+        StarPickerState.forRepo(account, repo).toggle("list")
+        assertTrue(StarPickerState.forRepo(account, repo).checked("list"))
+        assertFalse(StarPickerState.forRepo(account, repo.copy(id = 456)).checked("list"))
+        assertFalse(StarPickerState.forRepo(account.copy(generation = 2), repo).checked("list"))
     }
 
     // 邀请：已处理的 key 只在服务端不再列出时才清理，其它前缀保持不变

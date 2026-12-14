@@ -1273,14 +1273,8 @@ internal fun openHtmlLink(ctx: Context, nav: Navigator, url: String, label: Stri
         com.mobilegh.data.Downloads.inspectUrl(clean, label)
         return
     }
-    when (val action = webLinkAction(clean)) {
-        is WebLinkAction.Native -> {
-            if (nav.top.screen == action.screen) {
-                nav.push(action.screen)
-            } else {
-                nav.pushLink(action.screen)
-            }
-        }
+    when (val action = webLinkAction(clean, com.mobilegh.data.Net.apiHost)) {
+        is WebLinkAction.Native -> nav.pushLink(action.screen)
         WebLinkAction.Browser -> ExternalLinkDialog.show(clean, label)
         WebLinkAction.System -> openSystemIntent(ctx, clean)
         WebLinkAction.Unsupported -> ctx.toast(tr("无法打开此链接"))

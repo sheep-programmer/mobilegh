@@ -1,25 +1,22 @@
 package com.mobilegh.ui.screens
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
-import com.mobilegh.ui.components.Oc
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -28,7 +25,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
@@ -57,12 +58,16 @@ import com.mobilegh.nav.friendly
 import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.FilterSheet
 import com.mobilegh.ui.components.GhButton
-import com.mobilegh.ui.components.SectionActionChip
+import com.mobilegh.ui.components.MenuAction
+import com.mobilegh.ui.components.MoreMenu
+import com.mobilegh.ui.components.Oc
+import com.mobilegh.ui.components.OcButton
 import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.InlineError
 import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.rememberCtx
 import com.mobilegh.ui.components.toast
+import com.mobilegh.ui.components.verticalScrollWithBar
 import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -72,6 +77,12 @@ import java.io.File
 import java.util.Locale
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
+
+private fun catalogKey(account: StarListAccount, login: String) =
+    "star-lists:${account.login.lowercase(Locale.ROOT)}:${login.lowercase(Locale.ROOT)}:${account.generation}"
+
+internal fun starListCatalogSnapshot(account: StarListAccount) =
+    StarListCache.snapshot<List<GitHubStarList>>(catalogKey(account, account.login), account.generation)
 
 /**
  * 首页「收藏列表」和仓库长按弹窗共用同一份 Star 列表读取入口：
@@ -84,7 +95,7 @@ import com.mobilegh.i18n.trf
 internal fun rememberStarListCatalog(login: String): Loader<List<GitHubStarList>> {
     val active = Session.login ?: login
     val account = remember(active, login, Session.generation) { StarListAccount(active, Session.generation) }
-    val key = "star-lists:${active.lowercase(Locale.ROOT)}:${login.lowercase(Locale.ROOT)}:${account.generation}"
+    val key = catalogKey(account, login)
     val snapshot = StarListCache.snapshot<List<GitHubStarList>>(key, account.generation)
     val diskCache = remember { StarListCatalogCache(File(Api.cacheDir, "star-lists")) }
     val loader = retain(key) { e ->
@@ -92,6 +103,7 @@ internal fun rememberStarListCatalog(login: String): Loader<List<GitHubStarList>
             // 版本在请求前取：请求期间若列表有变化，存下的版本与之不符，下次进入会再刷新
             val revision = UserLists.changes.value
             UserLists.lists(account, login).also { lists ->
+                if (UserLists.changes.value != revision) return@Loader snapshot.value ?: lists
                 snapshot.value = lists
                 snapshot.loadedRevision = revision
                 snapshot.loadedAtMs = System.currentTimeMillis()
@@ -111,7 +123,9 @@ internal fun rememberStarListCatalog(login: String): Loader<List<GitHubStarList>
     }
     val claimed = remember(key) { ProcessRefreshClaims.claim(key) }
     LaunchedEffect(loader) {
-        if (StarListCache.takeEntryRefresh(snapshot, hasData = snapshot.value != null, claimed = claimed, revision = UserLists.changes.value)) loader.refreshSilently()
+        if (loader.loading || loader.silentRefreshing) return@LaunchedEffect
+        snapshot.value?.takeIf { it != loader.data }?.let { loader.accept(it) }
+        if (StarListCache.takeEntryRefresh(snapshot, hasData = snapshot.value != null, claimed = claimed && loader.successVersion == 0, revision = UserLists.changes.value)) loader.refreshSilently()
     }
     return loader
 }
@@ -134,9 +148,6 @@ internal fun starListChangeMessage(before: Set<String>, after: Set<String>, list
     }
 }
 
-internal fun starListPickedAfterWrite(wanted: Set<String>, picked: Set<String>, confirmed: Set<String>): Set<String> =
-    if (picked == wanted) confirmed else picked
-
 internal fun applyStarListCountDelta(
     lists: List<GitHubStarList>,
     before: Set<String>,
@@ -148,17 +159,15 @@ internal fun applyStarListCountDelta(
 }
 
 internal fun updateStarListCatalogSnapshot(account: StarListAccount, lists: List<GitHubStarList>) {
-    val norm = account.login.lowercase(Locale.ROOT)
-    val key = "star-lists:$norm:$norm:${account.generation}"
-    StarListCache.snapshot<List<GitHubStarList>>(key, account.generation).value = lists
+    starListCatalogSnapshot(account).apply {
+        value = lists
+        loadedRevision = UserLists.changes.value
+        loadedAtMs = System.currentTimeMillis()
+    }
 }
 
 internal fun canCreateListWithRepository(snapshot: RepositoryListMemberships?, mine: Boolean): Boolean =
     snapshot != null && (snapshot.starred || mine)
-
-/** 写入结束后是否收起弹层：只有用户点过收起且这次写入成功才收起；失败时保留弹层和错误 */
-internal fun pickerDismissesAfterWrite(closeRequested: Boolean, failed: Boolean): Boolean =
-    closeRequested && !failed
 
 /** 仓库菜单 / Star 长按的唯一入口：与首页同源的 Star 列表多选。 */
 @Composable
@@ -172,114 +181,35 @@ fun AddToStarListsDialog(repo: Repo, onDismiss: () -> Unit) {
     }
 }
 
-/**
- * 多选弹窗，与官方客户端的列表选择面板一致：勾上就写，没有保存/取消按钮。
- *
- * 三个容易踩的点：
- * 1. 勾选状态一律在「行」里直接读，不在外面读成普通变量再传进去——否则行的重组取决于
- *    外层是否恰好把新值传下来，可能出现点了没反应、或第二次勾选把第一次的勾选覆盖掉。
- * 2. 归属（仓库已在哪些列表）由 `Repository.lists` 一个请求给出；它没回来之前不允许勾选，
- *    因为没有仓库节点 id 就写不了。
- * 3. 连点几下只保留最后一次结果：写入是串行的，写的时候界面先按最新选择显示；失败保留选择并允许重试，
- *    因为响应丢失不代表服务端没有提交，不能直接回滚到可能已过期的旧归属。
- */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun StarListsPickerDialog(repo: Repo, account: StarListAccount, onDismiss: () -> Unit, onLocal: () -> Unit) {
     val g = Gh.c
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
     val catalog = rememberStarListCatalog(account.login)
-    val ctx = rememberCtx()
-    var snapshot by remember { mutableStateOf<RepositoryListMemberships?>(null) }
-    // 界面上的选择；null 表示还没读到归属
-    var picked by remember { mutableStateOf<Set<String>?>(null) }
-    // 最后一次服务端确认的完整归属；requested 单独记录用户上一次提交的选择。
-    var applied by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var writing by remember { mutableStateOf(false) }
-    // 写入中点了遮罩收起：等写完再关，不打断正在进行的写入
-    var closeAfterWrite by remember { mutableStateOf(false) }
-    var membershipError by remember { mutableStateOf<String?>(null) }
+    val ctx = rememberCtx().applicationContext
+    val selection = remember(account, repo.id) { StarPickerState.forRepo(account, repo) }
+    val snapshot = selection.confirmed
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var creating by remember { mutableStateOf(false) }
     var mine by remember { mutableStateOf(false) }
 
-    fun loadMembership() {
-        if (writing || saving || snapshot != null) return
-        membershipError = null
-        scope.launch {
-            try {
-                val data = UserLists.memberships(account, repo.owner.login, repo.name)
-                if (Session.generation != account.generation || !account.login.equals(Session.login, true)) return@launch
-                snapshot = data
-                applied = data.memberships
-                picked = data.memberships
-                error = null
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (failure: Exception) {
-                membershipError = failure.friendly()
-            }
-        }
-    }
+    fun sync() = selection.sync(account, repo, catalog, mine) { ctx.toast(it) }
 
-    /** 串行写入用户增量；服务端同时出现的其它归属不纳入下一次删除范围。 */
-    fun writePending() {
-        if (snapshot == null || writing) return
-        writing = true
-        scope.launch {
-            // requested 只含用户提交的选择；applied 保存服务端实际确认的完整归属。
-            var requested = applied
-            var failed = false
-            try {
-                while (true) {
-                    val wanted = picked ?: break
-                    if (wanted == requested) break
-                    val before = applied
-                    val confirmed = UserLists.setRepositoryLists(
-                        account, repo.owner.login, repo.name,
-                        selected = wanted, original = requested, allowUnstarred = mine,
-                    )
-                    requested = wanted
-                    applied = confirmed
-                    catalog.data?.let { current ->
-                        val updated = applyStarListCountDelta(current, before, confirmed)
-                        catalog.accept(updated)
-                        updateStarListCatalogSnapshot(account, updated)
-                    }
-                    // 写入成功才提示；提示的是服务器确认后的变化，不是用户的点击
-                    starListChangeMessage(before, confirmed, catalog.data.orEmpty())?.let { ctx.toast(it) }
-                    picked = starListPickedAfterWrite(wanted, picked ?: wanted, confirmed)
-                    if (picked == confirmed) {
-                        error = null
-                        break
-                    }
-                }
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (failure: Exception) {
-                failed = true
-                error = failure.friendly()
-            } finally {
-                writing = false
-                // 失败时不收起：错误显示在弹层里，用户可以重试，或之后再点遮罩收起
-                val dismiss = pickerDismissesAfterWrite(closeAfterWrite, failed)
-                closeAfterWrite = false
-                if (dismiss) onDismiss()
-            }
-        }
-    }
-
-    /** 勾选 => 立刻写入；正在写的时候只更新界面，写完会用最新的选择再写一次。 */
     fun toggle(id: String) {
-        if (snapshot == null) return
-        val base = picked ?: applied
-        picked = if (id in base) base - id else base + id
-        error = null
-        writePending()
+        selection.toggle(id)
+        sync()
     }
 
-    LaunchedEffect(account, repo.id) { loadMembership() }
+    LaunchedEffect(selection) { sync() }
+    LaunchedEffect(catalog, snapshot) {
+        val current = starListCatalogSnapshot(account)
+        if (current.loadedRevision == UserLists.changes.value) {
+            current.value?.takeIf { it != catalog.data }?.let { catalog.accept(it) }
+        }
+    }
     // 自己拥有但尚未 Star 的仓库沿用旧行为：确认所有者后仍可加入列表；长按入口本身只对已 Star 开放。
     LaunchedEffect(snapshot?.starred, account, repo.owner.login, repo.name) {
         mine = when {
@@ -300,7 +230,8 @@ internal fun StarListsPickerDialog(repo: Repo, account: StarListAccount, onDismi
     val base = catalog.data
     val lists = base.orEmpty()
     // 用打开弹窗时的归属排序，勾选过程中行不会跳动
-    val ordered = remember(lists, snapshot) { starListsForRepository(lists, snapshot?.memberships.orEmpty()) }
+    val joinedAtOpen = remember(selection) { selection.applied }
+    val ordered = remember(lists, joinedAtOpen) { starListsForRepository(lists, joinedAtOpen) }
 
     if (creating) {
         GitHubListEditor(null, saving, error, onDismiss = { if (!saving) { creating = false; error = null } }) { name, description, privateList ->
@@ -323,8 +254,7 @@ internal fun StarListsPickerDialog(repo: Repo, account: StarListAccount, onDismi
                             updateStarListCatalogSnapshot(account, updated)
                         } else catalog.refresh()
                         // 创建入口已确认归属和可添加状态；新列表与手动勾选走同一条写入通道。
-                        picked = (picked ?: applied) + list.id
-                        writePending()
+                        toggle(list.id)
                         creating = false
                     } catch (cancel: CancellationException) {
                         throw cancel
@@ -339,115 +269,78 @@ internal fun StarListsPickerDialog(repo: Repo, account: StarListAccount, onDismi
         return
     }
 
-    // 底部弹层：点遮罩或下滑即可收起；勾选即生效，没有保存/取消按钮。写入中收起会等这次写入结束再关，避免写一半被取消
     val repoName = repo.fullName.ifBlank { "${repo.owner.login}/${repo.name}" }
-    FilterSheet(
-        title = tr("Star 列表"),
-        subtitle = if (writing) "$repoName  ${tr("保存中…")}" else repoName,
-        closeDescription = tr("关闭"),
-        onDismiss = { if (saving || writing) closeAfterWrite = true else onDismiss() },
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        contentSpacing = 12.dp,
-        footerArrangement = Arrangement.SpaceBetween,
-        footer = {
-            if (lists.size < UserListsClient.MAX_LISTS) GhButton(
-                tr("新建列表"),
-                icon = R.drawable.oc_plus,
-                enabled = !saving && !writing && canCreateListWithRepository(snapshot, mine),
-            ) {
-                error = null
-                creating = true
-            } else {
-                Spacer(Modifier.width(1.dp))
-            }
-            GhButton(tr("管理列表"), enabled = !saving && !writing) {
-                onDismiss()
-                nav.push(Screen.StarLists(account.login))
-            }
+    val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.6f).dp.coerceAtMost(480.dp)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = g.canvas,
+        tonalElevation = 0.dp,
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+        dragHandle = {
+            Box(Modifier.padding(top = 8.dp, bottom = 4.dp).width(34.dp).height(4.dp).background(g.borderMuted, RoundedCornerShape(2.dp)))
         },
     ) {
-        if (snapshot?.starred == false) Text(
-            if (mine) tr("这是你拥有的仓库，可以直接加入列表。") else tr("请先 Star 仓库再添加；仍可移除已有分类。"),
-            fontSize = 12.sp, color = g.fgMuted,
-        )
-        error?.let {
-            InlineError(it, Modifier.fillMaxWidth()) {
-                if (!saving && !writing) {
-                    error = null
-                    writePending()
-                }
-            }
-        }
-        if (base != null && catalog.error != null) {
-            InlineError(trf("列表刷新失败：{0}", catalog.error), Modifier.fillMaxWidth()) { catalog.refresh() }
-        }
-
-        when {
-            base == null && catalog.error != null -> InlineError(trf("列表读取失败：{0}", catalog.error), Modifier.fillMaxWidth()) { catalog.refresh() }
-            base == null -> Loading(Modifier.fillMaxWidth().height(72.dp))
-            else -> {
-                // 归属是后台读的，不占大块版面；用细进度条提示正在同步归属
-                val failure = membershipError
-                if (snapshot == null && failure == null) {
-                    Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        LinearProgressIndicator(
-                            Modifier.fillMaxWidth().height(2.dp).clip(RoundedCornerShape(1.dp)),
-                            color = g.accent,
-                            trackColor = g.neutralMuted,
-                        )
-                        Text(tr("正在同步当前仓库归属…"), fontSize = 11.sp, color = g.fgMuted)
+        Column(Modifier.fillMaxWidth().heightIn(max = maxHeight)) {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 2.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(tr("Star 列表"), fontSize = 16.sp, color = g.fg, fontWeight = FontWeight.SemiBold)
+                        if (selection.pending) Oc(R.drawable.oc_sync, g.fgMuted, 14.dp, contentDescription = tr("保存中…"))
                     }
-                } else if (snapshot == null && failure != null) {
-                    InlineError(trf("列表归属读取失败：{0}", failure), Modifier.fillMaxWidth()) { loadMembership() }
+                    Text(repoName, color = g.fgMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (ordered.isEmpty()) Text(
-                    tr("还没有 GitHub 列表，新建一个后即可加入。"),
-                    Modifier.padding(vertical = 8.dp), fontSize = 13.sp, color = g.fgMuted,
+                if (lists.size < UserListsClient.MAX_LISTS) OcButton(R.drawable.oc_plus, {
+                    error = null
+                    creating = true
+                }, enabled = base != null && canCreateListWithRepository(snapshot, mine), description = tr("新建列表"))
+                MoreMenu(listOf(
+                    MenuAction(tr("管理列表"), icon = R.drawable.oc_checklist) {
+                        onDismiss()
+                        nav.push(Screen.StarLists(account.login))
+                    },
+                    MenuAction(tr("改用本机列表"), icon = R.drawable.oc_bookmark, onClick = onLocal),
+                ))
+                OcButton(R.drawable.oc_x, onDismiss)
+            }
+            HDivider()
+            Column(Modifier.weight(1f, fill = false).verticalScrollWithBar(compact = true).padding(bottom = 8.dp)) {
+                if (snapshot?.starred == false && !mine) Text(
+                    tr("请先 Star 仓库再添加；仍可移除已有分类。"), Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    fontSize = 12.sp, color = g.fgMuted,
                 )
-                else Card(Modifier.animateContentSize()) {
-                    Column {
-                        ordered.forEachIndexed { index, list ->
-                            if (index > 0) HDivider()
-                            // 直接在行内读状态：勾选变化一定让这一行自己重组，不依赖外层是否传下新值
-                            val chosen = picked ?: applied
-                            val checked = list.id in chosen
-                            val addable = snapshot?.starred != false || mine
-                            // 未 Star 时只允许移除已有分类；移除后不能绕过数据层校验再次添加。
-                            val enabled = snapshot != null && !saving && (addable || checked)
-                            val pendingDelta = if (writing) {
-                                (if (list.id in chosen && list.id !in applied) 1 else 0) -
-                                    (if (list.id !in chosen && list.id in applied) 1 else 0)
-                            } else 0
-                            val displayCount = (list.count + pendingDelta).coerceAtLeast(0)
+                selection.error?.let { message ->
+                    InlineError(message, Modifier.padding(horizontal = 16.dp)) {
+                        selection.retry()
+                        sync()
+                    }
+                }
+                catalog.error?.let { message ->
+                    InlineError(trf("列表读取失败：{0}", message), Modifier.padding(horizontal = 16.dp)) { catalog.refresh() }
+                }
+                when {
+                    base == null && catalog.error == null -> Loading(Modifier.fillMaxWidth().height(72.dp))
+                    base != null && ordered.isEmpty() -> Text(
+                        tr("还没有 GitHub 列表，新建一个后即可加入。"),
+                        Modifier.padding(16.dp), fontSize = 13.sp, color = g.fgMuted,
+                    )
+                    else -> ordered.forEach { list ->
+                        key(list.id) {
+                            val checked = selection.checked(list.id)
+                            val delta = when {
+                                checked == (list.id in selection.applied) -> 0
+                                checked -> 1
+                                else -> -1
+                            }
                             ListPickRow(
-                                name = list.name,
-                                isPrivate = list.isPrivate,
-                                meta = trf("{0} 个仓库", displayCount),
-                                checked = checked,
-                                enabled = enabled,
+                                name = list.name, isPrivate = list.isPrivate, count = (list.count + delta).coerceAtLeast(0),
+                                checked = checked, enabled = snapshot?.starred != false || mine || checked,
                             ) { toggle(list.id) }
                         }
                     }
                 }
             }
-        }
-        val localShape = RoundedCornerShape(8.dp)
-        Row(
-            Modifier.fillMaxWidth()
-                .clip(localShape)
-                .background(g.canvasSubtle, localShape)
-                .border(1.dp, g.borderMuted, localShape)
-                .clickable(enabled = !saving && !writing, onClick = onLocal)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Oc(R.drawable.oc_bookmark, g.fgMuted, 16.dp)
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text(tr("改用本机列表"), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = g.fg)
-                Text(tr("仅保存在当前设备，不同步 GitHub"), fontSize = 11.sp, color = g.fgMuted)
-            }
-            Oc(R.drawable.oc_chevron_right, g.fgMuted, 14.dp)
         }
     }
 }
@@ -603,7 +496,7 @@ private fun LocalOnlyStarListDialogContent(repo: Repo, account: StarListAccount,
                     ListPickRow(
                         name = list.name,
                         isPrivate = false,
-                        meta = trf("{0} 个仓库", displayCount),
+                        count = displayCount,
                         checked = checked,
                         enabled = enabled,
                     ) { selected = if (checked) selected - list.id else selected + list.id }

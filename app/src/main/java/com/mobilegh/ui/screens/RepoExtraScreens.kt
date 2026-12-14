@@ -115,7 +115,6 @@ import com.mobilegh.ui.components.copy
 import com.mobilegh.ui.components.fmtCount
 import com.mobilegh.ui.components.fmtDate
 import com.mobilegh.ui.components.fmtSize
-import com.mobilegh.ui.components.openBrowser
 import com.mobilegh.ui.components.FileInfo
 import com.mobilegh.ui.components.FileInfoDialog
 import com.mobilegh.ui.components.fmtDateTime
@@ -464,7 +463,7 @@ private fun ReleaseForm(owner: String, name: String, seed: ReleaseSeed, modifier
     val tagOk = tagName.isNotEmpty() && tagName.none { it.isWhitespace() }
 
     Column(modifier.fillMaxSize().imePadding().verticalScrollWithBar().padding(vertical = 12.dp)) {
-        if (!canPush) NoPushNotice(seed.repo.archived, "https://github.com/$owner/$name/releases/new")
+        if (!canPush) NoPushNotice(seed.repo)
         if (!draft.initial.empty && editing) {
             Text(tr("已恢复本机草稿中的标题和说明"), Modifier.padding(horizontal = 16.dp), fontSize = 12.sp, color = g.accent)
         }
@@ -608,125 +607,194 @@ private fun ReleaseForm(owner: String, name: String, seed: ReleaseSeed, modifier
 
 @Composable
 fun InsightsScreen(owner: String, name: String) {
-    val g = Gh.c
+    val colors = Gh.c
     val nav = LocalNav.current
     val group = repoGroup(owner, name)
     val views = rememberBrowseLoader("views", group) { GitHub.views(owner, name, it) }
     val clones = rememberBrowseLoader("clones", group) { GitHub.clones(owner, name, it) }
     val refs = rememberBrowseLoader("refs", group) { GitHub.referrers(owner, name, it) }
     val paths = rememberBrowseLoader("paths", group) { GitHub.popularPaths(owner, name, it) }
-    val activity = rememberBrowseLoader("activity", group) { GitHub.commitActivity(owner, name, it) }
+    val activity = rememberBrowseLoader("weekly-activity", group) { com.mobilegh.data.RepoInsights.activity(owner, name, it) }
     val langs = rememberBrowseLoader("langs", group) { GitHub.languages(owner, name, it) }
-    val contributors = rememberBrowseLoader("contrib", group) { GitHub.contributors(owner, name, 1, it).take(10) }
+    val contributors = rememberBrowseLoader("contrib", group) { com.mobilegh.data.RepoInsights.contributors(owner, name, it) }
     val all = listOf<Loader<*>>(views, clones, refs, paths, activity, langs, contributors)
     Page(tr("洞察"), subtitle = "$owner/$name") { pad ->
         PullToRefreshBox(all.any { it.refreshing }, { all.forEach { it.refresh(fromPull = true) } }, Modifier.padding(pad)) {
-            Column(Modifier.fillMaxSize().verticalScrollWithBar()) {
-                SectionTitle(tr("访问量（最近 14 天）"))
-                TrafficCard(views, tr("浏览"), tr("独立访客")) { it.views.orEmpty() }
-                SectionTitle(tr("克隆（最近 14 天）"))
-                TrafficCard(clones, trc("克隆", "stat"), tr("独立克隆者")) { it.clones.orEmpty() }
-
-                SectionTitle(tr("来源网站"))
-                InsightBody(refs) { list ->
-                    if (list.isEmpty()) Text(tr("暂无数据"), Modifier.padding(16.dp), color = g.fgMuted, fontSize = 13.sp)
-                    list.forEach { r ->
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-                            Text(r.referrer, Modifier.weight(1f), fontSize = 14.sp, color = g.fg)
-                            Text(trf("{0} 次 / {1} 人", r.count, r.uniques), fontSize = 13.sp, color = g.fgMuted)
-                        }
-                    }
-                }
-                SectionTitle(tr("热门内容"))
-                InsightBody(paths) { list ->
-                    if (list.isEmpty()) Text(tr("暂无数据"), Modifier.padding(16.dp), color = g.fgMuted, fontSize = 13.sp)
-                    list.forEach { p ->
-                        val url = "https://github.com${p.path}"
-                        Column(Modifier.fillMaxWidth().clickable {
-                            com.mobilegh.nav.Links.route(url)?.let(nav::pushLink)
-                                ?: com.mobilegh.ui.components.ExternalLinkDialog.show(url, p.path)
-                        }.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                            Text(p.path, fontSize = 13.sp, color = g.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(trf("{1} 位访客共浏览 {0} 次", p.count, p.uniques), fontSize = 12.sp, color = g.fgMuted)
-                        }
-                    }
-                }
-
-                SectionTitle(tr("提交活跃度（最近一年）"))
-                InsightBody(activity) { weeks ->
+            Column(Modifier.fillMaxSize().verticalScrollWithBar(rememberEntryScrollState("insights")).padding(bottom = 28.dp)) {
+                RepoPanelTitle(tr("提交活跃度（最近一年）"), R.drawable.oc_pulse, colors.success)
+                RepoPanel(activity) { weeks ->
                     if (weeks.isEmpty()) {
-                        Text(tr("GitHub 正在计算统计数据，请稍后下拉刷新"), Modifier.padding(16.dp), color = g.fgMuted, fontSize = 13.sp)
+                        RepoPanelNote(tr("暂无数据"))
                     } else {
-                        Column(Modifier.padding(horizontal = 16.dp)) {
-                            Text(trf("共 {0} 次提交，平均每周 {1} 次", weeks.sumOf { it.total }, "%.1f".format(weeks.sumOf { it.total } / weeks.size.toFloat())), fontSize = 13.sp, color = g.fgMuted)
-                            Spacer(Modifier.height(8.dp))
+                        val total = weeks.sumOf { it.total.toLong() }
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                InsightMetric(total.toString(), tr("提交"), colors.success, Modifier.weight(1f))
+                                InsightMetric("%.1f".format(total.toDouble() / weeks.size), tr("平均每周提交"), colors.done, Modifier.weight(1f))
+                            }
                             BarChart(
-                                weeks.map { it.total }, g.success, height = 110.dp, unit = tr(" 次提交"),
-                                labels = weeks.map { w -> trf("{0} 起的一周", java.time.Instant.ofEpochSecond(w.week).atZone(java.time.ZoneOffset.UTC).toLocalDate()) },
+                                weeks.map { it.total }, colors.success, height = 104.dp, unit = tr(" 次提交"),
+                                labels = weeks.map { week ->
+                                    val date = java.time.Instant.ofEpochSecond(week.week).atZone(java.time.ZoneOffset.UTC).toLocalDate()
+                                    trf("{0} 起的一周", date)
+                                },
                             )
                         }
                     }
                 }
-
-                langs.data?.takeIf { it.isNotEmpty() }?.let {
-                    SectionTitle(tr("语言"))
-                    LanguageBar(it, Modifier.padding(horizontal = 16.dp))
+                RepoPanelTitle(tr("语言"), R.drawable.oc_code, colors.done, langs.panelData()?.size)
+                RepoPanel(langs) { languages ->
+                    if (languages.isEmpty()) RepoPanelNote(tr("暂无数据"))
+                    else LanguageBar(languages, Modifier.padding(14.dp))
                 }
 
-                SectionTitle(tr("主要贡献者")) { SectionActionChip(tr("全部"), tooltip = tr("全部贡献者")) { nav.push(Screen.Users(com.mobilegh.nav.UserKind.Contributors, owner, name)) } }
-                InsightBody(contributors) { list ->
-                    val max = list.maxOfOrNull { it.contributions ?: 0 } ?: 1
-                    list.forEach { u ->
-                        Row(
-                            Modifier.fillMaxWidth().clickable { nav.push(Screen.Profile(u.login)) }.padding(horizontal = 16.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Avatar(u.avatarUrl, 24.dp)
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                com.mobilegh.ui.components.RatioRow(u.login, u.contributions ?: 0, max, g.success)
+                InsightPair(
+                    first = {
+                        RepoPanelTitle(tr("访问量（最近 14 天）"), R.drawable.oc_eye)
+                        TrafficCard(views, tr("浏览"), tr("独立访客")) { it.views.orEmpty() }
+                    },
+                    second = {
+                        RepoPanelTitle(tr("克隆（最近 14 天）"), R.drawable.oc_download, colors.success)
+                        TrafficCard(clones, trc("克隆", "stat"), tr("独立克隆者")) { it.clones.orEmpty() }
+                    },
+                )
+                InsightPair(
+                    first = {
+                        RepoPanelTitle(tr("来源网站"), R.drawable.oc_globe)
+                        RepoPanel(refs) { sources ->
+                            if (sources.isEmpty()) RepoPanelNote(tr("暂无数据"))
+                            sources.forEachIndexed { index, source ->
+                                InsightRankingRow(index, source.referrer, trf("{0} 次 / {1} 人", source.count, source.uniques))
                             }
+                        }
+                    },
+                    second = {
+                        RepoPanelTitle(tr("热门内容"), R.drawable.oc_graph, colors.attention)
+                        RepoPanel(paths) { pages ->
+                            if (pages.isEmpty()) RepoPanelNote(tr("暂无数据"))
+                            pages.forEachIndexed { index, page ->
+                                val target = remember(page.path) { insightTarget(page.path) }
+                                InsightRankingRow(
+                                    index, page.path.ifBlank { page.title },
+                                    trf("{1} 位访客共浏览 {0} 次", page.count, page.uniques),
+                                    target?.let { screen -> { nav.pushLink(screen) } },
+                                )
+                            }
+                        }
+                    },
+                )
+                RepoPanelTitle(tr("主要贡献者"), R.drawable.oc_people, colors.done) {
+                    SectionActionChip(tr("详细统计"), tooltip = tr("全部贡献者")) {
+                        nav.push(Screen.Contributors(owner, name))
+                    }
+                }
+                RepoPanel(contributors) { people ->
+                    if (people.isEmpty()) RepoPanelNote(tr("暂无数据"))
+                    val highest = people.maxOfOrNull { it.contributions ?: 0 } ?: 0
+                    people.forEachIndexed { index, person ->
+                        if (index > 0) HDivider()
+                        Row(
+                            Modifier.fillMaxWidth().clickable(enabled = person.login.isNotBlank()) { nav.push(Screen.Profile(person.login)) }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Avatar(person.avatarUrl, 32.dp)
+                            val login = person.login.ifBlank { tr("未知") }
+                            val count = person.contributions
+                            if (count == null) {
+                                Text(login, Modifier.weight(1f), color = colors.fg, fontSize = 14.sp)
+                            } else {
+                                com.mobilegh.ui.components.RatioRow(login, count, highest, colors.success, Modifier.weight(1f))
+                            }
+                            if (person.login.isNotBlank()) Oc(R.drawable.oc_chevron_right, colors.fgMuted, 14.dp)
                         }
                     }
                 }
-                Spacer(Modifier.height(32.dp))
+            }
+        }
+    }
+}
+
+internal fun insightTarget(path: String): Screen? {
+    if (!path.startsWith("/") || path.startsWith("//")) return null
+    return com.mobilegh.nav.Links.route("https://github.com$path")
+}
+
+@Composable
+private fun InsightPair(first: @Composable () -> Unit, second: @Composable () -> Unit) {
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth >= 720.dp) {
+            Row(Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) { first() }
+                Column(Modifier.weight(1f)) { second() }
+            }
+        } else {
+            Column {
+                first()
+                second()
             }
         }
     }
 }
 
 @Composable
-private fun <T> InsightBody(l: Loader<T>, content: @Composable (T) -> Unit) {
-    val d = l.data
-    when {
-        d != null -> Column { content(d) }
-        l.error != null -> {
-            val denied = l.error!!.contains("未找到") || l.error!!.contains("Not found", true) || l.error!!.contains("403") || l.error!!.contains("push access", true)
-            InlineError(if (denied) tr("需要该仓库的写入权限才能查看") else l.error!!, Modifier.padding(horizontal = 16.dp), retry = if (denied) null else ({ l.refresh() }))
+private fun InsightRankingRow(index: Int, title: String, description: String, open: (() -> Unit)? = null) {
+    val colors = Gh.c
+    if (index > 0) HDivider()
+    Row(
+        Modifier.fillMaxWidth().then(if (open == null) Modifier else Modifier.clickable(onClick = open))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(Modifier.size(28.dp).background(colors.canvasSubtle, RoundedCornerShape(8.dp)), Alignment.Center) {
+            Text((index + 1).toString(), fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = colors.fgMuted)
         }
-        else -> Loading(Modifier.fillMaxWidth().height(80.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title.ifBlank { tr("未知") }, fontSize = 14.sp, color = colors.fg, fontWeight = FontWeight.Medium,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(description, fontSize = 12.sp, lineHeight = 17.sp, color = colors.fgMuted)
+        }
+        if (open != null) Oc(R.drawable.oc_chevron_right, colors.fgMuted, 14.dp)
     }
 }
 
 @Composable
-private fun TrafficCard(l: Loader<com.mobilegh.data.Traffic>, a: String, b: String, points: (com.mobilegh.data.Traffic) -> List<com.mobilegh.data.TrafficPoint>) {
-    val g = Gh.c
-    Card(Modifier.padding(horizontal = 16.dp)) {
-        InsightBody(l) { t ->
-            val ps = points(t)
-            Column(Modifier.padding(12.dp)) {
-                Row(Modifier.fillMaxWidth()) {
-                    StatCell(fmtCount(t.count), a, Modifier.weight(1f))
-                    StatCell(fmtCount(t.uniques), b, Modifier.weight(1f))
-                }
-                if (ps.isNotEmpty()) {
-                    LineChart(ps.map { it.timestamp.substring(5, 10) }, ps.map { it.count }, ps.map { it.uniques }, g.success, g.accent, nameA = a, nameB = b)
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Legend(g.success, a)
-                        Legend(g.accent, b)
-                    }
-                }
+private fun InsightMetric(value: String, label: String, color: Color, modifier: Modifier) {
+    Column(
+        modifier.background(color.copy(alpha = 0.08f), RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(value, color = color, fontSize = 21.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold)
+        Text(label, color = Gh.c.fgMuted, fontSize = 12.sp, lineHeight = 17.sp)
+    }
+}
+
+@Composable
+private fun TrafficCard(
+    loader: Loader<com.mobilegh.data.Traffic>,
+    totalLabel: String,
+    uniqueLabel: String,
+    points: (com.mobilegh.data.Traffic) -> List<com.mobilegh.data.TrafficPoint>,
+) {
+    val colors = Gh.c
+    RepoPanel(loader) { traffic ->
+        val daily = points(traffic)
+        if (daily.isEmpty() && traffic.count == 0 && traffic.uniques == 0) {
+            RepoPanelNote(tr("暂无数据"))
+            return@RepoPanel
+        }
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                InsightMetric(traffic.count.toString(), totalLabel, colors.success, Modifier.weight(1f))
+                InsightMetric(traffic.uniques.toString(), uniqueLabel, colors.accent, Modifier.weight(1f))
             }
+            if (daily.isNotEmpty()) LineChart(
+                daily.map { com.mobilegh.data.RepoInsights.trafficDate(it.timestamp) },
+                daily.map { it.count }, daily.map { it.uniques }, colors.success, colors.accent,
+                nameA = totalLabel, nameB = uniqueLabel,
+            )
         }
     }
 }

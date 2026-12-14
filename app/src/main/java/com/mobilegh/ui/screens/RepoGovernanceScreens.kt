@@ -2,23 +2,23 @@ package com.mobilegh.ui.screens
 
 import androidx.compose.foundation.clickable
 import com.mobilegh.ui.components.verticalScrollWithBar
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,14 +39,16 @@ import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.act
 import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.fmtSize
-import com.mobilegh.ui.components.openBrowser
+import com.mobilegh.ui.components.copy
+import com.mobilegh.ui.components.InlineError
 import com.mobilegh.ui.components.toast
 import java.io.IOException
 import com.mobilegh.data.AlertLevel
 import com.mobilegh.data.BranchProtection
 import com.mobilegh.data.CodeScanningAlert
 import com.mobilegh.data.DependabotAlert
-import com.mobilegh.data.GitHub
+import com.mobilegh.data.GOVERNANCE_PAGE
+import com.mobilegh.data.RULESETS_PAGE
 import com.mobilegh.data.RepoGovernance
 import com.mobilegh.data.Ruleset
 import com.mobilegh.data.RulesetEnforcement
@@ -63,11 +65,14 @@ import com.mobilegh.ui.components.GhDialog
 import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.RadioRow
 import com.mobilegh.ui.components.Loading
-import com.mobilegh.ui.components.MenuGroup
+import com.mobilegh.ui.components.MetadataRow
 import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.Pill
+import com.mobilegh.ui.components.ScrollbarLazyColumn
 import com.mobilegh.ui.components.SectionTitle
+import com.mobilegh.ui.components.boxedItems
+import com.mobilegh.ui.components.fmtDateTime
 import com.mobilegh.ui.components.relTime
 import com.mobilegh.ui.components.rememberCtx
 import com.mobilegh.ui.theme.Gh
@@ -79,40 +84,48 @@ fun SecurityAlertsScreen(owner: String, name: String) {
     val code = rememberLoader("code-scanning") { RepoGovernance.codeScanningAlerts(owner, name, it) }
     val secret = rememberLoader("secret-scanning") { RepoGovernance.secretScanningAlerts(owner, name, it) }
     val all = listOf<Loader<*>>(dependabot, code, secret)
-    val ctx = rememberCtx()
+    val colors = Gh.c
     Page(tr("安全告警"), subtitle = "$owner/$name") { pad ->
         PullToRefreshBox(all.any { it.refreshing }, { all.forEach { it.refresh(fromPull = true) } }, Modifier.padding(pad)) {
-            Column(Modifier.fillMaxSize().verticalScrollWithBar().padding(bottom = 24.dp)) {
-                AlertSection(tr("依赖漏洞（Dependabot）"), dependabot, tr("没有开放的依赖漏洞")) { a: DependabotAlert ->
-                    val pkg = a.dependency?.pkg
-                    val title = a.securityAdvisory?.summary?.takeIf { it.isNotBlank() } ?: pkg?.name.orEmpty()
-                    val subtitle = listOfNotNull(
-                        pkg?.let { "${it.ecosystem}  ${it.name}" },
-                        a.dependency?.manifestPath,
-                        a.securityAdvisory?.cveId,
-                    ).joinToString("  ")
-                    AlertRow(dependabotLevel(a), title, subtitle, a.htmlUrl) { ctx.openBrowser(it) }
+            ScrollbarLazyColumn(Modifier.fillMaxSize(), state = rememberEntryLazyListState("security-alerts")) {
+                governanceList(
+                    tr("依赖漏洞（Dependabot）"), R.drawable.oc_package, colors.accent, dependabot,
+                    tr("没有开放的依赖漏洞"), GOVERNANCE_PAGE,
+                ) { alert: DependabotAlert ->
+                    val dependency = alert.dependency
+                    val pkg = dependency?.pkg
+                    val summary = alert.securityAdvisory?.summary.orEmpty()
+                    val title = summary.ifBlank { pkg?.name.orEmpty().ifBlank { tr("依赖漏洞（Dependabot）") } }
+                    val metadata = listOfNotNull(
+                        pkg?.ecosystem, pkg?.name?.takeUnless { it == title },
+                        dependency?.manifestPath, alert.securityAdvisory?.cveId,
+                    ).filter(String::isNotBlank)
+                    AlertRow(dependabotLevel(alert), title, metadata, alert.htmlUrl, alert.number, alert.createdAt)
                 }
-                AlertSection(tr("代码扫描（Code scanning）"), code, tr("没有开放的代码扫描告警")) { a: CodeScanningAlert ->
-                    val loc = a.mostRecentInstance?.location
-                    val where = loc?.path?.takeIf { it.isNotBlank() }?.let { p -> loc.startLine?.let { "$p:$it" } ?: p }
-                    val subtitle = listOfNotNull(a.tool?.name?.takeIf { it.isNotBlank() }, where, a.createdAt?.let { relTime(it) })
-                        .joinToString("  ")
-                    AlertRow(codeScanLevel(a), a.rule?.description?.takeIf { it.isNotBlank() } ?: tr("代码扫描告警"), subtitle, a.htmlUrl) { ctx.openBrowser(it) }
-                }
-                AlertSection(tr("密钥泄露（Secret scanning）"), secret, tr("没有开放的密钥泄露告警")) { a: SecretAlert ->
+                governanceList(
+                    tr("代码扫描（Code scanning）"), R.drawable.oc_code, colors.done, code,
+                    tr("没有开放的代码扫描告警"), GOVERNANCE_PAGE,
+                ) { alert: CodeScanningAlert ->
+                    val location = alert.mostRecentInstance?.location
+                    val source = location?.path?.takeIf(String::isNotBlank)?.let { path ->
+                        location.startLine?.let { "$path:$it" } ?: path
+                    }
                     AlertRow(
-                        AlertLevel.High,
-                        a.secretTypeDisplayName?.takeIf { it.isNotBlank() } ?: tr("疑似泄露的密钥"),
-                        listOfNotNull("#${a.number}", a.createdAt?.let { relTime(it) }).joinToString("  "),
-                        a.htmlUrl,
-                    ) { ctx.openBrowser(it) }
+                        codeScanLevel(alert), alert.rule?.description.orEmpty().ifBlank { tr("代码扫描告警") },
+                        listOfNotNull(alert.tool?.name?.takeIf(String::isNotBlank), source),
+                        alert.htmlUrl, alert.number, alert.createdAt,
+                    )
                 }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    tr("告警的处理（关闭、忽略、查看修复建议）请在网页上完成。"),
-                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 12.sp, color = Gh.c.fgMuted,
-                )
+                governanceList(
+                    tr("密钥泄露（Secret scanning）"), R.drawable.oc_key, colors.attention, secret,
+                    tr("没有开放的密钥泄露告警"), GOVERNANCE_PAGE,
+                ) { alert: SecretAlert ->
+                    AlertRow(
+                        null, alert.secretTypeDisplayName.orEmpty().ifBlank { tr("疑似泄露的密钥") },
+                        emptyList(), alert.htmlUrl, alert.number, alert.createdAt,
+                    )
+                }
+                item { Spacer(Modifier.height(24.dp)) }
             }
         }
     }
@@ -120,50 +133,64 @@ fun SecurityAlertsScreen(owner: String, name: String) {
 
 /** 分支规则：默认分支的经典保护规则，以及仓库的规则集。 */
 @Composable
-fun BranchRulesScreen(owner: String, name: String) {
-    val g = Gh.c
-    val ctx = rememberCtx()
-    val protection = rememberLoader("protection") { f ->
-        val branch = GitHub.repo(owner, name, f).defaultBranch
-        ProtectionState(branch, RepoGovernance.branchProtection(owner, name, branch, f))
+fun BranchRulesScreen(owner: String, name: String, ruleId: Long? = null) {
+    val colors = Gh.c
+    var selectedId by rememberSaveable(owner, name, ruleId) { mutableStateOf(ruleId) }
+    val protection = rememberLoader("protection") { force ->
+        val branch = RepoGovernance.defaultBranch(owner, name, force)
+        ProtectionState(branch, RepoGovernance.branchProtection(owner, name, branch, force))
     }
     val rulesets = rememberLoader("rulesets") { RepoGovernance.rulesets(owner, name, it) }
     val all = listOf<Loader<*>>(protection, rulesets)
     Page(tr("分支规则"), subtitle = "$owner/$name") { pad ->
         PullToRefreshBox(all.any { it.refreshing }, { all.forEach { it.refresh(fromPull = true) } }, Modifier.padding(pad)) {
-            Column(Modifier.fillMaxSize().verticalScrollWithBar().padding(bottom = 24.dp)) {
-                SectionTitle(tr("默认分支保护"))
-                val state = protection.data
-                val error = protection.error
-                when {
-                    state != null -> ProtectionCard(state.branch, state.rules)
-                    error != null -> Text(error, Modifier.padding(horizontal = 16.dp), fontSize = 13.sp, color = g.danger)
-                    else -> Loading(Modifier.fillMaxWidth().heightIn(min = 80.dp))
-                }
-                SectionTitle(tr("规则集"))
-                val sets = rulesets.data
-                val setsError = rulesets.error
-                when {
-                    sets != null -> Card(Modifier.padding(horizontal = 16.dp)) {
-                        if (sets.isEmpty()) {
-                            Text(tr("这个仓库没有规则集"), Modifier.padding(14.dp), fontSize = 13.sp, color = g.fgMuted)
-                        } else {
-                            Column {
-                                sets.forEachIndexed { i, s ->
-                                    if (i > 0) HDivider()
-                                    RulesetRow(s) { ctx.openBrowser("https://github.com/$owner/$name/rules/${s.id}") }
-                                }
-                            }
-                        }
+            ScrollbarLazyColumn(Modifier.fillMaxSize(), state = rememberEntryLazyListState("branch-rules")) {
+                item {
+                    RepoPanelTitle(tr("默认分支保护"), R.drawable.oc_shield_lock)
+                    RepoPanel(protection) { state ->
+                        if (state.rules != null) ProtectionCard(state.branch, state.rules)
+                        else RepoPanelNote(trf("分支 {0} 未开启经典保护", state.branch), R.drawable.oc_git_branch)
                     }
-                    setsError != null -> Text(setsError, Modifier.padding(horizontal = 16.dp), fontSize = 13.sp, color = g.danger)
-                    else -> Loading(Modifier.fillMaxWidth().heightIn(min = 80.dp))
                 }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    tr("规则只读展示。修改规则请在网页的仓库设置中完成。"),
-                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 12.sp, color = g.fgMuted,
-                )
+                governanceList(
+                    tr("规则集"), R.drawable.oc_law, colors.done, rulesets, tr("这个仓库没有规则集"), RULESETS_PAGE,
+                ) { ruleset -> RulesetRow(ruleset) { selectedId = ruleset.id } }
+                item { Spacer(Modifier.height(24.dp)) }
+            }
+        }
+    }
+    selectedId?.let { id ->
+        val summary = rulesets.panelData()?.firstOrNull { it.id == id }
+        RulesetDetails(owner, name, id, summary) { selectedId = null }
+    }
+}
+
+@Composable
+private fun RulesetDetails(owner: String, name: String, id: Long, summary: Ruleset?, close: () -> Unit) {
+    val ctx = rememberCtx()
+    val detail = rememberLoader("ruleset:$id") { RepoGovernance.ruleset(owner, name, id, it) }
+    val ruleset = detail.panelData() ?: summary
+    GhDialog(ruleset?.name.orEmpty().ifBlank { "${tr("规则集")} #$id" }, close) {
+        Column(Modifier.fillMaxWidth().verticalScrollWithBar()) {
+            if (ruleset != null) {
+                RuleLine(tr("数字 ID"), id.toString())
+                RuleLine(tr("状态"), enforcementText(ruleset.enforcement))
+                RuleLine(tr("适用范围"), targetText(ruleset.target))
+                ruleset.source?.takeIf(String::isNotBlank)?.let { RuleLine(tr("规则来源"), it) }
+                fmtDateTime(ruleset.updatedAt).takeIf(String::isNotBlank)?.let { RuleLine(tr("更新时间"), it) }
+                HDivider()
+            }
+            val failure = detail.panelFailure()
+            when {
+                failure != null -> InlineError(failure) { detail.refresh() }
+                detail.data != null && ruleset != null -> {
+                    val types = ruleset.rules?.joinToString("\n") { it.type.replace('_', ' ').ifBlank { tr("未知") } }
+                    RuleLine(tr("规则类型"), types?.ifBlank { tr("无") } ?: tr("未知"))
+                }
+                else -> Loading(Modifier.fillMaxWidth().height(56.dp))
+            }
+            GhButton(tr("复制链接"), Modifier.fillMaxWidth(), icon = R.drawable.oc_copy) {
+                ctx.copy("https://github.com/$owner/$name/rules/$id", tr("已复制链接"))
             }
         }
     }
@@ -171,57 +198,65 @@ fun BranchRulesScreen(owner: String, name: String) {
 
 private class ProtectionState(val branch: String, val rules: BranchProtection?)
 
-/** 一类告警的加载状态：有数据显示列表，失败显示原因，加载中显示转圈 */
-@Composable
-private fun <T> AlertSection(title: String, loader: Loader<List<T>>, emptyText: String, row: @Composable (T) -> Unit) {
-    val g = Gh.c
-    SectionTitle(title)
-    val list = loader.data
-    val error = loader.error
-    // 与设置页一致：整组放在一个圆角分组里；空状态和错误都是组内的一行说明，不再单独套描边卡片
-    MenuGroup {
-        when {
-            list != null && list.isNotEmpty() -> Column {
-                list.forEachIndexed { i, a ->
-                    if (i > 0) HDivider()
-                    row(a)
-                }
+private fun <Item> LazyListScope.governanceList(
+    title: String,
+    icon: Int,
+    tint: Color,
+    loader: Loader<List<Item>>,
+    emptyText: String,
+    limit: Int,
+    row: @Composable (Item) -> Unit,
+) {
+    val entries = loader.panelData()
+    item {
+        RepoPanelTitle(title, icon, tint, entries?.size, limit)
+        if (entries.isNullOrEmpty()) {
+            RepoPanel(loader) { RepoPanelNote(emptyText, R.drawable.oc_check_circle, Gh.c.success) }
+        } else {
+            loader.panelFailure()?.let { message ->
+                InlineError(message, Modifier.padding(horizontal = 16.dp)) { loader.refresh() }
             }
-            list != null -> GroupNote(emptyText, g.fgMuted)
-            error != null -> GroupNote(error, g.fgMuted)
-            else -> Loading(Modifier.fillMaxWidth().heightIn(min = 60.dp))
         }
     }
-}
-
-/** 分组里的一行说明文字（空状态、不可用原因） */
-@Composable
-private fun GroupNote(text: String, color: Color) {
-    Text(
-        text,
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-        fontSize = 13.sp, lineHeight = 18.sp, color = color,
-    )
+    if (!entries.isNullOrEmpty()) boxedItems(entries, content = row)
 }
 
 @Composable
-private fun AlertRow(level: AlertLevel, title: String, subtitle: String, url: String, onOpen: (String) -> Unit) {
-    val g = Gh.c
+private fun AlertRow(level: AlertLevel?, title: String, metadata: List<String>, url: String, number: Int, createdAt: String?) {
+    val colors = Gh.c
+    val ctx = rememberCtx()
+    var expanded by remember(number, url) { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth()
-            .let { if (url.isNotBlank()) it.clickable { onOpen(url) } else it }
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.Top,
+        Modifier.fillMaxWidth().clickable { expanded = true }.padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = g.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (subtitle.isNotBlank()) {
-                Spacer(Modifier.height(4.dp))
-                Text(subtitle, fontSize = 12.sp, color = g.fgMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            MetadataRow {
+                if (level != null) Pill(levelText(level), levelColor(level))
+                if (number > 0) Text("#$number")
+                relTime(createdAt).takeIf(String::isNotBlank)?.let { Text(it) }
+            }
+            Text(title, fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold,
+                color = colors.fg, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            if (metadata.isNotEmpty()) MetadataRow {
+                metadata.forEach { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
         }
-        Spacer(Modifier.width(10.dp))
-        Pill(levelText(level), levelColor(level))
+        Oc(R.drawable.oc_chevron_right, colors.fgMuted, 14.dp)
+    }
+    if (expanded) GhDialog(if (number > 0) "${tr("安全告警")} #$number" else tr("安全告警"), { expanded = false }) {
+        Column(Modifier.fillMaxWidth().verticalScrollWithBar(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (level != null) Pill(levelText(level), levelColor(level))
+            Text(title, fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, color = colors.fg)
+            metadata.forEach { Text(it, fontSize = 13.sp, lineHeight = 19.sp, color = colors.fgMuted) }
+            fmtDateTime(createdAt).takeIf(String::isNotBlank)?.let {
+                Text(trf("创建于 {0}", it), fontSize = 12.sp, color = colors.fgMuted)
+            }
+            if (url.isNotBlank()) GhButton(tr("复制链接"), Modifier.fillMaxWidth(), icon = R.drawable.oc_copy) {
+                ctx.copy(url, tr("已复制链接"))
+            }
+        }
     }
 }
 
@@ -244,85 +279,95 @@ private fun levelColor(level: AlertLevel): Color {
 }
 
 @Composable
-private fun RulesetRow(s: Ruleset, onOpen: () -> Unit) {
-    val g = Gh.c
-    val enforcement = rulesetEnforcement(s.enforcement)
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Oc(R.drawable.oc_git_branch, g.fgMuted, 16.dp)
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(s.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(targetText(s.target), fontSize = 12.sp, color = g.fgMuted)
-        }
-        Spacer(Modifier.width(10.dp))
-        when (enforcement) {
-            RulesetEnforcement.Active -> Pill(tr("生效中"), g.success)
-            RulesetEnforcement.Evaluate -> Pill(tr("仅评估"), g.attention)
-            RulesetEnforcement.Disabled -> Pill(tr("已停用"), g.fgMuted)
-            RulesetEnforcement.Unknown -> Pill(s.enforcement.ifBlank { tr("未知") }, g.fgMuted)
-        }
+private fun RulesetRow(ruleset: Ruleset, onOpen: () -> Unit) {
+    val colors = Gh.c
+    val tint = when (rulesetEnforcement(ruleset.enforcement)) {
+        RulesetEnforcement.Active -> colors.success
+        RulesetEnforcement.Evaluate -> colors.attention
+        RulesetEnforcement.Disabled, RulesetEnforcement.Unknown -> colors.fgMuted
     }
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = ruleset.id > 0, onClick = onOpen).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(ruleset.name.ifBlank { tr("规则集") }, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                color = colors.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            MetadataRow {
+                Pill(enforcementText(ruleset.enforcement), tint)
+                Text(targetText(ruleset.target))
+                ruleset.source?.takeIf(String::isNotBlank)?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            }
+        }
+        if (ruleset.id > 0) Oc(R.drawable.oc_chevron_right, colors.fgMuted, 14.dp)
+    }
+}
+
+private fun enforcementText(enforcement: String) = when (rulesetEnforcement(enforcement)) {
+    RulesetEnforcement.Active -> tr("生效中")
+    RulesetEnforcement.Evaluate -> tr("仅评估")
+    RulesetEnforcement.Disabled -> tr("已停用")
+    RulesetEnforcement.Unknown -> enforcement.ifBlank { tr("未知") }
 }
 
 private fun targetText(target: String?): String = when (target?.lowercase()) {
     "branch" -> tr("作用于分支")
     "tag" -> tr("作用于标签")
     "push" -> tr("作用于推送")
-    else -> tr("作用于仓库")
+    "repository" -> tr("作用于仓库")
+    else -> target.orEmpty().ifBlank { tr("未知") }
 }
 
 @Composable
-private fun ProtectionCard(branch: String, rules: BranchProtection?) {
-    val g = Gh.c
-    Card(Modifier.padding(horizontal = 16.dp)) {
-        if (rules == null) {
-            Text(
-                trf("分支 {0} 没有经典保护规则（或当前账号无权查看）", branch),
-                Modifier.padding(14.dp), fontSize = 13.sp, color = g.fgMuted,
-            )
-        } else {
-            Column {
-                RuleLine(tr("默认分支"), branch)
-                HDivider()
-                val reviews = rules.requiredPullRequestReviews
-                val reviewExtras = listOfNotNull(
-                    reviews?.takeIf { it.dismissStaleReviews }?.let { tr("新提交后撤销批准") },
-                    reviews?.takeIf { it.requireCodeOwnerReviews }?.let { tr("需要 Code Owner") },
-                )
-                val reviewBase = when {
-                    reviews == null -> tr("未开启")
-                    reviews.requiredApprovingReviewCount == 0 -> tr("需要审查，不限人数")
-                    else -> trf("需要 {0} 人批准", reviews.requiredApprovingReviewCount)
-                }
-                RuleLine(
-                    tr("合并前需要审查"),
-                    if (reviewExtras.isEmpty()) reviewBase else reviewBase + "  " + reviewExtras.joinToString("  "),
-                )
-                HDivider()
-                val checks = rules.requiredStatusChecks
-                RuleLine(
-                    tr("要求状态检查通过"),
-                    when {
-                        checks == null -> tr("未开启")
-                        checks.contexts.isEmpty() -> tr("已开启")
-                        else -> checks.contexts.joinToString("、")
-                    } + if (checks?.strict == true) tr("（需先更新到最新分支）") else "",
-                )
-                HDivider()
-                RuleLine(tr("要求对话已解决"), toggleText(rules.requiredConversationResolution?.enabled))
-                HDivider()
-                RuleLine(tr("要求线性提交历史"), toggleText(rules.requiredLinearHistory?.enabled))
-                HDivider()
-                RuleLine(tr("管理员同样受约束"), toggleText(rules.enforceAdmins?.enabled))
-                HDivider()
-                RuleLine(tr("允许强制推送"), yesNo(rules.allowForcePushes?.enabled))
-                HDivider()
-                RuleLine(tr("允许删除分支"), yesNo(rules.allowDeletions?.enabled))
-            }
-        }
+private fun ProtectionCard(branch: String, rules: BranchProtection) {
+    Row(
+        Modifier.fillMaxWidth().padding(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Oc(R.drawable.oc_git_branch, Gh.c.accent)
+        Text(branch, Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Gh.c.fg)
+        Pill(tr("已开启"), Gh.c.success)
+    }
+    HDivider()
+    val reviews = rules.requiredPullRequestReviews
+    RuleLine(tr("合并前需要审查"), buildList {
+        add(when {
+            reviews == null -> tr("未开启")
+            reviews.requiredApprovingReviewCount == null -> tr("未知")
+            reviews.requiredApprovingReviewCount == 0 -> tr("无需批准")
+            else -> trf("需要 {0} 人批准", reviews.requiredApprovingReviewCount)
+        })
+        if (reviews?.dismissStaleReviews == true) add(tr("新提交后撤销批准"))
+        if (reviews?.requireCodeOwnerReviews == true) add(tr("需要 Code Owner"))
+    }.joinToString("\n"))
+    HDivider()
+    val checks = rules.requiredStatusChecks
+    RuleLine(tr("要求状态检查通过"), when {
+        checks == null -> tr("未开启")
+        else -> checks.contexts.joinToString("\n").ifBlank { tr("已开启") } +
+            if (checks.strict) "\n" + tr("（需先更新到最新分支）") else ""
+    })
+    HDivider()
+    ProtectionToggle(tr("要求对话已解决"), rules.requiredConversationResolution?.enabled)
+    ProtectionToggle(tr("要求线性提交历史"), rules.requiredLinearHistory?.enabled)
+    ProtectionToggle(tr("管理员同样受约束"), rules.enforceAdmins?.enabled)
+    HDivider()
+    ProtectionToggle(tr("允许强制推送"), rules.allowForcePushes?.enabled, permission = true)
+    ProtectionToggle(tr("允许删除分支"), rules.allowDeletions?.enabled, permission = true)
+}
+
+@Composable
+private fun ProtectionToggle(label: String, enabled: Boolean?, permission: Boolean = false) {
+    val color = when {
+        enabled != true -> Gh.c.fgMuted
+        permission -> Gh.c.attention
+        else -> Gh.c.success
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f).padding(end = 10.dp), fontSize = 14.sp, color = Gh.c.fg)
+        Pill(if (permission) yesNo(enabled) else toggleText(enabled), color)
     }
 }
 

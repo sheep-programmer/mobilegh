@@ -1,23 +1,11 @@
 package com.mobilegh.ui.screens
 
-import com.mobilegh.ui.components.OcButton
-import com.mobilegh.ui.components.ScrollbarLazyColumn
-import com.mobilegh.ui.components.PagedList
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.foundation.border
 import androidx.compose.foundation.background
-import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
@@ -27,71 +15,179 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.data.*
+import com.mobilegh.i18n.tr
+import com.mobilegh.i18n.trf
 import com.mobilegh.nav.*
 import com.mobilegh.ui.components.*
 import com.mobilegh.ui.theme.CodeStyle
+import com.mobilegh.ui.theme.Dimens
 import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import com.mobilegh.i18n.tr
-import com.mobilegh.i18n.trf
 
 @Composable
 fun CodeSearchScreen(owner: String, name: String) {
-    var input by rememberSaveable { mutableStateOf("") }
-    var query by rememberSaveable { mutableStateOf("") }
+    var input by rememberSaveable(owner, name) { mutableStateOf("") }
+    var submitted by rememberSaveable(owner, name) { mutableStateOf(false) }
+    var filters by rememberSaveable(owner, name, stateSaver = SearchFiltersSaver) { mutableStateOf(SearchFilters()) }
+    var editing by rememberSaveable(owner, name) { mutableStateOf<String?>(null) }
     val focus = LocalFocusManager.current
-    fun submit() {
-        query = input.trim()
-        if (query.isNotBlank()) History.search(CodeReading.searchQuery(query, owner, name), 4)
-        focus.clearFocus()
+    fun edit(value: String) {
+        input = value
+        submitted = false
+    }
+    fun submit(next: SearchFilters = filters) {
+        val search = repositoryCodeSearch(owner, name, input, next)
+        submitted = true
+        if (search != null) {
+            focus.clearFocus()
+            History.search(search.query, SearchType.CODE, search.keyword, SearchFilterCodec.encode(search.filters))
+        }
+    }
+    fun changeFilters(next: SearchFilters) {
+        filters = next
+        if (input.isNotBlank()) submit(next)
+    }
+    val search = remember(owner, name, input, filters, submitted) {
+        if (submitted) repositoryCodeSearch(owner, name, input, filters) else null
+    }
+    val tags: @Composable () -> Unit = {
+        SearchTags(SearchType.CODE, filters, compact = search != null, scoped = true,
+            onEdit = { focus.clearFocus(); editing = it },
+            onRemove = { changeFilters(filters.remove(SearchType.CODE, it)) }, onClear = { changeFilters(SearchFilters()) })
     }
     Page(tr("仓库代码搜索"), subtitle = "$owner/$name") { pad ->
-        Column(Modifier.padding(pad)) {
-            CompactSearchField(input, { input = it }, tr("搜索代码内容"), Modifier.padding(12.dp),
-                hint = tr("函数名、类名或文字，支持 language: 与 path:"),
-                onSearch = { submit() },
-                trailing = { FieldAction(R.drawable.oc_search, tr("搜索代码内容")) { submit() } })
-            if (query.isBlank()) EmptyState(tr("输入关键词搜索该仓库的默认分支"), R.drawable.oc_search)
-            else CodeSearchResults(CodeReading.searchQuery(query, owner, name), highlight = query)
+        Column(Modifier.padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize()) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CompactSearchField(
+                    input, ::edit, tr("搜索代码内容"), Modifier.weight(1f),
+                    hint = tr("搜索代码内容"),
+                    onSearch = { submit() },
+                    trailing = {
+                        if (input.isNotEmpty()) FieldAction(R.drawable.oc_x, tr("清除输入")) { edit("") }
+                        FieldAction(R.drawable.oc_arrow_right, tr("搜索代码"), Gh.c.accent) { submit() }
+                    },
+                )
+                FilterEntry(filters.activeCount(SearchType.CODE)) {
+                    focus.clearFocus()
+                    editing = ""
+                }
+            }
+            IconText(R.drawable.oc_git_branch, tr("搜索默认分支中的代码"), modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+            HDivider()
+            if (search != null) {
+                tags()
+                key(search.query) {
+                    SearchResults(search.query, search.highlight, Screen.Repo(owner, name))
+                }
+            } else {
+                Column(Modifier.fillMaxSize().verticalScrollWithBar()) {
+                    if (submitted) InlineError(repositoryQueryError(input.trim()) ?: tr("请输入要搜索的代码"), Modifier.padding(horizontal = 16.dp))
+                    tags()
+                    val revision by History.changes.collectAsState()
+                    val recent = remember(revision, owner, name, Session.login) {
+                        History.data().searches.filter { entry ->
+                            entry.type == SearchType.CODE && entry.keyword.isNotBlank() &&
+                                SearchFilterCodec.decode(entry.filters)?.codeRepo.equals("$owner/$name", true)
+                        }
+                    }
+                    if (recent.isNotEmpty()) {
+                        HDivider()
+                        SectionTitle(tr("搜索历史"))
+                        recent.forEach { entry ->
+                            SearchHistoryRow(entry, onOpen = {
+                                val saved = SearchFilterCodec.decode(it.filters) ?: return@SearchHistoryRow
+                                filters = saved.copy(codeRepo = "", codeOwner = "")
+                                input = it.keyword
+                                submit(filters)
+                            }, onRemove = History::removeSearch, scoped = true)
+                        }
+                    }
+                }
+            }
         }
+    }
+    editing?.let { key ->
+        SearchFilterDialog(SearchType.CODE, filters, {
+            editing = null
+            changeFilters(it)
+        }, { editing = null }, key, "$owner/$name")
     }
 }
 
 @Composable
-fun CodeSearchResults(query: String, highlight: String = query) {
+fun CodeSearchResults(query: String, highlight: String = query, state: LazyListState = rememberLazyListState()) {
+    SearchResults(query, highlight, null, state = state)
+}
+
+@Composable
+private fun SearchResults(
+    query: String, highlight: String, repository: Screen.Repo?, filesOnly: Boolean = false,
+    state: LazyListState = rememberLazyListState(),
+) {
     val nav = LocalNav.current
-    // 用户输入里有 language:/path: 等限定符，高亮只用自由文本部分
     val mark = Gh.c.attention.copy(alpha = 0.32f)
-    val pager = rememberBrowsePager("code-search:$query", RepoWrite.CODE, fetchPage = { page, force ->
+    val key = if (filesOnly) "file-search:$query" else "code-search:$query"
+    val group = if (filesOnly && repository != null) repoGroup(repository.owner, repository.name) else RepoWrite.CODE
+    val pager = rememberBrowsePager(key, group, fetchPage = { page, force ->
         val result = CodeReading.search(query, page, force)
-        PagerPage(result.items, metadata = PageMetadata(result.totalCount, result.incompleteResults))
+        PagerPage(
+            result.items,
+            hasMore = result.items.isNotEmpty() && searchHasNextPage(page, 30, result.totalCount),
+            metadata = PageMetadata(result.totalCount, result.incompleteResults),
+        )
     })
     val total = pager.metadata.totalCount
     val incomplete = pager.metadata.incomplete
-    PagedList(pager, itemKey = { "${it.repository.fullName}:${it.path}" }, empty = tr("没有找到匹配的代码"), header = {
-        item {
-            Text(trf("在默认分支找到 {0} 个结果", total), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Gh.c.fgMuted, fontSize = 12.sp)
-            if (incomplete || total > 1000) Text(tr("GitHub 返回了部分结果，请添加仓库、路径或语言条件缩小范围"), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Gh.c.attention, fontSize = 12.sp)
+    val empty = if (filesOnly) tr("GitHub 搜索没有找到匹配的文件。新提交的文件需要等 GitHub 建好索引；也可以按目录浏览") else tr("没有找到匹配的代码")
+    PagedList(
+        pager, state = state,
+        itemFilter = repository?.let { scope -> { hit -> hit.belongsTo(scope.owner, scope.name) } },
+        itemKey = { if (repository == null) "${it.repository.fullName}:${it.path}" else it.path },
+        empty = empty, filteredEmpty = empty,
+        emptyIcon = if (filesOnly) R.drawable.oc_search else R.drawable.oc_code,
+        header = {
+            if (total > 0 || incomplete) item {
+                if (total > 0) Text(
+                    if (repository == null) trf("在默认分支找到 {0} 个结果", total) else trf("{0} 个结果", total),
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Gh.c.fgMuted, fontSize = 12.sp,
+                )
+                if (incomplete || total > GITHUB_SEARCH_RESULT_CAP) {
+                    Text(tr("GitHub 只返回了部分结果，请缩小搜索范围"), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Gh.c.attention, fontSize = 12.sp)
+                }
+            }
+        },
+    ) { hit ->
+        val open = {
+            if (repository == null) nav.pushLink(Screen.FileView(hit.repository.owner.login, hit.repository.name, hit.path, hit.repository.defaultBranch))
+            else nav.push(Screen.FileView(repository.owner, repository.name, hit.path, null))
         }
-    }) { hit ->
-        Column(Modifier.fillMaxWidth().clickable {
-            val target = Screen.FileView(hit.repository.owner.login, hit.repository.name, hit.path, hit.repository.defaultBranch)
-            nav.pushLink(target)
-        }.padding(16.dp)) {
-            Text(hit.repository.fullName.ifBlank { "${hit.repository.owner.login}/${hit.repository.name}" }, color = Gh.c.fgMuted, fontSize = 12.sp)
-            Text(SearchText.annotated(hit.path, highlight, mark), color = Gh.c.accent, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            hit.textMatches.firstOrNull()?.fragment?.let { f ->
+        if (filesOnly) FileRow(hit.path, false, highlight, onClick = open)
+        else Column(Modifier.fillMaxWidth().clickable(onClick = open).padding(14.dp)) {
+            if (repository == null) {
+                val repo = hit.repository
+                IconText(R.drawable.oc_repo, repo.fullName.ifBlank { "${repo.owner.login}/${repo.name}" }, Gh.c.accent,
+                    Modifier.clickable { nav.push(Screen.Repo(repo.owner.login, repo.name)) }.padding(vertical = 4.dp))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Oc(R.drawable.oc_file_code, Gh.c.fgMuted, 16.dp)
+                Text(SearchText.annotated(hit.path, highlight, mark), color = Gh.c.accent, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            hit.textMatches.firstOrNull()?.fragment?.takeIf { it.isNotBlank() }?.let { fragment ->
                 Text(
-                    SearchText.annotated(f.take(1200), highlight, mark),
-                    Modifier.padding(top = 8.dp),
+                    SearchText.annotated(fragment.take(1200), highlight, mark),
+                    Modifier.padding(top = 8.dp).fillMaxWidth().background(Gh.c.canvasSubtle, RoundedCornerShape(Dimens.radiusSmall)).padding(10.dp),
                     fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Gh.c.fg,
                     maxLines = 7, overflow = TextOverflow.Ellipsis,
                 )
@@ -100,99 +196,85 @@ fun CodeSearchResults(query: String, highlight: String = query) {
     }
 }
 
-/**
- * GitHub 官方搜索的文件查询：含 / 的词按路径（path:），以 . 开头的按扩展名（extension:），其余按文件名（filename:）。
- * 只搜默认分支，不需要先拉取整棵文件树，大仓库也能马上出结果。
- */
-internal fun fileSearchQuery(owner: String, name: String, input: String): String? {
-    val tokens = CodeReading.splitQueryTokens(input)
-    if (tokens.isEmpty()) return null
-    val parts = tokens.map { t ->
-        when {
-            t.contains('/') -> "path:${t.trim('/')}"
-            t.startsWith('.') && t.length > 1 -> "extension:${t.drop(1)}"
-            else -> "filename:$t"
-        }
-    }
-    return (parts + "repo:$owner/$name").joinToString(" ")
-}
-
 @Composable
 fun FileFinderScreen(owner: String, name: String, ref: String?) {
     val nav = LocalNav.current
-    var input by rememberSaveable { mutableStateOf("") }
-    val index = rememberBrowseLoader("file-index:$ref", repoGroup(owner, name), browseKey("index", ref)) { force -> CodeReading.files(owner, name, ref, force) }
-    var matches by remember { mutableStateOf(FileMatches(emptyList(), 0)) }
-    LaunchedEffect(index.data, input) {
-        val data = index.data ?: return@LaunchedEffect
-        if (input.isNotEmpty()) delay(30)
-        matches = withContext(Dispatchers.Default) { CodeReading.filterFiles(data.entries, input) }
+    val focus = LocalFocusManager.current
+    var input by rememberSaveable(owner, name, ref) { mutableStateOf("") }
+    var useGitHub by rememberSaveable(owner, name, ref) { mutableStateOf(false) }
+    val keyword = input.trim()
+    val remoteQuery = remember(owner, name, keyword) { fileSearchQuery(owner, name, keyword) }
+    fun edit(value: String) {
+        useGitHub = false
+        input = value
     }
-    // 文件树还没读完、读取失败或被截断（大仓库）时，改用 GitHub 官方搜索，不必等全量列表
-    val data = index.data
-    val useSearch = input.isNotBlank() && (data == null || data.truncated)
-    var debounced by remember { mutableStateOf("") }
-    LaunchedEffect(input) {
-        delay(400)
-        debounced = input
-    }
-    // 常用查找预设：点一下直接搜
-    val presets = listOf(
-        "README" to "README", "Markdown" to ".md", tr("工作流") to ".github/workflows", "LICENSE" to "LICENSE",
-        "Gradle" to ".gradle", "package.json" to "package.json", "Dockerfile" to "Dockerfile", "YAML" to ".yml",
-    )
+    fun searchCode() = nav.push(Screen.CodeSearch(owner, name))
     Page(
-        tr("查找文件"), subtitle = "$owner/$name  ${ref ?: tr("默认分支")}",
+        tr("查找文件"), subtitle = "$owner/$name",
         actions = {
-            // 文件名找不到时，可以直接按代码内容搜
-            OcButton(R.drawable.oc_code, { nav.push(Screen.CodeSearch(owner, name)) }, description = tr("搜索代码内容"))
+            OcButton(R.drawable.oc_code, ::searchCode, description = tr("搜索代码内容"))
         },
     ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize()) {
-            GhField(input, { input = it }, tr("输入文件名或路径"), Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp), placeholder = tr("如 README、.md、src/main"))
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                presets.forEach { (label, value) ->
-                    val on = input.trim() == value
-                    Text(
-                        label,
-                        Modifier.clip(RoundedCornerShape(50)).background(if (on) Gh.c.accentSubtle else Gh.c.canvasSubtle)
-                            .border(1.dp, if (on) Gh.c.accent else Gh.c.border, RoundedCornerShape(50))
-                            .clickable { input = if (on) "" else value }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        color = if (on) Gh.c.accent else Gh.c.fg, fontSize = 13.sp,
-                    )
-                }
+        Column(Modifier.padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize()) {
+            CompactSearchField(
+                input, ::edit, tr("输入文件名或路径"),
+                Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp).heightIn(min = 50.dp),
+                onSearch = { focus.clearFocus() },
+                trailing = { if (input.isNotEmpty()) FieldAction(R.drawable.oc_x, tr("清除输入")) { edit("") } },
+            )
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconText(
+                    R.drawable.oc_git_branch,
+                    if (useGitHub) tr("默认分支") else ref ?: tr("默认分支"),
+                    modifier = Modifier.weight(1f),
+                )
+                if (useGitHub) SectionActionChip(tr("返回文件树")) { useGitHub = false }
+                else SectionActionChip(tr("浏览目录")) { nav.push(Screen.Files(owner, name, "", ref)) }
             }
+            HDivider()
             when {
-                useSearch -> {
-                    val query = fileSearchQuery(owner, name, debounced)
-                    Text(
-                        if (data == null) tr("文件树还在读取，先用 GitHub 搜索（仅默认分支）")
-                        else tr("仓库很大，文件树不完整，改用 GitHub 搜索（仅默认分支）"),
-                        Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Gh.c.fgMuted, fontSize = 12.sp,
-                    )
-                    if (query != null) FileSearchResults(owner, name, query)
+                keyword.isBlank() -> FileShortcuts(onSearchCode = ::searchCode) {
+                    focus.clearFocus()
+                    edit(it)
                 }
-                data == null -> Column(Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 6.dp)) {
-                    // 整棵文件树是一次递归请求，大仓库会慢：先给进度，也可以直接输入用 GitHub 搜索，或按目录浏览
-                    if (index.error != null) InlineError(index.error!!) { index.refresh() }
-                    else {
-                        Text(tr("正在读取仓库文件树…输入关键词或点上面的预设，可以直接用 GitHub 搜索"), fontSize = 12.sp, color = Gh.c.fgMuted)
+                useGitHub && remoteQuery != null -> SearchResults(remoteQuery, keyword, Screen.Repo(owner, name), filesOnly = true)
+                else -> {
+                    val index = rememberBrowseLoader("file-index:$ref", repoGroup(owner, name), browseKey("index", ref)) { force ->
+                        CodeReading.files(owner, name, ref, force)
                     }
-                    GhButton(tr("先浏览目录"), Modifier.fillMaxWidth().padding(top = 4.dp), icon = R.drawable.oc_file_directory) {
-                        nav.push(Screen.Files(owner, name, "", ref))
-                    }
-                    if (index.error == null) Loading(Modifier.fillMaxWidth().weight(1f))
-                }
-                else -> Column(Modifier.weight(1f)) {
-                    Text(trf("在 {1} 中找到 {0} 个匹配路径", matches.count, data.commit.take(7)), Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = Gh.c.fgMuted, fontSize = 12.sp)
-                    if (matches.count > matches.entries.size) Text(trf("显示前 {0} 项，请继续输入以缩小范围", matches.entries.size), Modifier.padding(horizontal = 16.dp), color = Gh.c.fgMuted, fontSize = 12.sp)
-                    if (matches.entries.isEmpty()) EmptyState(tr("没有匹配的文件或目录"), R.drawable.oc_search, action = if (input.isNotBlank()) tr("清除输入") else null) { input = "" }
-                    else ScrollbarLazyColumn {
-                        items(matches.entries, key = { it.path }) { file ->
-                            FileRow(file.path, file.type == "tree") {
-                                nav.push(if (file.type == "tree") Screen.Files(owner, name, file.path, data.commit) else Screen.FileView(owner, name, file.path, data.commit))
+                    val data = index.data
+                    if (data == null || data.truncated) {
+                        val slow by produceState(false, index.loading) {
+                            value = false
+                            if (index.loading) {
+                                delay(1000)
+                                value = true
                             }
+                        }
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            val error = index.error
+                            if (error != null) InlineError(error) { index.refresh() }
+                            else IconText(
+                                if (data == null) R.drawable.oc_sync else R.drawable.oc_alert,
+                                if (data == null) tr("正在读取文件树…") else tr("文件树不完整，只显示已读取的匹配项"),
+                                maxLines = 3,
+                            )
+                            if (remoteQuery != null && (slow || error != null || data?.truncated == true)) {
+                                GhButton(tr("用 GitHub 搜索默认分支"), Modifier.padding(top = 8.dp), icon = R.drawable.oc_mark_github) {
+                                    focus.clearFocus()
+                                    useGitHub = true
+                                }
+                            }
+                        }
+                    }
+                    if (data != null) key(data.commit) {
+                        FileMatchesList(data, keyword, onClear = { edit("") }) { file ->
+                            if (file.type == "tree") nav.push(Screen.Files(owner, name, file.path, data.commit))
+                            else nav.push(Screen.FileView(owner, name, file.path, data.commit))
                         }
                     }
                 }
@@ -202,32 +284,82 @@ fun FileFinderScreen(owner: String, name: String, ref: String?) {
 }
 
 @Composable
-private fun FileRow(path: String, directory: Boolean, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (directory) Oc(R.drawable.oc_file_directory_fill, Gh.c.folder)
-        else Oc(if (ext(path) in IMAGE_EXT) R.drawable.oc_file_media else R.drawable.oc_file, Gh.c.fgMuted)
-        Text(path, Modifier.weight(1f).padding(start = 12.dp), color = Gh.c.fg, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+private fun FileShortcuts(onSearchCode: () -> Unit, onPick: (String) -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScrollWithBar().padding(bottom = 16.dp)) {
+        SectionTitle(tr("快速查找"))
+        FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterOption("README", false, icon = R.drawable.oc_book) { onPick("README") }
+            FilterOption("LICENSE", false, icon = R.drawable.oc_law) { onPick("LICENSE") }
+            FilterOption(tr("工作流"), false, icon = R.drawable.oc_workflow) { onPick(".github/workflows") }
+            FilterOption("package.json", false, icon = R.drawable.oc_package) { onPick("package.json") }
+            FilterOption("Dockerfile", false, icon = R.drawable.oc_file_code) { onPick("Dockerfile") }
+            FilterOption("Gradle", false) { onPick(".gradle") }
+            FilterOption("Markdown", false) { onPick(".md") }
+            FilterOption("YAML", false) { onPick(".yml") }
+        }
+        Text(
+            tr("用空格分隔多个关键词，例如 src main.kt"),
+            Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = Gh.c.fgMuted, fontSize = 13.sp,
+        )
+        MenuGroup {
+            MenuRow(R.drawable.oc_code, tr("搜索代码内容"), Gh.c.accent, value = tr("搜索默认分支中的代码"), onClick = onSearchCode)
+        }
     }
-    HDivider()
 }
 
-/** GitHub 搜索的文件结果：同一路径只显示一次，点开查看文件 */
 @Composable
-private fun ColumnScope.FileSearchResults(owner: String, name: String, query: String) {
-    val nav = LocalNav.current
-    val pager = rememberBrowsePager("file-search:$query", repoGroup(owner, name), fetchPage = { page, force ->
-        val result = CodeReading.search(query, page, force)
-        PagerPage(result.items.distinctBy { it.path }, metadata = PageMetadata(result.totalCount))
-    })
-    val total = pager.metadata.totalCount
-    Text(trf("{0} 个结果", total), Modifier.padding(horizontal = 16.dp, vertical = 2.dp), color = Gh.c.fgMuted, fontSize = 12.sp)
-    PagedList(
-        pager, Modifier.weight(1f),
-        itemKey = { it.path },
-        empty = tr("GitHub 搜索没有找到匹配的文件。新提交的文件需要等 GitHub 建好索引；也可以按目录浏览"),
-        emptyIcon = R.drawable.oc_search,
-    ) { hit ->
-        FileRow(hit.path, false) { nav.push(Screen.FileView(owner, name, hit.path, null)) }
+private fun FileMatchesList(
+    index: RepositoryFileIndex,
+    keyword: String,
+    onClear: () -> Unit,
+    onOpen: (RepositoryTreeEntry) -> Unit,
+) {
+    val matches by produceState<Pair<String, FileMatches>?>(null, index, keyword) {
+        if (index.entries.size > 5000) delay(50)
+        value = keyword to withContext(Dispatchers.Default) { CodeReading.filterFiles(index.entries, keyword) }
+    }
+    val (matchedKeyword, result) = matches ?: return
+    val state = key(matchedKeyword) { rememberLazyListState() }
+    RegisterScrollTop(state)
+    ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 16.dp)) {
+        if (result.entries.isEmpty()) {
+            if (keyword == matchedKeyword) emptyItem(state, tr("没有匹配的文件或目录"), R.drawable.oc_search, tr("清除输入"), onClear)
+        } else {
+            item {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Text(trf("在 {1} 中找到 {0} 个匹配路径", result.count, index.commit.take(7)), color = Gh.c.fgMuted, fontSize = 12.sp)
+                    if (result.count > result.entries.size) {
+                        Text(trf("显示前 {0} 项，请继续输入以缩小范围", result.entries.size), color = Gh.c.fgMuted, fontSize = 12.sp)
+                    }
+                }
+            }
+            boxedItems(result.entries, key = { it.path }) { file ->
+                FileRow(file.path, file.type == "tree", matchedKeyword, enabled = keyword == matchedKeyword) { onOpen(file) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FileRow(path: String, directory: Boolean, keyword: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val mark = Gh.c.attention.copy(alpha = 0.32f)
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).heightIn(min = 52.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (directory) Oc(R.drawable.oc_file_directory_fill, Gh.c.folder)
+        else Oc(if (ext(path) in IMAGE_EXT) R.drawable.oc_file_media else R.drawable.oc_file, Gh.c.fgMuted)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                SearchText.annotated(path.substringAfterLast('/'), keyword, mark),
+                color = Gh.c.fg, fontWeight = FontWeight.Medium, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+            if ('/' in path) Text(
+                SearchText.annotated(path, keyword, mark),
+                color = Gh.c.fgMuted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (directory) Oc(R.drawable.oc_chevron_right, Gh.c.fgMuted, 14.dp)
     }
 }
 

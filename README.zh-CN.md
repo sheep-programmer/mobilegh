@@ -47,7 +47,7 @@ MobileGH 是一款使用 Kotlin 和 Jetpack Compose 开发的原生 Android GitH
 
 ## 下载与登录
 
-支持 **Android 8.0（API 26）及以上**。当前版本为 **v0.41.7**，ARM64 主安装包和各架构校验值见最新 Release。 [Release 说明](docs/RELEASE_v0.41.7.md)
+支持 **Android 8.0（API 26）及以上**。当前版本为 **v0.41.8**，各架构的安装包和校验值见最新 Release。 [Release 说明](docs/RELEASE_v0.41.8.md)
 
 | 设备 | 安装包 |
 | --- | --- |
@@ -62,9 +62,10 @@ MobileGH 是一款使用 Kotlin 和 Jetpack Compose 开发的原生 Android GitH
 
 | 场景 | 在 MobileGH 中可以做什么 |
 | --- | --- |
-| 浏览仓库 | 原生阅读 README，支持目录跳转、相对链接、图片与表格缩放、视频、公式和 SVG 图表。查找源码、浏览符号大纲、查看 Blame、比较分支和排列 Fork。提交历史默认显示树图，也可以切换到列表。 |
+| 浏览仓库 | 原生阅读 README，支持目录跳转、相对链接、图片与表格缩放、视频、公式和 SVG 图表。其他 Markdown 文件也可以缩放。可在仓库内搜索代码、浏览符号大纲、查看 Blame、比较分支和排列 Fork。提交树图和列表都显示分支与标签。 |
+| 搜索与筛选 | 点选标签即可修改语言、最少 Star 数、Issue 状态或文件路径等条件。重新打开历史搜索时会恢复关键词和筛选条件。 |
 | 协作与审查 | 阅读和编辑 Issue、PR 与 Discussions，支持模板和 YAML 表单、Issue Type、父子 Issue、依赖关系、Saved Replies、草稿与附件预览。审查时可写行内评论和代码建议，按提交或分栏查看 Diff，并同步已阅状态。 |
-| GitHub Actions | 跳到失败步骤、搜索并导出日志，按权限触发、重跑或审批部署。管理权限、Secrets、Variables、Runners 和 Caches，查看 Actions 和存储配额。 |
+| GitHub Actions | 在应用内跟踪任务和每一步的进度，GitHub 提供日志后即可查看。可跳到失败步骤、搜索并导出日志，按权限触发、重跑或审批部署。管理权限、Secrets、Variables、Runners 和 Caches，查看 Actions 和存储配额。 |
 | 上传与仓库维护 | 导入仓库、编辑文件、创建分支、管理 Release，修改组织资料和头像。可多选文件或文件夹一次提交，超出 GitHub 普通文件限制时使用 Git LFS（最高 2 GiB）。 |
 | 日常工作台 | 自定义首页快捷入口和收藏夹，管理 GitHub 和本机 Star 列表，按仓库批量处理通知，查看贡献热力图和成就。重新打开仓库时先显示缓存再后台更新，讨论和评论会恢复已加载的分页。 |
 | 账号与安全 | 多账号各自使用独立的 OAuth 和网页会话，支持应用锁、本机 TOTP 验证器、通知时段设置，以及导出诊断日志和崩溃记录。 |

@@ -266,6 +266,21 @@ class ProjectsTest {
         assertTrue(page.hasNextPage)
     }
 
+    @Test fun projectLinksLoadDetailsAndViewsByOwnerAndNumberInOneRequest() = runBlocking {
+        for (kind in listOf(ProjectOwnerKind.User, ProjectOwnerKind.Org)) {
+            val owner = if (kind == ProjectOwnerKind.Org) "organization" else "user"
+            val client = ProjectsClient { query, variables ->
+                assertTrue(query.contains("$owner(login: \$login)"))
+                assertTrue(query.contains("projectV2(number: \$number)"))
+                assertEquals(mapOf("login" to "mona", "number" to 8), variables)
+                json("""{"data":{"$owner":{"projectV2":{"id":"P8","number":8,"title":"Board","views":{"nodes":[{"id":"V3","number":3,"name":"Current","layout":"BOARD"}]},"items":{"nodes":[],"totalCount":0,"pageInfo":{"hasNextPage":false}}}}}}""")
+            }
+            val detail = client.detail(kind, "mona", 8)
+            assertEquals("P8", detail.id)
+            assertEquals(3, detail.views.single().number)
+        }
+    }
+
     @Test fun invalidCursorIsRejected() = runBlocking {
         val e = failure {
             ProjectsClient { _, _ -> json("""{"data":{"user":{"projectsV2":{"totalCount":1,"pageInfo":{"endCursor":"same","hasNextPage":true},"nodes":[]}}}}""") }

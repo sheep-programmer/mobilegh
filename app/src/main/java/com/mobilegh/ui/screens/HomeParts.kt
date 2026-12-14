@@ -30,6 +30,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -65,6 +66,7 @@ import com.mobilegh.ui.components.ButtonRowAdaptive
 import com.mobilegh.ui.components.CardDropdownMenu
 import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.GhDialog
+import com.mobilegh.ui.components.GhTooltip
 import com.mobilegh.ui.components.IconText
 import com.mobilegh.ui.components.LangDot
 import com.mobilegh.ui.components.MenuAction
@@ -214,6 +216,7 @@ data class HomeShortcut(
     @get:DrawableRes val icon: Int, val label: String, val color: Color, val onClick: () -> Unit, val id: String = label,
     /** 非空时在图标右上角显示角标（与 GitHub 标签页的计数一致），标签文字保持干净 */
     val count: Int? = null,
+    val unavailable: String? = null,
 )
 
 /** 首页默认的入口；颜色取自 Primer，暗色模式用对应的亮色版本 */
@@ -412,7 +415,11 @@ fun HomeShortcuts(items: List<HomeShortcut>) {
                     val shortcut = items.getOrNull(start + column)
                     if (shortcut == null) Spacer(Modifier.weight(1f))
                     else key(shortcut.id) {
-                        ShortcutCell(shortcut, badgeInset, labelLines, Modifier.weight(1f))
+                        Box(Modifier.weight(1f)) {
+                            GhTooltip(shortcut.unavailable, Modifier.fillMaxWidth()) {
+                                ShortcutCell(shortcut, badgeInset, labelLines, Modifier.fillMaxWidth())
+                            }
+                        }
                     }
                 }
             }
@@ -423,12 +430,16 @@ fun HomeShortcuts(items: List<HomeShortcut>) {
 @Composable
 private fun ShortcutCell(shortcut: HomeShortcut, badgeInset: Dp, labelLines: Int, modifier: Modifier) {
     val colors = Gh.c
-    val description = trf("打开{0}", shortcut.label)
+    val enabled = shortcut.unavailable == null
+    val description = if (enabled) trf("打开{0}", shortcut.label) else shortcut.label
+    val muted = colors.fgMuted.copy(alpha = 0.65f)
     Column(
-        modifier.clip(homeCardShape).homeClickable(onClick = shortcut.onClick)
-            .semantics {
+        modifier.clip(homeCardShape)
+            .then(if (enabled) Modifier.homeClickable(onClick = shortcut.onClick) else Modifier)
+            .semantics(mergeDescendants = true) {
                 contentDescription = description
-                shortcut.count?.let { stateDescription = it.toString() }
+                if (!enabled) disabled()
+                (shortcut.unavailable ?: shortcut.count?.toString())?.let { stateDescription = it }
             }
             .padding(bottom = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -438,9 +449,9 @@ private fun ShortcutCell(shortcut: HomeShortcut, badgeInset: Dp, labelLines: Int
                 Modifier.padding(top = badgeInset).size(36.dp).background(colors.canvasSubtle, homeCardShape),
                 contentAlignment = Alignment.Center,
             ) {
-                Oc(shortcut.icon, shortcut.color, 20.dp)
+                Oc(shortcut.icon, if (enabled) shortcut.color else muted, 20.dp)
             }
-            shortcut.count?.let { count ->
+            shortcut.count?.takeIf { enabled }?.let { count ->
                 Text(
                     fmtCount(count),
                     Modifier.align(Alignment.TopEnd).background(colors.btnBg, homeCardShape)
@@ -451,7 +462,7 @@ private fun ShortcutCell(shortcut: HomeShortcut, badgeInset: Dp, labelLines: Int
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            shortcut.label, Modifier.padding(horizontal = 2.dp), fontSize = 12.sp, lineHeight = 16.sp, color = colors.fg,
+            shortcut.label, Modifier.padding(horizontal = 2.dp), fontSize = 12.sp, lineHeight = 16.sp, color = if (enabled) colors.fg else muted,
             textAlign = TextAlign.Center, maxLines = labelLines, overflow = TextOverflow.Ellipsis,
         )
     }

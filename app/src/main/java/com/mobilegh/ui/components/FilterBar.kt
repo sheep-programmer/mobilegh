@@ -1,11 +1,10 @@
 package com.mobilegh.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -15,78 +14,72 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import com.mobilegh.ui.theme.Gh
 import com.mobilegh.ui.theme.Dimens
 
-/** 搜索栏右侧的筛选按钮：高度 44dp 对齐搜索框，无灰色大圆底高光，支持数量徽标 */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FilterEntry(count: Int, onClick: () -> Unit) {
-    val g = Gh.c
+    val colors = Gh.c
     val active = count > 0
-    BadgedBox(badge = { if (active) Badge { Text("$count") } }) {
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .clip(RoundedCornerShape(Dimens.radius))
-                .border(1.dp, if (active) g.accent else g.border, RoundedCornerShape(Dimens.radius))
-                .background(if (active) g.accentSubtle else g.btnBg)
-                .clickable(onClick = onClick)
-                .semantics {
-                    contentDescription = if (active) trf("筛选，已选 {0} 项", count) else tr("筛选")
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Oc(R.drawable.oc_sliders, if (active) g.accent else g.fgMuted, 18.dp)
-        }
+    val description = if (active) trf("筛选，已选 {0} 项", count) else tr("筛选")
+    Row(
+        Modifier.heightIn(min = 44.dp).widthIn(min = 44.dp)
+            .clip(RoundedCornerShape(Dimens.cardRadius))
+            .background(if (active) colors.accentSubtle else colors.canvasSubtle)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description }
+            .padding(horizontal = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Oc(R.drawable.oc_sliders, if (active) colors.accent else colors.fg, 19.dp)
+        if (active) Text(
+            "$count", Modifier.clearAndSetSemantics {}, color = colors.accent,
+            fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+        )
     }
 }
 
 /** 已生效的筛选条件 (key, 描述)：每一项是可以点掉的输入胶囊，末尾提供「全部清除」 */
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun ActiveFilterChips(chips: List<Pair<String, String>>, onRemove: (String) -> Unit, onClear: () -> Unit) {
-    FlowRow(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-        itemVerticalAlignment = Alignment.CenterVertically,
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         chips.forEach { (key, label) ->
             InputChip(
                 selected = true,
                 onClick = { onRemove(key) },
-                label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                label = { Text(label, Modifier.widthIn(max = 208.dp), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 trailingIcon = { Oc(R.drawable.oc_x, LocalContentColor.current, 16.dp) },
                 modifier = Modifier.semantics { contentDescription = trf("移除筛选条件 {0}", label) },
             )
@@ -106,7 +99,7 @@ fun ActiveFilterChips(chips: List<Pair<String, String>>, onRemove: (String) -> U
 @Composable
 fun ChoicePicker(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     val g = Gh.c
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(label, style = MaterialTheme.typography.labelLarge, color = g.fgMuted)
         if (options.size in 2..4 && options.all { it.length <= 8 }) {
             Segmented(options, selected, Modifier.fillMaxWidth()) { onSelect(it) }
@@ -132,13 +125,15 @@ fun ChoicePicker(label: String, options: List<String>, selected: Int, onSelect: 
 @Composable
 fun FilterSheet(
     title: String,
-    subtitle: String,
+    subtitle: String?,
     closeDescription: String,
     onDismiss: () -> Unit,
-    contentPadding: PaddingValues = PaddingValues(horizontal = 24.dp, vertical = 16.dp),
-    contentSpacing: androidx.compose.ui.unit.Dp = 24.dp,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+    contentSpacing: androidx.compose.ui.unit.Dp = 16.dp,
     footerArrangement: Arrangement.Horizontal = Arrangement.spacedBy(8.dp, Alignment.End),
-    footer: @Composable RowScope.() -> Unit,
+    onBack: (() -> Unit)? = null,
+    scrollContent: Boolean = true,
+    footer: (@Composable RowScope.() -> Unit)?,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     ModalBottomSheet(
@@ -150,32 +145,38 @@ fun FilterSheet(
         dragHandle = { BottomSheetDefaults.DragHandle(color = Gh.c.borderMuted) },
     ) {
         Column(Modifier.fillMaxWidth()) {
+            androidx.activity.compose.BackHandler(enabled = onBack != null) { onBack?.invoke() }
             Row(
-                Modifier.fillMaxWidth().padding(start = 24.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+                Modifier.fillMaxWidth().padding(start = if (onBack == null) 18.dp else 4.dp, end = 6.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (onBack != null) OcButton(R.drawable.oc_arrow_left, onBack)
                 Column(Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.titleLarge)
-                    Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(title, color = Gh.c.fg, fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)
+                    if (!subtitle.isNullOrBlank()) Text(subtitle, color = Gh.c.fgMuted, fontSize = 13.sp, lineHeight = 18.sp)
                 }
                 IconButton(onClick = onDismiss, modifier = Modifier.semantics { contentDescription = closeDescription }) {
                     Oc(R.drawable.oc_x, LocalContentColor.current, 20.dp)
                 }
             }
-            HorizontalDivider()
+            HDivider()
             // 滚动区用 weight：弹层被键盘或矮屏压缩时，底部按钮仍在屏幕内，只有中间内容滚动
             Column(
-                Modifier.weight(1f, fill = false).verticalScrollWithBar().padding(contentPadding),
+                Modifier.weight(1f, fill = false)
+                    .then(if (scrollContent) Modifier.verticalScrollWithBar() else Modifier)
+                    .padding(contentPadding),
                 verticalArrangement = Arrangement.spacedBy(contentSpacing),
                 content = content,
             )
-            HorizontalDivider()
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = footerArrangement,
-                verticalAlignment = Alignment.CenterVertically,
-                content = footer,
-            )
+            if (footer != null) {
+                HDivider()
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = footerArrangement,
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = footer,
+                )
+            }
         }
     }
 }

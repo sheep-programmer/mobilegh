@@ -17,6 +17,7 @@ class NavRestoreTest {
         Screen.Repo("octo", "hello"),
         Screen.FileView("octo", "hello", "README.md", "main", 3..9),
         Screen.Search(type = 2, query = "kind"),
+        Screen.Search(type = 0, query = "compose", filters = com.mobilegh.data.SearchFilters(repoLanguage = "Kotlin", minStars = 100)),
         Screen.Projects(ProjectOwnerKind.Org, "octo", ""),
         Screen.Issues("octo", "hello", pulls = true,
             preset = IssueQuery(pulls = true, repo = "octo/hello", state = IssueStateFilter.Closed, text = "bug")),

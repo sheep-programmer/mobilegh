@@ -105,10 +105,10 @@ import com.mobilegh.ui.components.RadioRow
 import com.mobilegh.ui.components.Segmented
 import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.components.boxedItems
-import com.mobilegh.ui.components.copy
+import com.mobilegh.ui.components.addLinkActions
 import com.mobilegh.ui.components.emptyItem
 import com.mobilegh.ui.components.issueState
-import com.mobilegh.ui.components.openBrowser
+import com.mobilegh.ui.components.openHtmlLink
 import com.mobilegh.ui.components.relTime
 import com.mobilegh.ui.components.rememberCtx
 import com.mobilegh.ui.components.stateVisual
@@ -122,7 +122,11 @@ import kotlinx.coroutines.launch
 // ======================= 项目列表 =======================
 
 @Composable
-fun ProjectsScreen(kind: ProjectOwnerKind, login: String, name: String) {
+fun ProjectsScreen(kind: ProjectOwnerKind, login: String, name: String, number: Int? = null, view: Int? = null) {
+    if (number != null) {
+        ProjectDetailScreen("$kind:$login:$number", "$login / #$number", view) { Projects.detail(kind, login, number) }
+        return
+    }
     val nav = LocalNav.current
     val pager = rememberBrowsePager("projects:$kind:$login:$name", "projects", ProjectsClient.LIST_PAGE, fetchAfter = { cursor, _ ->
         val result = Projects.list(kind, login, name, cursor)
@@ -198,10 +202,9 @@ private data class AddTarget(val option: ProjectOption?)
 private data class EditTarget(val item: ProjectItem)
 
 @Composable
-fun ProjectDetailScreen(id: String, title: String) {
-    val nav = LocalNav.current
+fun ProjectDetailScreen(id: String, title: String, initialView: Int? = null, load: suspend () -> ProjectDetail = { Projects.detail(id) }) {
     val ctx = rememberCtx()
-    val project = rememberBrowseLoader("project:$id", "projects") { Projects.detail(id) }
+    val project = rememberBrowseLoader("project:$id", "projects") { load() }
     val items = retain("project:items:$id") { e -> DiscussionCursorPager<ProjectItem>(e.scope, ProjectsClient.MAX_ITEMS) { it.id } }
     val edits = retain("project:edits:$id") { mutableStateMapOf<String, ProjectItem?>() }
     val added = retain("project:added:$id") { mutableStateListOf<ProjectItem>() }
@@ -212,8 +215,8 @@ fun ProjectDetailScreen(id: String, title: String) {
             seeded.value = d
             edits.clear()
             added.clear()
-            items.restart({ cursor -> Projects.items(id, cursor) }, d.items,
-                BrowseCache.slot<List<DiscussionPage<ProjectItem>>>("projects", "items:$id"))
+            items.restart({ cursor -> Projects.items(d.id, cursor) }, d.items,
+                BrowseCache.slot<List<DiscussionPage<ProjectItem>>>("projects", "items:${d.id}"))
         }
     }
     // 看板分列需要完整数据：逐页自动加载，直至上限
@@ -223,18 +226,17 @@ fun ProjectDetailScreen(id: String, title: String) {
     Page(
         d?.title ?: title, subtitle = d?.let { "项目 #${it.number}" + if (it.closed) "（已关闭）" else "" },
         actions = {
-            if (d != null && d.url.isNotBlank()) MoreMenu(listOf(
-                MenuAction("刷新") { project.refresh() },
-                MenuAction("复制链接") { ctx.copy(d.url) },
-                MenuAction("在浏览器打开") { ctx.openBrowser(d.url) },
-            ))
+            MoreMenu(buildList {
+                add(MenuAction(com.mobilegh.i18n.tr("刷新"), icon = R.drawable.oc_sync) { project.refresh() })
+                if (d != null && d.url.isNotBlank()) addLinkActions(ctx, d.url)
+            })
         },
     ) { pad ->
         when {
             d == null && project.error != null -> ProjectErrorState(project.error!!, Modifier.padding(pad).fillMaxSize()) { project.load(true) }
             d == null -> Loading(Modifier.padding(pad).fillMaxSize())
             else -> Box(Modifier.padding(pad)) {
-                ProjectBody(d, applyProjectEdits(items.items, edits, added), items, edits, added, project.refreshing, project.error) {
+                ProjectBody(d, applyProjectEdits(items.items, edits, added), items, edits, added, project.refreshing, project.error, initialView) {
                     project.refresh(fromPull = true)
                 }
             }
@@ -252,6 +254,7 @@ private fun ProjectBody(
     added: MutableList<ProjectItem>,
     refreshing: Boolean,
     refreshError: String?,
+    initialView: Int?,
     onRefresh: () -> Unit,
 ) {
     val g = Gh.c
@@ -259,7 +262,7 @@ private fun ProjectBody(
     val ctx = rememberCtx()
     val scope = rememberCoroutineScope()
     val account = remember { Session.login to Session.generation }
-    var viewIndex by rememberSaveable { mutableIntStateOf(0) }
+    var viewIndex by rememberSaveable(initialView) { mutableIntStateOf(d.views.indexOfFirst { it.number == initialView }.coerceAtLeast(0)) }
     var mode by rememberSaveable { mutableStateOf<Int?>(null) }
     var moving by remember { mutableStateOf<ProjectItem?>(null) }
     var removing by remember { mutableStateOf<ProjectItem?>(null) }
@@ -302,7 +305,7 @@ private fun ProjectBody(
         when {
             item.type == ProjectItemType.DraftIssue -> viewingDraft = item
             repo != null && item.number != null -> nav.push(Screen.IssueDetail(repo.first, repo.second, item.number, item.type == ProjectItemType.PullRequest))
-            item.url != null -> ctx.openBrowser(item.url)
+            item.url != null -> openHtmlLink(ctx, nav, item.url, item.title)
             else -> ctx.toast("当前账号无权查看此条目")
         }
     }
@@ -310,10 +313,7 @@ private fun ProjectBody(
     fun actions(item: ProjectItem): List<MenuAction> = buildList {
         if (canUpdate && groupField != null) add(MenuAction("移动到…") { moving = item })
         if (canUpdate && editableFields.isNotEmpty()) add(MenuAction("编辑字段") { editing = EditTarget(item) })
-        if (item.url != null) {
-            add(MenuAction("在浏览器打开") { ctx.openBrowser(item.url) })
-            add(MenuAction("复制链接") { ctx.copy(item.url) })
-        }
+        if (item.url != null) addLinkActions(ctx, item.url)
         if (canUpdate) add(MenuAction("从项目移除", danger = true) { removing = item })
     }
 

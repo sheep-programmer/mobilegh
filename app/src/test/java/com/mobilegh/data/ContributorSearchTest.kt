@@ -21,6 +21,7 @@ class ContributorSearchTest {
     private fun page(vararg logins: String, hasNext: Boolean) = ContributorPage(logins.map { rec(it) }, hasNext)
 
     @Test fun queryIsTrimmedAndLowercased() {
+        assertEquals("octocat", normalizeContributorQuery("  @OctoCat  "))
         assertEquals("mona lisa", normalizeContributorQuery("  Mona Lisa "))
         assertEquals("", normalizeContributorQuery("   "))
     }
@@ -79,6 +80,44 @@ class ContributorSearchTest {
         assertEquals(4, last.records.size)
         assertNull(last.nextPage)
         assertNull(last.beginPage())
+    }
+
+    @Test fun recentAuthorMergesKeepFirstAppearanceAndDistinguishUnlinkedPeople() {
+        val anonymous = ContributionRecord(User(name = "same", email = "first@example.org"), 2)
+        val unknown = ContributionRecord(User(name = "same"), 3)
+        val state = ContributorListState(records = listOf(anonymous, rec("user"), unknown), nextPage = 4, mergeByLogin = true)
+        val next = state.finishPage(ContributorPage(listOf(
+            ContributionRecord(User(name = "other", email = "FIRST@example.org"), 1),
+            ContributionRecord(User(name = "same", email = "second@example.org"), 4),
+            rec("USER"), unknown,
+        ), hasNext = true, pagesRead = 3))
+        assertEquals(7, next.nextPage)
+        assertEquals(listOf(3L, 2L, 3L, 4L, 3L), next.records.map { it.total })
+        assertEquals(anonymous.author, next.records.first().author)
+        assertEquals("user", next.records[1].author?.login)
+        assertEquals(2L, state.records.first().total)
+    }
+
+    @Test fun mergingAnUnknownOrOverflowingCountNeverProducesAFalseTotal() {
+        for (total in listOf(null, -1L, Long.MAX_VALUE)) {
+            val previous = rec("dev").copy(total = total)
+            val merged = mergeAuthorCounts(listOf(previous), listOf(rec("DEV"), rec("dev")))
+            assertNull(merged.single().total)
+        }
+    }
+
+    @Test fun stoppedScanDiscardsNonCooperativeLateResult() = runBlocking {
+        lateinit var pager: ContributorPager
+        pager = ContributorPager(this, ContributorListState(nextPage = 2), {
+            pager.stopScan()
+            page("late", hasNext = true)
+        })
+        pager.setQuery("late")
+        val stopped = withTimeout(5_000) { pager.state.first { it.stopped && !it.busy } }
+        assertTrue(stopped.records.isEmpty())
+        assertEquals(2, stopped.nextPage)
+        assertNull(stopped.error)
+        pager.close()
     }
 
     @Test fun abandoningACancelledRequestClearsBusyWithoutAnError() {

@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -86,7 +87,7 @@ class RootNavigationBarTest {
             MobileGhTheme { Box(Modifier.width(300.dp)) { RootNavigationBar(nav, floating) } }
         }
         for (tab in listOf(Tab.Repos, Tab.Star, Tab.Explore, Tab.Home)) {
-            compose.onNodeWithText(tab.title).performClick()
+            compose.onNodeWithText(tab.title).performClick().assertIsSelected()
             compose.runOnIdle { assertEquals(tab, nav.tab) }
         }
     }

@@ -60,7 +60,9 @@ data class GhColors(
     val diffDelWord: Color,
     val diffHunk: Color,
     val heat: List<Color>,
-)
+) {
+    val selectedTab: Color get() = if (dark) fg else Color.Black
+}
 
 val LightGh = GhColors(
     dark = false,
@@ -176,13 +178,6 @@ object Dimens {
     val radiusSmall = 6.dp
     val radius = 8.dp
 }
-
-val GhColors.navIndicator: Color
-    get() = when (accent) {
-        LightGh.accent -> Color(0xFFFD8C73)
-        DarkGh.accent -> Color(0xFFF78166)
-        else -> accent
-    }
 
 object TextSizes {
     val display = 24.sp

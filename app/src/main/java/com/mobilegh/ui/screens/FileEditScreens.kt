@@ -50,6 +50,7 @@ import com.mobilegh.data.CodeReading
 import com.mobilegh.data.Content
 import com.mobilegh.data.DraftValue
 import com.mobilegh.data.GitHub
+import com.mobilegh.data.Repo
 import com.mobilegh.data.RepoWrite
 import com.mobilegh.data.Session
 import com.mobilegh.data.WriteTarget
@@ -76,7 +77,6 @@ import com.mobilegh.ui.components.RadioRow
 import com.mobilegh.ui.components.SwitchRow
 import com.mobilegh.ui.components.copy
 import com.mobilegh.ui.components.fmtSize
-import com.mobilegh.ui.components.openBrowser
 import com.mobilegh.ui.components.rememberCtx
 import com.mobilegh.ui.components.rememberDraft
 import com.mobilegh.ui.components.toast
@@ -87,11 +87,13 @@ import kotlinx.coroutines.launch
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 
-/** 无写入权限时的统一提示：GitHub 网页会引导先 Fork 再提交，本应用不代为 Fork */
 @Composable
-fun NoPushNotice(archived: Boolean, webUrl: String, modifier: Modifier = Modifier) {
-    val ctx = rememberCtx()
+internal fun NoPushNotice(repo: Repo, modifier: Modifier = Modifier) {
+    val nav = LocalNav.current
     val g = Gh.c
+    var showFork by remember(repo.id) { mutableStateOf(false) }
+    val archived = repo.archived
+    val canFork = !archived && repo.allowForking && !repo.disabled
     Card(modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -101,15 +103,23 @@ fun NoPushNotice(archived: Boolean, webUrl: String, modifier: Modifier = Modifie
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                if (archived) tr("归档仓库不能提交任何更改。")
-                else tr("你的账号对该仓库没有写入权限，无法直接提交。GitHub 网页上的做法是先 Fork 该仓库，在 Fork 中提交后再发起拉取请求；本应用不会代为 Fork，请在网页上完成。"),
+                when {
+                    archived -> tr("归档仓库不能提交任何更改。")
+                    canFork -> tr("可以先 Fork 此仓库，在自己的副本中提交更改，再向原仓库发起拉取请求。")
+                    else -> tr("当前账号无法向此仓库提交更改。")
+                },
                 fontSize = 12.sp, lineHeight = 18.sp, color = g.fgMuted,
             )
-            if (!archived) {
+            if (canFork) {
                 Spacer(Modifier.height(8.dp))
-                GhButton(tr("在浏览器中编辑"), icon = R.drawable.oc_link_external) { ctx.openBrowser(webUrl) }
+                if (Session.token == null) GhButton(tr("登录")) { nav.push(Screen.Login) }
+                else GhButton(tr("Fork 此仓库"), icon = R.drawable.oc_repo_forked) { showFork = true }
             }
         }
+    }
+    if (showFork && canFork) ForkDialog(repo.owner.login, repo.name, repo, onDismiss = { showFork = false }) { fork ->
+        showFork = false
+        nav.push(Screen.Repo(fork.owner.login, fork.name))
     }
 }
 
@@ -180,8 +190,6 @@ fun EditFileScreen(owner: String, name: String, ref: String?, path: String?, dir
     if (ready) DraftBinding(draft, if (!dirty || tooLarge) DraftValue() else DraftValue(if (creating) st.path else "", st.text.text))
     BackHandler(enabled = dirty) { leaving = true }
 
-    val webUrl = if (creating) "https://github.com/$owner/$name/new/${ref ?: t?.repo?.defaultBranch ?: "HEAD"}/$dir"
-    else "https://github.com/$owner/$name/edit/${ref ?: t?.repo?.defaultBranch ?: "HEAD"}/$path"
     Page(
         title = if (creating) tr("新建文件") else trf("编辑 {0}", path?.substringAfterLast('/').orEmpty()),
         subtitle = "${t?.baseRef ?: ref ?: tr("默认分支")}  ${if (creating) "$owner/$name" else path}",
@@ -215,7 +223,7 @@ fun EditFileScreen(owner: String, name: String, ref: String?, path: String?, dir
                 target.error != null && t == null -> ErrorState(target.error!!) { target.load(true) }
                 !ready || t == null -> Loading()
                 else -> {
-                    if (!t.canPush) NoPushNotice(t.repo.archived, webUrl)
+                    if (!t.canPush) NoPushNotice(t.repo)
                     if (t.branch == null && !t.emptyRepo && t.canPush) {
                         Text(
                             trf("当前查看的是标签或提交 {0}，不能直接提交，只能新建分支后提交。", t.baseRef),

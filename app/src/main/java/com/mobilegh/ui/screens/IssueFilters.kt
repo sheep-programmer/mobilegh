@@ -98,7 +98,7 @@ import kotlinx.coroutines.delay
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.FilterChip
+import com.mobilegh.ui.components.FilterOption
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.LocalContentColor
 import com.mobilegh.ui.components.CompactSearchField
@@ -172,7 +172,7 @@ fun IssueFilterBar(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Str
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IssueStateFilter.entries.forEach { st ->
-                FilterChip(selected = query.state == st, onClick = { onChange(query.copy(state = st)) }, label = { Text(st.label) })
+                FilterOption(st.label, query.state == st) { onChange(query.copy(state = st)) }
             }
         }
         Row(
@@ -187,6 +187,7 @@ fun IssueFilterBar(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Str
                 label = trf("排序：{0}", query.sort.label),
                 description = trf("{0}：{1}", tr("排序"), query.sort.label),
                 selected = query.sort != IssueSort.Newest,
+                selectedIndex = sorts.indexOf(query.sort),
                 options = sorts.map { it.label },
             ) { onChange(query.copy(sort = sorts[it])) }
             if (owner != null && name != null) {
@@ -222,6 +223,7 @@ fun IssueFilterBar(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Str
                     label = query.review?.label ?: tr("评审状态"),
                     description = trf("{0}：{1}", tr("评审状态"), query.review?.label ?: tr("不限")),
                     selected = query.review != null,
+                    selectedIndex = reviews.indexOf(query.review),
                     options = reviews.map { it?.label ?: tr("不限") },
                 ) { onChange(query.copy(review = reviews[it])) }
                 val drafts = listOf(null, true, false)
@@ -230,6 +232,7 @@ fun IssueFilterBar(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Str
                     label = draftLabel,
                     description = trf("{0}：{1}", tr("草稿"), if (query.draft == null) tr("不限") else draftLabel),
                     selected = query.draft != null,
+                    selectedIndex = drafts.indexOf(query.draft),
                     options = listOf(tr("不限"), tr("仅草稿"), tr("排除草稿")),
                 ) { onChange(query.copy(draft = drafts[it])) }
             }
@@ -279,12 +282,9 @@ private fun FilterValueChip(
     onClick: () -> Unit,
 ) {
     Box {
-        FilterChip(
-            selected = selected,
-            onClick = onClick,
-            label = { Text(label, maxLines = 1) },
-            trailingIcon = { Oc(R.drawable.oc_chevron_down, LocalContentColor.current, 14.dp) },
-            modifier = Modifier.semantics { contentDescription = description },
+        FilterOption(
+            label, selected, dropdown = true, onClick = onClick,
+            modifier = Modifier.widthIn(max = 240.dp).semantics { contentDescription = description },
         )
         menu()
     }
@@ -296,6 +296,7 @@ private fun FilterMenuChip(
     label: String,
     description: String,
     selected: Boolean,
+    selectedIndex: Int,
     options: List<String>,
     onSelect: (Int) -> Unit,
 ) {
@@ -322,7 +323,7 @@ private fun FilterMenuChip(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     options.forEachIndexed { i, s ->
-                        val isSelected = s == label
+                        val isSelected = i == selectedIndex
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

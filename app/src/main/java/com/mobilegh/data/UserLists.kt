@@ -381,10 +381,25 @@ class UserListsClient internal constructor(
         // 要新增的列表必须在自己的列表目录里；只做移除时用当前归属就够了
         val available = if (added.isEmpty()) latest.lists.map { it.id }.toSet() else allLists(account, account.login).map { it.id }.toSet()
         val ids = replacementMemberships(available, latest.memberships, added, removed)
-        val input = buildJsonObject { put("itemId", latest.repositoryId); put("listIds", JsonArray(ids.sorted().map(::JsonPrimitive))) }
-        val data = call(account, UPDATE_LISTS, buildJsonObject { put("input", input) })
-        confirmLists(data.requiredObject("updateUserListsForItem"), latest.repositoryId, account, ids)
+        writeMemberships(account, latest.repositoryId, ids)
         ids
+    }
+
+    internal suspend fun editPicker(
+        account: StarListAccount, owner: String, name: String, catalog: List<GitHubStarList>,
+        edits: Map<String, Boolean>, allowUnstarred: Boolean, justRead: () -> RepositoryListMemberships?,
+    ): RepositoryListMemberships = mutationLock.withLock {
+        checkAccount(account)
+        val latest = justRead() ?: memberships(account, owner, name)
+        val added = edits.filterValues { it }.keys - latest.memberships
+        val removed = edits.filterValues { !it }.keys
+        require(added.isEmpty() || latest.starred || allowUnstarred) { tr("请先 Star 此仓库，再加入 GitHub 列表") }
+        val available = catalog.filter { it.owner.equals(account.login, true) }.map { it.id }.toSet()
+        val desired = replacementMemberships(available + latest.memberships, latest.memberships, added, removed)
+        if (desired == latest.memberships) return@withLock latest
+        writeMemberships(account, latest.repositoryId, desired)
+        val joined = (latest.lists + catalog).filter { it.id in desired }.distinctBy { it.id }
+        latest.copy(lists = joined, memberships = desired)
     }
 
     /**
@@ -403,6 +418,10 @@ class UserListsClient internal constructor(
         val node = probe.requiredObject("repository")
         val repositoryId = node.requiredString("id")
         require(desired.isEmpty() || node.requiredBoolean("viewerHasStarred") || allowUnstarred) { tr("请先 Star 此仓库，再加入 GitHub 列表") }
+        writeMemberships(account, repositoryId, desired)
+    }
+
+    private suspend fun writeMemberships(account: StarListAccount, repositoryId: String, desired: Set<String>) {
         val input = buildJsonObject { put("itemId", repositoryId); put("listIds", JsonArray(desired.sorted().map(::JsonPrimitive))) }
         val data = call(account, UPDATE_LISTS, buildJsonObject { put("input", input) })
         confirmLists(data.requiredObject("updateUserListsForItem"), repositoryId, account, desired)
@@ -506,6 +525,14 @@ object UserLists {
     suspend fun items(account: StarListAccount, list: GitHubStarList, cursor: String? = null, descending: Boolean = false) =
         client.items(account, list, cursor, descending)
     suspend fun memberships(account: StarListAccount, owner: String, name: String) = client.memberships(account, owner, name)
+    internal suspend fun editPicker(
+        account: StarListAccount, repo: Repo, catalog: List<GitHubStarList>, edits: Map<String, Boolean>,
+        allowUnstarred: Boolean, justRead: () -> RepositoryListMemberships?,
+    ): RepositoryListMemberships {
+        val confirmed = client.editPicker(account, repo.owner.login, repo.name, catalog, edits, allowUnstarred, justRead)
+        changes.update { it + 1 }
+        return confirmed
+    }
     suspend fun create(account: StarListAccount, name: String, description: String, isPrivate: Boolean) = client.create(account, name, description, isPrivate).also { changes.update { it + 1 } }
     suspend fun update(account: StarListAccount, list: GitHubStarList, name: String, description: String, isPrivate: Boolean) = client.update(account, list, name, description, isPrivate).also { changes.update { it + 1 } }
     suspend fun delete(account: StarListAccount, list: GitHubStarList) { client.delete(account, list); changes.update { it + 1 } }

@@ -90,7 +90,6 @@ import com.mobilegh.ui.components.MenuAction
 import com.mobilegh.ui.components.MoreMenu
 import com.mobilegh.ui.components.TranslationMoreMenu
 import com.mobilegh.ui.components.Page
-import com.mobilegh.ui.components.openBrowser
 import com.mobilegh.ui.components.relTime
 import com.mobilegh.ui.components.rememberCtx
 import com.mobilegh.ui.theme.Gh

@@ -86,8 +86,8 @@ object CodeReading {
     }
     suspend fun files(owner: String, name: String, ref: String?, force: Boolean): RepositoryFileIndex {
         val root = repoPath(owner, name)
-        val repo = GitHub.repo(owner, name, force)
-        val commit = Api.get<JsonObject>("$root/commits/${Api.q(ref ?: repo.defaultBranch)}", force)
+        val branch = ref ?: GitHub.repo(owner, name, force).defaultBranch
+        val commit = Api.get<JsonObject>("$root/commits/${Api.q(branch)}", force)
         val sha = (commit["sha"] as? JsonPrimitive)?.contentOrNull ?: throw ApiException(400, tr("提交信息不完整"))
         val tree = ((commit["commit"] as? JsonObject)?.get("tree") as? JsonObject)?.get("sha")?.jsonPrimitive?.contentOrNull
         require(oid.matches(sha) && tree != null && oid.matches(tree)) { tr("提交未返回有效的文件树") }

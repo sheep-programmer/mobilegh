@@ -6,7 +6,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,7 +24,7 @@ internal const val CONTRIBUTOR_PAGE_SIZE = 100
 internal const val CONTRIBUTOR_SCAN_PAUSE_MILLIS = 300L
 
 /** Trimmed, lowercase query. An empty result means the user is not searching. */
-fun normalizeContributorQuery(query: String): String = query.trim().lowercase(Locale.ROOT)
+fun normalizeContributorQuery(query: String): String = query.trim().removePrefix("@").lowercase(Locale.ROOT)
 
 /**
  * Case-insensitive substring match on login or display name. [needle] must already be normalized.
@@ -34,13 +36,15 @@ fun contributorMatches(author: User?, needle: String): Boolean {
         author?.name?.lowercase(Locale.ROOT)?.contains(needle) == true
 }
 
+private val nextRelation = Regex(""";\s*rel\s*=\s*"?next"?(?=\s*[,;]|$)""", RegexOption.IGNORE_CASE)
+
 /**
  * Whether another /contributors page exists. A Link header is authoritative when present;
  * without one, a full page is taken to mean there may be more. An empty page never has a next page.
  */
 fun hasNextContributorPage(linkHeader: String?, pageRecordCount: Int, pageSize: Int = CONTRIBUTOR_PAGE_SIZE): Boolean {
     if (pageRecordCount == 0) return false
-    return if (linkHeader != null) linkHeader.contains("rel=\"next\"") else pageRecordCount >= pageSize
+    return if (!linkHeader.isNullOrBlank()) nextRelation.containsMatchIn(linkHeader.trim()) else pageRecordCount >= pageSize
 }
 
 enum class ContributorScanPhase { Off, Scanning, Stopped, Failed, Complete }
@@ -89,21 +93,26 @@ fun ContributorListState.finishPage(page: ContributorPage): ContributorListState
     error = null,
 )
 
-/**
- * 把新一页的作者次数并入已有列表：登录名不区分大小写，同一人的次数相加，保留首次出现时的资料；
- * 保持首次出现的先后顺序，不按次数重排（滚动加载时已显示的行不能换位）。没有登录名的记录无法合并，原样追加。
- */
+internal fun User.commitAuthorKey(): String? =
+    login.takeIf { it.isNotBlank() }?.lowercase(Locale.ROOT)
+        ?: email?.trim()?.takeIf { it.isNotEmpty() }?.let { "email:${it.lowercase(Locale.ROOT)}" }
+
 fun mergeAuthorCounts(existing: List<ContributionRecord>, incoming: List<ContributionRecord>): List<ContributionRecord> {
-    val merged = LinkedHashMap<String, ContributionRecord>()
-    val unlinked = ArrayList<ContributionRecord>()
-    for (record in existing + incoming) {
-        val login = record.author?.login?.takeIf { it.isNotBlank() }?.lowercase(Locale.ROOT)
-        if (login == null) { unlinked += record; continue }
-        val previous = merged[login]
-        merged[login] = if (previous == null) record
-            else previous.copy(total = (previous.total ?: 0L) + (record.total ?: 0L))
+    if (incoming.isEmpty()) return existing
+    val merged = ArrayList<ContributionRecord>(existing.size + incoming.size)
+    val indices = HashMap<String, Int>(existing.size + incoming.size)
+    for (record in existing.asSequence() + incoming.asSequence()) {
+        val key = record.author?.commitAuthorKey()
+        val index = key?.let { indices[it] }
+        if (index == null) {
+            if (key != null) indices[key] = merged.size
+            merged += record
+        } else {
+            val previous = merged[index]
+            merged[index] = previous.copy(total = previous.total.addCount(record.total))
+        }
     }
-    return merged.values + unlinked
+    return merged
 }
 
 /** Keeps everything loaded so far and remembers the failure; the cursor is unchanged. */
@@ -204,6 +213,7 @@ class ContributorPager(
         _state.value = begun
         return try {
             val result = fetchPage(page)
+            currentCoroutineContext().ensureActive()
             _state.value = _state.value.finishPage(result)
             true
         } catch (cancelled: CancellationException) {

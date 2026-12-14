@@ -65,7 +65,7 @@ import com.mobilegh.ui.components.ReadmeChunkZoomBox
 import com.mobilegh.ui.components.ReadmeZoomState
 import com.mobilegh.ui.components.readmeZoomViewport
 import com.mobilegh.ui.components.rememberReadmeZoom
-import com.mobilegh.ui.components.ReadmeZoomResetPill
+import com.mobilegh.ui.components.ImageViewer
 import com.mobilegh.data.GitHub
 import com.mobilegh.data.PinnedRepo
 import com.mobilegh.data.ProjectOwnerKind
@@ -134,13 +134,12 @@ import com.mobilegh.ui.components.VisibilityBadge
 import com.mobilegh.ui.components.parseInstant
 import com.mobilegh.ui.components.contribStats
 import com.mobilegh.ui.components.copy
-import com.mobilegh.ui.components.ExternalLinkDialog
+import com.mobilegh.ui.components.addLinkActions
 import com.mobilegh.ui.components.fmtCount
 import com.mobilegh.ui.components.fmtDate
 import com.mobilegh.ui.components.fmtSize
-import com.mobilegh.ui.components.openBrowser
+import com.mobilegh.ui.components.openHtmlLink
 import com.mobilegh.ui.components.rememberCtx
-import com.mobilegh.ui.components.share
 import com.mobilegh.ui.components.toast
 import com.mobilegh.ui.components.MdText
 import com.mobilegh.ui.theme.Gh
@@ -304,6 +303,7 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
         return
     }
     val profileReadme = rememberReadmeLoader(login, login)
+    val achievements = rememberAchievements(login)
     val contrib = rememberContrib(login)
     val pinned = rememberBrowseLoader("pinned:$login", RepoWrite.SOCIAL) { GitHub.pinned(login) }
     val orgs = rememberBrowseLoader("orgs:$login", RepoWrite.SOCIAL) { if (isSelf) GitHub.myOrgs(it) else GitHub.userOrgs(login, it) }
@@ -315,6 +315,7 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
         user.refresh(fromPull)
         contrib.refresh()
         pinned.refresh()
+        achievements.refreshSilently()
         orgs.refresh()
         profileReadme.refresh(fromPull)
         userStatus.refresh()
@@ -337,13 +338,10 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
         actions = {
             if (me || isSelf) OcButton(R.drawable.oc_gear, { nav.push(Screen.Settings) }, description = tr("设置"))
             TranslationMoreMenu(
-                listOfNotNull(
-                    MenuAction(tr("刷新")) { refreshProfile() },
-                    if (isSelf) MenuAction(tr("编辑资料")) { nav.push(Screen.EditProfile) } else null,
-                    MenuAction(tr("复制链接")) { ctx.copy("https://github.com/$login") },
-                    MenuAction(tr("分享")) { ctx.share("https://github.com/$login") },
-                    MenuAction(tr("在浏览器打开")) { ctx.openBrowser("https://github.com/$login") },
-                ),
+                buildList {
+                    add(MenuAction(tr("刷新")) { refreshProfile() })
+                    addLinkActions(ctx, "https://github.com/$login")
+                },
             )
         },
     ) { pad ->
@@ -376,17 +374,28 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
                             user.refreshSilently()
                         }
                     } }
-                    val orgList = orgs.data.orEmpty()
-                    if (orgList.isNotEmpty()) item {
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            orgList.forEach { o ->
-                                Box(Modifier.minimumInteractiveComponentSize().clickable { nav.push(Screen.Org(o.login)) }) { Avatar(o.avatarUrl, 32.dp, square = true) }
-                            }
-                        }
-                    }
-                    profileReadme.data?.let { readme ->
+                    profileReadme.data?.takeIf { it.html.isNotBlank() }?.let { readme ->
                         item(key = "profile-readme") {
                             ProfileReadmeCard(login, readme, zoom)
+                        }
+                    }
+                    val orgList = orgs.data.orEmpty()
+                    if (orgList.isNotEmpty()) item(key = "profile-orgs") {
+                        SectionTitle(tr("组织")) {
+                            SectionActionChip(tr("查看全部")) {
+                                when (orgRowTarget(isSelf, orgList.size)) {
+                                    OrgRowTarget.MyOrgs -> nav.push(Screen.Orgs)
+                                    OrgRowTarget.Single -> nav.push(Screen.Org(orgList.first().login))
+                                    OrgRowTarget.List -> showOrgs = true
+                                }
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
+                            orgList.forEach { org ->
+                                Box(Modifier.clickable { nav.push(Screen.Org(org.login)) }.minimumInteractiveComponentSize()) {
+                                    Avatar(org.avatarUrl, 36.dp, square = true, contentDescription = org.login)
+                                }
+                            }
                         }
                     }
                     val pins = pinned.data.orEmpty()
@@ -394,48 +403,24 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
                         item { SectionTitle(tr("置顶")) }
                         items(pins, key = { it.owner.login + "/" + it.name }) { PinnedCard(it) }
                     }
-                    item { AchievementsStrip(login, self = isSelf) }
+                    item(key = "profile-achievements") { AchievementsStrip(login, achievements.data.orEmpty()) }
                     item { SectionTitle(tr("贡献活动")) { SectionActionChip(text = tr("动态"), tooltip = tr("动态")) { nav.push(Screen.Activity(login)) } } }
                     item { Card(Modifier.padding(horizontal = 16.dp)) { ContributionBody(contrib, full = true) } }
                     item { Spacer(Modifier.height(16.dp)) }
                     if (!isSelf) {
                         item {
                             MenuGroup {
-                                MenuRow(R.drawable.oc_repo, tr("仓库"), g.fgMuted, count = u.publicRepos) {
-                                    nav.push(Screen.Repos(RepoKind.User, login))
-                                }
                                 MenuRow(R.drawable.oc_star, "Star", g.attention) {
                                     nav.push(Screen.Repos(RepoKind.Starred, login))
                                 }
-                                MenuRow(R.drawable.oc_organization, tr("组织"), g.severe, count = orgList.size.takeIf { it > 0 }) {
-                                    when (orgRowTarget(isSelf, orgList.size)) {
-                                        OrgRowTarget.MyOrgs -> nav.push(Screen.Orgs)
-                                        OrgRowTarget.Single -> nav.push(Screen.Org(orgList.first().login))
-                                        OrgRowTarget.List -> { showOrgs = true }
-                                    }
-                                }
                                 MenuRow(R.drawable.oc_code_square, "Gists", g.sponsors, count = u.publicGists) {
                                     nav.push(Screen.Gists(login))
-                                }
-                                MenuRow(R.drawable.oc_pulse, tr("动态"), g.accent) {
-                                    nav.push(Screen.Activity(login))
                                 }
                                 MenuRow(R.drawable.oc_table, tr("项目"), g.success) {
                                     nav.push(Screen.Projects(ProjectOwnerKind.User, login))
                                 }
                             }
                         }
-                    }
-                    if (isSelf) item {
-                        Card(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp)) { Column(Modifier.padding(14.dp)) {
-                            Text(tr("账号信息"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = g.fg)
-                            Spacer(Modifier.height(6.dp))
-                            Info(tr("套餐"), u.plan?.name ?: "-")
-                            Info(tr("私有仓库"), trf("{0} 个自有 / {1} 个总计", u.ownedPrivateRepos ?: 0, u.totalPrivateRepos ?: 0))
-                            Info(tr("磁盘占用"), u.diskUsage?.let { fmtSize(it * 1024) } ?: "-")
-                            Info(tr("两步验证"), if (u.twoFactorAuthentication == true) tr("已开启") else tr("未开启"))
-                            Info(tr("注册于"), fmtDate(u.createdAt))
-                        } }
                     }
                     item { Spacer(Modifier.height(24.dp)) }
                 }
@@ -478,14 +463,6 @@ fun orgRowTarget(isSelf: Boolean, orgCount: Int): OrgRowTarget = when {
 }
 
 @Composable
-private fun Info(k: String, v: String) {
-    Row(Modifier.padding(vertical = 3.dp)) {
-        Text(k, fontSize = 13.sp, color = Gh.c.fgMuted, modifier = Modifier.width(80.dp))
-        Text(v, fontSize = 13.sp, color = Gh.c.fg)
-    }
-}
-
-@Composable
 private fun ProfileHeader(
     u: User,
     isSelf: Boolean,
@@ -500,16 +477,23 @@ private fun ProfileHeader(
     val g = Gh.c
     val nav = LocalNav.current
     val ctx = rememberCtx()
-    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Avatar(u.avatarUrl, 72.dp)
+            if (u.avatarUrl.isNotBlank()) {
+                Avatar(u.avatarUrl, 76.dp, Modifier.clip(CircleShape).clickable { ImageViewer.open(u.avatarUrl, u.login) }, contentDescription = u.login)
+            } else {
+                Box(Modifier.size(76.dp).background(g.canvasSubtle, CircleShape), contentAlignment = Alignment.Center) {
+                    Text(u.login.take(1).uppercase(), fontSize = 28.sp, fontWeight = FontWeight.SemiBold, color = g.fgMuted)
+                }
+            }
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
-                if (!u.name.isNullOrBlank()) Text(u.name, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(u.login, fontSize = 18.sp, color = g.fgMuted)
-                    if (u.siteAdmin) { Spacer(Modifier.width(6.dp)); Pill("Staff", g.done) }
+                val name = u.name?.trim()?.takeUnless { it.isBlank() || it.equals(u.login, true) }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                    Text(name ?: u.login, fontSize = 22.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
+                    if (u.siteAdmin) Pill("Staff", g.done)
                 }
+                if (name != null) Text("@${u.login}", fontSize = 15.sp, color = g.fgMuted)
                 if (status != null && !status.isEmpty) {
                     Spacer(Modifier.height(6.dp))
                     Row(
@@ -523,7 +507,7 @@ private fun ProfileHeader(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         if (status.displayEmoji.isNotBlank()) Text(status.displayEmoji, fontSize = 13.sp)
-                        if (!status.message.isNullOrBlank()) Text(status.message, fontSize = 12.sp, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (!status.message.isNullOrBlank()) Text(status.message, Modifier.weight(1f, fill = false), fontSize = 12.sp, color = g.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (status.indicatesLimitedAvailability) Pill(tr("忙碌"), g.attention)
                     }
                 } else if (isSelf && onEditStatus != null) {
@@ -537,44 +521,42 @@ private fun ProfileHeader(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text("💬", fontSize = 12.sp)
+                        Oc(R.drawable.oc_comment, g.fgMuted, 13.dp)
                         Text(tr("设置状态"), fontSize = 12.sp, color = g.fgMuted)
                     }
                 }
             }
+            if (isSelf) OcButton(R.drawable.oc_pencil, { nav.push(Screen.EditProfile) }, g.fgMuted, description = tr("编辑资料"))
         }
         if (!u.bio.isNullOrBlank()) {
             Spacer(Modifier.height(12.dp))
             MdText(u.bio, fontSize = 15.sp)
         }
-        Spacer(Modifier.height(10.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            // 公司、位置、网址、邮箱都可能有很长的值，折行显示而不是省略
+        FlowRow(
+            Modifier.fillMaxWidth().padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
             val wrap = Int.MAX_VALUE
-            u.company?.takeIf { it.isNotBlank() }?.let { IconText(R.drawable.oc_organization, it, g.fg, maxLines = wrap) }
-            u.location?.takeIf { it.isNotBlank() }?.let { IconText(R.drawable.oc_location, it, g.fg, maxLines = wrap) }
-            u.blog?.takeIf { it.isNotBlank() }?.let { b ->
-                val u = if (b.startsWith("http")) b else "https://$b"
-                IconText(R.drawable.oc_link, b, g.accent, Modifier.clickable { ExternalLinkDialog.show(u, b) }, bold = true, maxLines = wrap)
+            u.company?.takeIf { it.isNotBlank() }?.let { IconText(R.drawable.oc_organization, it, maxLines = wrap) }
+            u.location?.takeIf { it.isNotBlank() }?.let { IconText(R.drawable.oc_location, it, maxLines = wrap) }
+            u.blog?.takeIf { it.isNotBlank() }?.let { blog ->
+                val url = if (blog.startsWith("http")) blog else "https://$blog"
+                IconText(R.drawable.oc_link, blog, g.accent, Modifier.clickable { openHtmlLink(ctx, nav, url, blog) }, maxLines = wrap)
             }
-            u.email?.takeIf { it.isNotBlank() }?.let { IconText(R.drawable.oc_mail, it, g.fg, Modifier.clickable { ctx.copy(it) }, maxLines = wrap) }
-            u.twitterUsername?.takeIf { it.isNotBlank() }?.let { IconText(R.drawable.oc_mention, "@$it", g.fg) }
+            u.email?.takeIf { it.isNotBlank() }?.let { IconText(R.drawable.oc_mail, it, g.accent, Modifier.clickable { ctx.copy(it) }, maxLines = wrap) }
+            u.twitterUsername?.takeIf { it.isNotBlank() }?.let { IconText(R.drawable.oc_mention, it) }
         }
-        Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Oc2(R.drawable.oc_people)
-            // 计数是可点的小文字，扩展到 48dp 的触摸区域
-            Text(fmtCount(u.followers), Modifier.minimumInteractiveComponentSize().clickable { nav.push(Screen.Users(UserKind.Followers, u.login)) },
-                fontWeight = FontWeight.SemiBold, color = g.fg, fontSize = 14.sp)
-            Text(tr(" 关注者"), color = g.fgMuted, fontSize = 14.sp)
-            Spacer(Modifier.width(12.dp))
-            Box(Modifier.width(1.dp).height(12.dp).background(g.borderMuted))
-            Spacer(Modifier.width(12.dp))
-            Text(fmtCount(u.following), Modifier.minimumInteractiveComponentSize().clickable { nav.push(Screen.Users(UserKind.Following, u.login)) },
-                fontWeight = FontWeight.SemiBold, color = g.fg, fontSize = 14.sp)
-            Text(tr(" 关注中"), color = g.fgMuted, fontSize = 14.sp)
+        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            val cell = Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
+            val divider = Modifier.width(1.dp).height(26.dp).background(g.borderMuted)
+            StatCell(fmtCount(u.publicRepos), tr("公开仓库"), cell.clickable { nav.push(Screen.Repos(RepoKind.User, u.login)) })
+            Spacer(divider)
+            StatCell(fmtCount(u.followers), tr("关注者"), cell.clickable { nav.push(Screen.Users(UserKind.Followers, u.login)) })
+            Spacer(divider)
+            StatCell(fmtCount(u.following), tr("关注中"), cell.clickable { nav.push(Screen.Users(UserKind.Following, u.login)) })
         }
-        Spacer(Modifier.height(10.dp))
         ProfileDetailsCard(u, isSelf = isSelf)
         if (!isSelf) {
             Spacer(Modifier.height(12.dp))
@@ -589,7 +571,27 @@ private fun ProfileHeader(
     }
 }
 
-/** 个人主页 / 他人主页的「详细信息」可收起卡片：位于关注数下方、关注按钮与 README 上方。 */
+@Composable
+private fun ProfileCardHeader(icon: Int, title: String, expanded: Boolean, toggle: () -> Unit, trailing: @Composable () -> Unit = {}) {
+    val colors = Gh.c
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(200),
+        label = "profile-chevron",
+    )
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = toggle).padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Oc(icon, colors.fgMuted, 16.dp)
+        Text(title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = colors.fg,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        trailing()
+        Oc(R.drawable.oc_chevron_down, colors.fgMuted, 16.dp, Modifier.graphicsLayer { rotationZ = chevronRotation },
+            contentDescription = if (expanded) tr("收起") else tr("展开"))
+    }
+}
+
 @Composable
 internal fun ProfileDetailsCard(u: User, isSelf: Boolean, initiallyExpanded: Boolean = false) {
     val g = Gh.c
@@ -599,72 +601,10 @@ internal fun ProfileDetailsCard(u: User, isSelf: Boolean, initiallyExpanded: Boo
     val span = remember(days) { days?.let(::fmtRegistrationSpan) }
     val createdDate = remember(u.createdAt) { fmtDate(u.createdAt) }
     val updatedDate = remember(u.updatedAt) { fmtDate(u.updatedAt) }
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(200),
-        label = "profile-details-chevron",
-    )
     Card(Modifier.fillMaxWidth()) {
         Column {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    Modifier
-                        .size(26.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(g.accent.copy(alpha = 0.12f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    com.mobilegh.ui.components.Oc(R.drawable.oc_info, g.accent, 14.dp)
-                }
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(tr("详细信息"), fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, color = g.fg)
-                        if (days != null) {
-                            Text(
-                                trf("已注册 {0} 天", days),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = g.accent,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(g.accent.copy(alpha = 0.10f))
-                                    .padding(horizontal = 6.dp, vertical = 1.dp),
-                            )
-                        }
-                    }
-                    if (!expanded && (createdDate.isNotEmpty() || u.id > 0)) {
-                        Spacer(Modifier.height(2.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (createdDate.isNotEmpty()) {
-                                Text(trf("注册于 {0}", createdDate), fontSize = 11.5.sp, color = g.fgMuted, maxLines = 1)
-                            }
-                            if (createdDate.isNotEmpty() && u.id > 0) {
-                                Box(Modifier.width(1.dp).height(10.dp).background(g.borderMuted))
-                            }
-                            if (u.id > 0) {
-                                Text("ID ${u.id}", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, color = g.fgMuted, maxLines = 1)
-                            }
-                        }
-                    }
-                }
-                Text(if (expanded) tr("收起") else tr("展开"), fontSize = 12.sp, color = g.accent, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.width(4.dp))
-                com.mobilegh.ui.components.Oc(
-                    R.drawable.oc_chevron_down,
-                    g.accent,
-                    14.dp,
-                    modifier = Modifier.graphicsLayer { rotationZ = chevronRotation },
-                )
+            ProfileCardHeader(R.drawable.oc_info, tr("详细信息"), expanded, { expanded = !expanded }) {
+                if (!expanded && days != null) Text(trf("已注册 {0} 天", days), color = g.fgMuted, fontSize = 12.sp)
             }
             AnimatedVisibility(
                 visible = expanded,
@@ -686,7 +626,6 @@ internal fun ProfileDetailsCard(u: User, isSelf: Boolean, initiallyExpanded: Boo
                             ProfileMetricTile(
                                 label = tr("公开仓库"),
                                 value = fmtCount(u.publicRepos),
-                                hint = if (isSelf && (u.totalPrivateRepos ?: 0) > 0) trf("+{0} 私有", u.totalPrivateRepos!!) else null,
                                 modifier = Modifier.weight(1f).fillMaxHeight(),
                             )
                             ProfileMetricTile(
@@ -753,6 +692,16 @@ internal fun ProfileDetailsCard(u: User, isSelf: Boolean, initiallyExpanded: Boo
                                 }
                             }
                             if (isSelf) {
+                                val owned = u.ownedPrivateRepos
+                                val total = u.totalPrivateRepos
+                                if (owned != null || total != null) {
+                                    val counts = when {
+                                        owned == null -> total.toString()
+                                        total == null -> trf("{0} 个自有", owned)
+                                        else -> trf("{0} 个自有 / {1} 个总计", owned, total)
+                                    }
+                                    ProfileDetailRow(R.drawable.oc_repo, tr("私有仓库"), counts)
+                                }
                                 u.plan?.name?.takeIf { it.isNotBlank() }?.let { plan ->
                                     ProfileDetailRow(R.drawable.oc_star, tr("套餐"), plan)
                                 }
@@ -815,15 +764,13 @@ private fun ProfileDetailRow(
     ) {
         com.mobilegh.ui.components.Oc(icon, g.fgMuted, 13.dp)
         Spacer(Modifier.width(7.dp))
-        Text(label, fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.width(68.dp), maxLines = 1)
+        Text(label, fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.width(84.dp))
         Text(
             value,
             fontSize = 12.5.sp,
             fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
             fontWeight = FontWeight.Medium,
             color = g.fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
         if (onCopy != null) {
@@ -831,12 +778,6 @@ private fun ProfileDetailRow(
             com.mobilegh.ui.components.Oc(R.drawable.oc_copy, g.accent, 13.dp)
         }
     }
-}
-
-@Composable
-private fun Oc2(icon: Int) {
-    com.mobilegh.ui.components.Oc(icon, Gh.c.fgMuted, 14.dp)
-    Spacer(Modifier.width(4.dp))
 }
 
 @Composable
@@ -898,9 +839,7 @@ fun OrgScreen(login: String) {
                 if (isAdmin) add(MenuAction(tr("编辑组织信息")) { nav.push(Screen.EditOrg(login)) })
                 add(MenuAction(tr("成员")) { nav.push(Screen.Users(UserKind.Members, login)) })
                 add(MenuAction(tr("项目")) { nav.push(Screen.Projects(ProjectOwnerKind.Org, login)) })
-                add(MenuAction(tr("复制链接")) { ctx.copy("https://github.com/$login") })
-                add(MenuAction(tr("分享")) { ctx.share("https://github.com/$login") })
-                add(MenuAction(tr("在浏览器打开")) { ctx.openBrowser("https://github.com/$login") })
+                addLinkActions(ctx, "https://github.com/orgs/$login")
             })
         },
     ) { pad ->
@@ -931,7 +870,7 @@ fun OrgScreen(login: String) {
                         o?.location?.takeIf { it.isNotBlank() }?.let { IconText(R.drawable.oc_location, it, maxLines = Int.MAX_VALUE) }
                         o?.blog?.takeIf { it.isNotBlank() }?.let { b ->
                             val u = if (b.startsWith("http")) b else "https://$b"
-                            IconText(R.drawable.oc_link, b, g.accent, Modifier.clickable { ExternalLinkDialog.show(u, b) }, maxLines = Int.MAX_VALUE)
+                            IconText(R.drawable.oc_link, b, g.accent, Modifier.clickable { openHtmlLink(ctx, nav, u, b) }, maxLines = Int.MAX_VALUE)
                         }
                     }
                     Spacer(Modifier.height(10.dp))
@@ -1059,25 +998,7 @@ private fun ProfileReadmeCard(login: String, readme: LoadedReadme, zoom: ReadmeZ
         Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
     ) {
         Column {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 46.dp)
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                com.mobilegh.ui.components.Oc(R.drawable.oc_book, g.fgMuted, 16.dp)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "$login / README.md",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp,
-                    color = g.fg,
-                    modifier = Modifier.weight(1f),
-                )
+            ProfileCardHeader(R.drawable.oc_book, "$login / README.md", expanded, { expanded = !expanded }) {
                 if (expanded && zoom.scale > 1.02f) {
                     Row(
                         modifier = Modifier
@@ -1096,25 +1017,12 @@ private fun ProfileReadmeCard(login: String, readme: LoadedReadme, zoom: ReadmeZ
                             color = g.accent,
                         )
                     }
-                    Spacer(Modifier.width(8.dp))
                 }
-                Text(if (expanded) tr("收起") else tr("展开"), fontSize = 12.sp, color = g.accent)
             }
             if (expanded) {
                 HDivider()
-                Box(Modifier.fillMaxWidth()) {
-                    ReadmeChunkZoomBox(zoom, "profile-readme", Modifier.padding(14.dp)) {
-                        HtmlView(readme.html, baseUrl = baseUrl, linkedImagesOpenLink = true)
-                    }
-                    if (zoom.scale > 1.02f) {
-                        ReadmeZoomResetPill(
-                            scale = zoom.scale,
-                            onReset = zoom::reset,
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(12.dp),
-                        )
-                    }
+                ReadmeChunkZoomBox(zoom, "profile-readme", Modifier.padding(14.dp)) {
+                    HtmlView(readme.html, baseUrl = baseUrl, linkedImagesOpenLink = true)
                 }
             }
         }

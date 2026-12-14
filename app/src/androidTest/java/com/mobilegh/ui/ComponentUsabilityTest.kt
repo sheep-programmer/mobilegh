@@ -96,8 +96,8 @@ class ComponentUsabilityTest {
         compose.onNodeWithText(labels.first()).assertIsSelected()
     }
 
-    @Test fun repositoryMenuShowsAllElevenActionsWhenTheyFit() {
-        val labels = listOf("刷新", "复制链接", "分享", "在浏览器打开", "克隆地址…", "下载源码 zip",
+    @Test fun repositoryMenuShowsAllActionsWhenTheyFit() {
+        val labels = listOf("刷新", "复制链接", "分享", "克隆地址…", "下载源码 zip",
             "加入 Star 列表…", "保存到稍后阅读", "加入收藏", "生成仓库名片图", "仓库设置")
         compose.setContent {
             MobileGhTheme {

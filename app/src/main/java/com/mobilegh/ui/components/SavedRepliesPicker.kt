@@ -56,7 +56,6 @@ internal fun savedRepliesSettingsUrl(webBase: String = Net.loginBase): String =
 @Composable
 fun SavedRepliesPicker(onDismiss: () -> Unit, onPick: (SavedReply) -> Unit) {
     val g = Gh.c
-    val ctx = rememberCtx()
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var replies by remember { mutableStateOf(listOf<SavedReply>()) }
@@ -122,7 +121,7 @@ fun SavedRepliesPicker(onDismiss: () -> Unit, onPick: (SavedReply) -> Unit) {
             }
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
                 GhButton(tr("管理保存的回复"), icon = R.drawable.oc_link_external) {
-                    ctx.openBrowser(savedRepliesSettingsUrl())
+                    ExternalLinkDialog.show(savedRepliesSettingsUrl(), tr("管理保存的回复"))
                 }
             }
         }

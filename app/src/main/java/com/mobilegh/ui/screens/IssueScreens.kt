@@ -127,11 +127,11 @@ import com.mobilegh.ui.components.StateBadge
 import com.mobilegh.ui.components.copy
 import com.mobilegh.ui.components.escapeHtml
 import com.mobilegh.ui.components.issueState
-import com.mobilegh.ui.components.openBrowser
+import com.mobilegh.ui.components.addLinkActions
+import com.mobilegh.ui.components.ExternalLinkDialog
 import com.mobilegh.ui.components.parsePatch
 import com.mobilegh.ui.components.relTime
 import com.mobilegh.ui.components.rememberCtx
-import com.mobilegh.ui.components.share
 import com.mobilegh.ui.components.sizedAvatar
 import com.mobilegh.ui.components.toast
 import com.mobilegh.ui.components.MdText
@@ -443,7 +443,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                             if (access.changeState) {
                                 add(MenuAction(tr("关闭 Pull Request"), danger = true, enabled = canClose) {
                                     stateChange = StateChange(
-                                        tr("关闭 Pull Request？"), tr("关闭"), tr("关闭后仍可在网页或 App 中重新开启。"), danger = true,
+                                        tr("关闭 Pull Request？"), tr("关闭"), tr("关闭后仍可重新开启。"), danger = true,
                                     ) { GitHub.setPullState(owner, name, number, false) }
                                 })
                             }
@@ -478,12 +478,12 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                         if (open) {
                             if (access.changeState) {
                                 add(MenuAction(tr("关闭（已完成）"), danger = true, enabled = canClose) {
-                                    stateChange = StateChange(tr("关闭 Issue？"), tr("关闭"), tr("关闭后仍可在网页或 App 中重新开启。"), danger = true) {
+                                    stateChange = StateChange(tr("关闭 Issue？"), tr("关闭"), tr("关闭后仍可重新开启。"), danger = true) {
                                         GitHub.setIssueState(owner, name, number, false, "completed")
                                     }
                                 })
                                 add(MenuAction(tr("关闭（不计划）"), danger = true, enabled = canClose) {
-                                    stateChange = StateChange(tr("关闭 Issue？"), tr("关闭"), tr("关闭后仍可在网页或 App 中重新开启。"), danger = true) {
+                                    stateChange = StateChange(tr("关闭 Issue？"), tr("关闭"), tr("关闭后仍可重新开启。"), danger = true) {
                                         GitHub.setIssueState(owner, name, number, false, "not_planned")
                                     }
                                 })
@@ -515,9 +515,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                         ctx.toast(if (isSaved) tr("已移出稍后阅读") else tr("已保存到稍后阅读"))
                     })
                 }
-                add(MenuAction(tr("复制链接")) { ctx.copy(url) })
-                add(MenuAction(tr("分享")) { ctx.share(url) })
-                add(MenuAction(tr("在浏览器打开")) { ctx.openBrowser(url) })
+                addLinkActions(ctx, url)
             })
         },
         bottomBar = {
@@ -848,7 +846,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
     }
     if (copilotUnavailable) GhDialog(tr("无法指派给 Copilot"), { copilotUnavailable = false }, confirm = tr("查看文档"), onConfirm = {
         copilotUnavailable = false
-        ctx.openBrowser(CopilotAssign.DOCS_URL)
+        ExternalLinkDialog.show(CopilotAssign.DOCS_URL)
     }) {
         Text(
             tr("此仓库未启用 Copilot 编程助手，或你的账号暂无使用权限。需要 Copilot Pro、Pro+、Business 或 Enterprise 订阅；组织仓库还需管理员在策略中启用 Copilot 编程助手。"),

@@ -1,5 +1,6 @@
 package com.mobilegh.nav
 
+import com.mobilegh.data.ProjectOwnerKind
 import com.mobilegh.data.SearchType
 import java.net.URI
 import java.net.URLDecoder
@@ -11,7 +12,7 @@ object Links {
         "new", "pulls", "issues", "sponsors", "about", "pricing", "enterprise", "collections", "events", "search",
         "codespaces", "dashboard", "account", "apps", "site", "security", "customer-stories", "readme", "team",
         "contact", "join", "signup", "password_reset", "copilot", "github-copilot", "resources", "solutions", "stars",
-        "oauth", "sessions", "organizations", "orgs", "404", "user-attachments", "assets",
+        "oauth", "sessions", "organizations", "orgs", "users", "404", "user-attachments", "assets",
     )
 
     /** 安全页面里应用支持的三类告警；其余子页（如 advisories）交给浏览器 */
@@ -23,6 +24,7 @@ object Links {
     private val shortRepo = Regex("^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$")
     private val markdownLink = Regex("^\\[[^]\\r\\n]*]\\(([^\\s()]+)\\)$")
     private val lineFragment = Regex("L(\\d{1,7})(?:-L?(\\d{1,7}))?")
+    private val stepFragment = Regex("step:([1-9]\\d{0,8})(?::\\d+)?")
     /** 页面内定位锚点：Issue / PR 评论（issuecomment-）与 PR 审查（pullrequestreview-） */
     private val commentFragment = Regex("(?:issuecomment|pullrequestreview)-(\\d{1,19})")
     private val linksInText = Regex(
@@ -47,14 +49,11 @@ object Links {
     fun inputLink(text: String, activeApiHost: String = "api.github.com"): InputLink? {
         val raw = normalizeInput(text) ?: return null
         val full = raw.substringBefore('#')
-        // 搜索链接的关键词在查询参数里，要保留；其余链接丢掉 ?tab= 之类的会话参数
-        (route(full) as? Screen.Search)?.let { return InputLink(full, it) }
         val url = full.substringBefore('?')
-        // 只保留决定定位的片段（评论锚点、代码行号、PR 审查评论），其余如 #top 之类的页内锚点仍然丢弃
-        val positional = raw.contains('#') && positionalFragment(raw)
-        val withFragment = if (positional) url + "#" + raw.substringAfter('#') else url
-        // 返回的 url 会被交给 receive 再次解析（外部打开时就是这样），所以它必须带着片段
-        return fromInput(withFragment, activeApiHost)?.let { InputLink(withFragment, it) }
+        val target = fromInput(raw, activeApiHost) ?: return null
+        val base = if (full != url && route(full, activeApiHost) != route(url, activeApiHost)) full else url
+        val result = if ('#' in raw && positionalFragment(raw)) base + "#" + raw.substringAfter('#') else base
+        return InputLink(result, target)
     }
 
     fun sharedLink(text: String): InputLink? =
@@ -181,6 +180,7 @@ object Links {
         // 片段只在这里解析：路径解析本身不关心片段
         return when (screen) {
             is Screen.Blob -> screen.copy(lines = lineRange(url))
+            is Screen.JobLog -> stepNumber(url)?.let { screen.copy(stepNumber = it) } ?: screen
             is Screen.IssueDetail ->
                 // PR 的行内审查评论（#discussion_rN）在文件变更页里，直接进入那里
                 if (screen.isPull && fragmentOf(url)?.startsWith("discussion_r") == true) Screen.PullFiles(screen.owner, screen.name, screen.number)
@@ -191,9 +191,11 @@ object Links {
 
     private fun fragmentOf(url: String): String? = runCatching { URI(url.trim()).rawFragment }.getOrNull()
 
+    private fun stepNumber(url: String): Int? = fragmentOf(url)?.let { stepFragment.matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() }
+
     /** 决定定位位置的片段：评论锚点、代码行号、PR 行内审查评论 */
     private fun positionalFragment(url: String): Boolean =
-        commentAnchor(url) != null || lineRange(url) != null || fragmentOf(url)?.startsWith("discussion_r") == true
+        commentAnchor(url) != null || lineRange(url) != null || stepNumber(url) != null || fragmentOf(url)?.startsWith("discussion_r") == true
 
     /** `#issuecomment-123` 或 `#pullrequestreview-123` 里的 id（两者都是 Issue 讨论串里的一条）；没有或格式不对时返回 null */
     fun commentAnchor(url: String): Long? {
@@ -249,9 +251,41 @@ object Links {
 
     private fun web(u: URI, segs: List<String>): Screen? {
         if (segs.isEmpty()) return null
-        if (segs[0] == "orgs" && segs.size >= 2) return segs[1].takeIf(ownerPattern::matches)?.let(Screen::Org)
+        if (segs.size == 1) when (segs[0]) {
+            "notifications" -> return Screen.Notifications
+            "trending" -> return Screen.Trending
+            "issues", "pulls" -> {
+                val pulls = segs[0] == "pulls"
+                val query = queryParams(u)["q"]?.trim().orEmpty()
+                return if (query.isEmpty()) Screen.MyIssues(pulls) else Screen.Search(if (pulls) SearchType.PR else SearchType.ISSUE, query)
+            }
+        }
+        if (segs[0] == "orgs" || segs[0] == "users") {
+            val login = segs.getOrNull(1)?.takeIf(ownerPattern::matches) ?: return null
+            val org = segs[0] == "orgs"
+            return when (segs.getOrNull(2)) {
+                null -> if (org) Screen.Org(login) else Screen.Profile(login)
+                "people" -> if (org) Screen.Users(UserKind.Members, login) else null
+                "repositories" -> Screen.Repos(if (org) RepoKind.Org else RepoKind.User, login)
+                "projects" -> {
+                    val number = segs.getOrNull(3)?.toIntOrNull()?.takeIf { it > 0 }
+                    if (segs.size > 3 && number == null) return null
+                    val view = if (segs.getOrNull(4) == "views") segs.getOrNull(5)?.toIntOrNull()?.takeIf { it > 0 } else null
+                    Screen.Projects(if (org) ProjectOwnerKind.Org else ProjectOwnerKind.User, login, number = number, view = view)
+                }
+                else -> null
+            }
+        }
         if (segs[0].lowercase() in reserved || !ownerPattern.matches(segs[0])) return null
-        if (segs.size == 1) return Screen.Profile(segs[0])
+        if (segs.size == 1) return when (queryParams(u)["tab"]) {
+            "followers" -> Screen.Users(UserKind.Followers, segs[0])
+            "following" -> Screen.Users(UserKind.Following, segs[0])
+            "repositories" -> Screen.Repos(RepoKind.User, segs[0])
+            "stars" -> Screen.Repos(RepoKind.Starred, segs[0])
+            "projects" -> Screen.Projects(ProjectOwnerKind.User, segs[0])
+            "achievements" -> Screen.Achievements(segs[0])
+            else -> Screen.Profile(segs[0])
+        }
         val repo = repository(segs[0], segs[1]) ?: return null
         val o = repo.owner
         val r = repo.name
@@ -269,7 +303,8 @@ object Links {
             "pulls" -> listScreen(u, o, r, pulls = true)
             // 提交链接可能带 .patch / .diff 后缀，SHA 本身不含点
             "commit" -> segs.getOrNull(3)?.substringBefore('.')?.takeIf { it.isNotEmpty() }?.let { Screen.CommitDetail(o, r, it) }
-            "commits" -> Screen.Commits(o, r, segs.getOrNull(3))
+            "commits" -> Screen.Commits(o, r, segs.getOrNull(3), segs.drop(4).joinToString("/").ifBlank { null },
+                author = queryParams(u)["author"]?.takeIf(ownerPattern::matches))
             // blob / tree / raw 的「分支 + 路径」由 BlobScreen 解析（分支名可能含 /）
             "blob", "raw" -> if (segs.size >= 4) Screen.Blob(o, r, segs.drop(3).joinToString("/")) else Screen.Repo(o, r)
             "tree" -> if (segs.size >= 4) Screen.Blob(o, r, segs.drop(3).joinToString("/")) else Screen.Repo(o, r)
@@ -279,34 +314,60 @@ object Links {
                 "tag" -> segs.drop(4).joinToString("/").takeIf { it.isNotEmpty() }?.let { Screen.Releases(o, r, it) } ?: Screen.Releases(o, r)
                 "download" -> segs.getOrNull(4)?.let { Screen.Releases(o, r, it) } ?: Screen.Releases(o, r)
                 "latest" -> Screen.Releases(o, r, "latest")
+                "new" -> Screen.EditRelease(o, r)
                 else -> Screen.Releases(o, r)
             }
             "tags" -> Screen.Releases(o, r)
-            "actions" -> if (segs.getOrNull(3) == "runs") {
-                val runId = segs.getOrNull(4)?.toLongOrNull()
-                if (runId != null) {
-                    if (segs.getOrNull(5) == "job") {
-                        val jId = segs.getOrNull(6)?.toLongOrNull()
-                        if (jId != null) Screen.JobLog(o, r, jId, title = "Job #$jId", runId = runId) else Screen.RunDetail(o, r, runId)
-                    } else Screen.RunDetail(o, r, runId)
-                } else Screen.Actions(o, r)
-            } else Screen.Actions(o, r)
+            "actions" -> actions(o, r, segs.drop(3))
+            "runs" -> actions(o, r, listOf("jobs") + segs.drop(3))
             "stargazers" -> Screen.Users(UserKind.Stargazers, o, r)
             "watchers" -> Screen.Users(UserKind.Watchers, o, r)
             "network", "forks" -> Screen.Repos(RepoKind.Forks, o, r)
             "branches" -> Screen.Branches(o, r)
-            "graphs", "pulse" -> Screen.Insights(o, r)
+            "graphs" -> if (segs.getOrNull(3) == "contributors") Screen.Contributors(o, r) else Screen.Insights(o, r)
+            "pulse" -> Screen.Insights(o, r)
+            "contributors" -> Screen.Contributors(o, r)
+            "activity" -> Screen.Pushes(o, r)
+            "rules" -> Screen.BranchRules(o, r, segs.getOrNull(3)?.toLongOrNull()?.takeIf { it > 0 })
+            "projects" -> Screen.Projects(ProjectOwnerKind.Repo, o, r)
             "discussions" -> segs.getOrNull(3)?.toIntOrNull()?.let { Screen.DiscussionDetail(o, r, it) } ?: Screen.Discussions(o, r)
             "compare" -> segs.getOrNull(3)?.split("...", limit = 2)?.takeIf { it.size == 2 && it.all(String::isNotBlank) }?.let { Screen.Compare(o, r, it[0], it[1]) } ?: Screen.Compare(o, r)
             "wiki" -> wiki(o, r, segs.drop(3))
-            // 安全页面的告警列表在应用内；仓库设置只有根页面在应用内，子页面交给浏览器
             "security" -> if (segs.size == 3 || segs[3] in securityPages) Screen.SecurityAlerts(o, r) else null
-            "settings" -> if (segs.size == 3) Screen.RepoSettings(o, r) else null
+            "settings" -> when (segs.drop(3).joinToString("/")) {
+                "" -> Screen.RepoSettings(o, r)
+                "access", "collaboration" -> Screen.Collaborators(o, r)
+                "branches", "rules", "rulesets" -> Screen.BranchRules(o, r)
+                "actions", "actions/general" -> Screen.ActionsSettings(o, r)
+                "actions/runners" -> Screen.ActionsSettings(o, r, ActionsSettingsSection.Runners)
+                "secrets/actions" -> Screen.ActionsSettings(o, r, ActionsSettingsSection.Secrets)
+                "variables/actions" -> Screen.ActionsSettings(o, r, ActionsSettingsSection.Variables)
+                else -> null
+            }
             // 合并队列页（/owner/repo/queue）：应用内列出队列中的 PR，不再落到仓库首页
             "queue" -> if (segs.size == 3) Screen.MergeQueue(o, r) else null
-            "projects", "milestone", "milestones", "labels", "files" -> null
-            else -> Screen.Repo(o, r)
+            else -> null
         }
+    }
+
+    private fun actions(owner: String, name: String, path: List<String>): Screen {
+        val id = path.getOrNull(1)?.toLongOrNull()?.takeIf { it > 0 }
+        when (path.firstOrNull()) {
+            "runs" -> if (id != null) {
+                val job = path.getOrNull(3)?.toLongOrNull()?.takeIf { it > 0 }
+                if (path.getOrNull(2) == "job" && job != null) return Screen.JobLog(owner, name, job, "Job #$job", id)
+                return Screen.RunDetail(owner, name, id)
+            }
+            "jobs" -> if (id != null) {
+                val step = if (path.getOrNull(2) == "steps") path.getOrNull(3)?.toIntOrNull()?.takeIf { it > 0 } else null
+                return Screen.JobLog(owner, name, id, "Job #$id", stepNumber = step ?: 0)
+            }
+            "workflows" -> return Screen.Actions(owner, name, path.getOrNull(1)?.takeIf {
+                it.isNotBlank() && it != "." && it != ".." && '/' !in it && '\\' !in it
+            })
+            "caches" -> return Screen.ActionsSettings(owner, name, ActionsSettingsSection.Caches)
+        }
+        return Screen.Actions(owner, name)
     }
 
     /** Wiki 页面在应用内打开；新建、编辑、历史等操作页仍交给浏览器 */
@@ -325,16 +386,22 @@ object Links {
         val r = repo.name
         return when (segs.getOrNull(3)) {
             null -> Screen.Repo(o, r)
-            "issues" -> segs.getOrNull(4)?.toIntOrNull()?.let { Screen.IssueDetail(o, r, it, false) }
-            "pulls" -> segs.getOrNull(4)?.toIntOrNull()?.let { Screen.IssueDetail(o, r, it, true) }
-            "commits" -> segs.getOrNull(4)?.let { Screen.CommitDetail(o, r, it) }
+            "issues", "pulls" -> {
+                val pulls = segs[3] == "pulls"
+                if (segs.size == 4) Screen.Issues(o, r, pulls)
+                else segs[4].toIntOrNull()?.let { Screen.IssueDetail(o, r, it, pulls) }
+            }
+            "commits" -> segs.getOrNull(4)?.let { Screen.CommitDetail(o, r, it) } ?: Screen.Commits(o, r, null)
+            "rulesets" -> Screen.BranchRules(o, r, segs.getOrNull(4)?.toLongOrNull()?.takeIf { it > 0 })
             "releases" -> when (segs.getOrNull(4)) {
                 "tags" -> segs.drop(5).joinToString("/").takeIf { it.isNotEmpty() }?.let { Screen.Releases(o, r, it) } ?: Screen.Releases(o, r)
                 "latest" -> Screen.Releases(o, r, "latest")
                 // /releases/{id}：通知里的 Release 使用数字 id
                 else -> segs.getOrNull(4)?.toLongOrNull()?.let { Screen.Releases(o, r, releaseId = it) } ?: Screen.Releases(o, r)
             }
-            "actions" -> Screen.Actions(o, r)
+            "actions" -> actions(o, r, segs.drop(4))
+            "contributors" -> Screen.Contributors(o, r)
+            "discussions" -> segs.getOrNull(4)?.toIntOrNull()?.let { Screen.DiscussionDetail(o, r, it) } ?: Screen.Discussions(o, r)
             else -> Screen.Repo(o, r)
         }
     }

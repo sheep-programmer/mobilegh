@@ -48,6 +48,10 @@ class Loader<T>(private val scope: CoroutineScope, private val block: suspend (f
     var refreshing by mutableStateOf(false)
     var silentRefreshing by mutableStateOf(false)
         private set
+    internal var silentErrorCode by mutableStateOf<Int?>(null)
+        private set
+    internal var silentErrorMessage by mutableStateOf<String?>(null)
+        private set
     /** 每次请求成功完成（无论数据是否变化）加一，供调用方记录“已确认到最新”的时间点 */
     var successVersion by mutableIntStateOf(0)
         private set
@@ -102,6 +106,8 @@ class Loader<T>(private val scope: CoroutineScope, private val block: suspend (f
                 if (canPublish()) {
                     data = result
                     populated = true
+                    silentErrorCode = null
+                    silentErrorMessage = null
                     successVersion++
                     if (version != null) slot.save(result, version)
                 }
@@ -116,8 +122,13 @@ class Loader<T>(private val scope: CoroutineScope, private val block: suspend (f
                         data = null
                     }
                     if (!silentRefreshing || removed) {
+                        silentErrorCode = null
+                        silentErrorMessage = null
                         httpErrorCode = code
                         error = e.friendly()
+                    } else {
+                        silentErrorCode = code ?: -1
+                        silentErrorMessage = e.friendly()
                     }
                 }
             } finally {
@@ -132,6 +143,8 @@ class Loader<T>(private val scope: CoroutineScope, private val block: suspend (f
         job?.cancel()
         data = value
         populated = true
+        silentErrorCode = null
+        silentErrorMessage = null
         if (persist) cache?.save(value)
         error = null
         httpErrorCode = null
@@ -337,6 +350,7 @@ class Pager<T>(
     internal fun loadCached(
         slot: BrowseSlot<BrowsePages<T>>?,
         fetchAfter: (suspend (String?, Boolean) -> PagerPage<T>)? = null,
+        verifyCached: Boolean = false,
         fallback: (() -> PagerRestore<T>?)? = null,
     ) {
         cache = slot
@@ -348,7 +362,7 @@ class Pager<T>(
             return PagerRestore(saved.items, saved.pages, saved.ended) {
                 knownTotalPages = saved.totalPages
                 metadata = saved.metadata
-                stale = slot.stale(snapshot)
+                stale = verifyCached || slot.stale(snapshot)
             }
         }
         val memory = slot.peek()
@@ -589,12 +603,13 @@ internal inline fun <reified T> rememberBrowsePager(
     group: String,
     pageSize: Int = 30,
     cacheKey: String = key,
+    verifyCached: Boolean = false,
     noinline fetchPage: (suspend (page: Int, force: Boolean) -> PagerPage<T>)? = null,
     noinline fetchAfter: (suspend (cursor: String?, force: Boolean) -> PagerPage<T>)? = null,
     noinline fetch: suspend (page: Int, force: Boolean) -> List<T> = { _, _ -> error(tr("Pager 缺少数据源")) },
 ): Pager<T> = retain(key) { entry ->
     Pager(entry.scope, pageSize, fetchPage = fetchPage, fetch = fetch).also {
-        it.loadCached(BrowseCache.slot<BrowsePages<T>>(group, cacheKey), fetchAfter)
+        it.loadCached(BrowseCache.slot<BrowsePages<T>>(group, cacheKey), fetchAfter, verifyCached)
     }
 }
 

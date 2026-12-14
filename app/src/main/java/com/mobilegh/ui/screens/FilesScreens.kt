@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -99,15 +100,15 @@ import com.mobilegh.ui.components.MoreMenu
 import com.mobilegh.ui.components.TranslationMoreMenu
 import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.OcButton
-import com.mobilegh.ui.components.ExternalLinkDialog
+import com.mobilegh.ui.components.openHtmlLink
 import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.Pill
+import com.mobilegh.ui.components.ReadmeZoomResetPill
 import com.mobilegh.ui.components.ZoomImage
 import com.mobilegh.ui.components.copy
 import com.mobilegh.ui.components.fmtDateTime
 import com.mobilegh.ui.components.fmtSize
 import com.mobilegh.ui.components.highlightLines
-import com.mobilegh.ui.components.openBrowser
 import com.mobilegh.ui.components.downloadFile
 import com.mobilegh.ui.components.relTime
 import com.mobilegh.ui.components.rememberCtx
@@ -123,10 +124,16 @@ import com.mobilegh.i18n.trc
 import com.mobilegh.i18n.trf
 
 internal val IMAGE_EXT = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif")
-private val MD_EXT = setOf("md", "markdown", "mdown", "mkd", "rst", "adoc", "asciidoc", "org", "textile")
+private val MARKDOWN_EXT = setOf("md", "markdown", "mdown", "mkd")
+private val MD_EXT = MARKDOWN_EXT + setOf("rst", "adoc", "asciidoc", "org", "textile")
 private val BINARY_EXT = setOf("zip", "jar", "apk", "aab", "so", "dll", "exe", "bin", "pdf", "gz", "tgz", "xz", "7z", "rar", "woff", "woff2", "ttf", "otf", "mp3", "mp4", "mov", "class", "dex", "keystore", "jks", "psd", "o", "a", "dylib")
 
 internal fun ext(path: String) = path.substringAfterLast('/').substringAfterLast('.', "").lowercase()
+
+private fun isReadmeFile(path: String) =
+    path.substringAfterLast('/').substringBefore('.').equals("README", ignoreCase = true)
+
+internal fun isZoomableMarkdown(path: String) = ext(path) in MARKDOWN_EXT
 
 internal fun fileCommitMessage(commit: com.mobilegh.data.Commit?): String =
     commit?.commit?.message?.lineSequence()?.firstOrNull()?.trim().orEmpty()
@@ -407,7 +414,7 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                                 "dir" -> nav.push(Screen.Files(owner, name, c.path, ref))
                                 "submodule" -> {
                                     val u = c.htmlUrl
-                                    if (u != null) com.mobilegh.nav.Links.route(u)?.let(nav::pushLink) ?: ExternalLinkDialog.show(u, c.name)
+                                    if (u != null) openHtmlLink(ctx, nav, u, c.name)
                                     else ctx.toast(tr("该子模块未提供目标地址"))
                                 }
                                 else -> nav.push(Screen.FileView(owner, name, c.path, ref))
@@ -490,6 +497,14 @@ internal fun blobPermalink(owner: String, name: String, ref: String?, path: Stri
 
 @Composable
 fun FileViewScreen(owner: String, name: String, path: String, ref: String?, lines: IntRange? = null) {
+    val positionKey = readingPositionKey("FILE", owner, name, "${readingPositionRef(ref)}:$path")
+    key(LocalEntry.current, positionKey) {
+        FileViewContent(owner, name, path, ref, lines, positionKey)
+    }
+}
+
+@Composable
+private fun FileViewContent(owner: String, name: String, path: String, ref: String?, lines: IntRange?, positionKey: String) {
     val nav = LocalNav.current
     val ctx = rememberCtx()
     val g = Gh.c
@@ -500,7 +515,7 @@ fun FileViewScreen(owner: String, name: String, path: String, ref: String?, line
     // 私有仓库的 raw 地址需要令牌，浏览器里打不开；改用 github.com 的 /raw/ 入口，靠网页登录态访问
     val rawWebUrl = "https://github.com/$owner/$name/raw/${ref ?: "HEAD"}/${com.mobilegh.data.Api.encodePath(path)}"
     val group = repoGroup(owner, name)
-    val body = retain("file:${g.dark}") { entry ->
+    val body = retain("file:$positionKey:${g.dark}") { entry ->
         fun render(text: String): FileBody = when {
             e in MD_EXT -> FileBody.Html(text, "")
             text.take(8000).contains('\u0000') -> FileBody.Binary
@@ -533,15 +548,20 @@ fun FileViewScreen(owner: String, name: String, path: String, ref: String?, line
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var currentMatchIndex by rememberSaveable { mutableIntStateOf(0) }
-    val source = retain("src:$mdSource:${g.dark}") { entry ->
+    fun toggleMarkdownSource() {
+        mdSource = !mdSource
+        if (!mdSource) searchOpen = false
+    }
+    val loadSource = mdSource
+    val source = retain("src:$positionKey:$loadSource:${g.dark}") { entry ->
         fun render(text: String) = text to highlightLines(text, "x.txt", sc)
         val codec = BrowseCodec<Pair<String, List<AnnotatedString>>?>(
             { Api.plain.encodeToString(it?.first) },
             { render(Api.plain.decodeFromString<String>(it)) },
         )
         Loader(entry.scope) { force ->
-            if (mdSource) render(GitHub.fileRaw(owner, name, path, ref, force)) else null
-        }.cached(if (mdSource) BrowseCache.slot(group, browseKey("source", ref, path, g.dark), codec) else null).also { it.load() }
+            if (loadSource) render(GitHub.fileRaw(owner, name, path, ref, force)) else null
+        }.cached(if (loadSource) BrowseCache.slot(group, browseKey("source", ref, path, g.dark), codec) else null).also { it.load() }
     }
     // 仓库信息除了决定能否写入，下载还要用两样：isPrivate 决定走哪个主机（私有的
     // github.com/…/raw/… 带 Token 实测 404，公开的正常 302，所以私有只能走 raw 主机带凭据），
@@ -561,9 +581,15 @@ fun FileViewScreen(owner: String, name: String, path: String, ref: String?, line
         (repo.successVersion == 0 && Net.visibilityPending(owner, name))
     // 可见性未知时不能猜成公开，否则私有文件地址会被送给公共镜像且不带凭据。
     val downloadReady = repo.data != null
+    val zoom = if (body.data is FileBody.Html && !mdSource && isZoomableMarkdown(path)) {
+        rememberMarkdownFileZoom(positionKey)
+    } else null
     Page(
         fileName, subtitle = "${ref ?: tr("默认分支")}  $path",
         translationInMenu = body.data is FileBody.Html && !mdSource,
+        floating = {
+            if (zoom != null) ReadmeZoomResetPill(scale = zoom.scale, onReset = zoom::reset)
+        },
         actions = {
             val b = body.data
             val editable = canPush && ((b is FileBody.Code && b.text.length <= RepoWrite.MAX_EDIT_BYTES) || b is FileBody.Html)
@@ -587,7 +613,7 @@ fun FileViewScreen(owner: String, name: String, path: String, ref: String?, line
             if (b is FileBody.Html) {
                 OcButton(
                     if (mdSource) R.drawable.oc_book else R.drawable.oc_code,
-                    { mdSource = !mdSource },
+                    { toggleMarkdownSource() },
                     tint = if (mdSource) g.accent else g.fg,
                     description = if (mdSource) tr("查看渲染") else tr("查看原始源码"),
                 )
@@ -618,7 +644,7 @@ fun FileViewScreen(owner: String, name: String, path: String, ref: String?, line
                 }
                 if (b is FileBody.Html) {
                     add(MenuAction(if (mdSource) tr("查看渲染") else tr("查看原始源码"), icon = if (mdSource) R.drawable.oc_book else R.drawable.oc_code) {
-                        mdSource = !mdSource
+                        toggleMarkdownSource()
                     })
                 }
                 if (b is FileBody.Code || (b is FileBody.Html && mdSource)) {
@@ -760,20 +786,24 @@ fun FileViewScreen(owner: String, name: String, path: String, ref: String?, line
                             else -> com.mobilegh.ui.components.Loading()
                         }
                     } else {
-                        val positionKey = readingPositionKey("FILE", owner, name, "${readingPositionRef(ref)}:$path")
-                        val scrollState = rememberEntryScrollState(positionKey)
-                        val scope = androidx.compose.runtime.rememberCoroutineScope()
-                        val density = androidx.compose.ui.platform.LocalDensity.current
-                        Column(Modifier.fillMaxSize().verticalScrollWithBar(scrollState).padding(top = 12.dp)) {
-                            HtmlView(
-                                b.html,
-                                readingPositionKey = positionKey,
-                                baseUrl = "https://github.com/$owner/$name/blob/$downloadRef/${path.split('/').joinToString("/") { android.net.Uri.encode(it) }}",
-                                linkedImagesOpenLink = path.substringAfterLast('/').substringBefore('.').equals("README", ignoreCase = true),
-                                onAnchor = { y ->
-                                    scope.launch { scrollState.animateScrollTo(with(density) { (y + 12).dp.roundToPx() }) }
-                                },
-                            )
+                        val baseUrl = "https://github.com/$owner/$name/blob/$downloadRef/${path.split('/').joinToString("/") { android.net.Uri.encode(it) }}"
+                        if (zoom != null) {
+                            MarkdownFilePreview(b.html, baseUrl, downloadRef, positionKey, zoom, linkedImagesOpenLink = isReadmeFile(path))
+                        } else {
+                            val scrollState = rememberEntryScrollState(positionKey)
+                            val scope = androidx.compose.runtime.rememberCoroutineScope()
+                            val density = androidx.compose.ui.platform.LocalDensity.current
+                            Column(Modifier.fillMaxSize().verticalScrollWithBar(scrollState).padding(top = 12.dp)) {
+                                HtmlView(
+                                    b.html,
+                                    readingPositionKey = positionKey,
+                                    baseUrl = baseUrl,
+                                    linkedImagesOpenLink = isReadmeFile(path),
+                                    onAnchor = { offset ->
+                                        scope.launch { scrollState.animateScrollTo(with(density) { (offset + 12).dp.roundToPx() }) }
+                                    },
+                                )
+                            }
                         }
                     }
                 }

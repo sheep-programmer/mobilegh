@@ -418,7 +418,7 @@ object Api {
             try {
                 if (routeChange.isCompleted || !current()) return@firstAvailableRead null
                 val direct = send(request.newBuilder().url(OFFICIAL_API_BASE + path).build())
-                if (direct.code in 200..299) {
+                if (direct.code in 200..299 || (direct.code == 304 && request.header("If-None-Match") != null)) {
                     if (current() && route == Net.mirrorGeneration && !routeChange.isCompleted)
                         apiProxyBypassUntil = System.currentTimeMillis() + API_PROXY_BYPASS_MS
                     direct
@@ -481,8 +481,8 @@ object Api {
      * 大体积 JSON（如统计接口，约 28 MB）：不把 body 整个读成字符串，而是把输入流交给 [parse] 逐段解析。
      * 204 返回 null；202（GitHub 仍在计算）和其他非 2xx 抛出 [ApiException]。
      */
-    suspend fun <T : Any> streamJson(path: String, force: Boolean = false, parse: (InputStream) -> T): T? {
-        return execute(path, buildApiRequest("GET", path, force = force)) { response ->
+    suspend fun <T : Any> streamJson(path: String, force: Boolean = false, headers: Map<String, String> = emptyMap(), parse: (InputStream) -> T): T? {
+        return execute(path, buildApiRequest("GET", path, force = force, headers = headers)) { response ->
             when (response.code) {
                 204 -> null
                 202 -> throw ApiException(202, tr("GitHub 仍在计算，请稍后重试"))

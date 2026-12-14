@@ -56,7 +56,6 @@ import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.data.Achievement
 import com.mobilegh.data.AchievementText
-import com.mobilegh.data.Api
 import com.mobilegh.data.GitHub
 import com.mobilegh.data.ListedRepository
 import com.mobilegh.data.LocalStarList
@@ -98,7 +97,7 @@ import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.Pill
 import com.mobilegh.ui.components.RepoItem
 import com.mobilegh.ui.components.SectionTitle
-import com.mobilegh.ui.components.openBrowser
+import com.mobilegh.nav.RepoKind
 import com.mobilegh.ui.components.rememberCtx
 import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.CancellationException
@@ -136,33 +135,33 @@ fun SyncAchievements(login: String, loader: com.mobilegh.nav.Loader<List<Achieve
 }
 
 @Composable
-fun AchievementsStrip(login: String, self: Boolean) {
-    val loader = rememberLoader("ach-public:${login.lowercase(Locale.ROOT)}") { force -> Web.achievements(login, self, force) }
+internal fun rememberAchievements(login: String): com.mobilegh.nav.Loader<List<Achievement>> {
+    val loader = rememberLoader("ach-public:${login.lowercase(Locale.ROOT)}") { force ->
+        Web.achievements(login, login.equals(Session.login, true), force)
+    }
     SyncAchievements(login, loader)
-    var picked by remember { mutableStateOf<Achievement?>(null) }
+    return loader
+}
+
+@Composable
+internal fun AchievementsStrip(login: String, badges: List<Achievement>) {
+    if (badges.isEmpty()) return
+    val nav = LocalNav.current
+    var picked by remember(login) { mutableStateOf<Achievement?>(null) }
     Column {
-        SectionTitle(tr("成就"), trailing = { Text(tr("公开主页"), fontSize = 12.sp, color = Gh.c.fgMuted) })
-        when {
-            loader.data == null && loader.error != null -> Text(
-                tr("暂时无法读取成就，点击重试"), color = Gh.c.fgMuted, fontSize = 12.sp,
-                modifier = Modifier.fillMaxWidth().clickable { loader.load(true) }.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-            loader.data == null -> Loading(Modifier.fillMaxWidth().height(56.dp))
-            loader.data!!.isEmpty() -> Text(
-                tr("公开主页未显示成就，隐藏的成就无法读取。"), color = Gh.c.fgMuted, fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-            else -> Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                loader.data!!.forEach { badge ->
-                    AchievementBadge(badge, Modifier.clickable { picked = badge })
-                }
-                picked?.let { badge -> AchievementDetailDialog(badge, login) { picked = null } }
+        SectionTitle(tr("成就")) {
+            SectionActionChip(tr("查看全部")) { nav.push(Screen.Achievements(login)) }
+        }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            badges.forEach { badge ->
+                AchievementBadge(badge, Modifier.clickable { picked = badge })
             }
         }
     }
+    picked?.let { badge -> AchievementDetailDialog(badge, login) { picked = null } }
 }
 
 @Composable
@@ -193,20 +192,18 @@ internal fun AchievementBadge(badge: Achievement, modifier: Modifier = Modifier)
 
 @Composable
 fun AchievementsScreen(login: String) {
-    val ctx = rememberCtx()
     val self = login.equals(Session.login, true)
-    val badges = rememberLoader("ach-public:${login.lowercase(Locale.ROOT)}") { force -> Web.achievements(login, self, force) }
-    SyncAchievements(login, badges)
+    val badges = rememberAchievements(login)
     var picked by remember { mutableStateOf<Achievement?>(null) }
     Page(if (self) tr("我的成就") else tr("成就"), subtitle = login, actions = {
-        OcButton(R.drawable.oc_link_external, { ctx.openBrowser("https://github.com/${Api.encodePath(login)}?tab=achievements") }, description = tr("在浏览器打开"))
+        OcButton(R.drawable.oc_sync, { badges.refresh() }, description = tr("刷新"))
     }) { pad ->
         LoadBox(badges, Modifier.padding(pad).fillMaxSize()) { data ->
             val listState = rememberLazyListState()
             ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(16.dp)) {
                 item { Text(tr("公开主页的徽章、等级和倍数"), color = Gh.c.fgMuted, fontSize = 13.sp) }
-                if (data.isEmpty()) emptyItem(listState, tr("公开主页尚未显示成就；隐藏的徽章无法读取"), R.drawable.oc_verified, tr("在 GitHub 查看")) {
-                    ctx.openBrowser("https://github.com/${Api.encodePath(login)}?tab=achievements")
+                if (data.isEmpty()) emptyItem(listState, tr("公开主页尚未显示成就；隐藏的徽章无法读取"), R.drawable.oc_verified, tr("重新加载")) {
+                    badges.refresh()
                 }
                 else item {
                     FlowRow(Modifier.fillMaxWidth().padding(top = 20.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalArrangement = Arrangement.spacedBy(24.dp), maxItemsInEachRow = 3) {
@@ -284,7 +281,7 @@ private fun StarListsContent(login: String, generation: Int, onGitHub: () -> Uni
                 MenuAction(tr("编辑列表"), enabled = !saving) { editing = selected; editorOpen = true },
                 MenuAction(tr("删除列表"), danger = true, enabled = !saving) { deleting = selected },
             ))
-        } else OcButton(R.drawable.oc_link_external, { ctx.openBrowser("https://github.com/${Api.encodePath(login)}?tab=stars") }, description = tr("在浏览器打开"))
+        } else OcButton(R.drawable.oc_star, { nav.push(Screen.Repos(RepoKind.Starred, login)) }, description = tr("Star 的仓库"))
     }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             if (selectedId == null && self) Segmented(listOf("GitHub", tr("本机")), 1, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), enabled = !saving) { if (it == 0) onGitHub() }
@@ -807,7 +804,7 @@ private fun GitHubListsContent(login: String, generation: Int, initialListId: St
                         item(key = "list-footer") {
                             when {
                                 loading -> Loading(Modifier.fillMaxWidth().height(40.dp))
-                                detail.limited -> Text(trf("已达 {0} 个仓库的显示上限，请在网页中继续查看。", UserListsClient.MAX_DETAIL_ITEMS), Modifier.padding(16.dp), color = Gh.c.fgMuted, fontSize = 12.sp)
+                                detail.limited -> Text(trf("仅显示前 {0} 个仓库。", UserListsClient.MAX_DETAIL_ITEMS), Modifier.padding(16.dp), color = Gh.c.fgMuted, fontSize = 12.sp)
                                 detail.hasMore -> LaunchedEffect(detail.loaded, detail.hasMore) {
                                     // 尾部一旦进入组合（即滑到底）就继续拉下一页
                                     if (detail.hasMore && !detail.loading && !saving) detail.loadMore()
@@ -918,11 +915,9 @@ private fun VisibilityOption(
     }
 }
 
-/** 徽章详情：本地显示徽章图、等级、倍数、说明和解锁历史；网页按钮保留给需要完整页面的时候。 */
 @Composable
 internal fun AchievementDetailDialog(badge: Achievement, login: String, onDismiss: () -> Unit) {
     val g = Gh.c
-    val ctx = rememberCtx()
     val tier = when (badge.tier) {
         "bronze" -> tr("铜级")
         "silver" -> tr("银级")
@@ -971,7 +966,6 @@ internal fun AchievementDetailDialog(badge: Achievement, login: String, onDismis
                 detail.error != null -> InlineError(trf("说明加载失败：{0}", detail.error!!), Modifier.fillMaxWidth()) { detail.refresh() }
                 else -> Loading(Modifier.fillMaxWidth().height(48.dp))
             }
-            GhButton(tr("在浏览器打开"), icon = R.drawable.oc_link_external) { ctx.openBrowser("https://github.com/${Api.encodePath(login)}?achievement=${Api.q(badge.slug)}&tab=achievements") }
         }
     }
 }

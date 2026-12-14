@@ -9,7 +9,13 @@ internal data class CommitGraphRow(
     val incoming: List<Int>,
     val passing: List<Int>,
     val outgoing: List<Int>,
-)
+) {
+    val lastLane = maxOf(lane, incoming.lastOrNull() ?: 0, passing.lastOrNull() ?: 0, outgoing.maxOrNull() ?: 0)
+
+    fun gutterDp(pitch: Float): Float = 28f + lastLane * pitch
+}
+
+internal fun graphPitchDp(laneCount: Int) = minOf(11f, 40f / (laneCount - 1).coerceAtLeast(1))
 
 internal class CommitGraph(commits: List<Commit>, continueParents: Boolean) {
     val rows = LinkedHashMap<String, CommitGraphRow>()

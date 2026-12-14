@@ -38,6 +38,9 @@ internal sealed interface StargazerPage {
 
 internal data class WatcherPage(val users: List<User>, val nextCursor: String?)
 
+@kotlinx.serialization.Serializable
+internal data class ReadmeBody(val html: String, val etag: String? = null)
+
 /**
  * 邀请变更的进程内状态：接受 / 拒绝在应用级作用域执行，返回上一页不会取消请求；
  * 同时共享待处理/已处理的邀请键，通知首页、通知页和邀请页立即同步。
@@ -281,10 +284,17 @@ object GitHub {
 
     private fun List<Repo>.track() = onEach { if (it.isPrivate) Net.markPrivate(it.fullName) }
 
-    suspend fun readme(o: String, n: String, ref: String?, force: Boolean = false): String? = try {
-        Api.text("${r(o, n)}/readme" + (ref?.let { "?ref=${Api.q(it)}" } ?: ""), Api.HTML, force)
-    } catch (e: ApiException) {
-        if (e.code == 404) null else throw e
+    suspend fun readme(o: String, n: String, ref: String?, force: Boolean = false): String? =
+        readmeBody(o, n, ref, force, null)?.html
+
+    internal suspend fun readmeBody(owner: String, name: String, ref: String?, force: Boolean, cached: ReadmeBody?): ReadmeBody? {
+        val path = "${r(owner, name)}/readme" + (ref?.let { "?ref=${Api.q(it)}" } ?: "")
+        val validator = cached?.etag?.takeUnless { it.isBlank() || MediaProxy.hasExpiredToken(cached.html) }
+        val headers = if (validator == null) emptyMap() else mapOf("If-None-Match" to validator)
+        val response = Api.call("GET", path, accept = Api.HTML, force = force, headers = headers)
+        if (response.code == 404) return null
+        if (response.code == 304 && validator != null) return cached
+        return ReadmeBody(Api.ensureOk(response).body, response.headers["ETag"])
     }
 
     suspend fun contents(o: String, n: String, path: String, ref: String?, force: Boolean): List<Content> {
@@ -554,7 +564,7 @@ object GitHub {
 
     /** 贡献者数（含匿名贡献者，与网页 Contributors 计数一致）。 */
     suspend fun contributorCount(o: String, n: String, force: Boolean = false): Int =
-        countList("${r(o, n)}/contributors?anon=1&per_page=1&page=1", force)
+        ContributionStats.contributorCount(Api.call("GET", "${r(o, n)}/contributors?anon=1&per_page=1&page=1", force = force))
 
     /** 讨论功能是否开启及开放中的讨论数。未开启讨论或未授权时返回 false 与 0。 */
     suspend fun discussionInfo(o: String, n: String, force: Boolean = false): Pair<Boolean, Int> {
@@ -1036,10 +1046,22 @@ object GitHub {
         })
 
     // ---------------- Actions ----------------
-    suspend fun runs(o: String, n: String, workflowId: Long?, page: Int, force: Boolean) =
-        Api.get<Runs>((if (workflowId != null) "${r(o, n)}/actions/workflows/$workflowId/runs" else "${r(o, n)}/actions/runs") + "?per_page=$PER&page=$page", force).workflowRuns
+    suspend fun runs(o: String, n: String, workflow: String?, page: Int, force: Boolean): List<Run> {
+        val path = workflow?.let { "/workflows/${Api.encodePath(it)}" }.orEmpty()
+        return Api.get<Runs>("${r(o, n)}/actions$path/runs?per_page=$PER&page=$page", force).workflowRuns
+    }
     suspend fun run(o: String, n: String, id: Long, force: Boolean) = Api.get<Run>("${r(o, n)}/actions/runs/$id", force)
-    suspend fun jobs(o: String, n: String, runId: Long, force: Boolean) = Api.get<Jobs>("${r(o, n)}/actions/runs/$runId/jobs?per_page=100", force).jobs
+    suspend fun jobs(o: String, n: String, runId: Long, force: Boolean): List<Job> {
+        val path = "${r(o, n)}/actions/runs/$runId/jobs?per_page=100"
+        val jobs = mutableListOf<Job>()
+        var page = 1
+        do {
+            val result = Api.get<Jobs>(if (page == 1) path else "$path&page=$page", force)
+            jobs.addAll(result.jobs)
+            page++
+        } while (result.jobs.size == 100 && jobs.size < result.totalCount)
+        return jobs.distinctBy(Job::id)
+    }
     suspend fun artifacts(o: String, n: String, runId: Long, force: Boolean) = Api.get<Artifacts>("${r(o, n)}/actions/runs/$runId/artifacts", force).artifacts
     suspend fun rerun(o: String, n: String, runId: Long, failedOnly: Boolean, enableDebugLogging: Boolean = false) {
         WorkflowRerun.request(runId, failedOnly, enableDebugLogging).let {
@@ -1056,7 +1078,34 @@ object GitHub {
     suspend fun reviewDeployments(input: DeploymentReviewInput, approve: Boolean) =
         DeploymentReviews.reviewDeployments(input, approve)
     suspend fun job(o: String, n: String, jobId: Long, force: Boolean = false) = Api.get<Job>("${r(o, n)}/actions/jobs/$jobId", force)
-    suspend fun jobLog(o: String, n: String, jobId: Long) = Api.text("${r(o, n)}/actions/jobs/$jobId/logs", force = true)
+    suspend fun jobLog(o: String, n: String, jobId: Long): String {
+        val response = Api.ensureOk(Api.call("GET", "${r(o, n)}/actions/jobs/$jobId/logs", force = true))
+        if (response.code == 202 || response.code == 204) throw ApiException(response.code, tr("日志正在生成"))
+        return response.body
+    }
+
+    internal suspend fun actionLogTail(owner: String, name: String, jobId: Long, step: Int?): String? {
+        val suffix = if (step == null) "" else "/steps/$step"
+        val path = "${r(owner, name)}/actions/jobs/$jobId$suffix/logs"
+        suspend fun read(headers: Map<String, String>) = Api.streamJson(path, force = true, headers = headers) { input ->
+            val buffer = CharArray(8192)
+            val tail = StringBuilder()
+            val reader = input.bufferedReader()
+            while (true) {
+                val length = reader.read(buffer)
+                if (length < 0) break
+                tail.append(buffer, 0, length)
+                if (tail.length > 16384) tail.delete(0, tail.length - 8192)
+            }
+            tail.toString().trimEnd().takeLast(8192)
+        }?.takeIf { it.isNotBlank() }
+        return try {
+            read(mapOf("Range" to "bytes=-8192"))
+        } catch (failure: ApiException) {
+            if (failure.code != 416) throw failure
+            read(emptyMap())
+        }
+    }
     suspend fun workflows(o: String, n: String, force: Boolean) = Api.get<Workflows>("${r(o, n)}/actions/workflows?per_page=100", force).workflows
     suspend fun dispatch(o: String, n: String, workflowId: Long, ref: String, inputs: Map<String, String> = emptyMap()) =
         Api.exec("POST", "${r(o, n)}/actions/workflows/$workflowId/dispatches", buildJsonObject {

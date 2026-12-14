@@ -256,6 +256,26 @@ class BrowseCacheTest {
         assertEquals(1, calls)
     }
 
+    @Test fun failedLivePollKeepsStepsAndClearsTheStaleSignalOnRecovery() = runBlocking {
+        val slot = BrowseStore(folder.root).slot(group, "job", codec)
+        var limited = true
+        val loader = Loader(this) {
+            if (limited) throw ApiException(429, "limited")
+            "step 19"
+        }.cached(slot, verifyCached = true)
+        loader.accept("step 18", persist = false)
+        loader.load()
+        waitFor { !loader.silentRefreshing }
+        assertEquals("step 18", loader.data)
+        assertEquals(429, loader.silentErrorCode)
+        assertNull(loader.error)
+        limited = false
+        loader.load(true)
+        waitFor { !loader.silentRefreshing }
+        assertEquals("step 19", loader.data)
+        assertNull(loader.silentErrorCode)
+    }
+
     @Test fun pullRefreshReplacesSilentWorkAndReportsFailureWithoutClearingContent() = runBlocking {
         val slot = BrowseStore(folder.root).slot(group, "readme", codec)
         slot.save("cached")
@@ -329,6 +349,24 @@ class BrowseCacheTest {
         waitFor { !pager.loading }
         assertEquals(listOf(null to true, "next" to false), requests)
         assertEquals(listOf("new", "one"), pager.items.toList())
+    }
+
+    @Test fun livePagesRevalidateEvenFreshSnapshotsWithoutClearingRows() = runBlocking {
+        val slot = BrowseStore(folder.root).slot(group, "runs", BrowseCodec(serializer<BrowsePages<String>>()))
+        slot.save(BrowsePages(listOf("queued"), 1, true, 1))
+        val release = CompletableDeferred<Unit>()
+        val pager = Pager(this, 30) { page, force ->
+            check(page == 1 && force)
+            release.await()
+            listOf("in_progress")
+        }
+        pager.loadCached(slot, verifyCached = true)
+        assertEquals(listOf("queued"), pager.items.toList())
+        assertTrue(pager.silentRefreshing)
+        assertFalse(pager.loading || pager.refreshing)
+        release.complete(Unit)
+        waitFor { !pager.silentRefreshing }
+        assertEquals(listOf("in_progress"), pager.items.toList())
     }
 
     @Test fun failedPullKeepsCachedPagesAndRetryRemainsVisible() = runBlocking {

@@ -281,6 +281,39 @@ class UserListsTest {
         assertEquals(0, mutations)
     }
 
+    @Test fun pickerPreservesConcurrentMembershipsWithoutRereadingTheCatalog() = runBlocking {
+        val catalog = listOf(GitHubStarList("mine", "Tools", "", false, "tools", alice.login, 0))
+        val requests = mutableListOf<String>()
+        val api = client { query, variables ->
+            requests += query.substringBefore('(')
+            when {
+                "MobileGHRepositoryLists" in query -> repositoryLists(listOf(listNode("other")))
+                "MobileGHSetListMemberships" in query -> confirmed(variables)
+                else -> error("Unexpected catalog request")
+            }
+        }
+        val latest = api.memberships(alice, "mona", "repo")
+        val result = api.editPicker(alice, "mona", "repo", catalog, mapOf("mine" to true), false) { latest }
+        assertEquals(setOf("other", "mine"), result.memberships)
+        assertEquals(listOf("query MobileGHRepositoryLists", "mutation MobileGHSetListMemberships"), requests)
+        requests.clear()
+        val unchanged = api.editPicker(alice, "mona", "repo", catalog, mapOf("mine" to false), false) { null }
+        assertEquals(setOf("other"), unchanged.memberships)
+        assertEquals(listOf("query MobileGHRepositoryLists"), requests)
+    }
+
+    @Test fun pickerRejectsUnownedListsAndAddingAfterUnstar() {
+        val list = GitHubStarList("mine", "Tools", "", false, "tools", alice.login, 0)
+        val api = client { _, _ -> error("Should not send a mutation") }
+        val latest = RepositoryListMemberships("R_target", true, emptyList(), emptySet())
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { api.editPicker(alice, "mona", "repo", listOf(list.copy(owner = "someone")), mapOf("mine" to true), false) { latest } }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { api.editPicker(alice, "mona", "repo", listOf(list), mapOf("mine" to true), false) { latest.copy(starred = false) } }
+        }
+    }
+
     @Test fun unstarredRepositoriesCannotBeAddedButCanBeRemoved() {
         var mutated = false
         val api = client { query, vars ->

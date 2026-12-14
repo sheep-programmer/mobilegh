@@ -22,6 +22,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,7 +65,6 @@ import com.mobilegh.ui.components.copy
 import com.mobilegh.ui.components.DiffModeToggle
 import com.mobilegh.ui.components.diffLines
 import com.mobilegh.ui.components.fmtDateTime
-import com.mobilegh.ui.components.openBrowser
 import com.mobilegh.ui.components.parsePatch
 import com.mobilegh.ui.components.relTime
 import com.mobilegh.ui.components.rememberCtx
@@ -84,11 +84,14 @@ fun CommitsScreen(owner: String, name: String, ref: String?, path: String?, auth
     var picking by remember { mutableStateOf(false) }
     val currentRef = selectedRef
     val historyKey = browseKey("commits", currentRef, path, author, since, until)
-    val pager = rememberBrowsePager(historyKey, repoGroup(owner, name)) { page, force ->
-        GitHub.commits(owner, name, currentRef, path, page, force, author, since, until)
+    val pager = rememberBrowsePager(historyKey, repoGroup(owner, name), verifyCached = author != null) { page, force ->
+        GitHub.commits(owner, name, currentRef, path, page, force || (author != null && page == 1), author, since, until)
     }
     val branches = rememberBranchRefs(owner, name)
     val tags = rememberTagRefs(owner, name)
+    if (tags.canLoadMore && tags.error == null && tags.committedPages < pager.committedPages + 1) {
+        LaunchedEffect(tags, tags.committedPages) { tags.loadMore() }
+    }
     val branchNames = remember(branches.items.toList()) { branches.items.groupBy({ it.second }, { it.first }) }
     val tagNames = remember(tags.items.toList()) { tags.items.groupBy({ it.second }, { it.first }) }
     val filtered = path != null || author != null || since != null || until != null
@@ -137,11 +140,13 @@ fun CommitsScreen(owner: String, name: String, ref: String?, path: String?, auth
                 },
             ) { commit ->
                 val row = graph.rows[commit.sha]
+                val commitBranches = branchNames[commit.sha].orEmpty()
+                val commitTags = tagNames[commit.sha].orEmpty()
                 if (tree && row != null) {
-                    GraphCommitRow(row, graph.laneCount, commit, branchNames[commit.sha].orEmpty(), tagNames[commit.sha].orEmpty()) {
+                    GraphCommitRow(row, graph.laneCount, commit, commitBranches, commitTags) {
                         nav.push(Screen.CommitDetail(owner, name, commit.sha))
                     }
-                } else CommitRow(owner, name, commit)
+                } else CommitRow(owner, name, commit, commitBranches, commitTags)
             }
         }
     }
@@ -152,33 +157,50 @@ fun CommitsScreen(owner: String, name: String, ref: String?, path: String?, auth
 }
 
 @Composable
-fun CommitRow(owner: String, name: String, c: Commit) {
+fun CommitRow(owner: String, name: String, c: Commit, branches: List<String> = emptyList(), tags: List<String> = emptyList()) {
     val nav = LocalNav.current
     // 提交说明独占整行，作者与 SHA 放在下一行：长标题不会被 SHA 徽章挤成窄列
     Column(
         Modifier.fillMaxWidth().clickable { nav.push(Screen.CommitDetail(owner, name, c.sha)) }.padding(horizontal = 16.dp, vertical = 12.dp),
-    ) { CommitSummary(c) }
+    ) { CommitSummary(c, branches, tags) }
 }
 
 @Composable
-internal fun CommitSummary(commit: Commit) {
+internal fun CommitSummary(commit: Commit, branches: List<String> = emptyList(), tags: List<String> = emptyList(), lane: Int = 0) {
     val colors = Gh.c
+    val hasRefs = branches.isNotEmpty() || tags.isNotEmpty()
+    val author = commit.author?.login.orEmpty().ifBlank { commit.commit.author?.name.orEmpty() }
     MdText(commit.commit.message.lineSequence().first(), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2)
     Spacer(Modifier.height(6.dp))
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Avatar(commit.author?.avatarUrl, 18.dp)
+        val avatar = commit.author?.avatarUrl
+        if (avatar.isNullOrBlank()) Oc(R.drawable.oc_person, colors.fgMuted, 18.dp) else Avatar(avatar, 18.dp)
         Spacer(Modifier.width(6.dp))
         Text(
-            trf("{0} 提交于 {1}", commit.author?.login ?: commit.commit.author?.name ?: "", relTime(commit.commit.author?.date)),
+            trf("{0} 提交于 {1}", author, relTime(commit.commit.author?.date)),
             fontSize = 12.sp, color = colors.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
         )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            commit.sha.take(7),
-            Modifier.background(colors.neutralMuted, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
-            fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = colors.fg,
-        )
+        if (!hasRefs) {
+            Spacer(Modifier.width(8.dp))
+            CommitSha(commit.sha)
+        }
     }
+    if (hasRefs) {
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CommitSha(commit.sha)
+            CommitRefs(branches, tags, lane, Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun CommitSha(sha: String) {
+    Text(
+        sha.take(7),
+        Modifier.background(Gh.c.neutralMuted, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+        fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Gh.c.fg, maxLines = 1,
+    )
 }
 
 /**

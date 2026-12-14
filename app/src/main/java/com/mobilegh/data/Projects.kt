@@ -354,6 +354,23 @@ open class ProjectsClient(
     suspend fun detail(projectId: String): ProjectDetail {
         val r = read(DETAIL_QUERY, mapOf("id" to projectId))
         val node = r.data.obj("node")?.takeIf { it.str("id") != null } ?: throw r.failure(ProjectErrors.NOT_FOUND_MESSAGE)
+        return parseDetail(node)
+    }
+
+    suspend fun detail(kind: ProjectOwnerKind, login: String, number: Int): ProjectDetail {
+        require(kind != ProjectOwnerKind.Repo && number > 0)
+        val owner = if (kind == ProjectOwnerKind.Org) "organization" else "user"
+        val query = """
+            query ProjectByNumber(${'$'}login: String!, ${'$'}number: Int!) {
+                $owner(login: ${'$'}login) { projectV2(number: ${'$'}number) { $DETAIL_FIELDS } }
+            }
+        """
+        val result = read(query, mapOf("login" to login, "number" to number))
+        val node = result.data.obj(owner)?.obj("projectV2") ?: throw result.failure(ProjectErrors.NOT_FOUND_MESSAGE)
+        return parseDetail(node)
+    }
+
+    private fun parseDetail(node: JsonObject): ProjectDetail {
         return ProjectDetail(
             id = node.need("id"), number = node.int("number") ?: 0, title = node.need("title"),
             shortDescription = node.str("shortDescription"), closed = node.bool("closed") ?: false,
@@ -601,8 +618,7 @@ open class ProjectsClient(
                 ... on ProjectV2ItemFieldMilestoneValue { milestone { title } $VALUE_FIELD }
             } }
         """
-        private const val DETAIL_QUERY = """
-            query ProjectDetail(${'$'}id: ID!) { node(id: ${'$'}id) { ... on ProjectV2 {
+        private const val DETAIL_FIELDS = """
                 id number title shortDescription closed url viewerCanUpdate
                 fields(first: 50) { nodes { $FIELD_FIELDS } }
                 views(first: 20) { nodes { id number name layout filter
@@ -610,7 +626,9 @@ open class ProjectsClient(
                     verticalGroupByFields(first: 5) { nodes { ... on ProjectV2FieldCommon { id } } }
                 } }
                 items(first: $ITEMS_PAGE) { $PAGE_INFO nodes { $ITEM_FIELDS } }
-            } } }
+        """
+        private const val DETAIL_QUERY = """
+            query ProjectDetail(${'$'}id: ID!) { node(id: ${'$'}id) { ... on ProjectV2 { $DETAIL_FIELDS } } }
         """
         private const val ITEMS_QUERY = """
             query ProjectItems(${'$'}id: ID!, ${'$'}after: String) { node(id: ${'$'}id) { ... on ProjectV2 {

@@ -32,6 +32,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.semantics
@@ -78,7 +80,6 @@ import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.ui.theme.Gh
 import com.mobilegh.ui.theme.Dimens
-import com.mobilegh.ui.theme.navIndicator
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.unit.LayoutDirection
@@ -88,6 +89,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.ExperimentalMaterial3Api
 
 /** 筛选标签选项（支持图标） */
@@ -140,10 +142,13 @@ internal fun FilterOption(
     selected: Boolean,
     enabled: Boolean = true,
     icon: Int? = null,
+    modifier: Modifier = Modifier,
+    dropdown: Boolean = false,
     onClick: () -> Unit,
 ) {
     val palette = Gh.c
     FilterChip(
+        modifier = modifier,
         selected = selected,
         onClick = onClick,
         enabled = enabled,
@@ -163,6 +168,7 @@ internal fun FilterOption(
         leadingIcon = icon?.let { resource ->
             { Oc(resource, if (selected) palette.accent else palette.fgMuted, 14.dp) }
         },
+        trailingIcon = if (dropdown) ({ Oc(R.drawable.oc_chevron_down, LocalContentColor.current, 14.dp) }) else null,
         label = { Text(text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
     )
 }
@@ -874,14 +880,9 @@ fun CardDropdownMenu(
     }
 }
 
-/**
- * 「更多」菜单里统一的链接操作，顺序固定：复制链接、分享、在浏览器打开。
- * 所有页面的链接菜单都用它，避免有的有「复制链接」、有的没有。
- */
 fun MutableList<MenuAction>.addLinkActions(ctx: android.content.Context, url: String) {
     add(MenuAction(com.mobilegh.i18n.tr("复制链接"), icon = R.drawable.oc_copy) { ctx.copy(url, com.mobilegh.i18n.tr("已复制链接")) })
     add(MenuAction(com.mobilegh.i18n.tr("分享"), icon = R.drawable.oc_share_android) { ctx.share(url) })
-    add(MenuAction(com.mobilegh.i18n.tr("在浏览器打开"), icon = R.drawable.oc_globe) { ctx.openBrowser(url) })
 }
 
 @Composable
@@ -1084,7 +1085,6 @@ fun Segmented(
     }
 }
 
-/** 顶栏页签导航（对齐 GitHub 官方设计）：扁平下划线指示条，无卡片阴影，无黑底凹槽，支持横向平滑滚动 */
 @Composable
 fun GhTopTabBar(
     tabs: List<String>,
@@ -1095,6 +1095,17 @@ fun GhTopTabBar(
 ) {
     val palette = Gh.c
     val reveal = remember { BringIntoViewRequester() }
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val style = LocalTextStyle.current.copy(fontSize = 14.sp)
+    val widths = remember(tabs, measurer, style, density) {
+        tabs.map { title ->
+            val width = listOf(FontWeight.Normal, FontWeight.Bold).maxOf { weight ->
+                measurer.measure(title, style.copy(fontWeight = weight), maxLines = 1).size.width
+            }
+            with(density) { maxOf(48.dp, width.toDp() + 20.dp) }
+        }
+    }
     LaunchedEffect(selected, tabs.size) {
         if (selected in tabs.indices) reveal.bringIntoView()
     }
@@ -1105,25 +1116,18 @@ fun GhTopTabBar(
             tabs.forEachIndexed { index, title ->
                 val active = index == selected
                 val aliases = tabAliases?.getOrNull(index).orEmpty()
-                val progress by animateFloatAsState(if (active) 1f else 0f, tween(150), label = "tab-indicator")
                 Box(
                     Modifier.then(if (active) Modifier.bringIntoViewRequester(reveal) else Modifier)
+                        .width(widths[index])
                         .heightIn(min = 48.dp)
                         .selectable(selected = active, role = Role.Tab) { onSelect(index) }
-                        .drawBehind {
-                            if (progress <= 0f) return@drawBehind
-                            val width = (size.width - 8.dp.toPx()).coerceAtLeast(0f) * progress
-                            val height = 2.dp.toPx()
-                            drawRoundRect(palette.navIndicator, Offset((size.width - width) / 2, size.height - height),
-                                Size(width, height), CornerRadius(height / 2))
-                        }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         title, fontSize = 14.sp, maxLines = 1,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (active) palette.fg else palette.fgMuted,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                        color = if (active) palette.selectedTab else palette.fgMuted,
                         modifier = Modifier.semantics {
                             if (aliases.isNotEmpty()) {
                                 set(SemanticsProperties.Text, listOf(AnnotatedString(title)) + aliases.map { AnnotatedString(it) })

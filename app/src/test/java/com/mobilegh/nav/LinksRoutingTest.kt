@@ -1,5 +1,6 @@
 package com.mobilegh.nav
 
+import com.mobilegh.data.ProjectOwnerKind
 import com.mobilegh.data.SearchType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -41,7 +42,46 @@ class LinksRoutingTest {
         assertEquals(Screen.SecurityAlerts("octocat", "Hello-World"), Links.route("$repo/security/dependabot"))
         assertNull(Links.route("$repo/security/advisories"))
         assertEquals(Screen.RepoSettings("octocat", "Hello-World"), Links.route("$repo/settings"))
-        assertNull(Links.route("$repo/settings/collaboration"))
+        assertEquals(Screen.Collaborators("octocat", "Hello-World"), Links.route("$repo/settings/collaboration"))
+        assertNull(Links.route("$repo/settings/installations"))
+    }
+
+    @Test fun actionLinksKeepTheJobAndStepAcrossIncomingAndApiUrls() {
+        val base = "https://github.com/acme/app"
+        val api = "https://api.github.com/repos/acme/app/actions"
+        val target = Screen.JobLog("acme", "app", 56, "Job #56", runId = 7, stepNumber = 4)
+        val link = requireNotNull(IncomingLinks.view("$base/actions/runs/7/job/56?check_suite_focus=true#step:4:17"))
+        assertEquals(target, link.target)
+        assertEquals(target, Links.route(link.url))
+        assertEquals(target.copy(runId = 0), Links.route("$api/jobs/56/steps/4/logs"))
+        assertEquals(target.copy(runId = 0), Links.route("$base/runs/56#step:4"))
+        assertEquals(target.copy(stepNumber = 0), Links.route("$base/actions/runs/7/job/56#step:0:1"))
+        assertEquals(Screen.RunDetail("acme", "app", 7), Links.route("$api/runs/7"))
+        assertEquals(Screen.Actions("acme", "app", "ci.yml"), Links.route("$base/actions/workflows/ci.yml"))
+        assertEquals(Screen.ActionsSettings("acme", "app", ActionsSettingsSection.Runners), Links.route("$base/settings/actions/runners"))
+    }
+
+    @Test fun linkedProjectsProfilesAndContributorsOpenTheirNativeDestinations() {
+        val root = "https://github.com"
+        assertEquals(Screen.Projects(ProjectOwnerKind.User, "mona", number = 8, view = 3), Links.route("$root/users/mona/projects/8/views/3"))
+        assertEquals(Screen.Projects(ProjectOwnerKind.Org, "team", number = 4), Links.route("$root/orgs/team/projects/4"))
+        assertEquals(Screen.Projects(ProjectOwnerKind.Repo, "acme", "app"), Links.route("$root/acme/app/projects"))
+        assertEquals(Screen.Users(UserKind.Members, "team"), Links.route("$root/orgs/team/people"))
+        assertEquals(Screen.Contributors("acme", "app"), Links.route("$root/acme/app/graphs/contributors"))
+        assertEquals(Screen.Notifications, Links.route("$root/notifications"))
+        assertNull(Links.route("$root/orgs/team/sso"))
+        assertNull(Links.route("$root/users/mona/projects/-1"))
+        val targets = mapOf(
+            "mona?tab=stars" to Screen.Repos(RepoKind.Starred, "mona"),
+            "mona?tab=achievements" to Screen.Achievements("mona"),
+            "mona?tab=following" to Screen.Users(UserKind.Following, "mona"),
+            "acme/app/commits/main?author=mona" to Screen.Commits("acme", "app", "main", author = "mona"),
+        )
+        targets.forEach { (path, expected) ->
+            val link = requireNotNull(Links.sharedLink("$root/$path"))
+            assertEquals(expected, link.target)
+            assertEquals(expected, Links.fromInput(link.url))
+        }
     }
 
     @Test fun commitLinksIgnoreExtensionsAndReleaseTagsKeepTheirSlashes() {

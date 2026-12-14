@@ -2,8 +2,11 @@ package com.mobilegh.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.rememberScrollableState
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -102,17 +105,18 @@ internal class ReadmeFocus(
 private fun Modifier.readmeGestures(
     inList: Boolean,
     zoomed: () -> Boolean,
+    panOnDown: Boolean = true,
     focus: (Offset) -> ReadmeFocus?,
 ): Modifier {
     val canPan by rememberUpdatedState(zoomed)
     val locate by rememberUpdatedState(focus)
-    return pointerInput(inList) {
+    return pointerInput(inList, panOnDown) {
         val slop = viewConfiguration.touchSlop
         val padding = 24.dp.toPx()
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             if (down.isConsumed) return@awaitEachGesture
-            var anchor = if (canPan()) locate(down.position) else null
+            var anchor = if (panOnDown && canPan()) locate(down.position) else null
             var firstId = down.id
             var secondId: PointerId? = null
             var pinch: ReadmePinch? = null
@@ -163,7 +167,7 @@ private fun Modifier.readmeGestures(
 
 @Stable
 internal class ReadmeZoomState(
-    private val list: LazyListState,
+    val list: LazyListState,
     scale: Float = 1f,
     shift: Float = 0f,
 ) {
@@ -173,6 +177,15 @@ internal class ReadmeZoomState(
         private set
     var viewport: LayoutCoordinates? = null
     val sections = mutableMapOf<String, LayoutCoordinates>()
+
+    fun panBy(distance: Float): Float {
+        val width = viewport?.takeIf { it.isAttached }?.size?.width ?: return 0f
+        if (width <= 0 || scale <= 1f) return 0f
+        val visibleWidth = width / scale
+        val previous = shift
+        shift = (previous + distance / visibleWidth).coerceIn(1f - scale, 0f)
+        return (shift - previous) * visibleWidth
+    }
 
     private fun bounds(key: String): Rect? {
         val parent = viewport?.takeIf { it.isAttached } ?: return null
@@ -218,9 +231,24 @@ internal fun rememberReadmeZoom(list: LazyListState): ReadmeZoomState = remember
 ) { ReadmeZoomState(list) }
 
 @Composable
-internal fun Modifier.readmeZoomViewport(zoom: ReadmeZoomState): Modifier =
-    onGloballyPositioned { zoom.viewport = it }
-        .readmeGestures(inList = true, zoomed = { zoom.scale > 1f }, focus = zoom::focus)
+internal fun Modifier.readmeZoomViewport(zoom: ReadmeZoomState, panOnDown: Boolean = true): Modifier {
+    DisposableEffect(zoom) {
+        onDispose { zoom.viewport = null }
+    }
+    return onGloballyPositioned { zoom.viewport = it }
+        .readmeGestures(inList = true, zoomed = { zoom.scale > 1f }, panOnDown = panOnDown, focus = zoom::focus)
+}
+
+@Composable
+internal fun Modifier.markdownPan(zoom: ReadmeZoomState): Modifier {
+    val zoomed by remember(zoom) { derivedStateOf { zoom.scale > 1f } }
+    return scrollable(
+        state = rememberScrollableState(zoom::panBy),
+        orientation = Orientation.Horizontal,
+        enabled = zoomed,
+        flingBehavior = rememberDampedFlingBehavior(),
+    )
+}
 
 /**
  * 页面内 README 原位缩放容器：

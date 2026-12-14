@@ -10,6 +10,18 @@ import org.junit.Test
 class CommitGraphTest {
     private fun commit(sha: String, vararg parents: String) = Commit(sha, parents = parents.map { ShaRef(it) })
 
+    @Test fun graphReservesOnlyTheTracksCrossingEachRowAndCapsWideMerges() {
+        val parents = (1..10).map { "branch-$it" }
+        val graph = CommitGraph(listOf(commit("before", "merge"), commit("merge", *parents.toTypedArray())) +
+            parents.map { commit(it, "base") } + listOf(commit("base", "after"), commit("after")), false)
+        val pitch = graphPitchDp(graph.laneCount)
+        assertEquals(28f, graph.rows.getValue("before").gutterDp(pitch), 0.01f)
+        assertEquals(68f, graph.rows.getValue("merge").gutterDp(pitch), 0.01f)
+        assertEquals(68f, graph.rows.getValue("base").gutterDp(pitch), 0.01f)
+        assertEquals(28f, graph.rows.getValue("after").gutterDp(pitch), 0.01f)
+        assertEquals(11f, graphPitchDp(2), 0.01f)
+    }
+
     @Test fun firstParentStaysOnMainLaneAndSideLaneEndsAtTheCommonAncestor() {
         val graph = CommitGraph(listOf(
             commit("merge", "main", "topic"), commit("topic", "root"), commit("main", "root"), commit("root"),

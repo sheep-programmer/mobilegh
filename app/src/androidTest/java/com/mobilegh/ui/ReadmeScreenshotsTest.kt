@@ -28,6 +28,13 @@ import com.mobilegh.data.ListedRepository
 import com.mobilegh.data.Net
 import com.mobilegh.data.Repo
 import com.mobilegh.data.Session
+import com.mobilegh.data.History
+import com.mobilegh.data.RecentRepository
+import com.mobilegh.data.SearchFilterCodec
+import com.mobilegh.data.SearchFilters
+import com.mobilegh.data.SearchHistoryEntry
+import com.mobilegh.data.SearchQuery
+import com.mobilegh.data.SearchType
 import com.mobilegh.data.StarListAccount
 import com.mobilegh.data.StarLists
 import com.mobilegh.data.User
@@ -201,6 +208,8 @@ class ReadmeScreenshotsTest {
             p.endsWith("/branches") -> """[{"name":"main","protected":true,"commit":{"sha":"b7c9443a1f2e3d4c5b6a79880a1b2c3d4e5f6071"}},{"name":"dev","protected":false,"commit":{"sha":"a1"}}]"""
             p.endsWith("/languages") -> """{"Kotlin":812345,"Java":12000,"Shell":3000}"""
             p.endsWith("/orgs") -> "[]"
+            p == "/repos/mona/mona/readme" && accept?.contains("html") == true ->
+                "<h2>Hi, I'm Mona!</h2><p>I work on open source tools for Android developers.</p><ul><li>Kotlin and Jetpack Compose</li><li>GitHub integrations</li></ul>"
             p.endsWith("/readme") -> if (accept?.contains("html") == true) "<h1>mobilegh</h1><p>A GitHub client for Android: fast, native and in GitHub's design language.</p><ul><li>Code, issues and pull requests</li><li>Side-by-side diffs</li><li>Git LFS uploads</li></ul>" else """{"name":"README.md","content":"IyBtb2JpbGVnaA==","encoding":"base64","html_url":"x"}"""
             p.endsWith("/traffic/views") -> traffic(1520, 340, 90)
             p.endsWith("/traffic/clones") -> traffic(430, 120, 25)
@@ -322,6 +331,7 @@ class ReadmeScreenshotsTest {
         val f = Api::class.java.getDeclaredField("http\$delegate")
         f.isAccessible = true
         f.set(null, lazyOf(fake))
+        Web.transport = fake
         Net.apiProxy = ""
         // 模拟器剪贴板里可能残留之前测试复制的链接，会让首页冒出「剪贴板快捷打开」提示，截图前先清空
         compose.runOnUiThread {
@@ -345,6 +355,7 @@ class ReadmeScreenshotsTest {
 
     @After fun cleanUp() {
         if (args.getString("readmeShots") != "true") return
+        Web.transport = null
         compose.runOnUiThread {
             nav?.dispose()
             Session.accounts.map { it.login }.forEach { Session.removeAccount(it) }
@@ -425,6 +436,8 @@ class ReadmeScreenshotsTest {
     @Test fun exploreTab() = shot("28-explore") { it.tab = Tab.Explore }
     @Test fun feed() = shot("feed") { it.push(Screen.Feed) }
     @Test fun repos() = shot("02-repos") { it.tab = Tab.Repos }
+    @Test fun profileOverview() = shot("profile-overview") { it.push(Screen.Profile("mona")) }
+    @Test fun repositoryCodeSearch() = searchShot("repository-code-search", Screen.CodeSearch("mona", "mobilegh"))
     @Test fun starTab() = shot("03-star-tab") { it.tab = Tab.Star }
     @Test fun reposFilter() {
         val n = Navigator().also { nav = it }
@@ -442,7 +455,7 @@ class ReadmeScreenshotsTest {
         val n = Navigator().also { nav = it }
         compose.setContent {
             MobileGhTheme { CompositionLocalProvider(LocalNav provides n, LocalEntry provides n.root) {
-                SearchFilterDialog(0, com.mobilegh.data.SearchFilters(minStars = 100, repoLanguage = "Kotlin"), {}, {})
+                SearchFilterDialog(0, SearchFilters(minStars = 100, repoLanguage = "Kotlin"), {}, {})
             } }
         }
         Thread.sleep(1500)
@@ -742,26 +755,30 @@ class ReadmeScreenshotsTest {
             Web.transport = null
         }
     }
-    @Test fun searchHome() {
-        val n = Navigator().also { nav = it }
-        compose.setContent {
-            MobileGhTheme { CompositionLocalProvider(LocalNav provides n, LocalEntry provides n.root) {
-                com.mobilegh.ui.screens.SearchScreen(0, "")
-            } }
+    private fun searchShot(name: String, screen: Screen) {
+        val previous = History.data()
+        fun entry(type: Int, keyword: String, filters: SearchFilters) = SearchHistoryEntry(
+            SearchQuery.build(type, keyword, filters, includeType = false), type, keyword, SearchFilterCodec.encode(filters),
+        )
+        try {
+            History.restoreSearches(listOf(
+                entry(SearchType.REPO, "compose", SearchFilters(repoLanguage = "Kotlin", minStars = 100)),
+                entry(SearchType.CODE, "ProfileScreen", SearchFilters(codeRepo = "mona/mobilegh", codeLanguage = "Kotlin", path = "app/src")),
+                entry(SearchType.ISSUE, "Dark mode", SearchFilters(state = 1, issueRepo = "mona/mobilegh")),
+                entry(SearchType.CODE, "MaterialTheme", SearchFilters(codeRepo = "mona/mobilegh", filename = "Theme.kt")),
+            ))
+            History.restoreRepositories(listOf(RecentRepository("mona", "mobilegh"), RecentRepository("octokit", "octokit.rb")))
+            shot(name) { it.push(screen) }
+        } finally {
+            History.restoreSearches(previous.searches)
+            History.restoreRepositories(previous.repositories)
         }
-        Thread.sleep(1500)
-        saveScreen("15-search-home")
     }
+
+    @Test fun searchHome() = searchShot("15-search-home", Screen.Search())
     /** 搜索结果页：带关键词直接渲染，结果来自假 API */
-    @Test fun searchResults() {
-        val n = Navigator().also { nav = it }
-        compose.setContent {
-            MobileGhTheme { CompositionLocalProvider(LocalNav provides n, LocalEntry provides n.root) {
-                com.mobilegh.ui.screens.SearchScreen(0, "compose")
-            } }
-        }
-        Thread.sleep(2500)
-        saveScreen("16-search-results")
+    @Test fun searchResults() = shot("16-search-results") {
+        it.push(Screen.Search(SearchType.REPO, "compose", SearchFilters(repoLanguage = "Kotlin", minStars = 100)))
     }
     /** 共享筛选组件的样张：筛选按钮（带数量）、生效条件胶囊、分段选择、普通胶囊 */
     @Test fun filterComponents() {

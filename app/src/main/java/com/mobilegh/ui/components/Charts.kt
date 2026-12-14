@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.CornerRadius
@@ -58,6 +59,8 @@ import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import kotlin.math.abs
 import kotlin.math.atan2
+import java.text.NumberFormat
+import java.util.Locale
 
 @Composable
 fun LangDot(name: String?, hex: String? = null, size: Dp = 10.dp) {
@@ -157,10 +160,6 @@ fun LineChart(
     }
 }
 
-/**
- * 柱状图（每周提交等）。点按、长按或左右拖动会选中那一根柱子，在它上方弹出气泡显示具体数值，
- * [labels] 非空时气泡里再加一行说明（日期、星期等），[unit] 是数值后缀（如「 次」）。
- */
 @Composable
 fun BarChart(
     values: List<Int>,
@@ -171,42 +170,94 @@ fun BarChart(
     unit: String = "",
     onDoubleTap: ((Int) -> Unit)? = null,
 ) {
-    val g = Gh.c
-    val measurer = rememberTextMeasurer()
-    var selected by remember(values) { mutableIntStateOf(-1) }
+    var selected by remember(values, labels) { mutableIntStateOf(-1) }
     val summary = remember(values, labels, unit, I18n.isEnglish) { barChartSummary(values, labels, unit) }
-    val max = remember(values) { values.maxOrNull()?.coerceAtLeast(1) ?: 1 }
-    Canvas(
-        modifier
-            .fillMaxWidth()
-            .height(height + ChartBubbleSpace)
-            .testTag("chart")
-            .semantics { contentDescription = summary }
-            .chartSelect(values.size, selected = { selected }, onDoubleTap = onDoubleTap) { selected = it }
-    ) {
-        if (values.isEmpty()) return@Canvas
-        val top = ChartBubbleSpace.toPx()
-        val chartH = size.height - top
-        val slot = size.width / values.size
-        val bw = (slot * 0.7f).coerceAtLeast(1f)
-        fun barH(v: Int) = chartH * v / max
-        if (selected in values.indices) drawRoundRect(g.accentSubtle, Offset(selected * slot, top), Size(slot, chartH), CornerRadius(3.dp.toPx()))
-        drawLine(g.borderMuted, Offset(0f, size.height), Offset(size.width, size.height), 1f)
-        values.forEachIndexed { i, v ->
-            val bh = barH(v)
-            val c = if (selected < 0 || i == selected) color else color.copy(alpha = 0.55f)
-            if (v > 0) drawRoundRect(c, Offset(i * slot + (slot - bw) / 2, size.height - bh), Size(bw, bh), CornerRadius(1.5.dp.toPx()))
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val caption = when {
+            values.isEmpty() -> tr("暂无数据")
+            selected in values.indices -> listOfNotNull(labels.getOrNull(selected), "${values[selected]}$unit").joinToString("  ")
+            onDoubleTap != null -> tr("点按查看数值，双击查看明细")
+            else -> tr("点按或长按柱子查看数值")
         }
-        if (selected in values.indices) {
-            val v = values[selected]
-            drawValueBubble(
-                measurer, listOfNotNull("$v$unit", labels.getOrNull(selected)?.takeIf { it.isNotBlank() }),
-                (selected + 0.5f) * slot, size.height - barH(v),
-                background = g.canvas, foreground = g.fg, borderColor = g.border,
-            )
-        } else {
-            val hint = if (onDoubleTap != null) tr("点按查看数值，双击查看明细") else tr("点按或长按柱子查看数值")
-            drawText(measurer, hint, Offset(0f, 4.dp.toPx()), TextStyle(fontSize = 10.sp, color = g.fgMuted))
+        Text(caption, fontSize = 12.sp, lineHeight = 17.sp, color = if (selected < 0) Gh.c.fgMuted else Gh.c.fg)
+        LabeledBars(
+            remember(values) { values.map(Int::toLong) }, height, color, selected.takeIf { it in values.indices },
+            Modifier.fillMaxWidth().testTag("chart").semantics { contentDescription = summary }
+                .chartSelect(values.size, selected = { selected }, onDoubleTap = onDoubleTap) { selected = it },
+        )
+    }
+}
+
+internal data class BarLabel(val index: Int, val left: Float, val right: Float)
+
+internal fun placeBarLabels(
+    chartWidth: Float, widths: List<Int>, gap: Float, selected: Int?, peak: Int?,
+): List<BarLabel> {
+    if (widths.isEmpty() || chartWidth <= 0f) return emptyList()
+    val slot = chartWidth / widths.size
+    val candidates = widths.mapIndexedNotNull { index, width ->
+        if (width <= 0 || width > chartWidth) return@mapIndexedNotNull null
+        val left = ((index + 0.5f) * slot - width / 2f).coerceIn(0f, chartWidth - width)
+        BarLabel(index, left, left + width)
+    }
+    val placed = mutableListOf<BarLabel>()
+    val order = compareBy<BarLabel> { it.index != selected }.thenBy { it.index != peak }.thenBy { it.right }
+    for (label in candidates.sortedWith(order)) {
+        if (placed.none { it.left < label.right + gap && label.left < it.right + gap }) placed.add(label)
+    }
+    return placed
+}
+
+@Composable
+internal fun LabeledBars(values: List<Long?>, height: Dp, color: Color, selected: Int?, modifier: Modifier) {
+    if (values.isEmpty()) return
+    val palette = Gh.c
+    val measurer = rememberTextMeasurer()
+    val labels = remember(values, measurer, Locale.getDefault()) {
+        val style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        val formatter = NumberFormat.getIntegerInstance()
+        values.map { value -> value?.let { measurer.measure(formatter.format(it), style) } }
+    }
+    val labelHeight = with(LocalDensity.current) { labels.maxOf { it?.size?.height ?: 0 }.toDp() }
+    val widths = remember(labels) { labels.map { it?.size?.width ?: 0 } }
+    val peak = remember(values) { values.filterNotNull().maxOrNull() }
+    val peakIndex = peak?.let { values.indexOf(it) }
+    Canvas(modifier.height(maxOf(48.dp, height + labelHeight + 4.dp))) {
+        val slot = size.width / values.size
+        val barWidth = minOf(slot * 0.7f, 24.dp.toPx())
+        val gap = 4.dp.toPx()
+        val plotHeight = minOf(height.toPx(), size.height - labelHeight.toPx() - gap).coerceAtLeast(0f)
+        val positions = placeBarLabels(size.width, widths, gap, selected, peakIndex).associateBy { it.index }
+        val dense = positions.keys.any { widths[it] + gap > slot }
+        selected?.let { index ->
+            drawRoundRect(palette.accentSubtle, Offset(index * slot, 0f), Size(slot, size.height), CornerRadius(4.dp.toPx()))
+        }
+        drawLine(palette.border, Offset(0f, size.height), Offset(size.width, size.height))
+        values.forEachIndexed { index, count ->
+            val center = (index + 0.5f) * slot
+            if (count == null) {
+                drawLine(palette.fgMuted, Offset(center, size.height - plotHeight), Offset(center, size.height), 1.dp.toPx())
+                return@forEachIndexed
+            }
+            val barHeight = if (count <= 0L) 0f else {
+                val scaled = plotHeight * (count.toDouble() / (peak ?: 1L).coerceAtLeast(1L))
+                scaled.toFloat().coerceIn(minOf(2.dp.toPx(), plotHeight), plotHeight)
+            }
+            val barTop = size.height - barHeight
+            val active = index == selected
+            if (barHeight > 0f) {
+                drawRoundRect(
+                    if (selected == null || active) color else color.copy(alpha = 0.65f),
+                    Offset(center - barWidth / 2, barTop), Size(barWidth, barHeight), CornerRadius(2.dp.toPx()),
+                )
+            }
+            val position = positions[index] ?: return@forEachIndexed
+            val label = labels[index] ?: return@forEachIndexed
+            val bottom = (if (dense) size.height - plotHeight else barTop) - gap
+            if (dense && count > 0 && barTop > bottom + gap) {
+                drawLine(if (active) palette.accent else palette.border, Offset(center, bottom + gap / 2), Offset(center, barTop))
+            }
+            drawText(label, color = if (active) palette.accent else palette.fg, topLeft = Offset(position.left, bottom - label.size.height))
         }
     }
 }

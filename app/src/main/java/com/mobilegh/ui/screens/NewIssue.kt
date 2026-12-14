@@ -87,7 +87,7 @@ import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.RadioRow
 import com.mobilegh.ui.components.SectionTitle
 import com.mobilegh.ui.components.Page
-import com.mobilegh.ui.components.openBrowser
+import com.mobilegh.ui.components.openHtmlLink
 import com.mobilegh.ui.components.rememberCtx
 import com.mobilegh.ui.components.rememberDraft
 import com.mobilegh.ui.components.toast
@@ -561,15 +561,19 @@ fun NewIssueScreen(owner: String, name: String, parentNodeId: String? = null, pa
 private fun TemplateChooser(set: IssueTemplateSet, modifier: Modifier, onPick: (IssueTemplate?) -> Unit) {
     val g = Gh.c
     val ctx = rememberCtx()
+    val nav = LocalNav.current
     val rows = buildList {
         set.templates.forEach { t -> add(ChooserRow(false, t.name, t.about.ifBlank { null }) { onPick(t) }) }
         if (set.config.blankIssuesEnabled) add(ChooserRow(false, tr("空白 Issue"), tr("不使用模板，从空白开始")) { onPick(null) })
-        set.config.contactLinks.forEach { l -> add(ChooserRow(true, l.name, l.about.ifBlank { l.url }) { ctx.openBrowser(l.url) }) }
+        set.config.contactLinks.forEach { link ->
+            val external = com.mobilegh.nav.Links.route(link.url, com.mobilegh.data.Net.apiHost) == null
+            add(ChooserRow(external, link.name, link.about.ifBlank { link.url }) { openHtmlLink(ctx, nav, link.url, link.name) })
+        }
     }
     // 与网页版一致：一个带描边的圆角列表，上方是「模板与表单」分组标题；外链与模板在同一列表里
     Column(modifier.fillMaxSize().verticalScrollWithBar().padding(horizontal = 16.dp, vertical = 16.dp)) {
         if (rows.isEmpty()) {
-            Text(tr("该仓库没有可在应用内使用的模板，请通过网页提交。"), fontSize = 14.sp, color = g.fgMuted)
+            Text(tr("该仓库没有可用的模板，也不允许创建空白 Issue。"), fontSize = 14.sp, color = g.fgMuted)
         } else {
             Text(tr("模板与表单"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
             Spacer(Modifier.height(8.dp))

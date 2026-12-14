@@ -30,13 +30,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.i18n.tr
+import com.mobilegh.nav.LocalNav
 import com.mobilegh.ui.theme.Gh
 
-/**
- * 长按正文里的链接时弹出的操作：复制链接、分享、在浏览器打开。
- *
- * 全局只有一个实例，由 AppRoot 挂载的 [LinkMenuHost] 显示；WebView 正文和 Compose 文字里的链接都从这里进入。
- */
 object LinkMenu {
     var url by mutableStateOf<String?>(null)
         private set
@@ -63,6 +59,7 @@ fun LinkMenuHost() {
     val url = LinkMenu.url ?: return
     val label = LinkMenu.text
     val ctx = LocalContext.current
+    val nav = LocalNav.current
     val g = Gh.c
     val isDownloadable = remember(url) { com.mobilegh.data.Downloads.isDownloadableUrl(url) }
     ModalBottomSheet(
@@ -88,6 +85,11 @@ fun LinkMenuHost() {
                         LinkMenu.close()
                         com.mobilegh.data.Downloads.inspectUrl(url, label)
                     }
+                } else {
+                    MenuRow(R.drawable.oc_link, tr("打开链接")) {
+                        LinkMenu.close()
+                        openHtmlLink(ctx, nav, url, label)
+                    }
                 }
                 MenuRow(R.drawable.oc_copy, tr("复制链接")) {
                     LinkMenu.close()
@@ -102,10 +104,6 @@ fun LinkMenuHost() {
                 MenuRow(R.drawable.oc_share_android, tr("分享")) {
                     LinkMenu.close()
                     ctx.share(url)
-                }
-                MenuRow(R.drawable.oc_link_external, tr("在浏览器打开")) {
-                    LinkMenu.close()
-                    ctx.openBrowser(url)
                 }
             }
         }

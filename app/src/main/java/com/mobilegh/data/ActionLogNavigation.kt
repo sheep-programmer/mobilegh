@@ -4,6 +4,21 @@ import java.time.Instant
 
 private val failedConclusions = setOf("failure", "timed_out", "startup_failure", "action_required")
 
+internal fun actionActive(status: String?): Boolean = when (status) {
+    "queued", "in_progress", "pending", "requested", "waiting" -> true
+    else -> false
+}
+
+internal fun Job.liveStep(selected: Int = 0): Step? {
+    if (selected > 0) return steps.firstOrNull { it.number == selected }
+    return steps.firstOrNull { it.status == "in_progress" }
+        ?: steps.firstOrNull { actionActive(it.status) }
+        ?: steps.lastOrNull { it.status == "completed" && it.conclusion != "skipped" }
+}
+
+internal fun Step.hasLogSource(): Boolean = number > 0 && conclusion != "skipped" &&
+    (status == "in_progress" || status == "completed")
+
 internal fun firstFailedJob(jobs: List<Job>): Pair<Job, Step?>? {
     return jobs.asSequence().filter { it.conclusion in failedConclusions }.map { job ->
         job to job.steps.filter { it.number > 0 && it.conclusion in failedConclusions }.minByOrNull(Step::number)

@@ -15,8 +15,8 @@ import java.io.InputStream
  * 以及 PR 的自动合并开关。接口都是 GitHub REST / GraphQL 的公开接口，权限不足时由 Api 给出中文错误。
  */
 
-/** 每类告警最多拉取的条数；更多的在网页上查看 */
 internal const val GOVERNANCE_PAGE = 50
+internal const val RULESETS_PAGE = 100
 
 /** Release 单个附件的上限（GitHub 限制为 2 GiB） */
 internal const val RELEASE_ASSET_MAX = 2L * 1024 * 1024 * 1024
@@ -78,14 +78,14 @@ data class SecretAlert(
 )
 
 @Serializable
-data class RuleToggle(val enabled: Boolean = false)
+data class RuleToggle(val enabled: Boolean? = null)
 
 @Serializable
 data class StatusCheckRule(val strict: Boolean = false, val contexts: List<String> = emptyList())
 
 @Serializable
 data class ReviewRule(
-    val requiredApprovingReviewCount: Int = 0,
+    val requiredApprovingReviewCount: Int? = null,
     val dismissStaleReviews: Boolean = false,
     val requireCodeOwnerReviews: Boolean = false,
 )
@@ -109,7 +109,13 @@ data class Ruleset(
     val target: String? = null,
     val enforcement: String = "",
     val sourceType: String? = null,
+    val source: String? = null,
+    val updatedAt: String? = null,
+    val rules: List<RulesetRule>? = null,
 )
+
+@Serializable
+data class RulesetRule(val type: String = "")
 
 /** 告警严重程度，统一了 Dependabot、Code scanning 的不同写法 */
 enum class AlertLevel { Critical, High, Medium, Low, Unknown }
@@ -173,27 +179,62 @@ internal fun releaseAssetNameConflicts(
         .distinct()
 }
 
+internal fun protectionPath(owner: String, name: String, branch: String): String =
+    "/repos/$owner/$name/branches/${Api.encodePath(branch).replace("/", "%2F")}/protection"
+
+private fun Resp.governanceMessage(): String? =
+    runCatching { Api.errorMessage(body) }.getOrNull()?.trim()?.trimEnd('.')?.lowercase()
+
+internal fun Resp.unprotectedBranch(): Boolean = code == 404 && governanceMessage() == "branch not protected"
+
+internal fun Resp.checkAlertResponse(): Resp {
+    if (code == 403 || code == 404) {
+        val message = governanceMessage().orEmpty()
+        if (message.startsWith("no analysis found")) throw ApiException(code, tr("该仓库还没有代码扫描分析"))
+        if (disabledAlertFeature.matches(message)) throw ApiException(code, tr("此仓库未启用该功能"))
+    }
+    return Api.ensureOk(this)
+}
+
+private val disabledAlertFeature = Regex(
+    """(dependabot alerts|vulnerability alerts|code scanning|secret scanning) (is|are) (disabled|not enabled)( (on|for|in) this repository)?""",
+)
+
 object RepoGovernance {
     private fun r(o: String, n: String) = "/repos/$o/$n"
 
-    suspend fun dependabotAlerts(o: String, n: String, force: Boolean) =
-        Api.get<List<DependabotAlert>>("${r(o, n)}/dependabot/alerts?state=open&per_page=$GOVERNANCE_PAGE", force)
-
-    suspend fun codeScanningAlerts(o: String, n: String, force: Boolean) =
-        Api.get<List<CodeScanningAlert>>("${r(o, n)}/code-scanning/alerts?state=open&per_page=$GOVERNANCE_PAGE", force)
-
-    suspend fun secretScanningAlerts(o: String, n: String, force: Boolean) =
-        Api.get<List<SecretAlert>>("${r(o, n)}/secret-scanning/alerts?state=open&per_page=$GOVERNANCE_PAGE", force)
-
-    /** 分支没有经典保护规则时 GitHub 返回 404，这里返回 null；账号无权查看也会是 404，界面会一并说明 */
-    suspend fun branchProtection(o: String, n: String, branch: String, force: Boolean): BranchProtection? = try {
-        Api.get<BranchProtection>("${r(o, n)}/branches/${Api.encodePath(branch)}/protection", force)
-    } catch (e: ApiException) {
-        if (e.code == 404) null else throw e
+    private suspend inline fun <reified Alert> alerts(path: String, force: Boolean): List<Alert> {
+        val request = "$path/alerts?state=open&per_page=$GOVERNANCE_PAGE"
+        val response = Api.call("GET", request, force = force).checkAlertResponse()
+        return Api.decodeJson(request, response.body)
     }
 
-    suspend fun rulesets(o: String, n: String, force: Boolean) =
-        Api.get<List<Ruleset>>("${r(o, n)}/rulesets?per_page=100", force)
+    suspend fun dependabotAlerts(owner: String, name: String, force: Boolean) =
+        alerts<DependabotAlert>("${r(owner, name)}/dependabot", force)
+
+    suspend fun codeScanningAlerts(owner: String, name: String, force: Boolean) =
+        alerts<CodeScanningAlert>("${r(owner, name)}/code-scanning", force)
+
+    suspend fun secretScanningAlerts(owner: String, name: String, force: Boolean) =
+        alerts<SecretAlert>("${r(owner, name)}/secret-scanning", force)
+
+    suspend fun branchProtection(owner: String, name: String, branch: String, force: Boolean): BranchProtection? {
+        val path = protectionPath(owner, name, branch)
+        val response = Api.call("GET", path, force = force)
+        if (response.unprotectedBranch()) return null
+        return Api.decodeJson<BranchProtection>(path, Api.ensureOk(response).body)
+    }
+
+    internal suspend fun defaultBranch(owner: String, name: String, force: Boolean): String {
+        val branch = Api.get<JsonObject>(r(owner, name), force)["default_branch"] as? JsonPrimitive
+        return checkNotNull(branch?.takeIf { it.isString && it.content.isNotBlank() }?.content) { tr("未获取到默认分支") }
+    }
+
+    suspend fun rulesets(owner: String, name: String, force: Boolean) =
+        Api.get<List<Ruleset>>("${r(owner, name)}/rulesets?per_page=$RULESETS_PAGE", force)
+
+    suspend fun ruleset(owner: String, name: String, id: Long, force: Boolean) =
+        Api.get<Ruleset>("${r(owner, name)}/rulesets/$id", force)
 
     /** 开启自动合并（[method] 为 [AUTO_MERGE_METHODS] 之一），或取消（[method] 为 null） */
     suspend fun setAutoMerge(pullNodeId: String, method: String?) {

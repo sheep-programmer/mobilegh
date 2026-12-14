@@ -5,9 +5,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.SnackbarHostState
@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.zIndex
 import com.mobilegh.R
 import com.mobilegh.data.*
@@ -66,6 +67,8 @@ fun HomeCustomizeScreen() {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val tick = rememberTick()
+    val scrollState = rememberScrollState()
+    val reorderScroll = rememberReorderScroll(scrollState)
     var confirmReset by remember { mutableStateOf(false) }
 
     // 复用首页的图标、名称与颜色
@@ -108,7 +111,6 @@ fun HomeCustomizeScreen() {
     var containerPosInRoot by remember { mutableStateOf(Offset.Zero) }
     var activeMenuTarget by remember { mutableStateOf<ShortcutItem?>(null) }
     var lastShortcutTargetId by remember { mutableStateOf<String?>(null) }
-    var draggingFavorite by remember { mutableStateOf(false) }
 
     // 区域坐标范围
     var activeZoneBounds by remember { mutableStateOf(Rect.Zero) }
@@ -122,10 +124,8 @@ fun HomeCustomizeScreen() {
         HomePrefs.moveShortcutTo(fromSlot, toSlot)
     }
 
-    fun updateShortcutDrag(item: ShortcutItem, delta: Offset) {
-        val nextDelta = dragDelta + delta
-        dragDelta = nextDelta
-        val pointer = dragItemStartInRoot + nextDelta
+    fun updateShortcutTarget(item: ShortcutItem) {
+        val pointer = dragItemStartInRoot + dragDelta
         if (!activeZoneBounds.contains(pointer) && (pointer.y < activeZoneBounds.top - 80f || pointer.y > activeZoneBounds.bottom + 80f)) {
             if (lastShortcutTargetId != null) lastShortcutTargetId = null
             return
@@ -142,6 +142,12 @@ fun HomeCustomizeScreen() {
         }
     }
 
+    fun updateShortcutDrag(item: ShortcutItem, delta: Offset) {
+        dragDelta += delta
+        updateShortcutTarget(item)
+        reorderScroll.update(dragItemStartInRoot.y + dragDelta.y) { updateShortcutTarget(item) }
+    }
+
     fun addInactiveItemToActive(itemId: String, targetIndex: Int = activeItems.size) {
         val activeIds = activeItems.map { it.id }.toMutableList()
         val insertAt = targetIndex.coerceIn(0, activeIds.size)
@@ -152,6 +158,7 @@ fun HomeCustomizeScreen() {
     }
 
     fun clearShortcutDrag() {
+        reorderScroll.stop()
         draggedItem = null
         dragDelta = Offset.Zero
         lastShortcutTargetId = null
@@ -179,7 +186,8 @@ fun HomeCustomizeScreen() {
                 Modifier
                     .padding(pad)
                     .fillMaxSize()
-                    .verticalScrollWithBar(enabled = draggedItem == null && !draggingFavorite)
+                    .onGloballyPositioned(reorderScroll::measure)
+                    .verticalScrollWithBar(scrollState)
                     .padding(vertical = 12.dp),
             ) {
                 // 1. 工作区（首页展示的入口）
@@ -239,6 +247,7 @@ fun HomeCustomizeScreen() {
                                                     },
                                                     onDrag = { delta -> updateShortcutDrag(item, delta) },
                                                     onDragEnd = {
+                                                        updateShortcutTarget(item)
                                                         val endPos = dragItemStartInRoot + dragDelta
                                                         if (inactiveZoneBounds.contains(endPos)) {
                                                             // 拖出工作区或拖入未添加区：移出
@@ -426,11 +435,11 @@ fun HomeCustomizeScreen() {
                 if (layout.favorites.isEmpty()) {
                     Hint(tr("可与 GitHub 官方置顶仓库自动同步，或在仓库页右上角菜单选择「加入收藏」。"))
                 } else {
-                    Hint(tr("在仓库列表中长按或使用下移/移出进行管理。"))
+                    Hint(tr("拖动左侧手柄或长按仓库排序，拖到屏幕边缘可继续滚动。"))
                     Spacer(Modifier.height(8.dp))
                     FreeDraggableFavoritesList(
                         favorites = layout.favorites,
-                        onDragActiveChange = { draggingFavorite = it },
+                        reorderScroll = reorderScroll,
                         onMove = { from, to -> HomePrefs.moveFavoriteTo(from, to) },
                         onRemove = { index, repo -> removeFavoriteWithUndo(scope, snackbar, index, repo) },
                         modifier = Modifier.padding(horizontal = 16.dp),
@@ -545,15 +554,15 @@ private fun ShortcutBlock(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .onGloballyPositioned {
+                val bounds = Rect(it.positionInRoot(), it.size.toSize())
+                blockPosInRoot = bounds.center
+                onPositioned(bounds)
+            }
             .graphicsLayer {
                 this.alpha = alpha
                 scaleX = liftScale
                 scaleY = liftScale
-            }
-            .onGloballyPositioned {
-                val bounds = it.boundsInRoot()
-                blockPosInRoot = bounds.center
-                onPositioned(bounds)
             }
             .clip(shape)
             .background(if (isHoverTarget) g.accent.copy(alpha = if (g.dark) 0.14f else 0.07f) else Color.Transparent)
@@ -1002,90 +1011,4 @@ private fun Hint(text: String) {
         lineHeight = 16.sp,
         color = Gh.c.fgMuted,
     )
-}
-
-/** 收藏仓库行 */
-@Composable
-private fun EditRow(
-    @DrawableRes icon: Int,
-    iconTint: Color,
-    title: String,
-    desc: String?,
-    canUp: Boolean,
-    canDown: Boolean,
-    isDragging: Boolean,
-    dragOffsetY: Float,
-    onHeight: (Float) -> Unit,
-    onDragStart: () -> Unit,
-    onDrag: (Float) -> Unit,
-    onDragEnd: () -> Unit,
-    onMove: (Int) -> Unit,
-    trailing: @Composable () -> Unit,
-) {
-    val g = Gh.c
-    val shape = RoundedCornerShape(10.dp)
-    val liftScale by animateFloatAsState(
-        targetValue = if (isDragging) 1.015f else 1f,
-        animationSpec = androidx.compose.animation.core.spring(
-            dampingRatio = 0.7f,
-            stiffness = androidx.compose.animation.core.Spring.StiffnessMedium,
-        ),
-        label = "favorite_drag_lift",
-    )
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .zIndex(if (isDragging) 10f else 0f)
-            .graphicsLayer {
-                translationY = dragOffsetY
-                scaleX = liftScale
-                scaleY = liftScale
-            }
-            .shadow(if (isDragging) 10.dp else 0.dp, shape)
-            .background(if (isDragging) g.canvas else Color.Transparent, shape)
-            .then(if (isDragging) Modifier.border(1.5.dp, g.accent, shape) else Modifier)
-            .onGloballyPositioned { onHeight(it.size.height.toFloat()) }
-            .padding(start = 6.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier
-                .size(width = 30.dp, height = 40.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .pointerInput(title) {
-                    detectDragGestures(
-                        onDragStart = { onDragStart() },
-                        onDrag = { change, amount ->
-                            change.consume()
-                            onDrag(amount.y)
-                        },
-                        onDragEnd = onDragEnd,
-                        onDragCancel = onDragEnd,
-                    )
-                }
-                .semantics { contentDescription = tr("调整收藏") + " " + title },
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                repeat(3) {
-                    Box(
-                        Modifier
-                            .size(width = 14.dp, height = 2.dp)
-                            .background(if (isDragging) g.accent else g.fgMuted.copy(alpha = 0.7f), RoundedCornerShape(2.dp)),
-                    )
-                }
-            }
-        }
-        MenuIcon(icon, iconTint)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 14.sp, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (desc != null) {
-                Text(desc, fontSize = 12.sp, lineHeight = 16.sp, color = g.fgMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        OcButton(R.drawable.oc_arrow_up, { onMove(-1) }, g.fgMuted, canUp, description = trf("上移{0}", title))
-        OcButton(R.drawable.oc_arrow_down, { onMove(1) }, g.fgMuted, canDown, description = trf("下移{0}", title))
-        trailing()
-    }
 }

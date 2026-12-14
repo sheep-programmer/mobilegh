@@ -20,6 +20,40 @@ import java.nio.file.Files
 import kotlin.concurrent.thread
 
 class ActionApiIntegrationTest {
+    @Test fun runningStepReadsBoundedRealOutputAndHandlesUnpublishedLogs() {
+        val paths = serve(listOf(200 to "line\n".repeat(6000) + "Latest output", 204 to "", 202 to "pending")) {
+            val tail = requireNotNull(GitHub.actionLogTail("octo", "repo", 88, 4))
+            assertTrue(tail.endsWith("Latest output"))
+            assertTrue(tail.length <= 8192)
+            assertNull(GitHub.actionLogTail("octo", "repo", 88, 5))
+            val failure = runCatching { GitHub.jobLog("octo", "repo", 88) }.exceptionOrNull()
+            assertEquals(202, (failure as ApiException).code)
+        }
+        assertEquals(listOf("steps/4/logs", "steps/5/logs", "logs"), paths.map { it.substringAfter("/actions/jobs/88/") })
+    }
+
+    @Test fun aLogServerRejectingSuffixRangesStillReturnsTheBoundedTail() {
+        val paths = serve(listOf(416 to "", 200 to "old\n".repeat(5000) + "Done")) {
+            val tail = requireNotNull(GitHub.actionLogTail("octo", "repo", 88, 4))
+            assertTrue(tail.endsWith("Done"))
+            assertEquals(8192, tail.length)
+        }
+        assertEquals(2, paths.size)
+        assertEquals(paths.first(), paths.last())
+    }
+
+    @Test fun jobsIncludesRunningJobsOutsideTheFirstPage() {
+        val first = (1..100).joinToString { """{"id":$it,"status":"completed"}""" }
+        val responses = listOf(200 to """{"total_count":101,"jobs":[$first]}""",
+            200 to """{"total_count":101,"jobs":[{"id":101,"status":"in_progress"}]}""")
+        val paths = serve(responses) {
+            val jobs = GitHub.jobs("octo", "repo", 7, true)
+            assertEquals(101, jobs.size)
+            assertEquals("in_progress", jobs.last().status)
+        }
+        assertTrue(paths.last().endsWith("?per_page=100&page=2"))
+    }
+
     @get:Rule val main = MainDispatcherRule()
     private var previousBase = ""
 

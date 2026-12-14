@@ -20,10 +20,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import com.mobilegh.R
 import com.mobilegh.ui.components.Card
@@ -163,46 +164,34 @@ internal fun ListDetailHeader(
 internal fun ListPickRow(
     name: String,
     isPrivate: Boolean,
-    meta: String,
+    count: Int,
     checked: Boolean,
     enabled: Boolean,
     onToggle: () -> Unit,
 ) {
     val g = Gh.c
     val haptic = LocalHapticFeedback.current
+    val meta = compactStarListPickerMeta(trf("{0} 个仓库", count), isPrivate)
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .heightIn(min = 46.dp)
+            .background(if (checked) g.accentSubtle else g.canvas)
             .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onToggle()
             })
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Oc(if (isPrivate) R.drawable.oc_lock else R.drawable.oc_checklist, g.fgMuted, 16.dp)
-        Column(Modifier.weight(1f)) {
-            Text(
-                name,
-                color = if (enabled) g.fg else g.fgMuted,
-                fontSize = 14.sp,
-                lineHeight = 19.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                compactStarListPickerMeta(meta, isPrivate),
-                color = g.fgMuted,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
+        Oc(if (isPrivate) R.drawable.oc_lock else R.drawable.oc_list_unordered, if (checked) g.accent else g.fgMuted, 16.dp)
+        Text(name, Modifier.weight(1f), color = if (enabled) g.fg else g.fgMuted, fontSize = 14.sp,
+            fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(count.toString(), Modifier.semantics { contentDescription = meta }, color = g.fgMuted, fontSize = 12.sp)
+        if (checked) Oc(R.drawable.oc_check, g.accent, 18.dp)
+        else Box(Modifier.size(18.dp).border(1.dp, g.border, RoundedCornerShape(5.dp)))
     }
 }
 

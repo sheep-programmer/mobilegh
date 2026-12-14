@@ -11,7 +11,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -49,7 +48,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,10 +58,6 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -101,7 +95,6 @@ import com.mobilegh.ui.components.ContributionPieScreen
 import com.mobilegh.ui.components.ContributionWeekdayScreen
 import com.mobilegh.ui.screens.*
 import com.mobilegh.ui.theme.Gh
-import com.mobilegh.ui.theme.navIndicator
 import com.mobilegh.i18n.tr
 import kotlinx.coroutines.launch
 
@@ -342,7 +335,7 @@ private val rootTabs = listOf(Tab.Home, Tab.Repos, Tab.Star, Tab.Explore)
 
 private fun Tab.icon(selected: Boolean) = when (this) {
     Tab.Home -> if (selected) R.drawable.oc_home_fill else R.drawable.oc_home
-    Tab.Repos -> R.drawable.oc_repo
+    Tab.Repos -> if (selected) R.drawable.oc_repo_fill else R.drawable.oc_repo
     Tab.Star -> if (selected) R.drawable.oc_star_fill else R.drawable.oc_star
     Tab.Explore -> if (selected) R.drawable.oc_telescope_fill else R.drawable.oc_telescope
     Tab.Notifications -> if (selected) R.drawable.oc_bell_fill else R.drawable.oc_bell
@@ -359,10 +352,10 @@ internal fun RootNavigationRail(nav: Navigator) {
         windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical),
     ) {
         val colors = NavigationRailItemDefaults.colors(
-            indicatorColor = palette.accentSubtle,
-            selectedIconColor = palette.accent,
+            indicatorColor = palette.canvas,
+            selectedIconColor = palette.selectedTab,
             unselectedIconColor = palette.fgMuted,
-            selectedTextColor = palette.fg,
+            selectedTextColor = palette.selectedTab,
             unselectedTextColor = palette.fgMuted,
         )
         rootTabs.forEach { tab ->
@@ -370,7 +363,7 @@ internal fun RootNavigationRail(nav: Navigator) {
             NavigationRailItem(
                 selected = selected,
                 onClick = { nav.popToRoot(); nav.select(tab) },
-                icon = { Oc(tab.icon(selected), if (selected) palette.accent else palette.fgMuted, 22.dp) },
+                icon = { Oc(tab.icon(selected), if (selected) palette.selectedTab else palette.fgMuted, 22.dp) },
                 label = { RootTabLabel(tab, selected) },
                 colors = colors,
             )
@@ -383,7 +376,7 @@ private fun RootTabLabel(tab: Tab, selected: Boolean) {
     Text(
         tab.title, fontSize = 12.sp, lineHeight = 16.sp,
         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-        color = if (selected) Gh.c.fg else Gh.c.fgMuted,
+        color = if (selected) Gh.c.selectedTab else Gh.c.fgMuted,
         maxLines = 1, overflow = TextOverflow.Ellipsis,
     )
 }
@@ -395,24 +388,12 @@ internal fun RootNavigationBar(nav: Navigator, floating: Boolean = Session.float
     val frame = if (floating) Modifier.navigationBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp) else Modifier
     val bar = if (floating) Modifier.widthIn(max = 520.dp).clip(shape).border(1.dp, palette.border, shape) else Modifier
     val selectedTab = nav.tab
-    val position by animateFloatAsState(
-        rootTabs.indexOf(selectedTab).toFloat(), tween(180, easing = pageEasing), label = "root-tab-position",
-    )
     Column(frame.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         if (!floating) HDivider()
         Row(
             bar.fillMaxWidth().background(palette.canvas)
                 .then(if (floating) Modifier else Modifier.navigationBarsPadding())
-                .selectableGroup().drawBehind {
-                    if (position < 0f || selectedTab !in rootTabs) return@drawBehind
-                    val width = size.width / rootTabs.size
-                    val index = if (layoutDirection == LayoutDirection.Rtl) rootTabs.lastIndex - position else position
-                    val marker = minOf(44.dp.toPx(), width * 0.6f)
-                    drawRoundRect(
-                        palette.navIndicator, Offset((index + 0.5f) * width - marker / 2, 0f),
-                        Size(marker, 3.dp.toPx()), CornerRadius(1.5.dp.toPx()),
-                    )
-                },
+                .selectableGroup(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             rootTabs.forEach { tab ->
@@ -424,7 +405,7 @@ internal fun RootNavigationBar(nav: Navigator, floating: Boolean = Session.float
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
                 ) {
-                    Oc(tab.icon(selected), if (selected) palette.fg else palette.fgMuted, 22.dp)
+                    Oc(tab.icon(selected), if (selected) palette.selectedTab else palette.fgMuted, 22.dp)
                     RootTabLabel(tab, selected)
                 }
             }
@@ -480,7 +461,7 @@ private fun ScreenHost(s: Screen) {
         is Screen.Blob -> BlobScreen(s.owner, s.name, s.rest, s.lines)
         is Screen.FileFinder -> FileFinderScreen(s.owner, s.name, s.ref)
         is Screen.CodeSearch -> CodeSearchScreen(s.owner, s.name)
-        is Screen.Search -> SearchScreen(s.type, s.query)
+        is Screen.Search -> SearchScreen(s.type, s.query, s.filters)
         is Screen.Blame -> BlameScreen(s.owner, s.name, s.path, s.ref)
         is Screen.EditFile -> EditFileScreen(s.owner, s.name, s.ref, s.path, s.dir)
         is Screen.UploadFiles -> UploadFilesScreen(s.owner, s.name, s.path, s.ref)
@@ -499,7 +480,7 @@ private fun ScreenHost(s: Screen) {
         is Screen.PullChecks -> PullChecksScreen(s.owner, s.name, s.number, s.sha)
         is Screen.NewIssue -> NewIssueScreen(s.owner, s.name, s.parentNodeId, s.parentNumber, s.shareId)
         is Screen.ShareIssue -> ShareIssueScreen(s.shareId)
-        is Screen.Actions -> ActionsScreen(s.owner, s.name)
+        is Screen.Actions -> ActionsScreen(s.owner, s.name, s.workflow)
         is Screen.ActionsSettings -> ActionsSettingsScreen(s.owner, s.name, s.section)
         is Screen.RunDetail -> RunDetailScreen(s.owner, s.name, s.runId)
         is Screen.JobLog -> JobLogScreen(s.owner, s.name, s.jobId, s.title, s.runId, s.stepNumber, s.focusFailure)
@@ -509,12 +490,12 @@ private fun ScreenHost(s: Screen) {
         is Screen.Insights -> InsightsScreen(s.owner, s.name)
         is Screen.SecurityAlerts -> SecurityAlertsScreen(s.owner, s.name)
         is Screen.MergeQueue -> MergeQueueScreen(s.owner, s.name)
-        is Screen.BranchRules -> BranchRulesScreen(s.owner, s.name)
+        is Screen.BranchRules -> BranchRulesScreen(s.owner, s.name, s.ruleId)
         is Screen.Contributors -> ContributorsScreen(s.owner, s.name)
         is Screen.Discussions -> DiscussionsScreen(s.owner, s.name)
         is Screen.DiscussionDetail -> DiscussionDetailScreen(s.owner, s.name, s.number)
         is Screen.RepoSettings -> RepoSettingsScreen(s.owner, s.name)
-        is Screen.Projects -> ProjectsScreen(s.kind, s.login, s.name)
+        is Screen.Projects -> ProjectsScreen(s.kind, s.login, s.name, s.number, s.view)
         is Screen.ProjectDetail -> ProjectDetailScreen(s.id, s.title)
         is Screen.Collaborators -> CollaboratorsScreen(s.owner, s.name)
         is Screen.Profile -> ProfileScreen(s.login)

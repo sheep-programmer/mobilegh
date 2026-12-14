@@ -98,6 +98,7 @@ data class Repo(
     val allowForking: Boolean = true,
     val cloneUrl: String? = null,
     val sshUrl: String? = null,
+    val securityAndAnalysis: JsonObject? = null,
 )
 
 @Serializable
@@ -554,6 +555,8 @@ data class Job(
     val completedAt: String? = null,
     val steps: List<Step> = emptyList(),
     val htmlUrl: String? = null,
+    val labels: List<String> = emptyList(),
+    val runnerName: String? = null,
 )
 
 @Serializable

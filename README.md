@@ -47,7 +47,7 @@ Captured with MobileGH v0.41.7 on an Android emulator using sample accounts and 
 
 ## Download and sign in
 
-Requires **Android 8.0 (API 26) or later**. The current version is **v0.41.7**. See the latest Release for the ARM64 APK and per-ABI checksums. [Release notes](docs/RELEASE_v0.41.7.md)
+Requires **Android 8.0 (API 26) or later**. The current version is **v0.41.8**. See the latest release for APKs and checksums. [Release notes](docs/RELEASE_v0.41.8.md)
 
 | Device | APK |
 | --- | --- |
@@ -62,9 +62,10 @@ Each release includes `SHA256SUMS.txt`. Sign in with GitHub authorization or a p
 
 | Area | What you can do |
 | --- | --- |
-| Browse repositories | Read native READMEs with a table of contents, relative links, zoomable images and tables, video, math, and SVG diagrams. Search source files, navigate symbols, view blame, compare branches, and sort forks. Commit history opens as a graph and can switch to a list. |
+| Browse repositories | Read native READMEs with a table of contents, relative links, zoomable images and tables, video, math, and SVG diagrams. Zoom in on other Markdown files, too. Search code within a repository, navigate symbols, view blame, compare branches, and sort forks. Both the commit graph and list show branches and tags. |
+| Search and filter | Tap a filter to edit the language, minimum star count, issue status, or file path. Reopen a recent search to restore its keywords and filters. |
 | Collaborate and review | Work with issues, pull requests, and discussions. Use templates and YAML forms, issue types, sub-issues, dependencies, saved replies, drafts, and attachment previews. Review code with inline comments, suggestions, per-commit and split diffs, and viewed-file sync. |
-| GitHub Actions | Jump to failed steps, search and export logs, start or rerun workflows, and approve deployments. Manage permissions, secrets, variables, runners, and caches, and view Actions and storage quotas. |
+| GitHub Actions | Follow job and step progress in the app and read log output as GitHub makes it available. Jump to failed steps, search and export logs, start or rerun workflows, and approve deployments. Manage permissions, secrets, variables, runners, and caches, and view Actions and storage quotas. |
 | Upload and maintain | Import repositories, edit files, create branches, manage releases, and update organization profiles and avatars. Upload multiple files or folders in one commit. Git LFS handles files over GitHub’s regular limit (up to 2 GiB). |
 | Organize your work | Customize Home shortcuts and favorites, manage GitHub and local star lists, group notifications by repository for bulk actions, and view contribution heatmaps and achievements. Cached repository data appears during background refresh, and discussions and comments reopen with previously loaded pages. |
 | Accounts and security | Switch between accounts with separate OAuth and web sessions. Use app lock, on-device TOTP, notification schedules, and diagnostic log and crash report exports. |

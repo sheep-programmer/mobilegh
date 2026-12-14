@@ -644,6 +644,7 @@ MobileGH 已锁定	MobileGH is locked
 复制文件名	Copy file name
 链接已复制	Link copied
 复制链接	Copy link
+打开链接	Open link
 正在下载中…	Downloading…
 已下载过，文件在手机「下载」文件夹	Already downloaded, the file is in the phone's Downloads folder
 查看进度	View progress
@@ -891,7 +892,7 @@ GitHub 顺序	GitHub order
 没有匹配的已加载仓库	No matching loaded repositories
 列表暂无仓库，添加已 Star 的仓库。	The list is empty, add starred repositories.
 列表暂无仓库	No repositories in this list
-已达 {0} 个仓库的显示上限，请在网页中继续查看。	Reached the display limit of {0} repositories, continue on the web.
+仅显示前 {0} 个仓库。	Showing the first {0} repositories.
 移除分类不会取消 Star。	Removing a category does not remove the Star.
 删除 GitHub 列表？	Delete this GitHub list?
 从 GitHub 删除「{0}」。仓库的 Star 会保留。	Delete "{0}" from GitHub. The Stars of its repositories are kept.
@@ -927,6 +928,34 @@ GitHub 顺序	GitHub order
 取消 Run #	Cancel Run #
 已请求取消	Cancel requested
 日志	Logs
+作业进度	Job progress
+作业 {0}/{1}	Jobs {0}/{1}
+步骤 {0}/{1}	Steps {0}/{1}
+步骤输出	Step output
+查看步骤	View steps
+定位 #{0}	Jump to #{0}
+正在运行：{0}	Running: {0}
+GitHub 尚未返回步骤 #{0}	GitHub has not reported step #{0}
+进度更新失败，当前显示上次获取的状态。	Progress update failed. Showing the last known status.
+等待审批	Waiting for approval
+等待 GitHub 创建作业	Waiting for GitHub to create jobs
+暂无作业	No jobs available
+等待 GitHub 分配执行环境和步骤	Waiting for GitHub to assign a runner and report steps
+GitHub 未返回步骤明细	GitHub did not return step details
+启动失败	Failed to start
+需要操作	Action required
+日志正在生成	Logs are being prepared
+正在获取作业日志…	Fetching job logs…
+GitHub 拒绝了日志请求，请检查 Actions 读取权限和请求额度。	GitHub denied the log request. Check Actions read access and rate limits.
+日志尚未生成、已过期或不可访问。	Logs are not ready, have expired, or are not accessible.
+展开最近 {0} 行	Show last {0} lines
+跟随当前步骤	Follow current step
+当前步骤输出	Current step output
+最近完成 / {0}	Last completed / {0}
+查看全部 {0} 个步骤	Show all {0} steps
+此步骤暂无输出	No output for this step yet
+暂时无法读取步骤日志，请稍后刷新重试。	Step logs are unavailable. Refresh to try again later.
+等待 GitHub 提供输出，可点选下方已完成的步骤查看日志。	Waiting for output from GitHub. Select a completed step below to view its logs.
 GitHub 尚未返回步骤明细，打开日志查看终端输出。	GitHub has not returned step details yet, open the log to see the terminal output.
 打开终端日志	Open terminal log
 产物 Artifacts	Artifacts
@@ -1105,6 +1134,7 @@ GitHub 未提供该贡献者的周趋势或增删行数。	GitHub did not provid
 GitHub 未返回贡献者数据	GitHub returned no contributor data
 {0} 次累计提交	{0} commits in total
 按累计提交数排序。GitHub 缓存的数据可能有延迟。	Sorted by total commits. Cached GitHub data may lag.
+累计提交按默认分支统计。周趋势不含合并提交和空提交，可能与累计数不同。	Totals use the default branch. Weekly trends exclude merge and empty commits and may differ from totals.
 此仓库未启用 Discussions	Discussions are not enabled for this repository
 全部分类	All categories
 新讨论	New discussion
@@ -1178,8 +1208,8 @@ GitHub 未返回贡献者数据	GitHub returned no contributor data
 仓库已归档，只读	The repository is archived, read-only
 没有推送权限	No push permission
 归档仓库不能提交任何更改。	An archived repository cannot accept any changes.
-你的账号对该仓库没有写入权限，无法直接提交。GitHub 网页上的做法是先 Fork 该仓库，在 Fork 中提交后再发起拉取请求；本应用不会代为 Fork，请在网页上完成。	Your account has no write permission for this repository, so you cannot commit directly. On GitHub's website you first fork the repository, commit in the fork, then open a pull request; this app does not fork for you, please do it on the web.
-在浏览器中编辑	Edit in browser
+可以先 Fork 此仓库，在自己的副本中提交更改，再向原仓库发起拉取请求。	Fork this repository, commit your changes in your fork, then open a pull request against the original repository.
+当前账号无法向此仓库提交更改。	This account cannot commit changes to this repository.
 只能编辑普通文件	Only regular files can be edited
 文件超过 1MB，无法在手机上编辑	The file is over 1MB and cannot be edited on the phone
 无法读取该文件的内容	Cannot read the content of this file
@@ -1818,6 +1848,7 @@ CI 活动	CI activity
 账号信息	Account info
 套餐	Plan
 {0} 个自有 / {1} 个总计	{0} owned / {1} total
+{0} 个自有	{0} owned
 磁盘占用	Disk usage
 已开启	On
 未开启	Off
@@ -2101,6 +2132,53 @@ Fork 到组织	Fork to an organization
 筛选仓库	Filter repositories
 清空筛选关键词	Clear filter keywords
 排序与筛选	Sort and filter
+排列顺序	Order
+没有匹配项	No matches
+仓库未开启此功能	This feature is turned off for this repository
+登录后可查看	Sign in to view
+筛选条件	Filters
+类型与范围	Type and scope
+项	items
+快速查找	Quick find
+用空格分隔多个关键词，例如 src main.kt	Separate keywords with spaces, for example src main.kt
+浏览目录	Browse folders
+用 GitHub 搜索默认分支	Search the default branch on GitHub
+搜索组织	Search organizations
+搜索语言	Search languages
+返回文件树	Back to file tree
+文件树不完整，只显示已读取的匹配项	The file tree is incomplete. Only matches in loaded paths are shown.
+正在读取文件树…	Loading file tree…
+搜索范围已固定，请移除仓库、用户或组织条件	Remove repository, user, or organization filters to search this repository.
+要查找 AND、OR 或 NOT，请加双引号	Enclose AND, OR, or NOT in double quotes to search for them.
+请检查引号和反斜杠	Check your quotation marks and backslashes
+GitHub 只返回了部分结果，请缩小搜索范围	GitHub returned partial results. Narrow your search.
+正在搜索…	Searching…
+文件夹	Folder
+还原	Reset
+README 目录	README outline
+GitHub 拒绝访问，请检查账号或令牌权限	GitHub denied access. Check your account or token permissions.
+仓库不存在或无权访问	Repository not found or access denied
+分支 {0} 未开启经典保护	Classic protection is off for {0}
+无需批准	No approval required
+最近活跃作者	Recently active authors
+已加载提交	Commits loaded
+未获取到默认分支	Default branch unavailable
+至少 {0} 条	At least {0}
+该仓库还没有代码扫描分析	No code scanning analysis is available yet
+此仓库未启用该功能	This feature is disabled for this repository
+此仓库未启用 Wiki	The wiki is disabled for this repository
+未找到此 Wiki 页面，可能不存在或当前账号无权查看	Wiki page not found. It may not exist or you may lack access.
+此 Wiki 页面暂无内容	This wiki page is empty
+平均每周提交	Commits per week
+上一周	Previous week
+下一周	Next week
+已显示最近 {0} 周	Showing the last {0} weeks
+往回加载更早 3 周	Load 3 earlier weeks
+展开查看周趋势（默认最近 3 周）	Show weekly activity for the last 3 weeks
+正在加载最近 3 周趋势…	Loading the last 3 weeks…
+GitHub 未提供贡献者总数	GitHub did not provide a contributor count
+GitHub 返回的周统计不完整，已改用贡献者列表。	GitHub returned incomplete weekly statistics. Showing the contributor list instead.
+全部贡献者	All contributors
 选择后立即生效	Applied immediately when selected
 关闭筛选	Close filters
 排序	Sort
@@ -2511,7 +2589,7 @@ Git ref	Git ref
 任务列表	Task list
 提及用户	Mention user
 关闭 Pull Request？	Close pull request?
-关闭后仍可在网页或 App 中重新开启。	You can reopen it later on the web or in the app.
+关闭后仍可重新开启。	You can reopen it later.
 重新开启 Pull Request？	Reopen pull request?
 重新开启后会再次出现在开放列表中。	Once reopened, it will appear in the open list again.
 关闭 Issue？	Close issue?
@@ -2817,8 +2895,9 @@ Issue 不能添加为自身的子 Issue	An issue cannot be added as its own sub-
 没有开放的依赖漏洞	No open dependency vulnerabilities
 没有开放的代码扫描告警	No open code scanning alerts
 没有开放的密钥泄露告警	No open leaked-secret alerts
-告警的处理（关闭、忽略、查看修复建议）请在网页上完成。	Alerts are handled on the web (dismiss, ignore, view fix suggestions).
-规则只读展示。修改规则请在网页的仓库设置中完成。	Rules are shown read-only. Edit them in the repository settings on the web.
+适用范围	Applies to
+规则来源	Rule source
+规则类型	Rule types
 这个仓库没有规则集	This repository has no rulesets
 分支 {0} 没有经典保护规则（或当前账号无权查看）	Branch {0} has no classic protection rules (or this account cannot view them)
 默认分支保护	Default branch protection
@@ -2902,7 +2981,7 @@ Issue 不能添加为自身的子 Issue	An issue cannot be added as its own sub-
 创建更多	Create more
 GitHub 不允许用 Token 上传附件（上传只接受网页登录），请在网页上添加附件	GitHub does not accept token uploads for attachments (uploads require a web sign-in). Please add the attachment on the web.
 只支持图片和视频附件	Only image and video attachments are supported
-该仓库没有可在应用内使用的模板，请通过网页提交。	This repository has no templates available in the app. Please submit on the web.
+该仓库没有可用的模板，也不允许创建空白 Issue。	This repository has no available templates and does not allow blank issues.
 编辑记录	Edit history
 正文编辑记录	Body edit history
 评论编辑记录	Comment edit history
@@ -2993,6 +3072,7 @@ gh-proxy.com 香港	gh-proxy.com Hong Kong
 整理	Organize
 共 {0} 个仓库	{0} repositories
 整理收藏	Organize favorites
+拖动左侧手柄或长按仓库排序，拖到屏幕边缘可继续滚动。	Drag the handle on the left or hold a repository to reorder it. Drag to the edge to scroll.
 还没有收藏的仓库	No favorite repositories yet
 把常用仓库加入收藏，打开 App 就能一键进入。	Add repositories you use often so you can open them in one tap.
 加入收藏	Add to favorites
@@ -3647,3 +3727,5 @@ README 大纲	README Outline
 个人用户	Personal
 可受雇	Hireable
  关注者	 followers
+快速筛选	Quick filters
+编辑筛选条件 {0}	Edit filter {0}

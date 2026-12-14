@@ -66,12 +66,11 @@ import com.mobilegh.R
 import com.mobilegh.data.Api
 import com.mobilegh.data.BrowseCache
 import com.mobilegh.data.BrowseCodec
-import com.mobilegh.data.ContributionSnapshot
 import com.mobilegh.data.browseKey
 import com.mobilegh.data.repoGroup
 import com.mobilegh.data.ProjectOwnerKind
-import com.mobilegh.data.SearchType
 import com.mobilegh.data.GitHub
+import com.mobilegh.data.ReadmeBody
 import com.mobilegh.data.HomePrefs
 import com.mobilegh.data.Net
 import com.mobilegh.data.SubscriptionSettings
@@ -120,7 +119,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.Surface
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.mobilegh.data.ContributionStats
 import com.mobilegh.nav.Loader
 import com.mobilegh.ui.components.DocumentTranslationContent
 import com.mobilegh.ui.components.renderReadmePreview
@@ -154,10 +152,9 @@ import com.mobilegh.ui.components.Pill
 import com.mobilegh.ui.components.SectionTitle
 import com.mobilegh.ui.components.Topic
 import com.mobilegh.ui.components.copy
-import com.mobilegh.ui.components.ExternalLinkDialog
+import com.mobilegh.ui.components.openHtmlLink
 import com.mobilegh.ui.components.fmtCount
 import com.mobilegh.ui.components.fmtSize
-import com.mobilegh.ui.components.openBrowser
 import com.mobilegh.ui.components.relTime
 import com.mobilegh.ui.components.rememberCtx
 import com.mobilegh.ui.components.share
@@ -185,39 +182,49 @@ import com.mobilegh.i18n.trf
 
 private const val REPO_STAR_CHANGE = "repo-star"
 
-internal data class LoadedReadme(val html: String) {
+internal data class LoadedReadme(val source: ReadmeBody) {
+    val html get() = source.html
     val headings = readmeHeadings(html)
     val path = readmePath(html)
 }
 
 private val readmeCodec = BrowseCodec<LoadedReadme?>(
-    { Api.plain.encodeToString(it?.html) },
-    { raw -> Api.plain.decodeFromString<String?>(raw)?.let(::LoadedReadme) },
+    { Api.plain.encodeToString(it?.source) },
+    { raw ->
+        val source = if (raw.startsWith('"')) ReadmeBody(Api.plain.decodeFromString<String>(raw))
+            else Api.plain.decodeFromString<ReadmeBody?>(raw)
+        source?.let(::LoadedReadme)
+    },
 )
 
 internal fun readmeSlot(owner: String, name: String, ref: String?) =
     BrowseCache.slot(repoGroup(owner, name), browseKey("readme", ref), readmeCodec)
 
+private suspend fun loadReadme(
+    owner: String, name: String, ref: String?, force: Boolean, cached: LoadedReadme?,
+): LoadedReadme? = withContext(Dispatchers.Default) {
+    val result = GitHub.readmeBody(owner, name, ref, force, cached?.source) ?: return@withContext null
+    if (cached != null && result == cached.source) cached else LoadedReadme(result)
+}
+
 internal suspend fun defaultReadmeHtml(owner: String, name: String, force: Boolean = false): String? {
     val slot = readmeSlot(owner, name, null)
     val version = slot?.version()
-    val saved = if (!force && slot != null && slot.mayHaveSnapshot()) slot.peek() ?: slot.read() else null
-    if (slot != null && saved != null && !slot.stale(saved) && slot.version() == version) return saved.data?.html
+    val saved = slot?.peek() ?: slot?.takeIf { !force && it.mayHaveSnapshot() }?.read()
+    if (!force && slot != null && saved != null && !slot.stale(saved) && slot.version() == version) return saved.data?.html
     if (slot?.current() == false) return null
-    val html = GitHub.readme(owner, name, null, force)
-    if (version != null) {
-        val loaded = html?.let { withContext(Dispatchers.Default) { LoadedReadme(it) } }
-        if (force || slot.peek() === saved) slot.save(loaded, version)
-    }
-    return html
+    val loaded = loadReadme(owner, name, null, force || saved != null, saved?.data)
+    if (version != null && slot.peek() === saved) slot.save(loaded, version)
+    return loaded?.html
 }
 
 @Composable
 internal fun rememberReadmeLoader(owner: String, name: String, ref: String? = null, verifyCached: Boolean = false): Loader<LoadedReadme?> {
     val readme = retain(browseKey("readme", owner, name, ref)) { current ->
+        val slot = readmeSlot(owner, name, ref)
         Loader(current.scope) { force ->
-            GitHub.readme(owner, name, ref, force)?.let(::LoadedReadme)
-        }.cached(readmeSlot(owner, name, ref), verifyCached).also { it.load() }
+            loadReadme(owner, name, ref, force, slot?.peek()?.data)
+        }.cached(slot, verifyCached).also { it.load() }
     }
     val checked = retain(browseKey("readme-token", owner, name, ref)) { booleanArrayOf(false) }
     LaunchedEffect(readme, readme.data) {
@@ -279,10 +286,14 @@ fun RepoScreen(owner: String, name: String) {
     // 发布、讨论、贡献者的计数，显示在对应入口的角标上（0 不显示）
     val releaseCount = rememberBrowseLoader("release-count", group) { detailsReady.await(); GitHub.releaseCount(owner, name, it) }
     val discussionInfo = rememberBrowseLoader("discussion-info", repoGroup(owner, name, RepoWrite.DISCUSSIONS)) { detailsReady.await(); GitHub.discussionInfo(owner, name, it) }
-    val contributorCount = rememberBrowseLoader("contributor-count", group) { detailsReady.await(); GitHub.contributorCount(owner, name, it) }
-    val contributorPreview = retain("contributor-preview") { e ->
-        Loader(e.scope) { force -> ContributionStats.preview(owner, name, force) }
-            .cached(BrowseCache.slot<ContributionSnapshot>(group, "contributor-preview"))
+    val contributorCount = rememberBrowseLoader("contributor-count", group, verifyCached = true) { detailsReady.await(); GitHub.contributorCount(owner, name, it) }
+    val contributorPreview = rememberContributorPreview(owner, name)
+    val previousPush = retain("contributor-push") { arrayOfNulls<String>(1) }
+    LaunchedEffect(r?.pushedAt) {
+        val pushedAt = r?.pushedAt ?: return@LaunchedEffect
+        if (previousPush[0] != null && previousPush[0] != pushedAt && contributorPreview.data != null &&
+            !contributorPreview.loading && !contributorPreview.silentRefreshing) contributorPreview.refresh()
+        previousPush[0] = pushedAt
     }
     val starStatus = rememberBrowseLoader("star-status", repoGroup(owner, name, RepoWrite.STARS)) { detailsReady.await(); entry.guarded { GitHub.isStarred(owner, name) } }
     val starBusyState = retain("star-busy") { mutableStateOf(false) }
@@ -317,6 +328,8 @@ fun RepoScreen(owner: String, name: String) {
         readme.refreshSilently()
         directory?.refresh()
         releaseCount.refreshSilently()
+        contributorCount.refreshSilently()
+        if (contributorPreview.data != null || contributorPreview.loading) contributorPreview.refresh()
         openPulls.refreshSilently()
         discussionInfo.refreshSilently()
     }
@@ -385,7 +398,7 @@ fun RepoScreen(owner: String, name: String) {
         val result = try {
             withContext(Dispatchers.Default) {
                 val html = cached?.data ?: Net.readmeMarkdown(r, branchName, source)?.let(::renderReadmePreview)
-                html?.let(::LoadedReadme)
+                html?.let { LoadedReadme(ReadmeBody(it)) }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -610,8 +623,7 @@ fun RepoScreen(owner: String, name: String) {
                         MenuRow(R.drawable.oc_code, tr("浏览代码"), g.accent) { nav.push(Screen.Files(owner, name, "", ref.value)) }
                         if (r != null) {
                             MenuRow(R.drawable.oc_search, tr("查找文件"), g.fgMuted) { nav.push(Screen.FileFinder(owner, name, branch)) }
-                            // 仓库内代码搜索使用独立搜索页的代码类型，并预填 repo:，可继续组合语言/路径/文件名
-                            MenuRow(R.drawable.oc_search, tr("搜索代码"), g.fgMuted) { nav.push(Screen.Search(SearchType.CODE, "repo:$owner/$name ")) }
+                            MenuRow(R.drawable.oc_code_square, tr("搜索代码"), g.fgMuted) { nav.push(Screen.CodeSearch(owner, name)) }
                             // 选文件 / 选文件夹，一次上传只产生一个提交（没权限时不给入口，与「新建文件」一致）
                             if (canPush) MenuRow(R.drawable.oc_upload, tr("上传文件")) { nav.push(Screen.UploadFiles(owner, name, ref.value, "")) }
                             MenuRow(R.drawable.oc_git_commit, tr("提交历史")) { nav.push(Screen.Commits(owner, name, ref.value)) }
@@ -626,29 +638,33 @@ fun RepoScreen(owner: String, name: String) {
                     HomeShortcuts(buildList {
                         // GitHub's repository count includes PRs. Reuse both results already loaded on this page.
                         val issueCount = openPulls.data?.let { (r.openIssuesCount - it).coerceAtLeast(0) }
-                        add(HomeShortcut(R.drawable.oc_issue_opened, "Issues", g.success, { nav.push(Screen.Issues(owner, name, false)) }, id = "Issues", count = issueCount))
+                        val off = tr("仓库未开启此功能")
+                        val loginRequired = tr("登录后可查看")
+                        val securityAccess = when {
+                            Session.token == null -> loginRequired
+                            r.permissions?.let { !it.admin && !it.maintain && !it.push } == true && r.securityAndAnalysis == null -> tr("无权访问")
+                            else -> null
+                        }
+                        add(HomeShortcut(R.drawable.oc_issue_opened, "Issues", g.success, { nav.push(Screen.Issues(owner, name, false)) },
+                            id = "Issues", count = issueCount, unavailable = off.takeUnless { r.hasIssues }))
                         add(HomeShortcut(R.drawable.oc_git_pull_request, "Pull Requests", g.accent, { nav.push(Screen.Issues(owner, name, true)) }, id = "Pulls", count = openPulls.data))
                         val showDiscussions = r.hasDiscussions || discussionInfo.data?.first == true || (discussionInfo.data?.second ?: 0) > 0
-                        if (showDiscussions) {
-                            add(HomeShortcut(
-                                R.drawable.oc_comment_discussion,
-                                tr("讨论"),
-                                g.done,
-                                { nav.push(Screen.Discussions(owner, name)) },
-                                count = discussionInfo.data?.second?.takeIf { it > 0 }
-                            ))
-                        }
+                        add(HomeShortcut(
+                            R.drawable.oc_comment_discussion, tr("讨论"), g.done, { nav.push(Screen.Discussions(owner, name)) },
+                            count = discussionInfo.data?.second?.takeIf { it > 0 },
+                            unavailable = if (!showDiscussions) off else loginRequired.takeIf { Session.token == null },
+                        ))
                         add(HomeShortcut(R.drawable.oc_play, "Actions", g.fgMuted, { nav.push(Screen.Actions(owner, name)) }))
-                        add(HomeShortcut(R.drawable.oc_table, tr("项目"), g.success, { nav.push(Screen.Projects(ProjectOwnerKind.Repo, owner, name)) }))
-                        if (r.hasWiki) {
-                            add(HomeShortcut(R.drawable.oc_book, "Wiki", g.sponsors, { nav.push(Screen.Wiki(owner, name)) }))
-                        }
+                        add(HomeShortcut(R.drawable.oc_table, tr("项目"), g.success, { nav.push(Screen.Projects(ProjectOwnerKind.Repo, owner, name)) },
+                            unavailable = if (!r.hasProjects) off else loginRequired.takeIf { Session.token == null }))
+                        add(HomeShortcut(R.drawable.oc_book, "Wiki", g.sponsors, { nav.push(Screen.Wiki(owner, name)) },
+                            unavailable = off.takeUnless { r.hasWiki }))
                         add(HomeShortcut(R.drawable.oc_tag, "Releases", g.success, { nav.push(Screen.Releases(owner, name)) }, count = releaseCount.data?.takeIf { it > 0 }))
                         add(HomeShortcut(R.drawable.oc_people, tr("贡献者"), g.severe, { nav.push(Screen.Contributors(owner, name)) }, count = contributorCount.data?.takeIf { it > 0 }))
                         add(HomeShortcut(R.drawable.oc_graph, tr("洞察"), g.done, { nav.push(Screen.Insights(owner, name)) }))
-                        // 安全告警需要安全相关的读取权限，分支规则需要管理员权限；没有权限时页面会显示 GitHub 返回的原因
-                        if (canPush || admin) add(HomeShortcut(R.drawable.oc_shield_lock, tr("安全告警"), g.danger, { nav.push(Screen.SecurityAlerts(owner, name)) }))
-                        if (admin) add(HomeShortcut(R.drawable.oc_git_branch, tr("分支规则"), g.success, { nav.push(Screen.BranchRules(owner, name)) }))
+                        add(HomeShortcut(R.drawable.oc_shield_lock, tr("安全告警"), g.danger, { nav.push(Screen.SecurityAlerts(owner, name)) },
+                            unavailable = securityAccess))
+                        add(HomeShortcut(R.drawable.oc_git_branch, tr("分支规则"), g.success, { nav.push(Screen.BranchRules(owner, name)) }))
                         if (admin) {
                             add(HomeShortcut(R.drawable.oc_person, tr("协作者"), g.sponsors, { nav.push(Screen.Collaborators(owner, name)) }))
                             add(HomeShortcut(R.drawable.oc_gear, tr("设置"), g.fgMuted, ::openSettings))
@@ -815,7 +831,7 @@ fun RepoScreen(owner: String, name: String) {
 }
 
 @Composable
-private fun ForkDialog(
+internal fun ForkDialog(
     owner: String,
     name: String,
     repo: Repo,
@@ -1077,7 +1093,7 @@ private fun RepoHeader(r: Repo) {
                     .clip(RoundedCornerShape(4.dp))
                     .clickable {
                         val u = if (h.startsWith("http")) h else "https://$h"
-                        ExternalLinkDialog.show(u, h)
+                        openHtmlLink(ctx, nav, u, h)
                     }
                     .padding(vertical = 2.dp),
                 bold = true, maxLines = Int.MAX_VALUE,
@@ -1086,7 +1102,7 @@ private fun RepoHeader(r: Repo) {
         if (r.topics.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                r.topics.forEach { topic -> Topic(topic) { nav.push(Screen.Search(type = 0, query = "topic:$topic")) } }
+                r.topics.forEach { topic -> Topic(topic) { nav.push(Screen.Search(filters = com.mobilegh.data.SearchFilters(topic = topic))) } }
             }
         }
         Spacer(Modifier.height(8.dp))

@@ -1,6 +1,10 @@
 package com.mobilegh.data
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.jsonObject
 import okhttp3.Headers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,6 +18,34 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 
 class ContributionStatsTest {
+    @Test fun previewChecksDefaultBranchHistoryInOneBatchWithoutLosingUnknownCounts() = runBlocking {
+        val preview = snapshot(
+            ContributionRecord(User(login = "alice", nodeId = "A"), 60),
+            ContributionRecord(User(login = "bob", nodeId = "B"), 45),
+            ContributionRecord(User(name = "Unlinked"), 9),
+        )
+        val result = ContributionStats.verifyTotals(preview) { declarations, fields, variables ->
+            assertEquals(mapOf("author0" to "A", "author1" to "B"), variables)
+            assertTrue(declarations.contains("\$author0: ID!"))
+            assertTrue(fields.contains("author1: history(first: 1, author: {id: \$author1})"))
+            Api.json.parseToJsonElement("""{"author0":{"totalCount":32},"author1":null}""").jsonObject
+        }
+        assertEquals(listOf(45L, 32L, 9L), result.records.map { it.total })
+    }
+
+    @Test fun cumulativeTotalsFollowThePreviewWhileWeeklyAndRecentHistoryRemainIndependent() {
+        val author = User(login = "previous", id = 42)
+        val weekly = snapshot(ContributionRecord(author, 50, listOf(week("2026-10-04", 8))), record("Bob", 7))
+        val preview = snapshot(ContributionRecord(author.copy(login = "renamed"), 46), record("bob", 12), record("new", 3))
+        val current = weekly.withPreviewTotals(preview)
+        val total = aggregateContributions(current, ContributionRange.All)
+        assertEquals(listOf(46L, 12L, 3L), total.contributors.map { it.commits })
+        assertEquals(61L, total.commits)
+        assertEquals(8L, total.contributors.first().weekly.single().commits)
+        assertEquals(weekly.records, weekly.copy(commitPaged = true).withPreviewTotals(preview).records)
+        assertEquals(weekly, weekly.withPreviewTotals(preview.copy(status = ContributionStatus.Pending)))
+    }
+
     private val now = Instant.parse("2026-10-06T12:00:00Z")
     private val today = LocalDate.of(2026, 10, 6)
     private fun week(date: String, commits: Long? = 1, adds: Long? = 10, deletes: Long? = 2) =
@@ -34,6 +66,14 @@ class ContributionStatsTest {
     } + "]"
 
     private fun tooLarge(path: String) = path.contains("/contributors?") && !path.contains("/stats/")
+
+    private fun links(next: Int? = null, last: Int? = null) = Headers.Builder().apply {
+        if (next != null) add("Link", "<https://api.github.com/items?page=$next>; rel=\"next\"")
+        if (last != null) add("Link", "<https://api.github.com/items?page=$last&anon=1>; rel=\"last\"")
+    }.build()
+
+    private fun datedCommit(sha: String, date: String = "2026-10-05T10:00:00Z") =
+        """{"sha":"$sha","commit":{"author":{"date":"$date"}}}"""
 
     @Test fun allHistoryUsesApiTotalAndLabelsShortWeeklyCoverage() {
         val result = aggregateContributions(snapshot(record(weeks = arrayOf(week("2026-09-27", 7), week("2026-10-04", 3)))), ContributionRange.All)
@@ -219,6 +259,115 @@ class ContributionStatsTest {
         assertTrue(result.truncated)
         assertEquals(2, result.nextPage)
         assertNotNull(result.message)
+    }
+
+    @Test fun unknownLastPageSkipsHeavyStatisticsAndKeepsPaging() = runBlocking {
+        val paths = mutableListOf<String>()
+        val result = loadStats("owner", "repo", force = true) { path, force ->
+            assertTrue(force)
+            paths += path
+            response(200, """[{"login":"alice","contributions":900}]""", links(next = 2))
+        }
+        assertEquals(2, paths.size)
+        assertTrue(paths.last().endsWith("per_page=100&page=1"))
+        assertEquals(2, result.nextPage)
+        assertEquals(900L, result.records.single().total)
+    }
+
+    @Test fun exactContributorCountsRequireAnUnambiguousResponse() {
+        assertEquals(0, ContributionStats.contributorCount(response(204)))
+        assertEquals(0, ContributionStats.contributorCount(response(200, "[ ]")))
+        assertEquals(1, ContributionStats.contributorCount(response(200, "[{}]")))
+        assertEquals(4321, ContributionStats.contributorCount(response(200, "[{}]", links(next = 2, last = 4321))))
+        val malformed = Headers.Builder().add("Link", "<https://api.github.com/items?page=bogus>; rel=\"last\"").build()
+        for (headers in listOf(links(next = 2), malformed)) {
+            val unknown = runCatching { ContributionStats.contributorCount(response(200, "[{}]", headers)) }
+            assertTrue(unknown.exceptionOrNull() is IllegalStateException)
+        }
+        val pending = runCatching { ContributionStats.contributorCount(response(202, "{}")) }
+        assertEquals(202, (pending.exceptionOrNull() as ApiException).code)
+    }
+
+    @Test fun shortOrEmptyStatisticsCannotHideOtherContributors() = runBlocking {
+        val alice = """{"author":{"login":"alice"},"total":2}"""
+        for (stats in listOf(response(204), response(200, "[]"), response(200, "[$alice]"), response(200, "[$alice,$alice]"))) {
+            val result = loadStats("owner", "repo") { path, _ ->
+                when {
+                    path.endsWith("per_page=1&page=1") -> response(200, "[{}]", links(next = 2, last = 2))
+                    path.endsWith("/stats/contributors") -> stats
+                    else -> response(200, """[{"login":"alice","contributions":5},{"name":"anonymous","contributions":3}]""")
+                }
+            }
+            assertEquals(ContributionStatus.Ready, result.status)
+            assertEquals(ContributionSource.ContributorList, result.source)
+            assertEquals(listOf(5L, 3L), result.records.map { it.total })
+            assertNotNull(result.message)
+        }
+    }
+
+    @Test fun firstFullListPageCanRefuseAfterASuccessfulProbe() = runBlocking {
+        val result = loadStats("owner", "linux") { path, _ ->
+            when {
+                path.endsWith("per_page=1&page=1") -> response(200, "[{}]", links(next = 2, last = 1000))
+                path.contains("/contributors?") -> response(403, """{"message":"too large"}""")
+                else -> response(200, commitsJson("dev"))
+            }
+        }
+        assertTrue(result.commitPaged)
+        assertEquals("dev", result.records.single().author?.login)
+    }
+
+    @Test fun commitPagingPinsTheHeadDeduplicatesShasAndIncludesUnlinkedIdentities() = runBlocking {
+        val head = """{"sha":"abcd","author":{"login":"First"}}"""
+        val unlinked = """{"sha":"ef01","author":null,"commit":{"author":{"name":"Dev","email":"dev@example.org"}}}"""
+        val result = loadStats("owner", "linux", force = true) { path, force ->
+            assertTrue(force)
+            when {
+                tooLarge(path) -> response(403, """{"message":"too large"}""")
+                path.endsWith("page=1") -> response(200, "[$head,$unlinked]", links(next = 2))
+                path.endsWith("page=2&sha=abcd") -> response(200, "[$head,${unlinked.replace("ef01", "ef02")}]", links(next = 3))
+                else -> {
+                    assertTrue(path.endsWith("page=3&sha=abcd"))
+                    response(200, commitsJson("First"), links(next = 4))
+                }
+            }
+        }
+        assertEquals("abcd", result.commitRef)
+        assertEquals(listOf(2L, 2L), result.records.map { it.total })
+        assertEquals("Dev", result.records.last().author?.name)
+        assertEquals("", result.records.last().author?.login)
+        assertEquals(4, result.nextPage)
+        val next = ContributionStats.commitAuthorPage("owner", "linux", 4, commitRef = result.commitRef, request = { path, _ ->
+            assertTrue(path.endsWith("page=4&sha=abcd"))
+            response(200, "[${unlinked.replace("ef01", "ef03")}]")
+        })
+        assertFalse(next.hasNext)
+        assertEquals(listOf(2L, 3L), mergeAuthorCounts(result.records, next.records).map { it.total })
+    }
+
+    @Test fun lastFullCommitPageDoesNotCauseAnotherRequest() = runBlocking {
+        var calls = 0
+        val terminal = Headers.Builder().add("Link", "<https://api.github.com/items?page=1>; rel=\"prev\"").build()
+        val page = ContributionStats.commitAuthorPage("owner", "linux", 2, request = { _, _ ->
+            calls++
+            response(200, commitsJson(*Array(100) { "same" }), terminal)
+        })
+        assertEquals(1, calls)
+        assertFalse(page.hasNext)
+        assertEquals(100L, page.records.single().total)
+    }
+
+    @Test fun authenticationAndRateLimitsAlsoPropagateMidBatch() = runBlocking {
+        for (code in listOf(401, 403, 429)) {
+            var calls = 0
+            val failed = runCatching {
+                ContributionStats.commitAuthorPage("owner", "linux", 2, request = { _, _ ->
+                    if (++calls == 1) response(200, commitsJson("dev"), links(next = 3)) else response(code, "{}")
+                })
+            }
+            assertEquals(code, (failed.exceptionOrNull() as ApiException).code)
+            assertEquals(2, calls)
+        }
     }
     @Test fun tooLargeListReadsOneBatchOfRecentCommitsAndNeverStatistics() = runBlocking {
         val paths = mutableListOf<String>()
@@ -445,6 +594,31 @@ class ContributionStatsTest {
         assertEquals(0L, activity.weekly.first().commits)
     }
 
+    @Test fun restoredWeeksKeepUnknownCountsAndOnlyRequestThePreviousWindow() = runBlocking {
+        val history = PersonHistory()
+        val anchor = ContributionStats.weekStart(now.atOffset(ZoneOffset.UTC).toLocalDate())
+        val cached = history.restore(anchor, listOf(null, 0L, 12L))
+        assertEquals(listOf(null, 0L, 12L), cached.weekly.map { it.commits })
+        assertTrue(cached.truncated)
+        val paths = mutableListOf<String>()
+        val next = ContributionStats.personActivityMore("octo", "repo", "mona", history, now = now, request = { path, _ ->
+            paths += path
+            Resp(200, "[]", Headers.Builder().build())
+        })
+        assertEquals(listOf(0L, 0L, 0L, null, 0L, 12L), next.weekly.map { it.commits })
+        assertTrue(paths.single().contains("until=2026-09-19T23:59:59Z"))
+    }
+
+    @Test fun refreshingLatestWeeksPreservesOlderCachedValuesWithoutDoubleCounting() {
+        val anchor = LocalDate.parse("2026-10-04")
+        val history = PersonHistory()
+        history.commit(mapOf(anchor to 12L), anchor, 0, 2, incomplete = false)
+        val updated = history.restore(anchor, listOf(14L, null, 9L, 7L, 1L, 2L))
+        assertEquals(listOf(14L, null, 9L, 0L, 0L, 12L), updated.weekly.map { it.commits })
+        assertTrue(updated.truncated)
+        assertEquals(6, history.loadedWeeks)
+    }
+
     @Test fun personActivityMoreOnlyRequestsTheNewWindowAndKeepsEarlierWeeks() = runBlocking {
         fun commit(date: String) = """{"commit":{"author":{"date":"$date"}}}"""
         val paths = mutableListOf<String>()
@@ -477,6 +651,118 @@ class ContributionStatsTest {
         assertEquals(9, pages)
         assertEquals(800L, activity.weekly.last().commits)
         assertFalse(activity.truncated)
+    }
+
+    @Test fun confirmedWeeklyPagesOverlapAndAreCountedInOrder() = runBlocking {
+        val thirdStarted = CompletableDeferred<Unit>()
+        val progress = mutableListOf<PersonActivity>()
+        val pages = mutableListOf<Int>()
+        val result = withTimeout(5_000) {
+            ContributionStats.personActivityMore("owner", "linux", "dev[bot]", PersonHistory(), force = true, now = now,
+                onProgress = { progress += it },
+                request = { path, force ->
+                    assertTrue(force)
+                    assertTrue(path.contains("author=dev%5Bbot%5D"))
+                    val number = path.substringAfterLast("&page=").toInt()
+                    pages += number
+                    when (number) {
+                        1 -> response(200, "[${datedCommit("one")}]", links(next = 2, last = 3))
+                        2 -> {
+                            thirdStarted.await()
+                            response(200, "[${datedCommit("one")},${datedCommit("two", "2026-09-27T00:00:00Z")}]", links(next = 3, last = 3))
+                        }
+                        else -> {
+                            thirdStarted.complete(Unit)
+                            response(200, "[${datedCommit("three", "2026-09-26T23:59:59Z")}]")
+                        }
+                    }
+                })
+        }
+        assertEquals(listOf(1, 2, 3), pages)
+        assertEquals(2, progress.size)
+        assertEquals(listOf(null, null, 1L), progress.last().weekly.map { it.commits })
+        assertEquals(listOf(1L, 1L, 1L), result.weekly.map { it.commits })
+        assertFalse(result.truncated)
+    }
+
+    @Test fun nextOnlyWindowsRemainBoundedAndMarkUnfinishedWeeksUnknown() = runBlocking {
+        val history = PersonHistory()
+        var calls = 0
+        val result = ContributionStats.personActivityMore("owner", "linux", "dev", history, now = now, request = { _, _ ->
+            calls++
+            response(200, "[${datedCommit("sha$calls")}]", links(next = calls + 1))
+        })
+        assertEquals(30, calls)
+        assertTrue(result.truncated)
+        assertTrue(result.weekly.all { it.commits == null })
+        val more = ContributionStats.personActivityMore("owner", "linux", "dev", history, now = now, request = { _, _ -> response(204) })
+        assertEquals(listOf(0L, 0L, 0L, null, null, null), more.weekly.map { it.commits })
+        assertTrue(more.truncated)
+    }
+
+    @Test fun failedAndCancelledWindowsDoNotAdvanceOrDoubleCountOnRetry() = runBlocking {
+        val history = PersonHistory()
+        val firstPage = response(200, "[${datedCommit("one")}]", links(next = 2))
+        for (cancel in listOf(false, true)) {
+            val result = runCatching {
+                ContributionStats.personActivityMore("owner", "linux", "dev", history, now = now, request = { path, _ ->
+                    if (path.endsWith("page=1")) firstPage else if (cancel) throw CancellationException() else response(429, "{}")
+                })
+            }
+            if (cancel) assertTrue(result.exceptionOrNull() is CancellationException)
+            else assertEquals(429, (result.exceptionOrNull() as ApiException).code)
+            assertEquals(0, history.loadedWeeks)
+            assertTrue(history.counts.isEmpty())
+        }
+        val retry = ContributionStats.personActivityMore("owner", "linux", "dev", history, now = now, request = { _, _ ->
+            response(200, "[${datedCommit("one")}]")
+        })
+        assertEquals(1L, retry.weekly.last().commits)
+        assertEquals(3, history.loadedWeeks)
+    }
+
+    @Test fun exhaustedQuotaStopsTheWindowBeforeStartingMoreRequests() = runBlocking {
+        val exhausted = links(next = 2, last = 6).newBuilder().add("X-RateLimit-Remaining", "0").build()
+        val history = PersonHistory()
+        var calls = 0
+        val failed = runCatching {
+            ContributionStats.personActivityMore("owner", "linux", "dev", history, now = now, request = { _, _ ->
+                calls++
+                response(200, "[${datedCommit("one")}]", exhausted)
+            })
+        }
+        assertTrue(failed.isFailure)
+        assertEquals(1, calls)
+        assertEquals(0, history.loadedWeeks)
+        assertTrue(history.counts.isEmpty())
+    }
+
+    @Test fun incompleteCommitResponsesDoNotEraseAnEarlierSuccessfulWindow() = runBlocking {
+        val history = PersonHistory()
+        ContributionStats.personActivityMore("owner", "linux", "dev", history, now = now, request = { _, _ ->
+            response(200, "[${datedCommit("one")}]")
+        })
+        for (bad in listOf(response(202, "[]"), response(200, "{}"), response(200, "[{}]"), response(200, "[${datedCommit("two", "invalid")}]"))) {
+            val failed = runCatching {
+                ContributionStats.personActivityMore("owner", "linux", "dev", history, now = now, request = { _, _ -> bad })
+            }
+            assertTrue(failed.isFailure)
+            assertEquals(3, history.loadedWeeks)
+            assertEquals(mapOf(LocalDate.parse("2026-10-04") to 1L), history.counts)
+        }
+    }
+
+    @Test fun weeklyWindowsKeepTheirAnchorAndIgnoreOverlappingAuthorDates() = runBlocking {
+        val history = PersonHistory()
+        ContributionStats.personActivityMore("owner", "linux", "dev", history, now = now, request = { _, _ ->
+            response(200, "[${datedCommit("new")},${datedCommit("old", "2026-09-19T23:59:59Z")}]")
+        })
+        val result = ContributionStats.personActivityMore("owner", "linux", "dev", history,
+            now = Instant.parse("2026-10-11T00:00:01Z"), request = { path, _ ->
+                assertTrue(path.contains("until=2026-09-19T23:59:59Z"))
+                response(200, "[${datedCommit("old", "2026-09-19T23:59:59Z")},${datedCommit("new")}]")
+            })
+        assertEquals(listOf(0L, 0L, 1L, 0L, 0L, 1L), result.weekly.map { it.commits })
     }
 
     @Test fun authorCommitCountIsReportedUnavailableWhenGitHubOmitsTheLastPage() = runBlocking {

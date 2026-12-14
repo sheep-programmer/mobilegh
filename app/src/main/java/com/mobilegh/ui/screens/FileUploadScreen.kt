@@ -284,7 +284,7 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
                 // 上面的表单固定在首项，下面的清单可能几千项，只能懒加载
                 item {
                     Column {
-                        if (!t.canPush) NoPushNotice(t.repo.archived, "https://github.com/$owner/$name/upload/${t.prBase}")
+                        if (!t.canPush) NoPushNotice(t.repo)
                         if (emptyRepo) Text(
                             trf("这是一个空仓库：上传会把选中的内容直接建成 {0} 的第一个提交。", t.baseRef),
                             Modifier.padding(horizontal = 16.dp, vertical = 4.dp), fontSize = 12.sp, lineHeight = 17.sp, color = g.fgMuted,

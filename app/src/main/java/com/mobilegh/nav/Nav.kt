@@ -95,6 +95,7 @@ sealed interface Screen {
     @Serializable data class Insights(val owner: String, val name: String) : Screen
     @Serializable data class RepositoryActivity(val owner: String, val name: String) : Screen
     @Serializable data class Community(val owner: String, val name: String) : Screen
+    @Serializable data class Deployments(val owner: String, val name: String) : Screen
     @Serializable data class SecurityAlerts(val owner: String, val name: String) : Screen
     /** 合并队列（网页 /owner/repo/queue） */
     @Serializable data class MergeQueue(val owner: String, val name: String) : Screen
@@ -136,6 +137,7 @@ sealed interface Screen {
     @Serializable data class Activity(val login: String) : Screen
     @Serializable data class StarLists(val login: String, val initialListId: String? = null, val local: Boolean = false) : Screen
     @Serializable data class Achievements(val login: String) : Screen
+    @Serializable data object DeveloperKeys : Screen
     @Serializable data object Settings : Screen
     @Serializable data object Logs : Screen
     /** 未发送的草稿列表 */
@@ -175,8 +177,17 @@ sealed interface Screen {
 @Serializable enum class UserKind { Followers, Following, Stargazers, Watchers, Contributors, Members }
 @Serializable enum class RepoKind { User, Starred, Org, Forks }
 
-enum class Tab(private val titleZh: String) { Home("首页"), Repos("仓库"), Star("Star"), Explore("探索"), Notifications("通知"), Me("我的");
-    val title: String get() = tr(titleZh) }
+enum class Tab {
+    Home, Repos, Star, Explore, Notifications, Me;
+    val title: String get() = when (this) {
+        Home -> tr("首页")
+        Repos -> tr("仓库")
+        Star -> tr("Star")
+        Explore -> tr("探索")
+        Notifications -> tr("通知")
+        Me -> tr("我的")
+    }
+}
 
 private val ids = AtomicLong()
 
@@ -363,6 +374,7 @@ internal fun repoHomeOf(screen: Screen): Screen.Repo? = when (screen) {
     is Screen.Insights -> Screen.Repo(screen.owner, screen.name)
     is Screen.RepositoryActivity -> Screen.Repo(screen.owner, screen.name)
     is Screen.Community -> Screen.Repo(screen.owner, screen.name)
+    is Screen.Deployments -> Screen.Repo(screen.owner, screen.name)
     is Screen.SecurityAlerts -> Screen.Repo(screen.owner, screen.name)
     is Screen.MergeQueue -> Screen.Repo(screen.owner, screen.name)
     is Screen.BranchRules -> Screen.Repo(screen.owner, screen.name)

@@ -84,6 +84,8 @@ import com.mobilegh.ui.components.rememberDraft
 import com.mobilegh.ui.components.DraftBinding
 import com.mobilegh.data.Issue
 import com.mobilegh.data.IssueHierarchy
+import com.mobilegh.data.LinkedBranch
+import com.mobilegh.nav.rememberLoader
 import com.mobilegh.data.IssueTransfer
 import com.mobilegh.data.IssueDependencies
 import com.mobilegh.data.IssueDependency
@@ -220,6 +222,19 @@ private class StateChange(
  */
 internal fun prCheckoutCommand(number: Int): String = "git fetch origin pull/$number/head:pr-$number && git checkout pr-$number"
 
+internal fun newIssueCardExpansion() = mutableStateOf(false)
+
+internal class IssueCardVisibility(
+    hierarchy: IssueHierarchy?, related: List<Issue>?,
+    blockedBy: List<IssueDependency>?, blocking: List<IssueDependency>?, canEdit: Boolean,
+) {
+    val showHierarchy = hierarchy != null && (canEdit || hierarchy.parent != null ||
+        hierarchy.subIssues.isNotEmpty() || (hierarchy.summary?.total ?: 0) > 0)
+    val showRelated = related != null && (canEdit || related.isNotEmpty())
+    val showDependencies = (blockedBy != null || blocking != null) &&
+        (canEdit || !blockedBy.isNullOrEmpty() || !blocking.isNullOrEmpty())
+}
+
 /** 标题、元数据、间距、正文之前仅计算实际展示的增强卡片，保证评论深链定位准确。 */
 internal fun threadTimelineOffset(
     isPull: Boolean,
@@ -227,10 +242,12 @@ internal fun threadTimelineOffset(
     hasRelated: Boolean,
     hasDependencies: Boolean = false,
     hasClosingIssues: Boolean = false,
+    hasDevelopment: Boolean = false,
 ): Int =
     4 + (if (!isPull && hasHierarchy) 1 else 0) +
         (if (!isPull && hasRelated) 1 else 0) +
         (if (!isPull && hasDependencies) 1 else 0) +
+        (if (!isPull && hasDevelopment) 1 else 0) +
         (if (isPull && hasClosingIssues) 1 else 0)
 
 @Composable
@@ -315,6 +332,18 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
     val closing = rememberBrowseLoader("closing-issues", group, "closing:$number:$isPull") { f -> if (isPull) GitHub.closingIssues(owner, name, number, f) else null }
     val blockedBy = rememberBrowseLoader("blocked-by", group, "blocked-by:$number:$isPull") { f -> if (isPull) null else IssueDependencies.blockedBy(owner, name, number, f) }
     val blocking = rememberBrowseLoader("blocking", group, "blocking:$number:$isPull") { f -> if (isPull) null else IssueDependencies.blocking(owner, name, number, f) }
+    val node = (if (isPull) t?.pull?.nodeId else t?.issue?.nodeId)?.takeIf { it.isNotBlank() }
+    val subscription = if (node != null && Session.token != null && !Session.authExpired) {
+        rememberLoader("subscription:$node") { GitHub.threadSubscription(node) }
+    } else null
+    val linked = if (!isPull && node != null && Session.token != null) {
+        rememberLoader("branches:$node") { GitHub.linkedBranches(node) }
+    } else null
+    val branches = linked?.data.orEmpty()
+    val showDevelopment = !isPull && (branches.isNotEmpty() || (access.triage && linked?.data != null))
+    var creatingBranch by remember { mutableStateOf(false) }
+    var deletingIssue by remember { mutableStateOf(false) }
+    val canDeleteIssue = !isPull && !readOnly && repo.data?.permissions?.admin == true && node != null
     var relatedPicker by remember { mutableStateOf(false) }
     var dependencyPicker by remember { mutableStateOf(false) }
     var childPicker by remember { mutableStateOf(false) }
@@ -329,6 +358,8 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
         }
         if (fromPull) commentsLoader.pullRefresh(keepPages = true) else commentsLoader.refresh()
         related.refresh()
+        linked?.load(true)
+        subscription?.load(true)
         pinned.refresh()
         issueType.load(true)
         hierarchy.load(true)
@@ -498,12 +529,45 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
             }
         }
     }
+    if (creatingBranch && access.triage && node != null) {
+        NewBranchDialog(owner, name, repo.data?.defaultBranch.orEmpty(), { creatingBranch = false }, issueNode = node) {
+            creatingBranch = false
+            linked?.load(true)
+            ctx.toast(trf("已创建分支 {0}", it))
+        }
+    }
+    if (deletingIssue && canDeleteIssue) {
+        GhDialog(tr("删除 Issue"), { if (!writing) deletingIssue = false }, danger = true, confirm = tr("删除"),
+            confirmEnabled = !writing, onConfirm = {
+                writing = true
+                entry.act({ writing = false; ctx.toast(it) }) {
+                    GitHub.deleteIssue(owner, name, node)
+                    deletingIssue = false
+                    writing = false
+                    refreshIssueList()
+                    if (nav.top === entry) nav.pop()
+                }
+            }) {
+            Text(trf("永久删除 {0}/{1} 的 Issue #{2} 及所有评论？此操作无法撤销。", owner, name, number), color = g.fg)
+        }
+    }
     Page(
         "#$number", subtitle = "$owner/$name",
         translationInMenu = t != null,
         actions = {
             TranslationMoreMenu(buildList {
                 add(MenuAction(tr("刷新")) { reload() })
+                if (node != null) subscription?.data?.let { subscribed ->
+                    add(MenuAction(if (subscribed) tr("取消订阅") else tr("订阅此对话"), enabled = !writing) {
+                        writing = true
+                        entry.act({ writing = false; ctx.toast(it) }) {
+                            subscription.accept(GitHub.updateSubscription(node, !subscribed))
+                            writing = false
+                            ctx.toast(if (subscribed) tr("已取消订阅") else tr("已订阅此对话"))
+                        }
+                    })
+                }
+                if (canDeleteIssue) add(MenuAction(tr("删除 Issue"), danger = true, enabled = !writing && !sending) { deletingIssue = true })
                 if (t != null) {
                     val open = t.issue.state == "open"
                     val isLocked = t.issue.locked
@@ -674,6 +738,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
             )
             // 第一页与后台追加的后续页合并；按 id 去重（读取期间有评论被删除时，后一页会重复出现前一页的最后一条）
             val comments = remember(th.comments) { th.comments.distinctBy { it.id } }
+            val moderation = rememberModeration(comments.mapNotNull { it.nodeId }, access.triage, commentsLoader.successVersion)
             // 评论与审查按时间排好；只在两者变化时重新排序，不在每次重组时都排一遍
             val timelineEntries = remember(comments, th.reviews) {
                 (comments.map { it.createdAt to it as Any } + th.reviews.filter { it.state != "PENDING" }.map { it.submittedAt to it as Any })
@@ -683,15 +748,21 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
             LaunchedEffect(comments) {
                 HtmlParser.prewarm(listOfNotNull(th.issue.bodyHtml ?: th.pull?.bodyHtml) + comments.mapNotNull { it.bodyHtml }, "https://github.com/$owner/$name/")
             }
-            // 从 #issuecomment-N 链接进来：评论加载后滚动到它。
-            // 列表项顺序固定为：标题、元数据、（Issue 才有的）层级、相关议题、间距、正文，之后才是按时间排好的评论与审查
+            // 评论深链的偏移和列表渲染共用同一份卡片状态。
+            val currentNodeId = th.issue.nodeId.orEmpty()
+            val h = hierarchy.data
+            val rel = related.data
+            val blockers = blockedBy.data
+            val dependents = blocking.data
+            val cards = IssueCardVisibility(h, rel, blockers, dependents, access.triage)
             val anchorIndex = commentId?.let { id ->
                 val before = threadTimelineOffset(
                     isPull = isPull,
-                    hasHierarchy = hierarchy.data != null && !th.issue.nodeId.isNullOrBlank(),
-                    hasRelated = related.data != null,
-                    hasDependencies = blockedBy.data != null || blocking.data != null,
+                    hasHierarchy = cards.showHierarchy,
+                    hasRelated = cards.showRelated,
+                    hasDependencies = cards.showDependencies,
                     hasClosingIssues = !closing.data.isNullOrEmpty(),
+                    hasDevelopment = showDevelopment,
                 )
                 val timeline = (comments.map { it.createdAt to it as Any } + th.reviews.filter { it.state != "PENDING" }.map { it.submittedAt to it as Any })
                     .sortedBy { it.first ?: "" }
@@ -730,13 +801,11 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                     )
                 }
                 // 层级与相关议题分别加载，任何增强接口失败都不遮挡 Issue 正文
-                val currentNodeId = th.issue.nodeId
-                val h = hierarchy.data
-                if (!isPull && h != null && !currentNodeId.isNullOrBlank()) {
+                if (!isPull && cards.showHierarchy && h != null) {
                     item(key = "hierarchy") {
                         IssueHierarchyCard(
                             owner, name, number, currentNodeId, h,
-                            canEdit = access.triage, busy = writing,
+                            canEdit = access.triage && currentNodeId.isNotBlank(), busy = writing,
                             onAdd = { childPicker = true },
                             onChangeParent = { parentPicker = true },
                             onRemoveParent = ::removeParent,
@@ -744,27 +813,24 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                         )
                     }
                 }
-                // 相关议题只在 Issue 上展示（与网页版 Issue 侧栏一致，没有关联时也显示空状态）
-                val rel = related.data
-                if (!isPull && rel != null) {
+                if (!isPull && cards.showRelated && rel != null) {
                     item(key = "related") {
                         RelatedCard(
-                            owner = owner, name = name, issues = rel,
+                            owner = owner, name = name, number = number, issues = rel,
                             canEdit = access.triage, busy = writing,
                             onAdd = { relatedPicker = true },
                             onRemove = ::removeRelated,
                         )
                     }
                 }
-                val dependencies = if (!isPull) (blockedBy.data.orEmpty() to blocking.data.orEmpty()) else null
-                if (dependencies != null && (blockedBy.data != null || blocking.data != null)) {
+                if (!isPull && cards.showDependencies) {
                     item(key = "dependencies") {
                         IssueDependenciesCard(
                             owner = owner,
                             name = name,
                             number = number,
-                            blockedBy = dependencies.first,
-                            blocking = dependencies.second,
+                            blockedBy = blockers.orEmpty(),
+                            blocking = dependents.orEmpty(),
                             canEdit = access.triage,
                             busy = writing,
                             onAdd = { dependencyPicker = true },
@@ -778,6 +844,9 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                             },
                         )
                     }
+                }
+                if (showDevelopment) item(key = "development") {
+                    LinkedBranchesCard(owner, name, number, branches, access.triage) { creatingBranch = true }
                 }
                 // PR 只读展示合并后将关闭的 Issue；没有写操作，也不与 Issue 的相关议题混用
                 val closingIssues = closing.data
@@ -820,7 +889,9 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                     when (val e = entries[idx].second) {
                         is Comment -> TimelineCard(
                             e.user, e.createdAt, assoc(e.authorAssociation), e.bodyHtml, base,
+                            commentId = e.nodeId, visibility = e.nodeId?.let(moderation.comments::get),
                             menu = buildList {
+                                moderation.action(e.nodeId)?.let { add(it) }
                                 add(MenuAction(tr("引用回复")) { quote(e.user?.login, e.body) })
                                 if (e.user?.login == me) {
                                     add(MenuAction(tr("编辑")) { editing = e.id to e.body.orEmpty() })
@@ -1071,6 +1142,33 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
     }
 }
 
+@Composable
+private fun LinkedBranchesCard(
+    owner: String, name: String, number: Int, branches: List<LinkedBranch>, canCreate: Boolean, create: () -> Unit,
+) {
+    val g = Gh.c
+    val nav = LocalNav.current
+    var expanded by rememberSaveable(owner, name, number) { mutableStateOf(branches.isNotEmpty()) }
+    val shape = RoundedCornerShape(10.dp)
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().clip(shape).border(1.dp, g.border, shape)) {
+        Row(Modifier.fillMaxWidth().background(g.canvasSubtle).clickable { expanded = !expanded }.padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Oc(R.drawable.oc_git_branch, g.fgMuted)
+            Text(tr("开发"), Modifier.weight(1f), color = g.fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            if (branches.isNotEmpty()) Text(branches.size.toString(), color = g.fgMuted, fontSize = 12.sp)
+            Oc(if (expanded) R.drawable.oc_chevron_down else R.drawable.oc_chevron_right, g.fgMuted)
+        }
+        if (expanded) {
+            branches.forEach { branch ->
+                Text("${branch.owner}/${branch.repo} · ${branch.ref}", Modifier.fillMaxWidth().clickable {
+                    nav.push(Screen.Files(branch.owner, branch.repo, "", branch.ref))
+                }.padding(12.dp), color = g.accent, fontSize = 13.sp)
+            }
+            if (canCreate) com.mobilegh.ui.components.SectionActionChip(tr("新建关联分支"), Modifier.padding(12.dp), onClick = create)
+        }
+    }
+}
+
 /**
  * Issue 侧栏的「相关」卡片：列出与当前议题关联的议题，可跳转、添加、移除。
  * 跨仓库的关联显示 owner/name#123（与 GitHub 网页一致）。
@@ -1079,6 +1177,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
 private fun RelatedCard(
     owner: String,
     name: String,
+    number: Int,
     issues: List<Issue>,
     canEdit: Boolean,
     busy: Boolean,
@@ -1088,7 +1187,7 @@ private fun RelatedCard(
     val g = Gh.c
     val nav = LocalNav.current
     val shape = RoundedCornerShape(10.dp)
-    var expanded by rememberSaveable(owner, name) { mutableStateOf(false) }
+    var expanded by rememberSaveable(owner, name, number, init = ::newIssueCardExpansion)
     Column(
         Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
             .animateContentSize()
@@ -1572,7 +1671,7 @@ private fun IssueDependenciesCard(
     val g = Gh.c
     val nav = LocalNav.current
     val shape = RoundedCornerShape(10.dp)
-    var expanded by rememberSaveable(owner, name) { mutableStateOf(false) }
+    var expanded by rememberSaveable(owner, name, number, init = ::newIssueCardExpansion)
     val depTotal = blockedBy.size + blocking.size
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)

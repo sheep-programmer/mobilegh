@@ -4055,3 +4055,162 @@ PR 已合并	PR merged
 结束日期	End date
 截止日期	Due date
 目标日期	Target date
+折叠步骤	Collapse steps
+展开步骤	Expand steps
+实时终端	Live terminal
+重跑此作业	Re-run job
+重新运行「{0}」及依赖它的作业？	Re-run “{0}” and all jobs that depend on it?
+日志过长，请导出文件	Log too long to copy. Export it as a file.
+只看错误和警告	Errors and warnings only
+自动换行（已开启）	Wrap lines (on)
+自动换行（已关闭）	Wrap lines (off)
+复制作业链接	Copy job link
+跟随实时日志	Follow live logs
+正在加载步骤日志…	Loading step logs…
+复制此行	Copy line
+复制行链接	Copy line link
+步骤正在运行。GitHub 可能在步骤结束后才提供日志，可先展开已完成的步骤查看输出。	This step is running. GitHub may publish its log only after it finishes. Expand a completed step to see its output now.
+网页实时终端	Live logs on GitHub
+步骤日志暂不可用	Step logs are temporarily unavailable
+切换作业	Switch job
+{0} 条标注：{1} 错误 · {2} 警告 · {3} 提示	Annotations ({0}) · Errors {1} · Warnings {2} · Notices {3}
+错误	Error
+警告	Warning
+提示	Notice
+启用工作流	Enable workflow
+停用工作流	Disable workflow
+启用工作流「{0}」？	Enable workflow “{0}”?
+停用工作流「{0}」？	Disable workflow “{0}”?
+全部状态	All statuses
+全部事件	All events
+选择运行尝试	Select run attempt
+删除运行记录	Delete workflow run
+删除运行日志	Delete run logs
+已删除运行日志	Run logs deleted
+永久删除运行 #{0} 及其日志和产物？	Permanently delete run #{0}, its logs and its artifacts?
+永久删除运行 #{0} 的所有日志？	Permanently delete all logs for run #{0}?
+返回最新尝试	Return to latest attempt
+没有可查看的安全告警	No security alerts available to view
+没有可查看的分支规则	No branch rules available to view
+没有可查看的洞察数据	No insights available to view
+请求失败：{0} {1} → HTTP {2}	Request failed: {0} {1} → HTTP {2}
+请求过于频繁，请约 {0} 秒后再试	Too many requests. Try again in about {0} seconds.
+请求过于频繁，请稍后再试	Too many requests. Try again later.
+当前个人访问令牌（PAT）缺少该操作所需权限	Your personal access token (PAT) lacks permission for this action.
+需要仓库管理员权限才能执行此操作	This action requires repository admin access.
+GitHub 服务器内部异常 (500)，请稍后重试	Internal GitHub server error (500). Try again later.
+GitHub 服务或当前代理节点暂时不可用 (HTTP {0})，请稍后重试或切换网络节点	GitHub or the current proxy is temporarily unavailable (HTTP {0}). Try again later or switch proxies.
+服务器返回了网页而非 API 数据，请检查网络认证或代理设置	The server returned a web page. Check your network login or proxy settings.
+连接或读取超时，请检查网络质量或切换加速节点	Connection or read timeout. Check your connection or switch proxies.
+无法连接到 GitHub 服务器，请检查网络或代理端口是否可用	Unable to connect to GitHub. Check your connection or proxy port.
+更新分支	Update branch
+已请求更新分支	Branch update requested
+确认邀请协作者	Confirm collaborator invitation
+确认发送邀请	Send invitation
+已向 {0} 发送协作者邀请	Invitation sent to {0}
+确定邀请「{0}」成为 {1}/{2} 的协作者吗？	Invite “{0}” to collaborate on {1}/{2}?
+用户昵称/全名：{0}	Display name: {0}
+分配权限：{0} ({1})	Access: {0} ({1})
+更换	Change
+搜索用户名或昵称…	Search by username or display name…
+未搜到精确匹配的用户	No exact user match
+可以直接点击下一步邀请「{0}」	Select Next to invite “{0}”
+分配权限：	Access:
+生成仓库名片图	Create repository card
+分享仓库名片	Share repository card
+SSH 认证密钥	SSH authentication keys
+SSH 签名密钥	SSH signing keys
+GPG 密钥	GPG keys
+请输入标题和有效的公钥	Enter a title and a valid public key.
+当前令牌无法执行此操作，请授予 {0} 权限或使用具有相应账户权限的令牌。	Your token lacks access. Grant the {0} scope or use a token with the corresponding account permission.
+未能确认评论状态	Could not confirm the comment status
+未能确认订阅状态	Could not confirm the subscription status
+未能确认 Issue 是否已删除	Could not confirm issue deletion
+分支名无效	Invalid branch name
+未能确认分支是否已创建	Could not confirm branch creation
+建议的行号超出文件范围	The suggested line range is outside the file.
+代码已变化，请刷新文件变更后重试	The code has changed. Refresh the diff and try again.
+无法读取该文件的文本内容	Could not read the file as text.
+文件内容没有变化	No changes to the file
+垃圾信息	Spam
+重复	Duplicate
+辱骂	Abuse
+标签名无效	Invalid tag name
+提交 SHA 无效	Invalid commit SHA
+重选标签页：	Tab reselected:
+SSH 与 GPG 密钥	SSH and GPG keys
+添加公钥	Add public key
+还没有添加公钥	No public keys yet
+删除公钥	Delete public key
+密钥已撤销	Key revoked
+公钥已添加	Public key added
+公钥	Public key
+请粘贴完整的公钥，不能使用私钥。	Paste the full public key. Private keys are not accepted.
+公钥已删除	Public key deleted
+从账户移除「{0}」？	Remove “{0}” from your account?
+取消隐藏	Unhide
+隐藏评论	Hide comment
+恢复显示这条评论？	Unhide this comment?
+收起隐藏的评论	Collapse hidden comment
+此评论已被隐藏	This comment is hidden
+此评论已被隐藏（{0}）	This comment is hidden ({0})
+部署	Deployments
+最近部署	Recent deployments
+没有可查看的部署	No deployments available
+强制 HTTPS	HTTPS enforced
+未强制 HTTPS	HTTPS optional
+子模块	Submodule
+符号链接	Symbolic link
+文件详情	File details
+路径：{0}	Path: {0}
+大小：{0}	Size: {0}
+最近提交：{0}	Latest commit: {0}
+提交人：{0}	Committed by {0}
+提交时间：{0}	Committed at {0}
+在文件内搜索	Find in file
+查看原始源码	View raw source
+生成代码分享图	Create code image
+分享代码卡片	Share code card
+符号大纲…	Symbol outline…
+复制全部源码	Copy all source code
+符号大纲	Symbol outline
+未在此文件中识别到类、函数或标题符号。	No classes, functions or headings found in this file.
+筛选符号…	Filter symbols…
+没有匹配的符号。	No matching symbols.
+删除标签	Delete tag
+已创建标签 {0}	Created tag {0}
+已删除标签 {0}	Deleted tag {0}
+删除 {0}/{1} 的标签「{2}」？	Delete tag “{2}” from {0}/{1}?
+新建关联分支	Create linked branch
+新标签将指向来源当前所在的提交	The new tag will point to the current commit of the source.
+删除 Issue	Delete issue
+永久删除 {0}/{1} 的 Issue #{2} 及所有评论？此操作无法撤销。	Permanently delete issue #{2} and all its comments from {0}/{1}? This cannot be undone.
+订阅此对话	Subscribe to thread
+已订阅此对话	Subscribed to thread
+开发	Development
+评论 L{0}–L{1}	Comment on L{0}–L{1}
+选择多行	Select multiple lines
+从 L{0} 开始，点按同侧的结束行	From L{0}, tap the last line on the same side.
+全部提交（{0} 个）	All commits ({0})
+请选择同一文件同一侧的代码行	Select lines on the same side of the same file.
+所选范围包含未显示的代码行	The range contains lines outside the diff.
+建议已提交到 PR 分支	Suggestion committed to the PR branch
+详细说明（可选）	Description (optional)
+加载标注失败	Could not load annotations
+收起标注	Collapse annotations
+标注 ({0})	Annotations ({0})
+标注	Annotations
+正在加载代码标注…	Loading annotations…
+此检查没有行内代码标注。	No inline annotations for this check.
+忽略告警	Dismiss alert
+忽略告警 #{0}	Dismiss alert #{0}
+已忽略告警	Alert dismissed
+说明（可选）	Comment (optional)
+正在修复	Fix started
+误报	False positive
+暂无精力处理	No bandwidth
+未使用受影响的代码	Affected code is not used
+风险可接受	Tolerable risk
+不计划修复	Won't fix
+仅用于测试	Used in tests
+可让作者一键采纳建议	The author can apply this suggestion in one click.

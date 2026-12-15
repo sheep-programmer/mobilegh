@@ -923,13 +923,17 @@ fun BranchesScreen(owner: String, name: String) {
     val canPush = r?.permissions?.push == true && !r.archived
     // 新建分支的来源；null 表示弹窗关闭
     var creatingFrom by remember { mutableStateOf<String?>(null) }
+    var createTag by remember { mutableStateOf(false) }
+    var deleteTag by remember { mutableStateOf<String?>(null) }
     var renaming by remember { mutableStateOf<Pair<Repo, Branch>?>(null) }
     var syncing by remember { mutableStateOf<Pair<Repo, String>?>(null) }
     var deleting by remember { mutableStateOf<com.mobilegh.data.Branch?>(null) }
     Page(
         tr("分支与标签"), subtitle = "$owner/$name",
         actions = {
-            if (canPush) OcButton(R.drawable.oc_plus, { creatingFrom = r.defaultBranch })
+            if (canPush) OcButton(R.drawable.oc_plus, {
+                if (tab == 1) createTag = true else creatingFrom = r.defaultBranch
+            }, description = if (tab == 1) tr("新建标签") else tr("新建分支"))
         },
     ) { pad ->
         Column(Modifier.padding(pad)) {
@@ -997,11 +1001,30 @@ fun BranchesScreen(owner: String, name: String) {
                             add(MenuAction(tr("浏览代码")) { nav.push(Screen.Files(owner, name, "", t.name)) })
                             if (canPush) add(MenuAction(tr("从此标签新建分支")) { creatingFrom = t.name })
                             add(MenuAction(tr("复制标签名")) { ctx.copy(t.name) })
+                            if (canPush) add(MenuAction(tr("删除标签"), danger = true) { deleteTag = t.name })
                         }, g.fgMuted)
                     }
                 }
             }
         }
+    }
+    if (createTag && canPush) NewBranchDialog(owner, name, r.defaultBranch, onDismiss = { createTag = false }, tag = true) {
+        createTag = false
+        q = ""
+        ctx.toast(trf("已创建标签 {0}", it))
+    }
+    deleteTag?.takeIf { canPush }?.let { tag ->
+        var busy by remember(tag) { mutableStateOf(false) }
+        GhDialog(tr("删除标签"), { if (!busy) deleteTag = null }, confirm = tr("删除"), danger = true,
+            confirmEnabled = !busy, onConfirm = {
+                busy = true
+                entry.act({ busy = false; ctx.toast(it) }) {
+                    GitHub.deleteTag(owner, name, tag)
+                    deleteTag = null
+                    tags.update { it.removeAll { row -> row.name == tag } }
+                    ctx.toast(trf("已删除标签 {0}", tag))
+                }
+            }) { Text(trf("删除 {0}/{1} 的标签「{2}」？", owner, name, tag), color = g.fg) }
     }
     creatingFrom?.let { from ->
         NewBranchDialog(owner, name, from, onDismiss = { creatingFrom = null }) { created ->
@@ -1043,7 +1066,10 @@ fun BranchesScreen(owner: String, name: String) {
 }
 
 @Composable
-private fun NewBranchDialog(owner: String, name: String, initialSource: String, onDismiss: () -> Unit, onCreated: (String) -> Unit) {
+internal fun NewBranchDialog(
+    owner: String, name: String, initialSource: String, onDismiss: () -> Unit,
+    tag: Boolean = false, issueNode: String? = null, onCreated: (String) -> Unit,
+) {
     val g = Gh.c
     val entry = LocalEntry.current
     var branch by rememberSaveable { mutableStateOf("") }
@@ -1051,31 +1077,38 @@ private fun NewBranchDialog(owner: String, name: String, initialSource: String, 
     var picking by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    val nameOk = RepoWrite.validBranch(branch.trim())
+    val nameOk = if (tag) com.mobilegh.data.validTagName(branch.trim()) else RepoWrite.validBranch(branch.trim())
     GhDialog(
-        tr("新建分支"), onDismiss = { if (!busy) onDismiss() },
+        if (tag) tr("新建标签") else if (issueNode != null) tr("新建关联分支") else tr("新建分支"), onDismiss = { if (!busy) onDismiss() },
         confirm = if (busy) tr("创建中…") else tr("创建"), confirmEnabled = nameOk && source.isNotBlank() && !busy,
         onConfirm = {
             busy = true
             error = null
-            entry.act({ busy = false; error = if (it.contains("already exists", true)) trf("分支 {0} 已存在", branch.trim()) else it }) {
-                val sha = GitHub.resolveSha(owner, name, source.trim())
-                GitHub.createBranch(owner, name, branch.trim(), sha)
-                RepoWrite.changed(owner, name)
+            entry.act({ busy = false; error = if (!tag && it.contains("already exists", true)) trf("分支 {0} 已存在", branch.trim()) else it }) {
+                if (issueNode != null) {
+                    GitHub.createLinkedBranch(owner, name, issueNode, branch.trim(), source.trim())
+                } else {
+                    val sha = GitHub.resolveSha(owner, name, source.trim())
+                    if (tag) GitHub.createTag(owner, name, branch.trim(), sha)
+                    else {
+                        GitHub.createBranch(owner, name, branch.trim(), sha)
+                        RepoWrite.changed(owner, name)
+                    }
+                }
                 busy = false
                 onCreated(branch.trim())
             }
         },
     ) {
         Column {
-            GhField(branch, { branch = it }, tr("分支名称"), placeholder = tr("例如 feature/login"))
-            if (branch.isNotBlank() && !nameOk) Text(tr("分支名称无效：不能包含空格、..、~ ^ : ? * [ 等字符"), fontSize = 12.sp, color = g.danger)
+            GhField(branch, { branch = it }, if (tag) tr("标签名") else tr("分支名称"), enabled = !busy, placeholder = if (tag) "v1.0.0" else tr("例如 feature/login"))
+            if (branch.isNotBlank() && !nameOk) Text(if (tag) tr("标签名无效") else tr("分支名称无效：不能包含空格、..、~ ^ : ? * [ 等字符"), fontSize = 12.sp, color = g.danger)
             Spacer(Modifier.height(8.dp))
             GhField(
-                source, { source = it }, tr("来源（分支、标签或提交 SHA）"),
+                source, { source = it }, tr("来源（分支、标签或提交 SHA）"), enabled = !busy,
                 trailing = { OcButton(R.drawable.oc_git_branch, { picking = true }, g.fgMuted, enabled = !busy) },
             )
-            Text(tr("新分支将指向来源当前所在的提交"), Modifier.padding(top = 4.dp), fontSize = 12.sp, color = g.fgMuted)
+            Text(if (tag) tr("新标签将指向来源当前所在的提交") else tr("新分支将指向来源当前所在的提交"), Modifier.padding(top = 4.dp), fontSize = 12.sp, color = g.fgMuted)
             error?.let { com.mobilegh.ui.components.InlineError(it) }
         }
     }

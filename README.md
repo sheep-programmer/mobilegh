@@ -47,7 +47,7 @@ Captured with MobileGH v0.41.7 on an Android emulator using sample accounts and 
 
 ## Download and sign in
 
-Requires **Android 8.0 (API 26) or later**. The current version is **v0.41.9**. See the latest release for APKs and checksums. [Release notes](docs/RELEASE_v0.41.9.md)
+Requires **Android 8.0 (API 26) or later**. The current version is **v0.42.0**. See the latest release for APKs and checksums. [Release notes](docs/RELEASE_v0.42.0.md)
 
 | Device | APK |
 | --- | --- |

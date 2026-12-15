@@ -190,10 +190,19 @@ private fun AppLockSection() {
 }
 
 /** 设置的页面：先是一张分类清单，每个分类再进入自己的子页，不再把所有选项堆在一个长页面里 */
-private enum class SettingsPage(private val titleZh: String) {
-    Home("设置"), Appearance("外观与语言"), Security("安全与隐私"), TwoFactor("两步验证与数字批准"),
-    Network("网络与加速"), Quota("Token 与 API 配额"), Storage("存储与诊断"), Developer("开发者设置"), About("关于与更新");
-    val title: String get() = tr(titleZh)
+private enum class SettingsPage {
+    Home, Appearance, Security, TwoFactor, Network, Quota, Storage, Developer, About;
+    val title: String get() = when (this) {
+        Home -> tr("设置")
+        Appearance -> tr("外观与语言")
+        Security -> tr("安全与隐私")
+        TwoFactor -> tr("两步验证与数字批准")
+        Network -> tr("网络与加速")
+        Quota -> tr("Token 与 API 配额")
+        Storage -> tr("存储与诊断")
+        Developer -> tr("开发者设置")
+        About -> tr("关于与更新")
+    }
 }
 
 @Composable
@@ -218,6 +227,9 @@ fun SettingsScreen() {
                 SettingsPage.Home -> SettingsHome(open = { page = it }, onLogout = { confirmOut = true })
                 SettingsPage.Appearance -> AppearanceSettings()
                 SettingsPage.Security -> {
+                    if (Session.token != null && !Session.authExpired) MenuGroup {
+                        MenuRow(R.drawable.oc_key, tr("SSH 与 GPG 密钥"), g.accent) { nav.push(Screen.DeveloperKeys) }
+                    }
                     LoginLifetimeSection()
                     AppLockSection()
                     NotificationScheduleSection()
@@ -994,8 +1006,8 @@ private fun NativeBillingDetailDialog(
                             val meta = buildList {
                                 if (item.repositoryName.isNotBlank()) add(item.repositoryName)
                                 if (item.date.isNotBlank()) add(item.date.take(10))
-                                if (item.discountAmount > 0) add(trf("额度抵扣 ${'$'}{0}", String.format(java.util.Locale.US, "%.2f", item.discountAmount)))
-                                if (item.netAmount > 0) add(trf("实付 ${'$'}{0}", String.format(java.util.Locale.US, "%.2f", item.netAmount)))
+                                if (item.discountAmount > 0) add(trf("额度抵扣 \${0}", String.format(java.util.Locale.US, "%.2f", item.discountAmount)))
+                                if (item.netAmount > 0) add(trf("实付 \${0}", String.format(java.util.Locale.US, "%.2f", item.netAmount)))
                             }.joinToString("  ")
                             if (meta.isNotBlank()) {
                                 Text(meta, fontSize = 11.sp, color = g.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1337,8 +1349,7 @@ private fun SettingsImportDialog(onDismiss: () -> Unit) {
                 Text(tr("将写入以下设置："), color = g.fg, fontSize = 14.sp)
                 Text(trf("应用网络代理：{0}", ProxyMode.valueOf(payload.network.mode).label), color = g.fgMuted, fontSize = 13.sp)
                 Text(
-                    trf(
-                        "文件 {0}  下载 {1}",
+                    trf("文件 {0}  下载 {1}",
                         accelerationModeLabels()[payload.acceleration.mode],
                         accelerationModeLabels()[payload.acceleration.downloadMode],
                     ),

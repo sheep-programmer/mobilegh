@@ -103,10 +103,11 @@ fun IssueHierarchyCard(
     val g = Gh.c
     val nav = LocalNav.current
     val shape = RoundedCornerShape(10.dp)
-    var expanded by rememberSaveable(currentNodeId) { mutableStateOf(false) }
+    var expanded by rememberSaveable(owner, name, currentNumber, currentNodeId, init = ::newIssueCardExpansion)
     val summaryHint = buildList {
         if (hierarchy.parent != null) add(trf("父 #{0}", hierarchy.parent.number))
-        if (hierarchy.subIssues.isNotEmpty()) add(trf("{0} 个子 Issue", hierarchy.subIssues.size))
+        val count = maxOf(hierarchy.subIssues.size, hierarchy.summary?.total ?: 0)
+        if (count > 0) add(trf("{0} 个子 Issue", count))
     }.joinToString("  ")
     Column(
         Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
@@ -160,7 +161,7 @@ fun IssueHierarchyCard(
                     com.mobilegh.ui.components.SectionActionChip(tr("设置父 Issue"), enabled = !busy, onClick = onChangeParent)
                 }
             } else Unit
-            hierarchy.summary?.let { summary ->
+            hierarchy.summary?.takeIf { it.total > 0 }?.let { summary ->
                 if (hierarchy.parent != null || canEdit) HDivider(Modifier.padding(horizontal = 12.dp))
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                     Text(trf("已完成 {0} / {1}（{2}%）", summary.completed, summary.total, summary.percentCompleted), fontSize = 12.sp, color = g.fgMuted)
@@ -173,7 +174,7 @@ fun IssueHierarchyCard(
                     )
                 }
             }
-            if (hierarchy.subIssues.isEmpty()) {
+            if (hierarchy.subIssues.isEmpty() && (hierarchy.summary?.total ?: 0) == 0) {
                 Text(tr("暂无子 Issue"), Modifier.padding(horizontal = 12.dp, vertical = 8.dp), fontSize = 13.sp, color = g.fgMuted)
             } else hierarchy.subIssues.forEachIndexed { index, issue ->
                 if (index > 0 || hierarchy.parent != null || hierarchy.summary != null) HDivider(Modifier.padding(start = 12.dp))

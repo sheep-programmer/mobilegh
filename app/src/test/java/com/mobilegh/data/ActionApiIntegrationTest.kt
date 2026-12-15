@@ -7,6 +7,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -54,6 +55,58 @@ class ActionApiIntegrationTest {
         assertTrue(paths.last().endsWith("?per_page=100&page=2"))
     }
 
+    @Test fun stepLogReadsMoreThanPreviewAndOnlyTreatsUnpublishedAsPending() {
+        val raw = "\uFEFF" + "build\n".repeat(6000)
+        val errors = listOf(401, 403, 410, 429)
+        val responses = listOf(200 to raw, 204 to "", 404 to "BlobNotFound",
+            200 to "x".repeat(2 * 1024 * 1024) + "end") + errors.map { it to "{}" }
+        val paths = serve(responses) {
+            suspend fun read() = GitHub.stepLog("o", "r", 9, 4)
+            assertEquals(raw, read())
+            assertNull(read())
+            assertNull(read())
+            assertTrue(requireNotNull(read()).let { it.length == 2 * 1024 * 1024 && it.endsWith("end") })
+            errors.forEach { code ->
+                assertEquals(code, (runCatching { read() }.exceptionOrNull() as ApiException).code)
+            }
+        }
+        assertEquals(listOf("/repos/o/r/actions/jobs/9/steps/4/logs"), paths.distinct())
+    }
+
+    @Test fun filteredRunsAndPagedAttemptJobs() {
+        val first = (1..100).joinToString { """{"id":$it}""" }
+        val paths = serve(listOf(200 to "{}", 200 to """{"run_attempt":2}""",
+            200 to """{"total_count":101,"jobs":[$first]}""",
+            200 to """{"total_count":101,"jobs":[{"id":101,"run_attempt":2,"head_sha":"abc"}]}""")) {
+            GitHub.runs("o", "r", "build.yml", 3, true, "fix/a & b", "failure", "push")
+            assertEquals(2, GitHub.runAttempt("o", "r", 7, 2, true).runAttempt)
+            val jobs = GitHub.runAttemptJobs("o", "r", 7, 2, true)
+            assertEquals(101, jobs.size)
+            assertEquals(2, jobs.last().runAttempt)
+            assertEquals("abc", jobs.last().headSha)
+        }
+        val base = "/repos/o/r/actions/runs/7/attempts/2"
+        assertEquals(listOf("/repos/o/r/actions/workflows/build.yml/runs?per_page=30&page=3&branch=fix%2Fa+%26+b&status=failure&event=push",
+            base, "$base/jobs?per_page=100", "$base/jobs?per_page=100&page=2"), paths)
+    }
+
+    @Test fun jobRerunsAndRunDeletesUseCorrectVerbsAndInvalidateActions() {
+        val writes = mutableListOf<Pair<String, String>>()
+        val version = RepoChanges.version("o", "r", RepoWrite.ACTIONS)
+        val paths = serve(listOf(201 to "", 201 to "", 204 to "", 204 to ""), writes) {
+            GitHub.rerunJob("o", "r", 42, true)
+            GitHub.rerunJob("o", "r", 42)
+            GitHub.deleteRunLogs("o", "r", 7)
+            GitHub.deleteRun("o", "r", 7)
+        }
+        assertEquals(version + 4, RepoChanges.version("o", "r", RepoWrite.ACTIONS))
+        assertEquals(listOf("POST", "POST", "DELETE", "DELETE"), writes.map { it.first })
+        assertEquals("""{"enable_debug_logging":true}""", writes.first().second)
+        assertFalse(writes[1].second.contains("true"))
+        assertEquals(listOf("jobs/42/rerun", "jobs/42/rerun", "runs/7/logs", "runs/7"),
+            paths.map { it.substringAfter("/actions/") })
+    }
+
     @get:Rule val main = MainDispatcherRule()
     private var previousBase = ""
 
@@ -61,14 +114,15 @@ class ActionApiIntegrationTest {
         Net.apiProxy = previousBase
     }
 
-    private fun serve(responses: List<Pair<Int, String>>, block: suspend () -> Unit): List<String> = runBlocking {
+    private fun serve(responses: List<Pair<Int, String>>, writes: MutableList<Pair<String, String>>? = null, block: suspend () -> Unit): List<String> = runBlocking {
         val paths = mutableListOf<String>()
         val server = ServerSocket(0, responses.size.coerceAtLeast(1), InetAddress.getByName("127.0.0.1"))
         val worker = thread(start = true) {
             responses.forEach { (code, body) ->
                 server.accept().use { socket ->
                     val input = socket.getInputStream().bufferedReader(StandardCharsets.ISO_8859_1)
-                    paths += input.readLine().split(' ')[1]
+                    val (method, path) = input.readLine().split(' ')
+                    paths += path
                     val headers = generateSequence { input.readLine().takeUnless { it.isNullOrEmpty() } }
                         .map { it.substringBefore(':').lowercase() to it.substringAfter(':').trim() }.toMap()
                     val length = headers["content-length"]?.toInt() ?: 0
@@ -79,6 +133,7 @@ class ActionApiIntegrationTest {
                         check(read >= 0)
                         offset += read
                     }
+                    writes?.add(method to String(chars))
                     val bytes = body.toByteArray()
                     socket.getOutputStream().apply {
                         write("HTTP/1.1 $code Test\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())

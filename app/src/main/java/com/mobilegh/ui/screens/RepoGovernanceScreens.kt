@@ -43,6 +43,11 @@ import com.mobilegh.ui.components.copy
 import com.mobilegh.ui.components.InlineError
 import com.mobilegh.ui.components.toast
 import java.io.IOException
+import com.mobilegh.data.AlertCategory
+import com.mobilegh.data.ScanLocation
+import com.mobilegh.nav.LocalNav
+import com.mobilegh.nav.Screen
+import com.mobilegh.ui.components.GhField
 import com.mobilegh.data.AlertLevel
 import com.mobilegh.data.BranchProtection
 import com.mobilegh.data.CodeScanningAlert
@@ -80,6 +85,9 @@ import com.mobilegh.ui.theme.Gh
 /** 安全告警：依赖漏洞、代码扫描、密钥泄露三类开放告警。每类独立加载，一类没权限不影响其他类。 */
 @Composable
 fun SecurityAlertsScreen(owner: String, name: String) {
+    val repo = rememberRepoInfo(owner, name).data
+    val canManage = repo != null && !repo.archived && !repo.disabled &&
+        repo.permissions?.let { it.admin || it.maintain || it.push } == true
     val dependabot = rememberLoader("dependabot") { RepoGovernance.dependabotAlerts(owner, name, it) }
     val code = rememberLoader("code-scanning") { RepoGovernance.codeScanningAlerts(owner, name, it) }
     val secret = rememberLoader("secret-scanning") { RepoGovernance.secretScanningAlerts(owner, name, it) }
@@ -88,6 +96,7 @@ fun SecurityAlertsScreen(owner: String, name: String) {
     Page(tr("安全告警"), subtitle = "$owner/$name") { pad ->
         PullToRefreshBox(all.any { it.refreshing }, { all.forEach { it.refresh(fromPull = true) } }, Modifier.padding(pad)) {
             ScrollbarLazyColumn(Modifier.fillMaxSize(), state = rememberEntryLazyListState("security-alerts")) {
+                if (all.allPanelsHidden()) item { RepoPanelNote(tr("没有可查看的安全告警")) }
                 governanceList(
                     tr("依赖漏洞（Dependabot）"), R.drawable.oc_package, colors.accent, dependabot,
                     tr("没有开放的依赖漏洞"), GOVERNANCE_PAGE,
@@ -100,7 +109,8 @@ fun SecurityAlertsScreen(owner: String, name: String) {
                         pkg?.ecosystem, pkg?.name?.takeUnless { it == title },
                         dependency?.manifestPath, alert.securityAdvisory?.cveId,
                     ).filter(String::isNotBlank)
-                    AlertRow(dependabotLevel(alert), title, metadata, alert.htmlUrl, alert.number, alert.createdAt)
+                    AlertRow(dependabotLevel(alert), title, metadata, alert.htmlUrl, alert.number, alert.createdAt,
+                        owner, name, AlertCategory.Dependabot, if (canManage) dependabot else null)
                 }
                 governanceList(
                     tr("代码扫描（Code scanning）"), R.drawable.oc_code, colors.done, code,
@@ -114,6 +124,7 @@ fun SecurityAlertsScreen(owner: String, name: String) {
                         codeScanLevel(alert), alert.rule?.description.orEmpty().ifBlank { tr("代码扫描告警") },
                         listOfNotNull(alert.tool?.name?.takeIf(String::isNotBlank), source),
                         alert.htmlUrl, alert.number, alert.createdAt,
+                        owner, name, AlertCategory.Code, if (canManage) code else null, location,
                     )
                 }
                 governanceList(
@@ -123,6 +134,7 @@ fun SecurityAlertsScreen(owner: String, name: String) {
                     AlertRow(
                         null, alert.secretTypeDisplayName.orEmpty().ifBlank { tr("疑似泄露的密钥") },
                         emptyList(), alert.htmlUrl, alert.number, alert.createdAt,
+                        owner, name, AlertCategory.Secret, if (canManage) secret else null,
                     )
                 }
                 item { Spacer(Modifier.height(24.dp)) }
@@ -137,24 +149,31 @@ fun BranchRulesScreen(owner: String, name: String, ruleId: Long? = null) {
     val colors = Gh.c
     var selectedId by rememberSaveable(owner, name, ruleId) { mutableStateOf(ruleId) }
     val protection = rememberLoader("protection") { force ->
-        val branch = RepoGovernance.defaultBranch(owner, name, force)
-        ProtectionState(branch, RepoGovernance.branchProtection(owner, name, branch, force))
+        RepoGovernance.adminDefaultBranch(owner, name, force)?.let { branch ->
+            ProtectionState(branch, RepoGovernance.branchProtection(owner, name, branch, force))
+        }
     }
     val rulesets = rememberLoader("rulesets") { RepoGovernance.rulesets(owner, name, it) }
     val all = listOf<Loader<*>>(protection, rulesets)
     Page(tr("分支规则"), subtitle = "$owner/$name") { pad ->
         PullToRefreshBox(all.any { it.refreshing }, { all.forEach { it.refresh(fromPull = true) } }, Modifier.padding(pad)) {
             ScrollbarLazyColumn(Modifier.fillMaxSize(), state = rememberEntryLazyListState("branch-rules")) {
-                item {
+                val showProtection = !protection.panelHidden() && (protection.panelData() != null || protection.panelFailure() != null)
+                if (showProtection) item {
                     RepoPanelTitle(tr("默认分支保护"), R.drawable.oc_shield_lock)
                     RepoPanel(protection) { state ->
                         if (state.rules != null) ProtectionCard(state.branch, state.rules)
                         else RepoPanelNote(trf("分支 {0} 未开启经典保护", state.branch), R.drawable.oc_git_branch)
                     }
                 }
-                governanceList(
-                    tr("规则集"), R.drawable.oc_law, colors.done, rulesets, tr("这个仓库没有规则集"), RULESETS_PAGE,
-                ) { ruleset -> RulesetRow(ruleset) { selectedId = ruleset.id } }
+                val noRulesets = rulesets.panelHidden() || (rulesets.panelData()?.isEmpty() == true && rulesets.panelFailure() == null)
+                if (!showProtection && noRulesets) {
+                    if (all.none { it.loading }) item { RepoPanelNote(tr("没有可查看的分支规则")) }
+                } else {
+                    governanceList(
+                        tr("规则集"), R.drawable.oc_law, colors.done, rulesets, tr("这个仓库没有规则集"), RULESETS_PAGE,
+                    ) { ruleset -> RulesetRow(ruleset) { selectedId = ruleset.id } }
+                }
                 item { Spacer(Modifier.height(24.dp)) }
             }
         }
@@ -182,6 +201,7 @@ private fun RulesetDetails(owner: String, name: String, id: Long, summary: Rules
             }
             val failure = detail.panelFailure()
             when {
+                detail.panelHidden() -> if (ruleset == null) RepoPanelNote(tr("没有可查看的分支规则"))
                 failure != null -> InlineError(failure) { detail.refresh() }
                 detail.data != null && ruleset != null -> {
                     val types = ruleset.rules?.joinToString("\n") { it.type.replace('_', ' ').ifBlank { tr("未知") } }
@@ -207,6 +227,7 @@ private fun <Item> LazyListScope.governanceList(
     limit: Int,
     row: @Composable (Item) -> Unit,
 ) {
+    if (loader.panelHidden()) return
     val entries = loader.panelData()
     item {
         RepoPanelTitle(title, icon, tint, entries?.size, limit)
@@ -222,7 +243,13 @@ private fun <Item> LazyListScope.governanceList(
 }
 
 @Composable
-private fun AlertRow(level: AlertLevel?, title: String, metadata: List<String>, url: String, number: Int, createdAt: String?) {
+private fun AlertRow(
+    level: AlertLevel?, title: String, metadata: List<String>, url: String, number: Int, createdAt: String?,
+    owner: String, name: String, category: AlertCategory, manage: Loader<*>?, location: ScanLocation? = null,
+) {
+    val nav = LocalNav.current
+    val entry = LocalEntry.current
+    var dismissing by remember(number, category) { mutableStateOf(false) }
     val colors = Gh.c
     val ctx = rememberCtx()
     var expanded by remember(number, url) { mutableStateOf(false) }
@@ -249,15 +276,63 @@ private fun AlertRow(level: AlertLevel?, title: String, metadata: List<String>, 
         Column(Modifier.fillMaxWidth().verticalScrollWithBar(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (level != null) Pill(levelText(level), levelColor(level))
             Text(title, fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, color = colors.fg)
-            metadata.forEach { Text(it, fontSize = 13.sp, lineHeight = 19.sp, color = colors.fgMuted) }
+            metadata.forEach { value ->
+                val path = location?.path
+                val line = location?.startLine
+                if (!path.isNullOrBlank() && line != null && line > 0 && value == "$path:$line") {
+                    Text(value, Modifier.clickable {
+                        expanded = false
+                        nav.push(Screen.FileView(owner, name, path, null, line..line))
+                    }, fontSize = 13.sp, color = colors.accent)
+                } else Text(value, fontSize = 13.sp, lineHeight = 19.sp, color = colors.fgMuted)
+            }
             fmtDateTime(createdAt).takeIf(String::isNotBlank)?.let {
                 Text(trf("创建于 {0}", it), fontSize = 12.sp, color = colors.fgMuted)
             }
             if (url.isNotBlank()) GhButton(tr("复制链接"), Modifier.fillMaxWidth(), icon = R.drawable.oc_copy) {
                 ctx.copy(url, tr("已复制链接"))
             }
+            if (manage != null && number > 0) GhButton(tr("忽略告警"), Modifier.fillMaxWidth()) {
+                expanded = false
+                dismissing = true
+            }
         }
     }
+    if (dismissing && manage != null) {
+        var reason by remember { mutableStateOf<String?>(null) }
+        var comment by remember { mutableStateOf("") }
+        var busy by remember { mutableStateOf(false) }
+        GhDialog(trf("忽略告警 #{0}", number), { if (!busy) dismissing = false }, confirm = tr("忽略告警"),
+            confirmEnabled = !busy && reason != null, onConfirm = {
+                val selected = reason ?: return@GhDialog
+                busy = true
+                entry.act({ busy = false; ctx.toast(it) }) {
+                    RepoGovernance.dismissAlert(owner, name, category, number, selected, comment)
+                    dismissing = false
+                    manage.refresh()
+                    ctx.toast(tr("已忽略告警"))
+                }
+            }) {
+            Column(Modifier.verticalScrollWithBar()) {
+                category.reasons.forEach { value ->
+                    RadioRow(reason == value, alertReason(value), enabled = !busy) { reason = value }
+                }
+                GhField(comment, { comment = it }, tr("说明（可选）"), singleLine = false, enabled = !busy)
+            }
+        }
+    }
+}
+
+private fun alertReason(value: String) = when (value) {
+    "fix_started" -> tr("正在修复")
+    "inaccurate", "false positive", "false_positive" -> tr("误报")
+    "no_bandwidth" -> tr("暂无精力处理")
+    "not_used" -> tr("未使用受影响的代码")
+    "tolerable_risk" -> tr("风险可接受")
+    "won't fix", "wont_fix" -> tr("不计划修复")
+    "used in tests", "used_in_tests" -> tr("仅用于测试")
+    "revoked" -> tr("密钥已撤销")
+    else -> value
 }
 
 private fun levelText(level: AlertLevel): String = when (level) {

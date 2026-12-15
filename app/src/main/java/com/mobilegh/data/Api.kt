@@ -52,7 +52,14 @@ import kotlin.coroutines.resumeWithException
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 
-class ApiException(val code: Int, override val message: String) : Exception(message)
+class ApiException(
+    val code: Int,
+    override val message: String,
+    val kind: Kind = if (code == 403 || code == 404) Kind.Unavailable else Kind.Failure,
+) : Exception(message) {
+    // Optional panels need to distinguish access loss from throttling and known feature states.
+    enum class Kind { Unavailable, Failure, Notice }
+}
 
 class Resp(val code: Int, val body: String, val headers: Headers)
 
@@ -516,6 +523,9 @@ object Api {
         if (r.code in 200..299) return r
         val msg = runCatching { errorMessage(r.body) }.getOrNull()
         val retryAfter = r.headers["retry-after"]?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+        if (r.code == 403 && (rateLimited(msg) || r.headers["Retry-After"] != null || r.headers["X-RateLimit-Remaining"] == "0")) {
+            throw ApiException(403, rateLimitMessage(403, retryAfter), ApiException.Kind.Failure)
+        }
         throw ApiException(r.code, friendly(r.code, msg, retryAfter))
     }
 
@@ -537,12 +547,18 @@ object Api {
         }
     }
 
+    private fun rateLimited(msg: String?) = msg?.contains("rate limit", true) == true ||
+        msg?.contains("wait a few minutes", true) == true
+
+    private fun rateLimitMessage(code: Int, retryAfterSeconds: Int?) = when {
+        retryAfterSeconds != null -> trf("请求过于频繁，请约 {0} 秒后再试", retryAfterSeconds)
+        code == 429 -> tr("请求过于频繁，请稍后再试")
+        else -> tr("API 调用次数已达上限，请稍后再试")
+    }
+
     internal fun friendly(code: Int, msg: String?, retryAfterSeconds: Int? = null): String = when {
         code == 401 -> tr("认证失败：Token 无效或已过期")
-        code == 429 || (code == 403 && (msg?.contains("rate limit", true) == true || msg?.contains("wait a few minutes", true) == true)) ->
-            if (retryAfterSeconds != null) trf("请求过于频繁，请约 {0} 秒后再试", retryAfterSeconds)
-            else if (code == 429) tr("请求过于频繁，请稍后再试")
-            else tr("API 调用次数已达上限，请稍后再试")
+        code == 429 || (code == 403 && rateLimited(msg)) -> rateLimitMessage(code, retryAfterSeconds)
         code == 403 && msg?.contains("SAML", true) == true -> tr("该组织启用了 SAML SSO，请在 GitHub 网页上为 Token 授权 SSO")
         code == 403 && msg?.contains("personal access token", true) == true -> tr("当前个人访问令牌（PAT）缺少该操作所需权限")
         code == 403 && msg?.contains("admin rights", true) == true -> tr("需要仓库管理员权限才能执行此操作")

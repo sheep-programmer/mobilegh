@@ -196,8 +196,8 @@ internal fun Resp.unprotectedBranch(): Boolean = code == 404 && governanceMessag
 internal fun Resp.checkAlertResponse(): Resp {
     if (code == 403 || code == 404) {
         val message = governanceMessage().orEmpty()
-        if (message.startsWith("no analysis found")) throw ApiException(code, tr("该仓库还没有代码扫描分析"))
-        if (disabledAlertFeature.matches(message)) throw ApiException(code, tr("此仓库未启用该功能"))
+        if (message.startsWith("no analysis found")) throw ApiException(code, tr("该仓库还没有代码扫描分析"), ApiException.Kind.Notice)
+        if (disabledAlertFeature.matches(message)) throw ApiException(code, tr("此仓库未启用该功能"), ApiException.Kind.Notice)
     }
     return Api.ensureOk(this)
 }
@@ -206,6 +206,20 @@ private val disabledAlertFeature = Regex(
     """(dependabot alerts|vulnerability alerts|code scanning|secret scanning) (is|are) (disabled|not enabled)( (on|for|in) this repository)?""",
 )
 
+internal enum class AlertCategory(val path: String, val reasons: List<String>) {
+    Dependabot("dependabot", listOf("fix_started", "inaccurate", "no_bandwidth", "not_used", "tolerable_risk")),
+    Code("code-scanning", listOf("false positive", "won't fix", "used in tests")),
+    Secret("secret-scanning", listOf("false_positive", "wont_fix", "revoked", "used_in_tests"));
+
+    fun dismissBody(reason: String, comment: String) = buildJsonObject {
+        require(reason in reasons)
+        val secret = this@AlertCategory == Secret
+        put("state", if (secret) "resolved" else "dismissed")
+        put(if (secret) "resolution" else "dismissed_reason", reason)
+        if (comment.isNotBlank()) put(if (secret) "resolution_comment" else "dismissed_comment", comment.trim())
+    }
+}
+
 object RepoGovernance {
     private fun r(o: String, n: String) = "/repos/$o/$n"
 
@@ -213,6 +227,14 @@ object RepoGovernance {
         val request = "$path/alerts?state=open&per_page=$GOVERNANCE_PAGE"
         val response = Api.call("GET", request, force = force).checkAlertResponse()
         return Api.decodeJson(request, response.body)
+    }
+
+    internal suspend fun dismissAlert(
+        owner: String, name: String, category: AlertCategory, number: Int, reason: String, comment: String,
+    ) {
+        val path = "${r(owner, name)}/${category.path}/alerts/$number"
+        Api.exec("PATCH", path, category.dismissBody(reason, comment))
+        Api.invalidate("${r(owner, name)}/${category.path}/alerts")
     }
 
     suspend fun dependabotAlerts(owner: String, name: String, force: Boolean) =
@@ -231,8 +253,10 @@ object RepoGovernance {
         return Api.decodeJson<BranchProtection>(path, Api.ensureOk(response).body)
     }
 
-    internal suspend fun defaultBranch(owner: String, name: String, force: Boolean): String {
-        val branch = Api.get<JsonObject>(r(owner, name), force)["default_branch"] as? JsonPrimitive
+    internal suspend fun adminDefaultBranch(owner: String, name: String, force: Boolean): String? {
+        val repo = Api.get<JsonObject>(r(owner, name), force)
+        if (repo.obj("permissions")?.bool("admin") != true) return null
+        val branch = repo["default_branch"] as? JsonPrimitive
         return checkNotNull(branch?.takeIf { it.isString && it.content.isNotBlank() }?.content) { tr("未获取到默认分支") }
     }
 

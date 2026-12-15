@@ -73,7 +73,6 @@ class App : Application() {
             main.post {
                 com.mobilegh.service.NotificationPollingWorker.sync(this)
                 Update.removeInstalledPackage(this)
-                Update.checkQuietly()
                 com.mobilegh.data.Web.warmUp()
                 com.mobilegh.data.WebAttachmentUploader.renewSessionAsync()
                 com.mobilegh.data.HomePrefs.warmFavoritesAsync()

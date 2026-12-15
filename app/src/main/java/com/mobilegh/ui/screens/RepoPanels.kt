@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.data.Api
+import com.mobilegh.data.ApiException
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import com.mobilegh.nav.Loader
@@ -32,7 +33,16 @@ import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.Pill
 import com.mobilegh.ui.theme.Gh
 
+internal fun Loader<*>.panelHidden(): Boolean = apiErrorKind == ApiException.Kind.Unavailable
+
+internal fun Loader<*>.panelNotice(): String? =
+    if (apiErrorKind == ApiException.Kind.Notice) error ?: silentErrorMessage else null
+
+internal fun List<Loader<*>>.allPanelsHidden(): Boolean =
+    all { !it.loading && !it.silentRefreshing && it.panelHidden() }
+
 internal fun <Value> Loader<Value>.panelData(): Value? {
+    if (panelHidden() || apiErrorKind == ApiException.Kind.Notice) return null
     val value = data ?: return null
     if (error == null && silentErrorCode == null) return value
     return when {
@@ -45,6 +55,7 @@ internal fun <Value> Loader<Value>.panelData(): Value? {
 }
 
 internal fun Loader<*>.panelFailure(): String? {
+    if (apiErrorKind == ApiException.Kind.Notice) return null
     val message = error ?: silentErrorMessage ?: return null
     return panelMessage(httpErrorCode ?: silentErrorCode, message)
 }
@@ -97,8 +108,10 @@ internal fun RepoPanelNote(text: String, icon: Int = R.drawable.oc_info, tint: C
 }
 
 @Composable
-internal fun <Value : Any> RepoPanel(loader: Loader<Value>, content: @Composable (Value) -> Unit) {
+internal fun <Value : Any> RepoPanel(loader: Loader<out Value?>, content: @Composable (Value) -> Unit) {
+    if (loader.panelHidden()) return
     val data = loader.panelData()
+    val notice = loader.panelNotice()
     val failure = loader.panelFailure()
     Card(Modifier.padding(horizontal = 16.dp)) {
         Column(Modifier.fillMaxWidth()) {
@@ -107,8 +120,11 @@ internal fun <Value : Any> RepoPanel(loader: Loader<Value>, content: @Composable
                     loader.refresh(fromPull = true)
                 }
             }
-            if (data != null) content(data)
-            else if (failure == null) Loading(Modifier.fillMaxWidth().height(72.dp))
+            when {
+                notice != null -> RepoPanelNote(notice)
+                data != null -> content(data)
+                failure == null -> Loading(Modifier.fillMaxWidth().height(72.dp))
+            }
         }
     }
 }

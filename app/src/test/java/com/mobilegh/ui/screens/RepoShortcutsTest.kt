@@ -1,41 +1,49 @@
 package com.mobilegh.ui.screens
 
-import com.mobilegh.R
+import com.mobilegh.data.Permissions
 import com.mobilegh.data.Repo
-import org.junit.Assert.assertEquals
+import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RepoShortcutsTest {
-    @Test
-    fun wikiShortcutIncludedWhenRepoHasWiki() {
-        val repoWithWiki = Repo(name = "wknet", hasWiki = true)
-        val repoWithoutWiki = Repo(name = "wknet", hasWiki = false)
+    private val reader = Repo(hasWiki = true, hasProjects = true, permissions = Permissions(pull = true))
 
-        assertTrue(repoWithWiki.hasWiki)
-        assertFalse(repoWithoutWiki.hasWiki)
+    @Test fun disabledFeaturesAndReadOnlySecurityAreOmitted() {
+        val repo = reader.copy(hasWiki = false, hasIssues = false, hasProjects = false)
+        val visible = RepoShortcutVisibility(repo, signedIn = true, discussionInfo = false to 0)
+        assertFalse(visible.issues)
+        assertFalse(visible.wiki)
+        assertFalse(visible.projects)
+        assertFalse(visible.discussions)
+        assertFalse(visible.securityAlerts)
     }
 
-    @Test
-    fun discussionsIncludedWhenHasDiscussionsOrCountPositive() {
-        val repoWithDisc = Repo(name = "wknet", hasDiscussions = true)
-        val repoWithoutDisc = Repo(name = "wknet", hasDiscussions = false)
+    @Test fun signedOutUsersKeepPublicIssuesAndWiki() {
+        val repo = reader.copy(hasDiscussions = true, permissions = Permissions(admin = true))
+        val visible = RepoShortcutVisibility(repo, signedIn = false, discussionInfo = true to 3)
+        assertTrue(visible.issues)
+        assertTrue(visible.wiki)
+        assertFalse(visible.discussions)
+        assertFalse(visible.projects)
+        assertFalse(visible.securityAlerts)
+    }
 
-        val discInfoEnabled = Pair(true, 0)
-        val discInfoHasCount = Pair(false, 5)
-        val discInfoDisabled = Pair(false, 0)
+    @Test fun signedInUsersSeeEnabledProjectsAndDiscussionsFromEitherSource() {
+        assertTrue(RepoShortcutVisibility(reader, true, null).projects)
+        assertTrue(RepoShortcutVisibility(reader.copy(hasDiscussions = true), true, null).discussions)
+        assertTrue(RepoShortcutVisibility(reader, true, true to 0).discussions)
+        assertTrue(RepoShortcutVisibility(reader, true, false to 5).discussions)
+        assertFalse(RepoShortcutVisibility(reader, true, null).discussions)
+    }
 
-        // Case 1: Repo flag is true
-        assertTrue(repoWithDisc.hasDiscussions || discInfoDisabled.first || discInfoDisabled.second > 0)
-
-        // Case 2: GraphQL says discussions enabled
-        assertTrue(repoWithoutDisc.hasDiscussions || discInfoEnabled.first || discInfoEnabled.second > 0)
-
-        // Case 3: GraphQL says open discussions exist
-        assertTrue(repoWithoutDisc.hasDiscussions || discInfoHasCount.first || discInfoHasCount.second > 0)
-
-        // Case 4: Neither says discussions enabled
-        assertFalse(repoWithoutDisc.hasDiscussions || discInfoDisabled.first || discInfoDisabled.second > 0)
+    @Test fun securityAccessIncludesMaintainersWritersAndSecurityManagers() {
+        listOf(Permissions(admin = true), Permissions(maintain = true), Permissions(push = true)).forEach {
+            assertTrue(RepoShortcutVisibility(reader.copy(permissions = it), true, null).securityAlerts)
+        }
+        val securityManager = reader.copy(securityAndAnalysis = JsonObject(emptyMap()))
+        assertTrue(RepoShortcutVisibility(securityManager, true, null).securityAlerts)
+        assertFalse(RepoShortcutVisibility(securityManager, false, null).securityAlerts)
     }
 }

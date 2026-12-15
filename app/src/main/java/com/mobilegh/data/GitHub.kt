@@ -94,6 +94,41 @@ object GitHub {
 
     // ---------------- 用户 ----------------
     suspend fun viewer(force: Boolean = false) = Api.get<User>("/user", force)
+    private suspend fun keyRequest(category: KeyCategory, level: String, method: String, path: String, body: JsonObject? = null): Resp {
+        try {
+            return Api.ensureOk(Api.call(method, path, body, force = true))
+        } catch (failure: ApiException) {
+            if (failure.kind != ApiException.Kind.Unavailable) throw failure
+            throw ApiException(failure.code, category.missingScope(level), ApiException.Kind.Failure)
+        }
+    }
+
+    internal suspend fun developerKeys(category: KeyCategory): DeveloperKeyList {
+        val keys = mutableListOf<DeveloperKey>()
+        var scopes: Set<String>? = null
+        var page = 1
+        do {
+            val path = "${category.path}?per_page=100&page=$page"
+            val response = keyRequest(category, "read", "GET", path)
+            if (page == 1) scopes = DeviceAuth.parseScopes(response.headers["X-OAuth-Scopes"])
+            val part = Api.decodeJson<List<DeveloperKey>>(path, response.body)
+            keys.addAll(part)
+            page++
+        } while (part.size == 100 && page <= 100)
+        val admin = scopes == null || "admin:${category.scope}" in scopes
+        return DeveloperKeyList(keys.distinctBy { it.id }, admin || "write:${category.scope}" in scopes.orEmpty(), admin)
+    }
+
+    internal suspend fun addDeveloperKey(category: KeyCategory, title: String, key: String) {
+        keyRequest(category, "write", "POST", category.path, category.body(title, key))
+        Api.invalidate(category.path)
+    }
+
+    internal suspend fun removeDeveloperKey(category: KeyCategory, id: Long) {
+        keyRequest(category, "admin", "DELETE", "${category.path}/$id")
+        Api.invalidate(category.path)
+    }
+
     suspend fun user(login: String, force: Boolean = false) = Api.get<User>("/users/$login", force)
     suspend fun followers(login: String, page: Int, force: Boolean) = Api.get<List<User>>("/users/$login/followers?per_page=$PER&page=$page", force)
     suspend fun following(login: String, page: Int, force: Boolean) = Api.get<List<User>>("/users/$login/following?per_page=$PER&page=$page", force)
@@ -437,6 +472,16 @@ object GitHub {
 
     suspend fun branches(o: String, n: String, page: Int, force: Boolean, headers: Map<String, String> = emptyMap()) =
         Api.get<List<Branch>>("${r(o, n)}/branches?per_page=100&page=$page", force, headers = headers)
+    suspend fun createTag(owner: String, name: String, tag: String, sha: String) {
+        Api.exec("POST", "${r(owner, name)}/git/refs", tagRefBody(tag, sha))
+        RepoWrite.changed(owner, name)
+    }
+
+    suspend fun deleteTag(owner: String, name: String, tag: String) {
+        Api.exec("DELETE", "${r(owner, name)}/git/refs/${tagRefPath(tag)}")
+        RepoWrite.changed(owner, name)
+    }
+
     suspend fun tags(o: String, n: String, page: Int, force: Boolean, headers: Map<String, String> = emptyMap()) =
         Api.get<List<Tag>>("${r(o, n)}/tags?per_page=100&page=$page", force, headers = headers)
     suspend fun languages(o: String, n: String, force: Boolean = false) = Api.get<Map<String, Long>>("${r(o, n)}/languages", force)
@@ -945,19 +990,99 @@ object GitHub {
                 RepoWrite.changed(o, n, RepoWrite.ISSUES)
             }
 
+    internal suspend fun commentVisibility(ids: List<String>): Map<String, CommentVisibility> {
+        val result = mutableMapOf<String, CommentVisibility>()
+        for (batch in ids.distinct().chunked(80)) {
+            val query = "query(\$ids:[ID!]!) { nodes(ids:\$ids) { id ... on Minimizable { isMinimized minimizedReason viewerCanMinimize viewerCanUnminimize } } }"
+            val response = Api.graphql(query, mapOf("ids" to JsonArray(batch.map(::JsonPrimitive))), force = true)
+            for (node in response.arr("nodes").orEmpty()) {
+                val id = node.str("id") ?: continue
+                CommentVisibility.parse(node as? JsonObject ?: continue)?.let { result[id] = it }
+            }
+        }
+        return result
+    }
+
+    internal suspend fun setCommentMinimized(node: String, reason: CommentClassifier?): CommentVisibility {
+        val action = if (reason == null) "unminimizeComment" else "minimizeComment"
+        val type = action.replaceFirstChar { it.uppercase() } + "Input"
+        val field = if (reason == null) "unminimizedComment" else "minimizedComment"
+        val input = buildJsonObject {
+            put("subjectId", node)
+            if (reason != null) put("classifier", reason.name)
+        }
+        val query = "mutation(\$input:$type!) { $action(input:\$input) { $field { isMinimized minimizedReason viewerCanMinimize viewerCanUnminimize } } }"
+        return Api.graphql(query, mapOf("input" to input)).obj(action).obj(field)?.let(CommentVisibility::parse)
+            ?: throw ApiException(502, tr("未能确认评论状态"))
+    }
+
+    suspend fun toggleReviewReaction(owner: String, name: String, comment: Long, content: String): Boolean {
+        val path = "${r(owner, name)}/pulls/comments/$comment/reactions"
+        return toggleReactionAt(path, content).also { Api.invalidate("${r(owner, name)}/pulls") }
+    }
+
+    internal suspend fun threadSubscription(node: String): Boolean? {
+        val query = "query(\$id:ID!) { node(id:\$id) { ... on Subscribable { viewerCanSubscribe viewerSubscription } } }"
+        val subject = Api.graphql(query, mapOf("id" to node), force = true).obj("node") ?: return null
+        if (subject.bool("viewerCanSubscribe") != true) return null
+        return subject.str("viewerSubscription") == "SUBSCRIBED"
+    }
+
+    internal suspend fun updateSubscription(node: String, subscribe: Boolean): Boolean {
+        val query = "mutation(\$id:ID!,\$state:SubscriptionState!) { updateSubscription(input:{subscribableId:\$id,state:\$state}) { subscribable { viewerSubscription } } }"
+        val state = if (subscribe) "SUBSCRIBED" else "UNSUBSCRIBED"
+        val result = Api.graphql(query, mapOf("id" to node, "state" to state))
+        if (result.obj("updateSubscription").obj("subscribable").str("viewerSubscription") != state) {
+            throw ApiException(502, tr("未能确认订阅状态"))
+        }
+        return subscribe
+    }
+
+    internal suspend fun deleteIssue(owner: String, name: String, node: String) {
+        val query = "mutation(\$id:ID!) { deleteIssue(input:{issueId:\$id}) { clientMutationId } }"
+        if (Api.graphql(query, mapOf("id" to node)).obj("deleteIssue") == null) {
+            throw ApiException(502, tr("未能确认 Issue 是否已删除"))
+        }
+        RepoWrite.changed(owner, name, RepoWrite.ISSUES)
+    }
+
+    internal suspend fun linkedBranches(node: String): List<LinkedBranch> {
+        val query = "query(\$id:ID!) { node(id:\$id) { ... on Issue { linkedBranches(first:100) { nodes { ref { name repository { name owner { login } } } } } } } }"
+        val linked = Api.graphql(query, mapOf("id" to node), force = true).obj("node").obj("linkedBranches")
+        return linked.arr("nodes").orEmpty().mapNotNull {
+            val ref = it.obj("ref") ?: return@mapNotNull null
+            val repo = ref.obj("repository")
+            LinkedBranch(repo.obj("owner").str("login") ?: return@mapNotNull null,
+                repo.str("name") ?: return@mapNotNull null, ref.str("name") ?: return@mapNotNull null)
+        }
+    }
+
+    internal suspend fun createLinkedBranch(owner: String, name: String, node: String, branch: String, from: String) {
+        require(RepoWrite.validBranch(branch)) { tr("分支名无效") }
+        val sha = resolveSha(owner, name, from)
+        val query = "mutation(\$id:ID!,\$oid:GitObjectID!,\$name:String!) { createLinkedBranch(input:{issueId:\$id,oid:\$oid,name:\$name}) { clientMutationId } }"
+        val response = Api.graphql(query, mapOf("id" to node, "oid" to sha, "name" to branch))
+        if (response.obj("createLinkedBranch") == null) throw ApiException(502, tr("未能确认分支是否已创建"))
+        RepoWrite.changed(owner, name)
+        RepoWrite.changed(owner, name, RepoWrite.ISSUES)
+    }
+
     /**
      * 切换表情：POST 创建，已存在时 GitHub 返回 200（不是 201）并带回已有那条的 id，此时再 DELETE 即取消。
      * commentId 为 null 表示对 Issue/PR 正文本身表态。返回 true=现在已表态，false=已取消。
      */
     suspend fun toggleReaction(o: String, n: String, num: Int, commentId: Long?, content: String): Boolean {
         val base = if (commentId == null) "${r(o, n)}/issues/$num/reactions" else "${r(o, n)}/issues/comments/$commentId/reactions"
+        return toggleReactionAt(base, content).also { Api.invalidate("${r(o, n)}/issues") }
+    }
+
+    private suspend fun toggleReactionAt(base: String, content: String): Boolean {
         val resp = Api.ensureOk(Api.call("POST", base, buildJsonObject { put("content", content) }))
         val added = resp.code == 201
         if (!added) {
             val id = Api.json.decodeFromString(ReactionResp.serializer(), resp.body).id
             Api.exec("DELETE", "$base/$id")
         }
-        Api.invalidate("${r(o, n)}/issues")
         return added
     }
 
@@ -1007,12 +1132,19 @@ object GitHub {
     // ---------------- Releases ----------------
     suspend fun releases(o: String, n: String, page: Int, force: Boolean) = Api.get<List<Release>>("${r(o, n)}/releases?per_page=10&page=$page", force, Api.FULL)
 
-    /** 最新正式版本；404 表示仓库还没有发布任何 Release */
-    suspend fun latestRelease(o: String, n: String, force: Boolean = false): Release? = try {
-        Api.get<Release>("${r(o, n)}/releases/latest", force, Api.FULL)
-    } catch (e: ApiException) {
-        if (e.code == 404) null else throw e
+    suspend fun latestReleaseConditional(owner: String, repo: String, etag: String?, force: Boolean): ReleaseResult {
+        val path = "${r(owner, repo)}/releases/latest"
+        val headers = if (etag.isNullOrBlank()) emptyMap() else mapOf("If-None-Match" to etag)
+        val response = Api.call("GET", path, accept = Api.FULL, force = force, headers = headers)
+        return when (response.code) {
+            304 -> ReleaseResult.NotModified
+            404 -> ReleaseResult.NotFound
+            else -> ReleaseResult.Modified(Api.decodeJson(path, Api.ensureOk(response).body), response.headers["ETag"])
+        }
     }
+
+    suspend fun latestRelease(o: String, n: String, force: Boolean = false): Release? =
+        (latestReleaseConditional(o, n, null, force) as? ReleaseResult.Modified)?.release
 
     suspend fun release(o: String, n: String, id: Long, force: Boolean = true) = Api.get<Release>("${r(o, n)}/releases/$id", force, Api.FULL)
 
@@ -1054,13 +1186,29 @@ object GitHub {
         })
 
     // ---------------- Actions ----------------
-    suspend fun runs(o: String, n: String, workflow: String?, page: Int, force: Boolean): List<Run> {
+    suspend fun runs(
+        o: String, n: String, workflow: String?, page: Int, force: Boolean,
+        branch: String? = null, status: String? = null, event: String? = null,
+    ): List<Run> {
         val path = workflow?.let { "/workflows/${Api.encodePath(it)}" }.orEmpty()
-        return Api.get<Runs>("${r(o, n)}/actions$path/runs?per_page=$PER&page=$page", force).workflowRuns
+        val filters = buildString {
+            branch?.let { append("&branch=${Api.q(it)}") }
+            status?.let { append("&status=${Api.q(it)}") }
+            event?.let { append("&event=${Api.q(it)}") }
+        }
+        return Api.get<Runs>("${r(o, n)}/actions$path/runs?per_page=$PER&page=$page$filters", force).workflowRuns
     }
     suspend fun run(o: String, n: String, id: Long, force: Boolean) = Api.get<Run>("${r(o, n)}/actions/runs/$id", force)
-    suspend fun jobs(o: String, n: String, runId: Long, force: Boolean): List<Job> {
-        val path = "${r(o, n)}/actions/runs/$runId/jobs?per_page=100"
+    suspend fun runAttempt(owner: String, name: String, runId: Long, attempt: Int, force: Boolean) =
+        Api.get<Run>("${r(owner, name)}/actions/runs/$runId/attempts/$attempt", force)
+
+    suspend fun runAttemptJobs(owner: String, name: String, runId: Long, attempt: Int, force: Boolean) =
+        jobPages("${r(owner, name)}/actions/runs/$runId/attempts/$attempt/jobs?per_page=100", force)
+
+    suspend fun jobs(o: String, n: String, runId: Long, force: Boolean) =
+        jobPages("${r(o, n)}/actions/runs/$runId/jobs?per_page=100", force)
+
+    private suspend fun jobPages(path: String, force: Boolean): List<Job> {
         val jobs = mutableListOf<Job>()
         var page = 1
         do {
@@ -1077,10 +1225,45 @@ object GitHub {
         }
         RepoWrite.changed(o, n, RepoWrite.ACTIONS)
     }
+    suspend fun rerunJob(owner: String, name: String, jobId: Long, enableDebugLogging: Boolean = false) {
+        val body = if (enableDebugLogging) buildJsonObject { put("enable_debug_logging", true) } else null
+        actionWrite(owner, name, ActionRequest("POST", "/actions/jobs/$jobId/rerun", body))
+    }
+
+    suspend fun deleteRun(owner: String, name: String, runId: Long) =
+        actionWrite(owner, name, ActionRequest("DELETE", "/actions/runs/$runId"))
+
+    suspend fun deleteRunLogs(owner: String, name: String, runId: Long) =
+        actionWrite(owner, name, ActionRequest("DELETE", "/actions/runs/$runId/logs"))
+
     suspend fun cancelRun(o: String, n: String, runId: Long) {
         Api.exec("POST", "${r(o, n)}/actions/runs/$runId/cancel")
         RepoWrite.changed(o, n, RepoWrite.ACTIONS)
     }
+    suspend fun deployments(owner: String, name: String, force: Boolean) =
+        Api.get<List<Deployment>>("${r(owner, name)}/deployments?per_page=20", force)
+
+    suspend fun deploymentStatus(owner: String, name: String, id: Long, force: Boolean) =
+        Api.get<List<DeploymentStatus>>("${r(owner, name)}/deployments/$id/statuses?per_page=1", force).firstOrNull()
+
+    suspend fun pagesSite(owner: String, name: String, force: Boolean) =
+        Api.get<PagesSite>("${r(owner, name)}/pages", force)
+
+    suspend fun pagesBuilds(owner: String, name: String, force: Boolean) =
+        Api.get<List<PagesBuild>>("${r(owner, name)}/pages/builds?per_page=5", force)
+
+    internal suspend fun hasDeployments(owner: String, name: String, pages: Boolean, force: Boolean): Boolean {
+        if (pages) {
+            try {
+                pagesSite(owner, name, force)
+                return true
+            } catch (failure: ApiException) {
+                if (failure.kind != ApiException.Kind.Unavailable) throw failure
+            }
+        }
+        return Api.get<List<Deployment>>("${r(owner, name)}/deployments?per_page=1", force).isNotEmpty()
+    }
+
     suspend fun pendingDeploymentRequests(workflowRunNodeId: String): List<DeploymentReview> =
         DeploymentReviews.pendingDeploymentRequests(workflowRunNodeId)
     suspend fun reviewDeployments(input: DeploymentReviewInput, approve: Boolean) =
@@ -1090,6 +1273,28 @@ object GitHub {
         val response = Api.ensureOk(Api.call("GET", "${r(o, n)}/actions/jobs/$jobId/logs", force = true))
         if (response.code == 202 || response.code == 204) throw ApiException(response.code, tr("日志正在生成"))
         return response.body
+    }
+
+    suspend fun stepLog(owner: String, name: String, jobId: Long, step: Int): String? {
+        val path = "${r(owner, name)}/actions/jobs/$jobId/steps/$step/logs"
+        return try {
+            Api.streamJson(path, force = true) { input ->
+                val limit = 2L * 1024 * 1024
+                val tail = okio.Buffer()
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    tail.write(buffer, 0, count)
+                    if (tail.size > limit) tail.skip(tail.size - limit)
+                }
+                // A byte limit may split a UTF-8 code point.
+                while (!tail.exhausted() && tail[0].toInt() and 0xc0 == 0x80) tail.skip(1)
+                tail.readUtf8()
+            }
+        } catch (failure: ApiException) {
+            if (failure.code == 404 || failure.code == 202) null else throw failure
+        }
     }
 
     internal suspend fun actionLogTail(owner: String, name: String, jobId: Long, step: Int?): String? {

@@ -1,10 +1,9 @@
 package com.mobilegh.ui.screens
 
-import androidx.compose.foundation.background
-import com.mobilegh.ui.components.lazyScrollbar
 import com.mobilegh.ui.components.ScrollbarLazyColumn
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,23 +14,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -43,20 +34,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
+import com.mobilegh.data.Workflow
 import com.mobilegh.data.GitHub
 import com.mobilegh.data.AppLog
-import com.mobilegh.data.ApiException
-import com.mobilegh.data.BrowseCache
 import com.mobilegh.data.Job
-import com.mobilegh.data.Step
 import com.mobilegh.data.actionActive
-import com.mobilegh.data.hasLogSource
-import com.mobilegh.data.liveStep
 import com.mobilegh.data.Run
 import com.mobilegh.data.Session
 import com.mobilegh.data.firstFailedJob
-import com.mobilegh.data.logStepTarget
-import com.mobilegh.data.nextLogTarget
 import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.Loader
 import com.mobilegh.nav.retain
@@ -74,9 +59,7 @@ import com.mobilegh.ui.components.MetadataRow
 import com.mobilegh.ui.components.IconText
 import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.ButtonRowAdaptive
-import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.components.Dropdown
-import com.mobilegh.ui.components.ErrorState
 import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.GhDialog
 import com.mobilegh.ui.components.HDivider
@@ -90,30 +73,19 @@ import com.mobilegh.ui.components.OcButton
 import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.PagedList
 import com.mobilegh.ui.components.Pill
-import com.mobilegh.ui.components.RegisterScrollTop
 import com.mobilegh.ui.components.SectionTitle
 import com.mobilegh.ui.components.copy
-import com.mobilegh.ui.components.CompactSearchField
-import com.mobilegh.ui.components.shareLog
 import com.mobilegh.ui.components.fmtSize
-import com.mobilegh.ui.components.share
-import com.mobilegh.ui.components.parseInstant
 import com.mobilegh.ui.components.relTime
 import com.mobilegh.ui.components.rememberCtx
 import com.mobilegh.ui.components.toast
-import com.mobilegh.ui.theme.CodeStyle
 import com.mobilegh.ui.components.MdText
 import com.mobilegh.ui.theme.Gh
-import java.time.Instant
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.text.SpanStyle
 
 @Composable
 fun runVisual(status: String?, conclusion: String?): Pair<Int, Color> {
@@ -156,14 +128,33 @@ fun ActionsScreen(owner: String, name: String, workflow: String? = null) {
     val list = wfs.data.orEmpty()
     val selected = list.firstOrNull { it.id.toString() == filter || it.path.substringAfterLast('/') == filter }
     val workflowRef = filter
-    val runs = rememberBrowsePager("runs:$workflowRef", group, verifyCached = true) { page, force ->
-        GitHub.runs(owner, name, workflowRef, page, force || page == 1)
+    var status by rememberSaveable { mutableStateOf<String?>(null) }
+    var event by rememberSaveable { mutableStateOf<String?>(null) }
+    val statusRef = status
+    val eventRef = event
+    val runs = rememberBrowsePager("runs:$workflowRef:$statusRef:$eventRef", group, verifyCached = true) { page, force ->
+        GitHub.runs(owner, name, workflowRef, page, force || page == 1, status = statusRef, event = eventRef)
     }
     val active = runs.items.any { actionActive(it.status) }
     val interval = if (active) 5_000L else 25_000L
     TrackActions(runs, interval * runs.committedPages.coerceAtLeast(1)) { runs.refreshSilently() }
     var choose by remember { mutableStateOf(false) }
-    fun run(w: com.mobilegh.data.Workflow) = nav.push(Screen.RunWorkflow(owner, name, w.id, w.path, w.name))
+    var changeWorkflow by remember { mutableStateOf<Workflow?>(null) }
+    changeWorkflow?.let { target ->
+        val enable = target.state != "active"
+        val label = if (enable) tr("启用工作流") else tr("停用工作流")
+        GhDialog(label, { changeWorkflow = null }, confirm = label, danger = !enable, onConfirm = {
+            changeWorkflow = null
+            entry.act({ ctx.toast(it) }) {
+                GitHub.setWorkflowEnabled(owner, name, target.id, enable)
+                wfs.refresh()
+                runs.refreshSilently()
+            }
+        }) {
+            Text(if (enable) trf("启用工作流「{0}」？", target.name) else trf("停用工作流「{0}」？", target.name), color = g.fg)
+        }
+    }
+    fun run(w: Workflow) = nav.push(Screen.RunWorkflow(owner, name, w.id, w.path, w.name))
     // 触发工作流后，GitHub 需要一点时间才会生成新的运行记录
     OnRepoChanged(owner, name, RepoWrite.ACTIONS) {
         entry.scope.launch { delay(2500); if (nav.top === entry) runs.refreshSilently() }
@@ -177,10 +168,13 @@ fun ActionsScreen(owner: String, name: String, workflow: String? = null) {
                 { nav.push(Screen.ActionsSettings(owner, name)) },
                 description = tr("Actions 设置"),
             )
-            if (canRun) OcButton(R.drawable.oc_play, { if (selected != null) run(selected) else choose = true }, description = tr("运行工作流"))
+            if (canRun && (selected == null || selected.state == "active")) OcButton(R.drawable.oc_play, { if (selected != null) run(selected) else choose = true }, description = tr("运行工作流"))
             MoreMenu(buildList {
                 selected?.let { w ->
-                    if (canRun) add(MenuAction(tr("运行此工作流")) { run(w) })
+                    if (canRun) {
+                        if (w.state == "active") add(MenuAction(tr("运行此工作流")) { run(w) })
+                        add(MenuAction(if (w.state == "active") tr("停用工作流") else tr("启用工作流")) { changeWorkflow = w })
+                    }
                     if (w.path.startsWith(".github/workflows/")) add(MenuAction(tr("查看工作流文件")) { nav.push(Screen.FileView(owner, name, w.path, null)) })
                 }
                 val path = workflowRef?.let { "/workflows/${com.mobilegh.data.Api.encodePath(it)}" }.orEmpty()
@@ -206,6 +200,18 @@ fun ActionsScreen(owner: String, name: String, workflow: String? = null) {
                 }
                 HDivider()
             }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val statuses = listOf(null, "in_progress", "success", "failure", "cancelled", "queued")
+                val events = listOf(null, "push", "pull_request", "workflow_dispatch", "schedule", "release")
+                Dropdown(status?.let { statusZh(it, it) } ?: tr("全部状态"),
+                    statuses.map { it?.let { value -> statusZh(value, value) } ?: tr("全部状态") },
+                    { status = statuses[it] }, active = status != null)
+                Dropdown(event?.let(::eventZh) ?: tr("全部事件"),
+                    events.map { it?.let(::eventZh) ?: tr("全部事件") },
+                    { event = events[it] }, active = event != null)
+            }
+            HDivider()
             PagedList(runs, empty = tr("没有运行记录"), itemKey = { it.id }, onRefresh = { wfs.refresh() }) {
                 RunRow(owner, name, it)
             }
@@ -270,6 +276,8 @@ private fun RunRow(owner: String, name: String, r: Run) {
     }
 }
 
+private enum class RunDeletion { Logs, Record }
+
 @Composable
 fun RunDetailScreen(owner: String, name: String, runId: Long) {
     val nav = LocalNav.current
@@ -277,12 +285,35 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
     val ctx = rememberCtx()
     val g = Gh.c
     val group = repoGroup(owner, name, RepoWrite.ACTIONS)
-    val run = rememberBrowseLoader("run", group, "run:$runId", verifyCached = true) { GitHub.run(owner, name, runId, true) }
-    val jobs = rememberBrowseLoader("jobs", group, "jobs:$runId", verifyCached = true) { GitHub.jobs(owner, name, runId, true) }
+    val latest = rememberBrowseLoader("run", group, "run:$runId", verifyCached = true) { GitHub.run(owner, name, runId, true) }
+    var selectedAttempt by rememberSaveable(runId) { mutableStateOf<Int?>(null) }
+    var chooseAttempt by remember { mutableStateOf(false) }
+    val attempt = selectedAttempt
+    val run = if (attempt == null) latest else rememberBrowseLoader("attempt:$runId:$attempt", group) {
+        GitHub.runAttempt(owner, name, runId, attempt, it)
+    }
+    val jobs = if (attempt == null) {
+        rememberBrowseLoader("jobs", group, "jobs:$runId", verifyCached = true) { GitHub.jobs(owner, name, runId, true) }
+    } else rememberBrowseLoader("jobs:$runId:$attempt", group) {
+        GitHub.runAttemptJobs(owner, name, runId, attempt, it)
+    }
+    val attempts = latest.data?.runAttempt ?: 1
+    if (chooseAttempt) {
+        GhDialog(tr("选择运行尝试"), { chooseAttempt = false }) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                for (number in attempts downTo 1) {
+                    Text(trf("第 {0} 次尝试", number), Modifier.fillMaxWidth().clickable {
+                        selectedAttempt = number.takeUnless { it == attempts }
+                        chooseAttempt = false
+                    }.padding(vertical = 12.dp), color = if (number == (attempt ?: attempts)) g.accent else g.fg)
+                }
+            }
+        }
+    }
     val arts = rememberBrowseLoader("arts", group, "artifacts:$runId", verifyCached = true) { GitHub.artifacts(owner, name, runId, true) }
     val repo = rememberRepoInfo(owner, name)
     // 审批是独立 GraphQL 能力，schema 或权限错误不能阻断 REST 运行详情
-    val deployments = retain("deployment-reviews") {
+    val deployments = retain("deployment-reviews:$attempt") {
         Loader(entry.scope) {
             run.data?.nodeId?.takeIf { it.isNotBlank() }?.let { GitHub.pendingDeploymentRequests(it) }
         }
@@ -300,8 +331,8 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
         jobs.pollActions()
         if (waitingNode != null && !deployments.loading && !deployments.silentRefreshing) deployments.refreshSilently()
     }
-    val wasRunning = retain("run-active") { booleanArrayOf(false) }
-    LaunchedEffect(r?.status) {
+    val wasRunning = retain("run-active:$attempt") { booleanArrayOf(false) }
+    LaunchedEffect(attempt, r?.status) {
         if (running) wasRunning[0] = true
         if (wasRunning[0] && r?.status == "completed") {
             snapshotFlow { !jobs.loading && !jobs.silentRefreshing && !arts.loading && !arts.silentRefreshing }.first { it }
@@ -318,6 +349,38 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
     }
     fun openJob(job: Job, step: Int, focusFailure: Boolean = false) {
         if (entry.generation == Session.generation) nav.openJob(Screen.RunDetail(owner, name, runId), job, step, focusFailure)
+    }
+    var deleteAction by remember { mutableStateOf<RunDeletion?>(null) }
+    deleteAction?.let { action ->
+        val record = action == RunDeletion.Record
+        val label = if (record) tr("删除运行记录") else tr("删除运行日志")
+        GhDialog(label, { deleteAction = null }, confirm = label, danger = true, onConfirm = {
+            deleteAction = null
+            entry.act({ ctx.toast(it) }) {
+                if (record) {
+                    GitHub.deleteRun(owner, name, runId)
+                    if (nav.top === entry) nav.pop()
+                } else {
+                    GitHub.deleteRunLogs(owner, name, runId)
+                    ctx.toast(tr("已删除运行日志"))
+                    reload()
+                }
+            }
+        }) {
+            Text(if (record) trf("永久删除运行 #{0} 及其日志和产物？", r?.runNumber)
+                else trf("永久删除运行 #{0} 的所有日志？", r?.runNumber), color = g.fg)
+        }
+    }
+    var rerunJob by remember { mutableStateOf<Job?>(null) }
+    rerunJob?.let { job ->
+        RerunJobDialog(job, { rerunJob = null }) { debug ->
+            entry.act({ ctx.toast(it) }) {
+                GitHub.rerunJob(owner, name, job.id, debug)
+                ctx.toast(tr("已重新运行"))
+                delay(2000)
+                reload()
+            }
+        }
     }
     var reviewingDeployment by remember { mutableStateOf(false) }
     var askCancel by remember { mutableStateOf(false) }
@@ -360,13 +423,19 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
         r?.let { "${it.name} #${it.runNumber}" } ?: tr("运行详情"), subtitle = "$owner/$name",
         actions = {
             MoreMenu(buildList {
+                if (attempt != null) add(MenuAction(tr("返回最新尝试")) { selectedAttempt = null })
+                if (canRun && attempt == null && r?.status == "completed") {
+                    add(MenuAction(tr("删除运行日志"), danger = true) { deleteAction = RunDeletion.Logs })
+                    add(MenuAction(tr("删除运行记录"), danger = true) { deleteAction = RunDeletion.Record })
+                }
                 r?.let { addLinkActions(ctx, it.htmlUrl) }
                 r?.let { add(MenuAction(tr("复制提交 SHA")) { ctx.copy(it.headSha) }) }
             })
         },
     ) { pad ->
         LoadBox(run, Modifier.padding(pad).fillMaxSize(), onRefresh = { reload(true) },
-            alsoRefreshing = jobs.refreshing || arts.refreshing, refreshError = run.error ?: jobs.error ?: arts.error) { rr ->
+            alsoRefreshing = jobs.refreshing || (attempt == null && arts.refreshing),
+            refreshError = run.error ?: jobs.error ?: arts.error.takeIf { attempt == null }) { rr ->
             val expandedJobs = remember { mutableStateMapOf<Long, Boolean>() }
             val failed = remember(jobs.data) { firstFailedJob(jobs.data.orEmpty()) }
             ScrollbarLazyColumn(Modifier.fillMaxSize()) {
@@ -383,9 +452,10 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
                             rr.headBranch?.let { IconText(R.drawable.oc_git_branch, it, g.accent) }
                             if (rr.headSha.isNotBlank()) IconText(R.drawable.oc_git_commit, rr.headSha.take(7), g.accent,
                                 Modifier.clickable { nav.push(Screen.CommitDetail(owner, name, rr.headSha)) })
-                            if (rr.runAttempt > 1) Pill(trf("第 {0} 次尝试", rr.runAttempt))
+                            if (attempts > 1) Pill(trf("第 {0} 次尝试", attempt ?: attempts), g.accent,
+                                Modifier.clickable { chooseAttempt = true })
                         }
-                        if (canRun) ButtonRowAdaptive(Modifier.fillMaxWidth()) {
+                        if (canRun && attempt == null) ButtonRowAdaptive(Modifier.fillMaxWidth()) {
                             if (rr.status == "completed") {
                                 GhButton(tr("重新运行"), icon = R.drawable.oc_sync) {
                                     rerunDebug = false
@@ -471,16 +541,20 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
                     }
                     itemsIndexed(js, key = { _, job -> "job:${job.id}" }) { _, job ->
                         val expanded = expandedJobs[job.id] ?: (job.status == "in_progress" || job.conclusion == "failure")
-                        RunJobCard(job, expanded, toggle = { expandedJobs[job.id] = !expanded }) { step ->
+                        RunJobCard(job, expanded, toggle = { expandedJobs[job.id] = !expanded },
+                            rerun = if (canRun && attempt == null && rr.status == "completed" && job.status == "completed") {
+                                { rerunJob = job }
+                            } else null,
+                        ) { step ->
                             openJob(job, step)
                         }
                     }
                 }
-                arts.error?.let { message ->
+                if (attempt == null) arts.error?.let { message ->
                     item { InlineError(message, Modifier.padding(horizontal = 16.dp), retry = { arts.load(true) }) }
                 }
                 val a = arts.data.orEmpty()
-                if (a.isNotEmpty()) {
+                if (attempt == null && a.isNotEmpty()) {
                     item { SectionTitle(tr("产物 Artifacts")) }
                     itemsIndexed(a, key = { _, art -> "artifact:${art.id}" }) { _, art ->
                         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -524,473 +598,4 @@ internal fun statusZh(s: String?, c: String?) = when {
     c == "stale" -> tr("已过时")
     s == "completed" && (c == null || c == "neutral") -> tr("已完成")
     else -> c ?: s ?: ""
-}
-
-private val TS = Regex("""^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?""")
-private val ANSI = Regex("""\u001B\[[0-9;]*[A-Za-z]""")
-
-/** kind：0 普通 1 错误 2 警告 3 分组标题 4 命令 5 通知；group 为所属分组编号（-1 不在分组内），header 表示分组标题行 */
-private data class LogLine(val ts: String, val text: String, val kind: Int, val group: Int = -1, val header: Boolean = false)
-private data class JobLogContent(val lines: List<LogLine>, val raw: String?)
-
-private fun parseJobLog(raw: String): JobLogContent {
-    val truncated = raw.length > 3_000_000
-    val text = if (truncated) raw.takeLast(3_000_000).substringAfter('\n', "") else raw
-    val out = ArrayList<LogLine>()
-    var group = -1
-    var groups = 0
-    for (rawLine in text.lineSequence()) {
-        val line = ANSI.replace(rawLine.trimEnd('\r'), "")
-        val ts = TS.find(line)?.value ?: ""
-        val body = line.substring(ts.length)
-        when {
-            body.startsWith("##[endgroup]") -> group = -1
-            body.startsWith("##[group]") -> {
-                group = groups++
-                out += LogLine(ts, body.removePrefix("##[group]"), 3, group, header = true)
-            }
-            body.startsWith("##[error]") -> out += LogLine(ts, body.removePrefix("##[error]"), 1, group)
-            body.startsWith("##[warning]") -> out += LogLine(ts, body.removePrefix("##[warning]"), 2, group)
-            body.startsWith("##[notice]") -> out += LogLine(ts, body.removePrefix("##[notice]"), 5, group)
-            body.startsWith("[command]") -> out += LogLine(ts, "$ " + body.removePrefix("[command]"), 4, group)
-            else -> out += LogLine(ts, body, 0, group)
-        }
-    }
-    return JobLogContent(out, raw.takeUnless { truncated })
-}
-
-@Composable
-private fun JobProgressView(
-    owner: String, name: String, job: Job, selected: Int, retry: Int, syncFailed: Boolean,
-    error: String?, errorCode: Int?, onRetry: () -> Unit, onSelect: (Int) -> Unit, openArchive: (() -> Unit)?,
-) {
-    val colors = Gh.c
-    val live = actionActive(job.status)
-    val scroll = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-    val activeRow = remember { BringIntoViewRequester() }
-    val current = job.steps.firstOrNull { it.status == "in_progress" }
-    val step = job.liveStep(selected)
-    val showOutput = (live || openArchive != null) && (selected > 0 || step != null || job.status == "in_progress")
-    val output = if (showOutput) rememberStepOutput(owner, name, job, step, selected, retry) else null
-    ScrollbarLazyColumn(Modifier.fillMaxSize(), state = scroll) {
-        item(key = "summary") {
-            Card(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ActionStatus(job.status, job.conclusion)
-                        if (current != null && job.steps.size > 7) {
-                            SectionActionChip(trf("定位 #{0}", current.number)) {
-                                scope.launch {
-                                    if (scroll.layoutInfo.visibleItemsInfo.none { it.key == "steps" }) {
-                                        scroll.scrollToItem(scroll.layoutInfo.totalItemsCount - 1)
-                                    }
-                                    activeRow.bringIntoView()
-                                }
-                            }
-                        }
-                        Spacer(Modifier.weight(1f))
-                        ActionDuration(job.startedAt, job.completedAt, job.status == "in_progress")
-                        if (openArchive != null) SectionActionChip(tr("作业日志"), onClick = openArchive)
-                    }
-                    val runner = job.labels.joinToString(" / ").ifBlank { job.runnerName.orEmpty() }
-                    if (runner.isNotBlank()) IconText(R.drawable.oc_gear, runner, maxLines = 2)
-                    if (selected > 0 && current != null && selected != current.number) {
-                        IconText(R.drawable.oc_pulse, trf("正在运行：{0}", "#${current.number}  ${current.name}"), colors.attention, maxLines = 2)
-                    }
-                    StepProgress(job)
-                    if (syncFailed) Text(tr("进度更新失败，当前显示上次获取的状态。"), color = colors.attention, fontSize = 13.sp)
-                    if (!live && openArchive == null) {
-                        val message = when {
-                            error == null -> tr("正在获取作业日志…")
-                            errorCode == 403 -> tr("GitHub 拒绝了日志请求，请检查 Actions 读取权限和请求额度。")
-                            errorCode == 404 -> tr("日志尚未生成、已过期或不可访问。")
-                            else -> error
-                        }
-                        Text(message, color = if (error == null) colors.fgMuted else colors.attention, fontSize = 13.sp)
-                        if (error != null) SectionActionChip(tr("重试"), onClick = onRetry)
-                    }
-                }
-            }
-        }
-        if (output != null) item(key = "output") {
-            LiveOutput(step, selected, output, follow = if (live && selected > 0) ({ onSelect(0) }) else null)
-        }
-        item(key = "steps") {
-            Card(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp)) {
-                Column {
-                    JobSteps(job, selected, activeRow = activeRow) { number ->
-                        onSelect(number)
-                        if (scroll.layoutInfo.visibleItemsInfo.none { it.key == "output" && it.offset >= 0 }) {
-                            scope.launch { scroll.animateScrollToItem(1) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private data class StepOutput(val lines: List<String> = emptyList(), val previous: String? = null, val error: String? = null)
-
-@Composable
-private fun rememberStepOutput(owner: String, name: String, job: Job, step: Step?, selected: Int, retry: Int): StepOutput {
-    val number = step?.number?.takeIf { it > 0 }
-    val previous = if (selected == 0 && step?.status == "in_progress") {
-        job.steps.lastOrNull { it.status == "completed" && it.hasLogSource() }
-    } else null
-    val visible = actionsVisible()
-    val executable = step?.hasLogSource() ?: (selected == 0 && job.steps.isEmpty() && job.status == "in_progress")
-    var output by remember(job.id, selected, number, executable) { mutableStateOf(StepOutput()) }
-    LaunchedEffect(job.id, number, step?.status, selected, visible, retry, executable) {
-        if (!visible || !executable) return@LaunchedEffect
-        output = output.copy(error = null)
-        suspend fun read(stepNumber: Int?): List<String>? {
-            val tail = try {
-                GitHub.actionLogTail(owner, name, job.id, stepNumber)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: ApiException) {
-                val error = when (failure.code) {
-                    401, 403, 429 -> tr("GitHub 拒绝了日志请求，请检查 Actions 读取权限和请求额度。")
-                    410 -> tr("日志尚未生成、已过期或不可访问。")
-                    else -> null
-                }
-                if (error != null) output = output.copy(error = error)
-                null
-            } catch (_: java.io.IOException) {
-                null
-            }
-            return tail?.lineSequence()?.map { line -> ANSI.replace(TS.replaceFirst(line, ""), "") }
-                ?.filter { it.isNotBlank() }?.toList()?.takeIf { it.isNotEmpty() }
-        }
-        var attempts = 0
-        while (true) {
-            attempts++
-            val tail = read(number)
-            if (tail != null) {
-                output = StepOutput(tail)
-                if (step?.status == "completed") break
-            } else if (output.error == null && output.lines.isEmpty() && previous != null && attempts == 1) {
-                read(previous.number)?.let { text -> output = StepOutput(text, previous.name) }
-            }
-            if (output.error != null) break
-            if (step?.status == "completed" && attempts >= 3) {
-                output = output.copy(error = tr("暂时无法读取步骤日志，请稍后刷新重试。"))
-                break
-            }
-            delay(if (tail == null && attempts > 1) 9_000L else 3_000L)
-        }
-    }
-    return output
-}
-
-@Composable
-private fun LiveOutput(step: Step?, selected: Int, output: StepOutput, follow: (() -> Unit)?) {
-    val palette = terminalPalette(Gh.c.dark)
-    var expanded by rememberSaveable(selected, step?.number, output.previous) { mutableStateOf(false) }
-    Card(Modifier.padding(horizontal = 16.dp)) {
-        Column {
-            if (step != null || selected > 0) StepHeader(step, selected, follow)
-            if (step?.hasLogSource() == false || step == null && selected > 0) return@Column
-            Row(Modifier.fillMaxWidth().background(palette.bar).padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Oc(R.drawable.oc_log, palette.muted, 16.dp)
-                val label = when {
-                    output.previous != null -> trf("最近完成 / {0}", output.previous)
-                    step == null -> tr("作业日志")
-                    selected == 0 && step.status == "in_progress" -> tr("当前步骤输出")
-                    else -> tr("步骤输出")
-                }
-                Text(label, color = palette.fg, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            }
-            val lines = output.lines
-            if (lines.isNotEmpty()) {
-                val text = remember(lines, expanded) { (if (expanded) lines else lines.takeLast(10)).joinToString("\n") }
-                SelectionContainer {
-                    Text(text, Modifier.fillMaxWidth().background(palette.bg).padding(12.dp), style = CodeStyle, color = palette.fg)
-                }
-                if (lines.size > 10) Box(Modifier.fillMaxWidth().background(palette.bg).padding(start = 12.dp, bottom = 10.dp)) {
-                    SectionActionChip(if (expanded) tr("收起") else trf("展开最近 {0} 行", lines.size)) { expanded = !expanded }
-                }
-            }
-            if (lines.isEmpty() || output.error != null) {
-                val hint = output.error ?: tr("等待 GitHub 提供输出，可点选下方已完成的步骤查看日志。")
-                Text(hint, Modifier.fillMaxWidth().background(palette.bg).padding(12.dp), color = palette.muted, fontSize = 13.sp, lineHeight = 19.sp)
-            }
-        }
-    }
-}
-
-/** 终端配色跟随应用主题（即系统的明暗设置）：暗色是深色终端，亮色是浅色终端 */
-private class TerminalPalette(
-    val bg: Color, val bar: Color, val fg: Color, val muted: Color, val prompt: Color,
-    val group: Color, val error: Color, val warning: Color, val notice: Color,
-)
-
-private fun terminalPalette(dark: Boolean) = if (dark) TerminalPalette(
-    bg = Color(0xFF0D1117), bar = Color(0xFF161B22), fg = Color(0xFFE6EDF3), muted = Color(0xFF8B949E),
-    prompt = Color(0xFF7EE787), group = Color(0xFF79C0FF), error = Color(0xFFFF7B72), warning = Color(0xFFE3B341), notice = Color(0xFF58A6FF),
-) else TerminalPalette(
-    bg = Color(0xFFF6F8FA), bar = Color(0xFFEAEEF2), fg = Color(0xFF1F2328), muted = Color(0xFF656D76),
-    prompt = Color(0xFF1A7F37), group = Color(0xFF0969DA), error = Color(0xFFCF222E), warning = Color(0xFF9A6700), notice = Color(0xFF0969DA),
-)
-
-@Composable
-fun JobLogScreen(owner: String, name: String, jobId: Long, title: String, runId: Long = 0, stepNumber: Int = 0, focusFailure: Boolean = false) {
-    val g = Gh.c
-    val t = terminalPalette(g.dark)
-    val ctx = rememberCtx()
-    val nav = LocalNav.current
-    val scope = rememberCoroutineScope()
-
-    val job = retain("job:$jobId") { entry ->
-        val slot = BrowseCache.slot<Job>(repoGroup(owner, name, RepoWrite.ACTIONS), "job:$jobId")
-        Loader(entry.scope) { GitHub.job(owner, name, jobId, true) }.cached(slot, verifyCached = true).also { loader ->
-            entry.jobPreview?.takeIf { entry.generation == Session.generation && it.id == jobId }?.let {
-                loader.accept(it, persist = false)
-            }
-            loader.load()
-        }
-    }
-    val log = retain("log:$jobId") { entry ->
-        Loader(entry.scope) { parseJobLog(GitHub.jobLog(owner, name, jobId)) }
-    }
-
-    val j = job.data
-    val jobTitle = j?.name?.takeIf { it.isNotBlank() } ?: title
-    val isRunning = actionActive(j?.status)
-    var selected by rememberSaveable(jobId) { mutableIntStateOf(stepNumber) }
-    var stepsMode by rememberSaveable(jobId) { mutableStateOf(stepNumber > 0 && !focusFailure) }
-    val showingArchive = !isRunning && !stepsMode && log.data != null
-    val effectiveRunId = if (runId > 0) runId else (j?.runId ?: 0)
-    val targetUrl = j?.htmlUrl?.takeIf { it.isNotBlank() }
-        ?: (if (effectiveRunId > 0) "https://github.com/$owner/$name/actions/runs/$effectiveRunId/job/$jobId" else "https://github.com/$owner/$name/actions")
-
-    TrackActions(job, if (isRunning) job.actionInterval() else null) { job.pollActions() }
-    val visible = actionsVisible()
-    var sawLiveJob by rememberSaveable(jobId) { mutableStateOf(false) }
-    var archiving by remember(jobId) { mutableStateOf(false) }
-    var retry by remember(jobId) { mutableIntStateOf(0) }
-    LaunchedEffect(visible, j?.status, retry, stepsMode) {
-        if (!visible || j == null) return@LaunchedEffect
-        if (isRunning) {
-            sawLiveJob = true
-            return@LaunchedEffect
-        }
-        if (stepsMode || log.data != null) return@LaunchedEffect
-        val recent = sawLiveJob || parseInstant(j.completedAt)?.isAfter(Instant.now().minusSeconds(120)) == true
-        archiving = true
-        try {
-            for (pause in listOf(0L, 2_000L, 4_000L, 8_000L)) {
-                delay(pause)
-                if (!log.loading && log.data == null) log.load(true)
-                snapshotFlow { !log.loading }.first { it }
-                if (log.data != null || !recent || log.httpErrorCode !in setOf(202, 204, 404, 409, 502, 503, 504)) break
-            }
-        } finally {
-            archiving = false
-        }
-    }
-
-    var showTs by rememberSaveable { mutableStateOf(false) }
-    var onlyErrors by rememberSaveable { mutableStateOf(false) }
-    val state = rememberLazyListState()
-    // 分组默认折叠：点击分组标题展开或收起；只看错误时平铺显示所有错误和警告
-    var expanded by remember(jobId) { mutableStateOf(emptySet<Int>()) }
-    val lines = log.data?.lines.orEmpty()
-    val groupIds = remember(lines) { lines.filter { it.header }.map { it.group }.toSet() }
-    val errors = remember(lines) { lines.indices.filter { lines[it].kind == 1 } }
-    val shown = remember(lines, onlyErrors, expanded) {
-        lines.indices.filter { index ->
-            val line = lines[index]
-            if (onlyErrors) line.kind == 1 || line.kind == 2 else line.group < 0 || line.header || line.group in expanded
-        }
-    }
-    var searching by rememberSaveable { mutableStateOf(false) }
-    var keyword by rememberSaveable { mutableStateOf("") }
-    var jump by remember { mutableStateOf<Int?>(null) }
-    var selectedLine by rememberSaveable { mutableIntStateOf(-1) }
-    var initialJumpDone by rememberSaveable { mutableStateOf(false) }
-    val matches = remember(lines, keyword) {
-        val needle = keyword.trim()
-        if (needle.isEmpty()) emptyList() else lines.indices.filter { lines[it].text.contains(needle, ignoreCase = true) }
-    }
-    fun goTo(index: Int) {
-        val line = lines.getOrNull(index) ?: return
-        if (onlyErrors && line.kind != 1 && line.kind != 2) onlyErrors = false
-        if (line.group >= 0) expanded = expanded + line.group
-        selectedLine = index
-        jump = index
-    }
-    fun navigate(targets: List<Int>, forward: Boolean) {
-        val selectedVisible = state.layoutInfo.visibleItemsInfo.any { it.key == selectedLine }
-        val visible = shown.getOrNull(state.firstVisibleItemIndex) ?: 0
-        val start = jump ?: if (selectedVisible) selectedLine else visible - if (forward) 1 else 0
-        nextLogTarget(targets, start, forward)?.let(::goTo)
-    }
-    LaunchedEffect(jump, shown, showingArchive) {
-        if (!showingArchive) return@LaunchedEffect
-        val target = jump ?: return@LaunchedEffect
-        val index = shown.binarySearch(target)
-        if (index >= 0) {
-            state.scrollToItem(index)
-            jump = null
-        }
-    }
-    LaunchedEffect(lines, j, selected, showingArchive) {
-        if (!showingArchive || initialJumpDone || lines.isEmpty() || j == null) return@LaunchedEffect
-        val step = j.steps.firstOrNull { it.number == selected }
-        val seekFailure = focusFailure && selected == stepNumber
-        val target = step?.takeIf { it.hasLogSource() || seekFailure }?.let { logStepTarget(lines.map(LogLine::ts), it, errors, seekFailure) }
-            ?: errors.firstOrNull().takeIf { seekFailure }
-        target?.let(::goTo)
-        initialJumpDone = true
-    }
-    // 已经滚到最下面时不显示「跳到最下面」，只有向上翻过之后才需要它
-    val atBottom by remember(state) {
-        androidx.compose.runtime.derivedStateOf {
-            val info = state.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull()
-            last == null || (last.index >= info.totalItemsCount - 1 && last.offset + last.size <= info.viewportEndOffset)
-        }
-    }
-
-    Page(
-        jobTitle,
-        subtitle = if (showingArchive) tr("作业日志") else tr("作业进度"),
-        actions = {
-            if (!showingArchive) OcButton(R.drawable.oc_sync, {
-                job.pollActions()
-                retry++
-            }, description = tr("刷新"))
-            if (showingArchive && lines.isNotEmpty()) {
-                OcButton(
-                    R.drawable.oc_wrap_text,
-                    { Session.toggleWrap() },
-                    tint = if (Session.codeWrap) g.accent else g.fgMuted,
-                    description = if (Session.codeWrap) tr("自动换行（已开启）") else tr("自动换行（已关闭）"),
-                )
-                OcButton(if (onlyErrors) R.drawable.oc_filter_remove else R.drawable.oc_filter, { onlyErrors = !onlyErrors }, if (onlyErrors) g.danger else g.fg)
-                OcButton(R.drawable.oc_search, { searching = !searching; if (!searching) keyword = "" }, if (searching) g.accent else g.fg, description = tr("搜索日志"))
-            }
-            MoreMenu(buildList {
-                if (showingArchive && lines.isNotEmpty()) {
-                    add(MenuAction(if (showTs) tr("隐藏时间戳") else tr("显示时间戳")) { showTs = !showTs })
-                    add(MenuAction(
-                        if (Session.codeWrap) tr("自动换行（已开启）") else tr("自动换行（已关闭）"),
-                        icon = R.drawable.oc_wrap_text,
-                    ) { Session.toggleWrap() })
-                    add(MenuAction(tr("复制全部日志"), icon = R.drawable.oc_copy) { ctx.copy(lines.joinToString("\n") { it.text }) })
-                    add(MenuAction(tr("导出作业日志"), icon = R.drawable.oc_download) {
-                        val raw = log.data?.raw
-                        ctx.shareLog(scope, "actions-$jobId") { raw ?: GitHub.jobLog(owner, name, jobId) }
-                    })
-                    if (groupIds.isNotEmpty()) {
-                        val allOpen = expanded.size >= groupIds.size
-                        add(MenuAction(if (allOpen) tr("折叠全部分组") else tr("展开全部分组"), icon = R.drawable.oc_chevron_down) {
-                            expanded = if (allOpen) emptySet() else groupIds
-                        })
-                    }
-                }
-                if (effectiveRunId > 0) add(MenuAction(tr("运行详情"), icon = R.drawable.oc_log) {
-                    val run = Screen.RunDetail(owner, name, effectiveRunId)
-                    if (nav.stack.getOrNull(nav.stack.lastIndex - 1)?.screen == run) nav.pop() else nav.push(run)
-                })
-                add(MenuAction(tr("复制作业链接"), icon = R.drawable.oc_copy) { ctx.copy(targetUrl) })
-                add(MenuAction(tr("分享"), icon = R.drawable.oc_share_android) { ctx.share(targetUrl) })
-            })
-        },
-        floating = {
-            if (showingArchive && lines.isNotEmpty() && !atBottom) {
-                FloatingActionButton({ scope.launch { state.scrollToItem((shown.size - 1).coerceAtLeast(0)) } }, containerColor = g.btnBg, contentColor = g.fg) {
-                    Oc(R.drawable.oc_chevron_down, g.fg, 20.dp)
-                }
-            }
-        },
-    ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize().background(if (showingArchive) t.bg else g.canvas)) {
-            when {
-                j == null && job.error != null -> ErrorState(job.error.orEmpty(), Modifier.fillMaxSize()) { job.load(true) }
-                j == null -> Loading(Modifier.fillMaxSize())
-                !showingArchive -> {
-                    JobProgressView(owner, name, j, selected, retry, job.silentErrorCode != null,
-                        if (archiving) null else log.error, if (archiving) null else log.httpErrorCode,
-                        onRetry = { retry++ },
-                        onSelect = { number ->
-                            selected = number
-                            stepsMode = number > 0
-                            initialJumpDone = false
-                            selectedLine = -1
-                        },
-                        openArchive = if (!isRunning && stepsMode) ({ stepsMode = false }) else null,
-                    )
-                }
-                else -> {
-                    Row(Modifier.fillMaxWidth().background(t.bar).padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ActionStatus(j.status, j.conclusion)
-                        Text(jobTitle, color = t.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        ActionDuration(j.startedAt, j.completedAt, false)
-                        if (j.steps.isNotEmpty()) SectionActionChip(tr("查看步骤")) { stepsMode = true }
-                    }
-                    if (log.data?.raw == null && lines.isNotEmpty()) {
-                        Text(tr("仅显示日志末尾，完整内容可从菜单导出"), Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = g.fgMuted, fontSize = 12.sp)
-                    }
-                    if (searching) {
-                        CompactSearchField(keyword, { keyword = it }, tr("搜索日志"), Modifier.padding(horizontal = 12.dp), onSearch = { navigate(matches, true) })
-                    }
-                    val targets = if (searching) matches else errors
-                    if (targets.isNotEmpty()) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            val position = targets.binarySearch(selectedLine)
-                            Text(if (position >= 0) "${position + 1}/${targets.size}" else trf("{0} 处", targets.size), Modifier.weight(1f), fontSize = 12.sp, color = g.fgMuted)
-                            OcButton(R.drawable.oc_arrow_up, { navigate(targets, false) }, description = if (searching) tr("上一处匹配") else tr("上一处错误"))
-                            OcButton(R.drawable.oc_arrow_down, { navigate(targets, true) }, description = if (searching) tr("下一处匹配") else tr("下一处错误"))
-                        }
-                    } else if (searching && keyword.isNotBlank()) {
-                        Text(tr("没有匹配的日志"), Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = g.fgMuted, fontSize = 12.sp)
-                    }
-                    val hs = rememberScrollState()
-                    val logFling = com.mobilegh.ui.components.rememberDampedFlingBehavior()
-                    Box(Modifier.fillMaxSize().lazyScrollbar(state).then(if (Session.codeWrap) Modifier else Modifier.horizontalScroll(hs, flingBehavior = logFling))) {
-                        SelectionContainer {
-                            RegisterScrollTop(state)
-                            LazyColumn(if (Session.codeWrap) Modifier.fillMaxSize() else Modifier.width(2400.dp).fillMaxSize(), state = state, flingBehavior = logFling) {
-                                if (shown.isEmpty()) item { Text(if (onlyErrors) tr("没有错误或警告") else tr("日志为空"), Modifier.padding(16.dp), color = g.fgMuted) }
-                                itemsIndexed(shown, key = { _, index -> index }) { _, index ->
-                                    val l = lines[index]
-                                    val color = when (l.kind) {
-                                        1 -> t.error
-                                        2 -> t.warning
-                                        3 -> t.group
-                                        4 -> t.prompt
-                                        5 -> t.notice
-                                        else -> t.fg
-                                    }
-                                    val open = l.group in expanded
-                                    // 分组标题可点按展开 / 收起；只看错误时标题不可点
-                                    val foldable = l.header && !onlyErrors
-                                    Text(
-                                        buildAnnotatedString {
-                                            if (showTs && l.ts.isNotEmpty()) withStyle(SpanStyle(color = t.muted)) { append(l.ts.substring(11, 19) + "  ") }
-                                            val label = if (l.header) (if (open) "▾ " else "▸ ") + l.text else l.text
-                                            withStyle(SpanStyle(color = color, fontWeight = if (l.kind == 3) FontWeight.SemiBold else null)) { append(label) }
-                                        },
-                                        Modifier.fillMaxWidth()
-                                            .background(if (index == selectedLine) g.accent.copy(alpha = 0.2f) else if (l.kind == 1) t.error.copy(alpha = 0.12f) else if (l.kind == 2) t.warning.copy(alpha = 0.12f) else Color.Transparent)
-                                            .then(if (foldable) Modifier.clickable { expanded = if (open) expanded - l.group else expanded + l.group } else Modifier)
-                                            .padding(horizontal = 10.dp, vertical = 1.dp),
-                                        style = CodeStyle, softWrap = Session.codeWrap,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }

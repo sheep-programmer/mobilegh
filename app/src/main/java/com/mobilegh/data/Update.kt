@@ -3,15 +3,15 @@ package com.mobilegh.data
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
+import android.os.SystemClock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.mobilegh.BuildConfig
-import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 
 /**
@@ -24,16 +24,31 @@ object Update {
     private const val OWNER = "sheep-programmer"
     private const val REPO = "mobilegh"
     internal const val REPOSITORY_URL = "https://github.com/$OWNER/$REPO"
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     /** 界面相关的清理（删除下载记录）需要在主线程执行 */
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private const val PREFS = "update"
     private lateinit var prefs: SharedPreferences
 
-    fun init(ctx: Context) {
-        prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private lateinit var checks: UpdateChecks
+    private val heartbeat = UpdateHeartbeat(mainScope, SystemClock::elapsedRealtime) {
+        withContext(Dispatchers.IO) { check(quiet = true) }
     }
 
+    fun init(ctx: Context) {
+        prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // A validator is only useful with the matching response, ABI and installed version.
+        val key = "latest:${BuildConfig.VERSION_NAME}:$abi"
+        val initial = prefs.getString(key, null)?.let { raw ->
+            runCatching { Api.plain.decodeFromString<ReleaseSnapshot>(raw) }.getOrNull()
+        } ?: ReleaseSnapshot()
+        checks = UpdateChecks(initial, SystemClock::elapsedRealtime,
+            fetch = { etag, force -> GitHub.latestReleaseConditional(OWNER, REPO, etag, force) },
+            resolve = ::resolve,
+            save = { prefs.edit().putString(key, Api.plain.encodeToString(it)).apply() },
+        )
+    }
+
+    @Serializable
     data class Info(
         val version: String,
         val tag: String,
@@ -54,41 +69,25 @@ object Update {
         else -> "universal"
     }
 
-    var checking by mutableStateOf(false)
-        private set
+    val checking get() = checks.checking
+    val available get() = checks.snapshot.available
+    val error get() = checks.error
 
-    /** 发现的新版本；null 表示已是最新或尚未检查 */
-    var available by mutableStateOf<Info?>(null)
-        private set
+    fun setForeground(visible: Boolean) = heartbeat.setForeground(visible)
 
-    var error by mutableStateOf<String?>(null)
-        private set
+    suspend fun check(force: Boolean = true, quiet: Boolean = false): Info? = checks.check(force, quiet)
 
-    /** 查询最新 Release，挑出匹配当前架构的 APK */
-    suspend fun check(force: Boolean = true): Info? {
-        checking = true
-        error = null
-        return try {
-            val rel = GitHub.latestRelease(OWNER, REPO, force) ?: return null.also { available = null }
-            val version = rel.tagName.trimStart('v', 'V')
-            val apk = rel.assets.filter { it.name.endsWith(".apk", ignoreCase = true) && it.name != OfflineTranslation.ASSET_NAME }
-            val asset = apk.firstOrNull { it.name.contains(abi, ignoreCase = true) }
-                ?: apk.firstOrNull { it.name.contains("universal", ignoreCase = true) }
-                ?: apk.firstOrNull()
-                ?: return null.also { available = null }
-            val info = Info(version, rel.tagName, rel.body, asset.name, asset.browserDownloadUrl, asset.size, asset.digest,
-                notesHtml = rel.bodyHtml, releaseUrl = rel.htmlUrl.ifBlank { REPOSITORY_URL },
-            )
-            available = info.takeIf { isNewer(it.version, BuildConfig.VERSION_NAME) }
-            AppLog.info("update", trf("检查更新：远端 {0} / 当前 {1} / 架构 {2}", version, BuildConfig.VERSION_NAME, abi))
-            available
-        } catch (e: Throwable) {
-            error = e.networkHint() ?: e.message ?: tr("检查更新失败")
-            AppLog.warn("update", tr("检查更新失败"), e)
-            null
-        } finally {
-            checking = false
-        }
+    private fun resolve(rel: Release): Info? {
+        val version = rel.tagName.trimStart('v', 'V')
+        if (!isNewer(version, BuildConfig.VERSION_NAME)) return null
+        val apk = rel.assets.filter { it.name.endsWith(".apk", ignoreCase = true) && it.name != OfflineTranslation.ASSET_NAME }
+        val asset = apk.firstOrNull { it.name.contains(abi, ignoreCase = true) }
+            ?: apk.firstOrNull { it.name.contains("universal", ignoreCase = true) }
+            ?: apk.firstOrNull()
+            ?: return null
+        return Info(version, rel.tagName, rel.body, asset.name, asset.browserDownloadUrl, asset.size, asset.digest,
+            notesHtml = rel.bodyHtml, releaseUrl = rel.htmlUrl.ifBlank { REPOSITORY_URL },
+        )
     }
 
     /**
@@ -96,7 +95,7 @@ object Update {
      * （设置里仍能手动查看与下载）。
      */
     fun shouldPrompt(info: Info): Boolean =
-        ::prefs.isInitialized && prefs.getString("skippedVersion", null) != info.version && prompted != info.version
+        ::prefs.isInitialized && shouldPromptUpdate(info.version, prefs.getString("skippedVersion", null), prompted)
 
     /** 本次运行中已经自动提示过的版本 */
     private var prompted: String? = null
@@ -106,12 +105,6 @@ object Update {
     fun skip(info: Info) {
         prompted = info.version
         if (::prefs.isInitialized) prefs.edit().putString("skippedVersion", info.version).apply()
-    }
-
-    /** 启动后静默检查一次，有新版本再提示 */
-    fun checkQuietly() {
-        if (checking || available != null) return
-        scope.launch { runCatching { check(force = false) } }
     }
 
     /** 是否是正在或等待安装的本应用安装包 */
@@ -141,7 +134,7 @@ object Update {
         val file = prefs.getString("pendingFile", null) ?: return
         val version = prefs.getString("pendingVersion", null) ?: return
         if (!shouldRemoveInstalledPackage(version, BuildConfig.VERSION_NAME)) return
-        prefs.edit().clear().apply()
+        prefs.edit().remove("pendingFile").remove("pendingVersion").apply()
         mainScope.launch {
             val installed = Downloads.tasks.filter { it.filename == file && it.state == DownloadState.Complete }
             installed.forEach { task ->

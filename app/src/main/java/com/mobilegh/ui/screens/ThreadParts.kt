@@ -220,7 +220,7 @@ fun ReactionBar(initial: Reactions?, modifier: Modifier = Modifier, onToggle: su
 /** 时间线上的一条评论（或 Issue 正文）：头部 + 正文 + 表情栏，右上角 ⋯ 菜单 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TimelineCard(
+internal fun TimelineCard(
     user: User?,
     time: String?,
     badge: String?,
@@ -231,6 +231,8 @@ fun TimelineCard(
     borderColor: androidx.compose.ui.graphics.Color = Gh.c.border,
     badgeColor: androidx.compose.ui.graphics.Color = Gh.c.fgMuted,
     emptyText: String = tr("没有提供描述。"),
+    commentId: String? = null,
+    visibility: com.mobilegh.data.CommentVisibility? = null,
     footer: (@Composable () -> Unit)? = null,
 ) {
     val g = Gh.c
@@ -264,12 +266,14 @@ fun TimelineCard(
             }
             if (menu.isNotEmpty()) MoreMenu(menu)
         }
-        if (html.isNullOrBlank()) {
-            Text(emptyText, Modifier.padding(12.dp), fontSize = 13.sp, color = g.fgMuted)
-        } else {
-            HtmlView(html, Modifier.padding(horizontal = 4.dp, vertical = 2.dp), baseUrl = baseUrl)
+        ModeratedBody(commentId, visibility) {
+            if (html.isNullOrBlank()) {
+                Text(emptyText, Modifier.padding(12.dp), fontSize = 13.sp, color = g.fgMuted)
+            } else {
+                HtmlView(html, Modifier.padding(horizontal = 4.dp, vertical = 2.dp), baseUrl = baseUrl)
+            }
+            if (footer != null) Box(Modifier.padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 12.dp)) { footer() }
         }
-        if (footer != null) Box(Modifier.padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 12.dp)) { footer() }
     }
 }
 

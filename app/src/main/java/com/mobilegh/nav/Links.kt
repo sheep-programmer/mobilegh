@@ -361,6 +361,7 @@ object Links {
             "stargazers" -> Screen.Users(UserKind.Stargazers, o, r)
             "watchers" -> Screen.Users(UserKind.Watchers, o, r)
             "network", "forks" -> Screen.Repos(RepoKind.Forks, o, r)
+            "deployments" -> Screen.Deployments(o, r)
             "branches" -> Screen.Branches(o, r)
             "graphs" -> if (segs.getOrNull(3) == "contributors") Screen.Contributors(o, r) else Screen.Insights(o, r)
             "pulse" -> Screen.Insights(o, r)

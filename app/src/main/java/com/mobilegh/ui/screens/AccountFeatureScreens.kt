@@ -16,7 +16,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import com.mobilegh.R
 import com.mobilegh.nav.Screen
+import com.mobilegh.nav.act
 import com.mobilegh.nav.refreshRetained
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -43,6 +45,98 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
+
+@Composable
+fun DeveloperKeysScreen() {
+    val g = Gh.c
+    val ctx = rememberCtx()
+    val entry = com.mobilegh.nav.LocalEntry.current
+    var selected by rememberSaveable { mutableIntStateOf(0) }
+    val category = KeyCategory.entries[selected]
+    val loader = rememberLoader("developer-keys:$category") { GitHub.developerKeys(category) }
+    var adding by remember(category) { mutableStateOf(false) }
+    var removing by remember(category) { mutableStateOf<DeveloperKey?>(null) }
+    var busy by remember(category) { mutableStateOf(false) }
+    var failure by remember(category) { mutableStateOf<String?>(null) }
+    Page(tr("SSH 与 GPG 密钥"), actions = {
+        if (loader.data?.canAdd == true) OcButton(R.drawable.oc_plus, { failure = null; adding = true },
+            description = tr("添加公钥"))
+    }) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize()) {
+            Chips(KeyCategory.entries.map { it.title() }, selected) { selected = it }
+            HDivider()
+            LoadBox(loader, Modifier.weight(1f).fillMaxWidth()) { result ->
+                Column(Modifier.fillMaxSize().verticalScrollWithBar().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (!result.canAdd || !result.canDelete) {
+                        Text(category.missingScope("admin"), fontSize = 13.sp, color = g.fgMuted)
+                    }
+                    if (result.keys.isEmpty()) Text(tr("还没有添加公钥"), color = g.fgMuted)
+                    result.keys.forEach { key ->
+                        Card {
+                            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(key.label, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = g.fg)
+                                    if (result.canDelete) OcButton(R.drawable.oc_trash, { failure = null; removing = key },
+                                        tint = g.danger, description = tr("删除公钥"))
+                                }
+                                val detail = key.keyId ?: key.key
+                                if (!detail.isNullOrBlank() && detail != key.label) {
+                                    Text(detail, color = g.fgMuted, fontSize = 12.sp, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                }
+                                if (key.revoked) Pill(tr("密钥已撤销"), g.danger)
+                                key.createdAt?.let { Text(fmtDateTime(it), color = g.fgMuted, fontSize = 12.sp) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (adding) {
+        var title by remember { mutableStateOf("") }
+        var publicKey by remember { mutableStateOf("") }
+        val valid = remember(publicKey) { category.valid(publicKey) }
+        GhDialog(category.title(), { if (!busy) adding = false }, confirm = tr("添加公钥"),
+            confirmEnabled = valid && title.isNotBlank() && !busy, onConfirm = {
+                busy = true
+                failure = null
+                entry.act({ failure = it; busy = false }) {
+                    GitHub.addDeveloperKey(category, title, publicKey)
+                    busy = false
+                    adding = false
+                    ctx.toast(tr("公钥已添加"))
+                    loader.refresh()
+                }
+            }) {
+            Column(Modifier.verticalScrollWithBar(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                GhField(title, { title = it }, tr("标题"), enabled = !busy)
+                GhField(publicKey, { publicKey = it }, tr("公钥"), Modifier.heightIn(max = 220.dp),
+                    singleLine = false, minLines = 4, enabled = !busy)
+                if (publicKey.isNotBlank() && !valid) Text(tr("请粘贴完整的公钥，不能使用私钥。"), color = g.danger)
+                failure?.let { InlineError(it) }
+            }
+        }
+    }
+    removing?.let { key ->
+        GhDialog(tr("删除公钥"), { if (!busy) removing = null }, confirm = tr("删除"), danger = true,
+            confirmEnabled = !busy, onConfirm = {
+                busy = true
+                failure = null
+                entry.act({ failure = it; busy = false }) {
+                    GitHub.removeDeveloperKey(category, key.id)
+                    removing = null
+                    busy = false
+                    ctx.toast(tr("公钥已删除"))
+                    loader.refresh()
+                }
+            }) {
+            Column {
+                Text(trf("从账户移除「{0}」？", key.label), color = g.fg)
+                failure?.let { InlineError(it) }
+            }
+        }
+    }
+}
 
 @Composable
 fun SubscriptionDialog(owner: String, name: String, onDismiss: () -> Unit, onSaved: (SubscriptionMode) -> Unit) {

@@ -633,10 +633,10 @@ fun InsightsScreen(owner: String, name: String) {
     val colors = Gh.c
     val nav = LocalNav.current
     val group = repoGroup(owner, name)
-    val views = rememberBrowseLoader("views", group) { GitHub.views(owner, name, it) }
-    val clones = rememberBrowseLoader("clones", group) { GitHub.clones(owner, name, it) }
-    val refs = rememberBrowseLoader("refs", group) { GitHub.referrers(owner, name, it) }
-    val paths = rememberBrowseLoader("paths", group) { GitHub.popularPaths(owner, name, it) }
+    val views = rememberBrowseLoader("views", group, verifyCached = true) { GitHub.views(owner, name, it) }
+    val clones = rememberBrowseLoader("clones", group, verifyCached = true) { GitHub.clones(owner, name, it) }
+    val refs = rememberBrowseLoader("refs", group, verifyCached = true) { GitHub.referrers(owner, name, it) }
+    val paths = rememberBrowseLoader("paths", group, verifyCached = true) { GitHub.popularPaths(owner, name, it) }
     val activity = rememberBrowseLoader("weekly-activity", group) { com.mobilegh.data.RepoInsights.activity(owner, name, it) }
     val langs = rememberBrowseLoader("langs", group) { GitHub.languages(owner, name, it) }
     val contributors = rememberBrowseLoader("contrib", group) { com.mobilegh.data.RepoInsights.contributors(owner, name, it) }
@@ -649,34 +649,38 @@ fun InsightsScreen(owner: String, name: String) {
     }) { pad ->
         PullToRefreshBox(all.any { it.refreshing }, { all.forEach { it.refresh(fromPull = true) } }, Modifier.padding(pad)) {
             Column(Modifier.fillMaxSize().verticalScrollWithBar(rememberEntryScrollState("insights")).padding(bottom = 28.dp)) {
-                RepoPanelTitle(tr("提交活跃度（最近一年）"), R.drawable.oc_pulse, colors.success)
-                RepoPanel(activity) { weeks ->
-                    if (weeks.isEmpty()) {
-                        RepoPanelNote(tr("暂无数据"))
-                    } else {
-                        val total = weeks.sumOf { it.total.toLong() }
-                        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                InsightMetric(total.toString(), tr("提交"), colors.success, Modifier.weight(1f))
-                                InsightMetric("%.1f".format(total.toDouble() / weeks.size), tr("平均每周提交"), colors.done, Modifier.weight(1f))
+                if (all.allPanelsHidden()) RepoPanelNote(tr("没有可查看的洞察数据"))
+                if (!activity.panelHidden()) {
+                    RepoPanelTitle(tr("提交活跃度（最近一年）"), R.drawable.oc_pulse, colors.success)
+                    RepoPanel(activity) { weeks ->
+                        if (weeks.isEmpty()) {
+                            RepoPanelNote(tr("暂无数据"))
+                        } else {
+                            val total = weeks.sumOf { it.total.toLong() }
+                            Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    InsightMetric(total.toString(), tr("提交"), colors.success, Modifier.weight(1f))
+                                    InsightMetric("%.1f".format(total.toDouble() / weeks.size), tr("平均每周提交"), colors.done, Modifier.weight(1f))
+                                }
+                                BarChart(
+                                    weeks.map { it.total }, colors.success, height = 104.dp, unit = tr(" 次提交"),
+                                    labels = weeks.map { week ->
+                                        val date = java.time.Instant.ofEpochSecond(week.week).atZone(java.time.ZoneOffset.UTC).toLocalDate()
+                                        trf("{0} 起的一周", date)
+                                    },
+                                )
                             }
-                            BarChart(
-                                weeks.map { it.total }, colors.success, height = 104.dp, unit = tr(" 次提交"),
-                                labels = weeks.map { week ->
-                                    val date = java.time.Instant.ofEpochSecond(week.week).atZone(java.time.ZoneOffset.UTC).toLocalDate()
-                                    trf("{0} 起的一周", date)
-                                },
-                            )
                         }
                     }
                 }
-                RepoPanelTitle(tr("语言"), R.drawable.oc_code, colors.done, langs.panelData()?.size)
-                RepoPanel(langs) { languages ->
-                    if (languages.isEmpty()) RepoPanelNote(tr("暂无数据"))
-                    else LanguageBar(languages, Modifier.padding(14.dp))
+                if (!langs.panelHidden()) {
+                    RepoPanelTitle(tr("语言"), R.drawable.oc_code, colors.done, langs.panelData()?.size)
+                    RepoPanel(langs) { languages ->
+                        if (languages.isEmpty()) RepoPanelNote(tr("暂无数据"))
+                        else LanguageBar(languages, Modifier.padding(14.dp))
+                    }
                 }
-
-                InsightPair(
+                InsightPair(views, clones,
                     first = {
                         RepoPanelTitle(tr("访问量（最近 14 天）"), R.drawable.oc_eye)
                         TrafficCard(views, tr("浏览"), tr("独立访客")) { it.views.orEmpty() }
@@ -686,7 +690,7 @@ fun InsightsScreen(owner: String, name: String) {
                         TrafficCard(clones, trc("克隆", "stat"), tr("独立克隆者")) { it.clones.orEmpty() }
                     },
                 )
-                InsightPair(
+                InsightPair(refs, paths,
                     first = {
                         RepoPanelTitle(tr("来源网站"), R.drawable.oc_globe)
                         RepoPanel(refs) { sources ->
@@ -711,31 +715,33 @@ fun InsightsScreen(owner: String, name: String) {
                         }
                     },
                 )
-                RepoPanelTitle(tr("主要贡献者"), R.drawable.oc_people, colors.done) {
-                    SectionActionChip(tr("详细统计"), tooltip = tr("全部贡献者")) {
-                        nav.push(Screen.Contributors(owner, name))
+                if (!contributors.panelHidden()) {
+                    RepoPanelTitle(tr("主要贡献者"), R.drawable.oc_people, colors.done) {
+                        SectionActionChip(tr("详细统计"), tooltip = tr("全部贡献者")) {
+                            nav.push(Screen.Contributors(owner, name))
+                        }
                     }
-                }
-                RepoPanel(contributors) { people ->
-                    if (people.isEmpty()) RepoPanelNote(tr("暂无数据"))
-                    val highest = people.maxOfOrNull { it.contributions ?: 0 } ?: 0
-                    people.forEachIndexed { index, person ->
-                        if (index > 0) HDivider()
-                        Row(
-                            Modifier.fillMaxWidth().clickable(enabled = person.login.isNotBlank()) { nav.push(Screen.Profile(person.login)) }
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Avatar(person.avatarUrl, 32.dp)
-                            val login = person.login.ifBlank { tr("未知") }
-                            val count = person.contributions
-                            if (count == null) {
-                                Text(login, Modifier.weight(1f), color = colors.fg, fontSize = 14.sp)
-                            } else {
-                                com.mobilegh.ui.components.RatioRow(login, count, highest, colors.success, Modifier.weight(1f))
+                    RepoPanel(contributors) { people ->
+                        if (people.isEmpty()) RepoPanelNote(tr("暂无数据"))
+                        val highest = people.maxOfOrNull { it.contributions ?: 0 } ?: 0
+                        people.forEachIndexed { index, person ->
+                            if (index > 0) HDivider()
+                            Row(
+                                Modifier.fillMaxWidth().clickable(enabled = person.login.isNotBlank()) { nav.push(Screen.Profile(person.login)) }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Avatar(person.avatarUrl, 32.dp)
+                                val login = person.login.ifBlank { tr("未知") }
+                                val count = person.contributions
+                                if (count == null) {
+                                    Text(login, Modifier.weight(1f), color = colors.fg, fontSize = 14.sp)
+                                } else {
+                                    com.mobilegh.ui.components.RatioRow(login, count, highest, colors.success, Modifier.weight(1f))
+                                }
+                                if (person.login.isNotBlank()) Oc(R.drawable.oc_chevron_right, colors.fgMuted, 14.dp)
                             }
-                            if (person.login.isNotBlank()) Oc(R.drawable.oc_chevron_right, colors.fgMuted, 14.dp)
                         }
                     }
                 }
@@ -750,7 +756,17 @@ internal fun insightTarget(path: String): Screen? {
 }
 
 @Composable
-private fun InsightPair(first: @Composable () -> Unit, second: @Composable () -> Unit) {
+private fun InsightPair(
+    left: Loader<*>, right: Loader<*>, first: @Composable () -> Unit, second: @Composable () -> Unit,
+) {
+    if (left.panelHidden()) {
+        if (!right.panelHidden()) second()
+        return
+    }
+    if (right.panelHidden()) {
+        first()
+        return
+    }
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
         if (maxWidth >= 720.dp) {
             Row(Modifier.fillMaxWidth()) {

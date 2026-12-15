@@ -36,7 +36,7 @@ internal fun logStepTarget(timestamps: List<String>, step: Step, errors: List<In
     return timestamps.indices.firstOrNull(::withinStep)
 }
 
-private fun logInstant(value: String): Instant? = if (value.isBlank()) null else runCatching { Instant.parse(value.trim()) }.getOrNull()
+internal fun logInstant(value: String): Instant? = if (value.isBlank()) null else runCatching { Instant.parse(value.trim()) }.getOrNull()
 
 internal fun nextLogTarget(targets: List<Int>, anchor: Int, forward: Boolean): Int? {
     if (targets.isEmpty()) return null
@@ -48,3 +48,14 @@ internal fun nextLogTarget(targets: List<Int>, anchor: Int, forward: Boolean): I
     }
     return targets[index.mod(targets.size)]
 }
+
+internal data class LogPosition(val step: Int, val line: Int) {
+    fun permalink(url: String): String = url.substringBefore('#') + "#step:$step:$line"
+}
+
+internal fun List<ActionLine>.targets(needle: String? = null): List<Int> = indices.filter { index ->
+    val line = this[index]
+    if (needle == null) line.kind == LogKind.Error else needle.isNotEmpty() && line.text.contains(needle, ignoreCase = true)
+}
+
+internal fun Job.failedStep(): Step? = steps.firstOrNull { it.conclusion in failedConclusions }

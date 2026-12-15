@@ -59,6 +59,11 @@ import com.mobilegh.data.CommitFile
 import com.mobilegh.data.repoGroup
 import com.mobilegh.data.RepoWrite
 import com.mobilegh.data.CommitStatus
+import com.mobilegh.data.SuggestionCommit
+import com.mobilegh.data.commit
+import com.mobilegh.ui.components.GhField
+import com.mobilegh.ui.components.CompactSearchField
+import com.mobilegh.ui.components.OcButton
 import com.mobilegh.data.GitHub
 import com.mobilegh.data.FileReviewState
 import com.mobilegh.data.ReviewPosition
@@ -189,11 +194,12 @@ private fun anchorThreads(threads: List<ReviewThread>, pf: ParsedFile): FileThre
 
 /** 评论所在行在原文件中的内容（用于「应用建议」的对照） */
 private fun originalLines(pf: ParsedFile, t: ReviewThread): List<String>? {
-    if (t.side == "LEFT" || t.outdated) return null
+    if (t.side == "LEFT" || t.root.startSide == "LEFT" || t.outdated) return null
     val line = t.line ?: return null
-    val from = t.startLine?.takeIf { it in 1..line } ?: line
+    val from = t.startLine ?: line
+    if (from !in 1..line) return null
     val picked = pf.lines.filter { it.newNo != null && it.newNo in from..line && it.kind != '-' }.map { it.text }
-    return picked.takeIf { it.isNotEmpty() }
+    return picked.takeIf { it.size == line - from + 1 }?.map { it.removeSuffix("\r") }
 }
 
 @Composable
@@ -209,7 +215,8 @@ private fun ReviewThreadCard(
     onResolve: ((Boolean) -> Unit)?,
     onEdit: (ReviewComment) -> Unit,
     onDelete: (ReviewComment) -> Unit,
-    onApply: (String) -> Unit,
+    onApply: ((String) -> Unit)?,
+    moderation: CommentModeration,
 ) {
     val g = Gh.c
     val nav = LocalNav.current
@@ -282,13 +289,19 @@ private fun ReviewThreadCard(
                     Spacer(Modifier.weight(1f))
                     com.mobilegh.ui.components.MoreMenu(buildList {
                         add(MenuAction(tr("复制链接")) { ctx.copy(c.htmlUrl) })
+                        moderation.action(c.nodeId)?.let { add(it) }
                         if (c.user?.login == me) {
                             add(MenuAction(tr("编辑")) { onEdit(c) })
                             add(MenuAction(tr("删除"), danger = true) { onDelete(c) })
                         }
                     }, g.fgMuted)
                 }
-                CommentBody(c, "$owner/$name", base, original, onApply)
+                ModeratedBody(c.nodeId, c.nodeId?.let(moderation.comments::get)) {
+                    CommentBody(c, "$owner/$name", base, original, onApply)
+                    if (Session.token != null) ReactionBar(c.reactions, Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+                        GitHub.toggleReviewReaction(owner, name, c.id, it)
+                    }
+                }
             }
             Row(
                 Modifier.fillMaxWidth().padding(start = 6.dp, end = 8.dp, top = 2.dp, bottom = 6.dp),
@@ -305,7 +318,7 @@ private fun ReviewThreadCard(
 
 /** 一条评论的正文：含```suggestion 块时按「文字段 + 建议框」渲染 */
 @Composable
-private fun CommentBody(c: ReviewComment, repo: String, baseUrl: String, original: List<String>?, onApply: (String) -> Unit) {
+private fun CommentBody(c: ReviewComment, repo: String, baseUrl: String, original: List<String>?, onApply: ((String) -> Unit)?) {
     val g = Gh.c
     val body = c.body.orEmpty()
     val segments = remember(body) {
@@ -322,7 +335,7 @@ private fun CommentBody(c: ReviewComment, repo: String, baseUrl: String, origina
             when (seg) {
                 // 文字部分交给 GitHub 渲染（与网页一致）；建议块在本地绘制成对照框
                 is BodySegment.Text -> if (seg.text.isNotBlank()) MarkdownPreview(seg.text.trim(), repo)
-                is BodySegment.Suggest -> SuggestionBox(seg.suggestion, original) { onApply(seg.suggestion.newText) }
+                is BodySegment.Suggest -> SuggestionBox(seg.suggestion, original, onApply)
             }
         }
     }
@@ -330,7 +343,7 @@ private fun CommentBody(c: ReviewComment, repo: String, baseUrl: String, origina
 
 /** 建议更改：左为原文（红），右为建议（绿），底部「应用建议 / 复制建议」 */
 @Composable
-private fun SuggestionBox(s: Suggestion, original: List<String>?, onApply: () -> Unit) {
+private fun SuggestionBox(s: Suggestion, original: List<String>?, onApply: ((String) -> Unit)?) {
     val g = Gh.c
     val ctx = rememberCtx()
     val canvas = g.canvas
@@ -358,8 +371,8 @@ private fun SuggestionBox(s: Suggestion, original: List<String>?, onApply: () ->
             }
         }
         Row(Modifier.fillMaxWidth().background(canvas).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (original != null && original.isNotEmpty()) {
-                GhButton(tr("应用建议"), icon = R.drawable.oc_check) { onApply() }
+            if (!original.isNullOrEmpty() && onApply != null) {
+                GhButton(tr("应用建议"), icon = R.drawable.oc_check) { onApply(s.newText) }
             }
             GhButton(tr("复制建议"), icon = R.drawable.oc_copy) { ctx.copy(s.newText, tr("建议代码已复制")) }
         }
@@ -376,7 +389,11 @@ class CommentTarget(
     val preview: String? = null,
     val replyTo: ReviewComment? = null,
     val edit: ReviewComment? = null,
-)
+    val startLine: Int? = null,
+) {
+    fun includes(path: String, side: String, number: Int?): Boolean =
+        this.path == path && this.side == side && line != null && number != null && number in (startLine ?: line)..line
+}
 
 @Composable
 private fun CommentComposer(
@@ -385,6 +402,7 @@ private fun CommentComposer(
     number: Int,
     commitId: String?,
     target: CommentTarget,
+    onRange: () -> Unit,
     onDismiss: () -> Unit,
     onDone: () -> Unit,
 ) {
@@ -396,7 +414,7 @@ private fun CommentComposer(
         target.replyTo != null -> "review-reply:${owner.lowercase()}/${name.lowercase()}:$number:${target.replyTo.id}"
         else -> "review-new:${owner.lowercase()}/${name.lowercase()}:$number:${target.path}:${target.line ?: "file"}:${target.side}"
     }
-    val draft = rememberDraft(draftKey)
+    val draft = rememberDraft(target.startLine?.let { "$draftKey:$it" } ?: draftKey)
     val isEdit = target.edit != null
     val initialText = target.edit?.body.orEmpty()
     var body by remember { mutableStateOf(TextFieldValue(if (isEdit) initialText else draft.initial.body)) }
@@ -427,7 +445,8 @@ private fun CommentComposer(
                     val sha = commitId
                     if (sha.isNullOrBlank()) throw ApiException(400, tr("PR 信息尚未加载完成，请稍后重试"))
                     // 新的行内评论先进入当前用户的待提交审查，提交审查后才对所有人可见
-                    GitHub.addPendingReviewComment(owner, name, number, text, sha, target.path, line, target.side)
+                    GitHub.addPendingReviewComment(owner, name, number, text, sha, target.path, line, target.side,
+                        target.startLine, target.startLine?.let { target.side })
                 }
             }
             // 服务器确认后才清除草稿
@@ -446,6 +465,7 @@ private fun CommentComposer(
             target.edit != null -> tr("编辑评论")
             target.replyTo != null -> tr("回复评论")
             line == null -> tr("评论文件")
+            target.startLine != null -> trf("评论 L{0}–L{1}", target.startLine, line)
             target.side == "LEFT" -> trf("评论删除的第 {0} 行", line)
             else -> trf("评论第 {0} 行", line)
         },
@@ -456,6 +476,9 @@ private fun CommentComposer(
     ) {
         Column(Modifier.heightIn(max = 480.dp).verticalScrollWithBar()) {
             Text(target.path, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = g.fgMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (!isEdit && target.replyTo == null && line != null && target.startLine == null && body.text.isBlank()) {
+                SectionActionChip(tr("选择多行"), onClick = onRange)
+            }
             target.preview?.takeIf { it.isNotBlank() }?.let { p ->
                 Spacer(Modifier.height(6.dp))
                 Box(
@@ -479,7 +502,7 @@ private fun CommentComposer(
                             androidx.compose.ui.text.TextRange(Int.MAX_VALUE),
                         )
                     }
-                    Text(tr("可让作者一键采纳这一行"), fontSize = 11.sp, color = g.fgMuted)
+                    Text(tr("可让作者一键采纳建议"), fontSize = 11.sp, color = g.fgMuted)
                 }
             }
         }
@@ -536,7 +559,8 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
     }
     val pr = rememberBrowseLoader("pr", group, "pull:$number:true") { GitHub.pull(owner, name, number, it) }
     val repo = rememberRepoInfo(owner, name)
-    val access = ThreadAccess.of(repo.data?.permissions, repo.data?.archived == true, pr.data?.user?.login, Session.login)
+    val readOnly = repo.data?.archived == true || repo.data?.disabled == true || Session.token == null || Session.authExpired
+    val access = ThreadAccess.of(repo.data?.permissions, readOnly, pr.data?.user?.login, Session.login)
     val comments = rememberBrowseLoader("review-comments", group, "review-comments:$number") {
         runCatching { GitHub.reviewComments(owner, name, number, it) }.getOrElse { e ->
             if (e is ApiException && e.code == 404) emptyList() else throw e
@@ -548,7 +572,10 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
     val collapsed = retain("collapsed") { mutableStateMapOf<String, Boolean>() }
     val expandedThreads = retain("thread-expanded") { mutableStateMapOf<Long, Boolean>() }
     var target by remember { mutableStateOf<CommentTarget?>(null) }
-    var applying by remember { mutableStateOf<Pair<ReviewThread, String>?>(null) }
+    var applying by remember { mutableStateOf<SuggestionCommit?>(null) }
+    var rangeStart by remember { mutableStateOf<CommentTarget?>(null) }
+    var filter by rememberSaveable { mutableStateOf("") }
+    var filtering by rememberSaveable { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<ReviewComment?>(null) }
     var discardingPending by remember { mutableStateOf(false) }
     var unresolvedOnly by rememberSaveable { mutableStateOf(false) }
@@ -569,6 +596,17 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
     val local = remember(Session.viewedRevision, Session.login) { Session.viewedFiles(owner, name, number) }
     val viewed = remember(cloud, files.data, local) { cloud?.viewedFiles(files.data?.files.orEmpty().map(ParsedFile::file)) ?: local }
     val threads = remember(comments.data) { groupReviewThreads(comments.data.orEmpty()) }
+    val moderation = rememberModeration(comments.data.orEmpty().mapNotNull { it.nodeId }, access.triage, comments.successVersion)
+    val head = pr.data?.head
+    val headRepo = head?.repo
+    val fork = headRepo?.takeUnless { it.owner.login.equals(owner, true) && it.name.equals(name, true) }
+    val writableHead = if (fork == null) repo else rememberBrowseLoader("head:${fork.fullName}", repoGroup(fork.owner.login, fork.name)) {
+        GitHub.repo(fork.owner.login, fork.name, it)
+    }
+    val canApply = !readOnly && selectedCommitSha == null &&
+        pr.data?.state == "open" && pr.data?.merged == false && headRepo != null && head.ref.isNotBlank() &&
+        head.sha == headSha && writableHead.data?.let { it.permissions?.push == true && !it.archived && !it.disabled } == true
+    LaunchedEffect(headSha, selectedCommitSha, filter) { rangeStart = null }
     val discussionSummary = remember(threads) { PullReviewDiscussions(threads) }
     val batchTargets = remember(threads, access) { pullReviewResolveTargets(threads, access) }
     val listState = rememberLazyListState()
@@ -598,9 +636,13 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
         selectedCommit.data?.let { it.files.orEmpty().map(::ParsedFile) }
     } else files.data?.files
     val filesByPath = remember(displayedFiles) { displayedFiles.orEmpty().associateBy { it.file.filename } }
-    val unresolvedFiles = remember(displayedFiles, discussionSummary, unresolvedOnly) {
-        if (unresolvedOnly) displayedFiles.orEmpty().filter { it.file.filename in discussionSummary.unresolvedByPath } else displayedFiles.orEmpty()
+    val unresolvedFiles = remember(displayedFiles, discussionSummary, unresolvedOnly, filter) {
+        displayedFiles.orEmpty().filter {
+            (!unresolvedOnly || it.file.filename in discussionSummary.unresolvedByPath) &&
+                it.file.filename.contains(filter.trim(), ignoreCase = true)
+        }
     }
+    LaunchedEffect(filter) { if (filter.isNotEmpty()) listState.scrollToItem(0) }
     LaunchedEffect(focusUnresolvedPath, unresolvedFiles) {
         val path = focusUnresolvedPath ?: return@LaunchedEffect
         val index = unresolvedFiles.indexOfFirst { it.file.filename == path }
@@ -678,6 +720,7 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
     fun reloadComments() = comments.load(true)
 
     fun focusUnresolved(path: String) {
+        filter = ""
         unresolvedOnly = true
         unresolvedFiles.forEach { collapsed[it.file.filename] = true }
         focusUnresolvedPath = path
@@ -701,194 +744,230 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
     }
 
     Page(tr("文件变更"), subtitle = "$owner/$name #$number", translationInMenu = true, actions = {
+        OcButton(R.drawable.oc_search, { filtering = !filtering; if (!filtering) filter = "" }, description = tr("筛选变更文件"))
         TranslationMoreMenu(listOf(MenuAction(tr("刷新文件与已阅进度")) { refreshChanges() }))
     }) { pad ->
-        LoadBox(
-            files, Modifier.padding(pad).fillMaxSize(), { refreshChanges(fromPull = true) },
-            alsoRefreshing = comments.refreshing,
-            refreshError = files.error ?: comments.error,
-        ) { snapshot ->
-            val list = displayedFiles ?: snapshot.files
-            // 文件内容变了（sha 不同）就不再算已查看
-            val current = list.mapNotNull { pf -> pf.file.sha?.let { pf.file.filename to it } }.toMap()
-            val stale = cloud?.states?.containsValue(FileReviewState.DISMISSED) ?: current.any { (path, sha) -> viewed[path] != null && viewed[path] != sha }
-            val count = current.count { (path, sha) -> viewed[path] == sha }
-            ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState) {
-                item {
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(trf("{0} 个文件  ", list.size), fontSize = 14.sp, color = g.fg, fontWeight = FontWeight.SemiBold)
-                            Text("+${list.sumOf { it.file.additions }} ", fontSize = 14.sp, color = g.success, fontWeight = FontWeight.SemiBold)
-                            Text("−${list.sumOf { it.file.deletions }}", fontSize = 14.sp, color = g.danger, fontWeight = FontWeight.SemiBold)
-                            Spacer(Modifier.weight(1f))
-                            SectionActionChip(tr("全部折叠")) { list.forEach { collapsed[it.file.filename] = true } }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        DiffModeToggle()
-                        val commitList = prCommits.data.orEmpty()
-                        if (commitList.size > 1) {
+        Column(Modifier.padding(pad).fillMaxSize()) {
+            if (filtering) CompactSearchField(filter, { filter = it }, tr("筛选变更文件"), Modifier.padding(10.dp),
+                trailing = { Text("${unresolvedFiles.size}/${displayedFiles.orEmpty().size}", color = g.fgMuted, fontSize = 12.sp) })
+            rangeStart?.let { start ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(trf("从 L{0} 开始，点按同侧的结束行", start.line), Modifier.weight(1f), color = g.accent, fontSize = 13.sp)
+                    SectionActionChip(tr("取消")) { rangeStart = null }
+                }
+            }
+            LoadBox(
+                files, Modifier.weight(1f).fillMaxWidth(), { refreshChanges(fromPull = true) },
+                alsoRefreshing = comments.refreshing,
+                refreshError = files.error ?: comments.error,
+            ) { snapshot ->
+                val list = displayedFiles ?: snapshot.files
+                // 文件内容变了（sha 不同）就不再算已查看
+                val current = list.mapNotNull { pf -> pf.file.sha?.let { pf.file.filename to it } }.toMap()
+                val stale = cloud?.states?.containsValue(FileReviewState.DISMISSED) ?: current.any { (path, sha) -> viewed[path] != null && viewed[path] != sha }
+                val count = current.count { (path, sha) -> viewed[path] == sha }
+                ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState) {
+                    item {
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(trf("{0} 个文件  ", list.size), fontSize = 14.sp, color = g.fg, fontWeight = FontWeight.SemiBold)
+                                Text("+${list.sumOf { it.file.additions }} ", fontSize = 14.sp, color = g.success, fontWeight = FontWeight.SemiBold)
+                                Text("−${list.sumOf { it.file.deletions }}", fontSize = 14.sp, color = g.danger, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.weight(1f))
+                                SectionActionChip(tr("全部折叠")) { list.forEach { collapsed[it.file.filename] = true } }
+                            }
                             Spacer(Modifier.height(8.dp))
-                            var commitMenu by remember { mutableStateOf(false) }
-                            val activeCommit = commitList.firstOrNull { it.sha == selectedCommitSha }
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.weight(1f)) {
-                                    Row(
-                                        Modifier.fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .border(1.dp, g.border, RoundedCornerShape(8.dp))
-                                            .clickable { commitMenu = true }
-                                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Oc(R.drawable.oc_git_commit, if (activeCommit != null) g.accent else g.fgMuted, 14.dp)
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            activeCommit?.let { "${it.sha.take(7)}  ${it.commit.message.lineSequence().first()}" }
-                                                ?: trf("全部提交（{0} 个）", commitList.size),
-                                            Modifier.weight(1f),
-                                            fontSize = 12.sp, color = if (activeCommit != null) g.accent else g.fg,
-                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Oc(R.drawable.oc_chevron_down, g.fgMuted, 14.dp)
-                                    }
-                                    CardDropdownMenu(
-                                        expanded = commitMenu,
-                                        onDismissRequest = { commitMenu = false },
-                                        actions = listOf(
-                                            MenuAction(trf("全部提交（{0} 个）", commitList.size)) {
-                                                selectedCommitSha = null
+                            DiffModeToggle()
+                            val commitList = prCommits.data.orEmpty()
+                            if (commitList.size > 1) {
+                                Spacer(Modifier.height(8.dp))
+                                var commitMenu by remember { mutableStateOf(false) }
+                                val activeCommit = commitList.firstOrNull { it.sha == selectedCommitSha }
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.weight(1f)) {
+                                        Row(
+                                            Modifier.fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .border(1.dp, g.border, RoundedCornerShape(8.dp))
+                                                .clickable { commitMenu = true }
+                                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Oc(R.drawable.oc_git_commit, if (activeCommit != null) g.accent else g.fgMuted, 14.dp)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                activeCommit?.let { "${it.sha.take(7)}  ${it.commit.message.lineSequence().first()}" }
+                                                    ?: trf("全部提交（{0} 个）", commitList.size),
+                                                Modifier.weight(1f),
+                                                fontSize = 12.sp, color = if (activeCommit != null) g.accent else g.fg,
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Oc(R.drawable.oc_chevron_down, g.fgMuted, 14.dp)
+                                        }
+                                        CardDropdownMenu(
+                                            expanded = commitMenu,
+                                            onDismissRequest = { commitMenu = false },
+                                            actions = listOf(
+                                                MenuAction(trf("全部提交（{0} 个）", commitList.size)) {
+                                                    selectedCommitSha = null
+                                                },
+                                            ) + commitList.map { c ->
+                                                val title = "${c.sha.take(7)}  ${c.commit.message.lineSequence().first()}"
+                                                MenuAction(title) { selectedCommitSha = c.sha }
                                             },
-                                        ) + commitList.map { c ->
-                                            val title = "${c.sha.take(7)}  ${c.commit.message.lineSequence().first()}"
-                                            MenuAction(title) { selectedCommitSha = c.sha }
-                                        },
-                                    )
-                                }
-                                if (selectedCommitSha != null) {
-                                    Spacer(Modifier.width(8.dp))
-                                    SectionActionChip(tr("全部")) { selectedCommitSha = null }
+                                        )
+                                    }
+                                    if (selectedCommitSha != null) {
+                                        Spacer(Modifier.width(8.dp))
+                                        SectionActionChip(tr("全部")) { selectedCommitSha = null }
+                                    }
                                 }
                             }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(trf("{0}/{1} 个文件已查看", count, list.size), fontSize = 13.sp, color = if (count == list.size && list.isNotEmpty()) g.success else g.fgMuted)
-                            Spacer(Modifier.width(8.dp))
-                            LinearProgressIndicator(
-                                progress = { if (list.isEmpty()) 0f else count.toFloat() / list.size },
-                                modifier = Modifier.weight(1f).height(6.dp).clip(RoundedCornerShape(3.dp)),
-                                color = if (count == list.size && list.isNotEmpty()) g.success else g.accent,
-                                trackColor = g.neutralMuted,
-                            )
-                        }
-                        if (comments.data?.isNotEmpty() == true) {
-                            Spacer(Modifier.height(6.dp))
-                            Text(trf("共 {0} 个讨论，点按代码行可发表评论", threads.size), fontSize = 12.sp, color = g.fgMuted)
-                        } else {
-                            Spacer(Modifier.height(6.dp))
-                            Text(tr("点按代码行可发表行内评论"), fontSize = 12.sp, color = g.fgMuted)
-                        }
-                        if (discussionSummary.unresolvedCount > 0 || discussionSummary.unknownCount > 0) {
                             Spacer(Modifier.height(8.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    trf("{0} 个未解决讨论", discussionSummary.unresolvedCount),
-                                    fontSize = 13.sp, color = if (discussionSummary.unresolvedCount > 0) g.attention else g.fgMuted,
-                                    fontWeight = FontWeight.Medium,
+                                Text(trf("{0}/{1} 个文件已查看", count, list.size), fontSize = 13.sp, color = if (count == list.size && list.isNotEmpty()) g.success else g.fgMuted)
+                                Spacer(Modifier.width(8.dp))
+                                LinearProgressIndicator(
+                                    progress = { if (list.isEmpty()) 0f else count.toFloat() / list.size },
+                                    modifier = Modifier.weight(1f).height(6.dp).clip(RoundedCornerShape(3.dp)),
+                                    color = if (count == list.size && list.isNotEmpty()) g.success else g.accent,
+                                    trackColor = g.neutralMuted,
                                 )
-                                if (discussionSummary.unknownCount > 0) {
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(trf("{0} 个状态未确认", discussionSummary.unknownCount), fontSize = 12.sp, color = g.fgMuted)
+                            }
+                            if (comments.data?.isNotEmpty() == true) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(trf("共 {0} 个讨论，点按代码行可发表评论", threads.size), fontSize = 12.sp, color = g.fgMuted)
+                            } else {
+                                Spacer(Modifier.height(6.dp))
+                                Text(tr("点按代码行可发表行内评论"), fontSize = 12.sp, color = g.fgMuted)
+                            }
+                            if (discussionSummary.unresolvedCount > 0 || discussionSummary.unknownCount > 0) {
+                                Spacer(Modifier.height(8.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        trf("{0} 个未解决讨论", discussionSummary.unresolvedCount),
+                                        fontSize = 13.sp, color = if (discussionSummary.unresolvedCount > 0) g.attention else g.fgMuted,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    if (discussionSummary.unknownCount > 0) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(trf("{0} 个状态未确认", discussionSummary.unknownCount), fontSize = 12.sp, color = g.fgMuted)
+                                    }
+                                    Spacer(Modifier.weight(1f))
+                                    SectionActionChip(if (unresolvedOnly) tr("显示全部文件") else tr("只看未解决")) {
+                                        unresolvedOnly = !unresolvedOnly
+                                        if (unresolvedOnly) list.forEach { collapsed[it.file.filename] = true }
+                                    }
                                 }
-                                Spacer(Modifier.weight(1f))
-                                SectionActionChip(if (unresolvedOnly) tr("显示全部文件") else tr("只看未解决")) {
-                                    unresolvedOnly = !unresolvedOnly
-                                    if (unresolvedOnly) list.forEach { collapsed[it.file.filename] = true }
+                                discussionSummary.unresolvedByPath.entries.take(5).forEach { (path, pathThreads) ->
+                                    Row(
+                                        Modifier.fillMaxWidth().clickable { focusUnresolved(path) }.padding(vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(path, Modifier.weight(1f), fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(trf("{0} 个", pathThreads.size), fontSize = 12.sp, color = g.fgMuted)
+                                        Spacer(Modifier.width(4.dp))
+                                        Oc(R.drawable.oc_chevron_right, g.fgMuted, 13.dp)
+                                    }
+                                }
+                                if (batchTargets.isNotEmpty()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    GhButton(
+                                        tr("批量标记已解决"),
+                                        primary = true,
+                                        enabled = !batchRunning,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { batchDialog = true }
                                 }
                             }
-                            discussionSummary.unresolvedByPath.entries.take(5).forEach { (path, pathThreads) ->
-                                Row(
-                                    Modifier.fillMaxWidth().clickable { focusUnresolved(path) }.padding(vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(path, Modifier.weight(1f), fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(trf("{0} 个", pathThreads.size), fontSize = 12.sp, color = g.fgMuted)
-                                    Spacer(Modifier.width(4.dp))
-                                    Oc(R.drawable.oc_chevron_right, g.fgMuted, 13.dp)
-                                }
+                            if (stale) Text(tr("部分文件在查看后又有改动，已重新计为未查看"), fontSize = 12.sp, color = g.attention)
+                            when {
+                                review.loading || updating -> Text(tr("正在同步已阅进度…"), fontSize = 12.sp, color = g.fgMuted)
+                                review.error != null -> InlineError(
+                                    if (cloud == null) tr("无法同步已阅进度，暂仅记录在本机") else tr("无法刷新 GitHub 已阅进度"),
+                                    retry = ::refreshReview,
+                                )
+                                cloud == null -> InlineError(tr("PR 已更新，请刷新文件变更"), retry = ::refreshReview)
                             }
-                            if (batchTargets.isNotEmpty()) {
+                            if (comments.error != null) {
                                 Spacer(Modifier.height(4.dp))
-                                GhButton(
-                                    tr("批量标记已解决"),
-                                    primary = true,
-                                    enabled = !batchRunning,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) { batchDialog = true }
+                                InlineError(trf("行内评论加载失败：{0}", comments.error)) { reloadComments() }
+                            }
+                            pending.data?.let { p ->
+                                Spacer(Modifier.height(6.dp))
+                                PendingReviewLine(p.commentCount) { discardingPending = true }
                             }
                         }
-                        if (stale) Text(tr("部分文件在查看后又有改动，已重新计为未查看"), fontSize = 12.sp, color = g.attention)
-                        when {
-                            review.loading || updating -> Text(tr("正在同步已阅进度…"), fontSize = 12.sp, color = g.fgMuted)
-                            review.error != null -> InlineError(
-                                if (cloud == null) tr("无法同步已阅进度，暂仅记录在本机") else tr("无法刷新 GitHub 已阅进度"),
-                                retry = ::refreshReview,
-                            )
-                            cloud == null -> InlineError(tr("PR 已更新，请刷新文件变更"), retry = ::refreshReview)
-                        }
-                        if (comments.error != null) {
-                            Spacer(Modifier.height(4.dp))
-                            InlineError(trf("行内评论加载失败：{0}", comments.error)) { reloadComments() }
-                        }
-                        pending.data?.let { p ->
-                            Spacer(Modifier.height(6.dp))
-                            PendingReviewLine(p.commentCount) { discardingPending = true }
+                        HDivider()
+                    }
+                    if (selectedCommit != null && selectedCommit.data == null) {
+                        item(key = "commit-files-state") {
+                            val err = selectedCommit.error
+                            if (err != null) InlineError(err, Modifier.padding(16.dp)) { selectedCommit.refresh() }
+                            else Loading(Modifier.fillMaxWidth().height(72.dp))
                         }
                     }
-                    HDivider()
-                }
-                if (selectedCommit != null && selectedCommit.data == null) {
-                    item(key = "commit-files-state") {
-                        val err = selectedCommit.error
-                        if (err != null) InlineError(err, Modifier.padding(16.dp)) { selectedCommit.refresh() }
-                        else Loading(Modifier.fillMaxWidth().height(72.dp))
+                    if (filter.isNotBlank() && unresolvedFiles.isEmpty()) item {
+                        Text(tr("无匹配结果"), Modifier.padding(16.dp), color = g.fgMuted)
                     }
+                    unresolvedFiles.forEach { pf ->
+                        pullFileDiff(
+                            owner, name, pf, collapsed, viewed, ::setViewed,
+                            anchorThreads(threads, pf), expandedThreads,
+                            viewedEnabled = !updating && !review.loading && !files.loading && (cloud?.states?.containsKey(pf.file.filename) == true || (review.error != null && review.data == null)),
+                            selection = rangeStart ?: target,
+                            moderation = moderation,
+                            onLineClick = { d, left ->
+                                val side = if (left) "LEFT" else "RIGHT"
+                                val end = if (left) d.oldNo else d.newNo
+                                val start = rangeStart
+                                val path = pf.file.filename
+                                if (start == null || start.line == null || end == null) {
+                                    target = CommentTarget(path, end, side, d.text)
+                                } else if (path != start.path || side != start.side) {
+                                    ctx.toast(tr("请选择同一文件同一侧的代码行"))
+                                } else {
+                                    val range = minOf(start.line, end)..maxOf(start.line, end)
+                                    val selected = pf.lines.filter { (if (left) it.oldNo else it.newNo)?.let(range::contains) == true }
+                                    if (selected.size != range.last - range.first + 1) {
+                                        ctx.toast(tr("所选范围包含未显示的代码行"))
+                                    } else {
+                                        rangeStart = null
+                                        target = CommentTarget(path, range.last, side, selected.joinToString("\n") { it.text },
+                                            startLine = range.first.takeIf { it != range.last })
+                                    }
+                                }
+                            },
+                            onCopyPath = { ctx.copy(pf.file.filename) },
+                            onFileComment = { target = CommentTarget(pf.file.filename, null) },
+                            onOpen = {
+                                val head = pr.data?.head
+                                nav.push(Screen.FileView(head?.repo?.owner?.login ?: owner, head?.repo?.name ?: name, pf.file.filename, head?.sha))
+                            },
+                            onReply = { t -> target = CommentTarget(t.path, t.line, t.side, replyTo = t.root) },
+                            onEdit = { c -> target = CommentTarget(c.path.orEmpty(), c.line, c.side ?: "RIGHT", edit = c) },
+                            onDelete = { c -> deleting = c },
+                            onApply = if (canApply && !pf.file.sha.isNullOrBlank()) { t, text ->
+                                val line = requireNotNull(t.line)
+                                applying = SuggestionCommit(headRepo.owner.login, headRepo.name, head.ref, head.sha,
+                                    t.path, requireNotNull(pf.file.sha), (t.startLine ?: line)..line, requireNotNull(originalLines(pf, t)), text)
+                            } else null,
+                            onToggleThread = { t -> expandedThreads[t.id] = !threadExpanded(expandedThreads, t) },
+                            onResolve = if (access.write || access.author) { t, resolve ->
+                                entry.act({ ctx.toast(it) }, ::reloadComments) {
+                                    GitHub.resolveThread(t.root.threadId!!, resolve)
+                                    ctx.toast(if (resolve) tr("已标记为已解决") else tr("已重新打开"))
+                                }
+                            } else null,
+                        )
+                    }
+                    item { Spacer(Modifier.height(32.dp)) }
                 }
-                unresolvedFiles.forEach { pf ->
-                    pullFileDiff(
-                        owner, name, pf, collapsed, viewed, ::setViewed,
-                        anchorThreads(threads, pf), expandedThreads,
-                        viewedEnabled = !updating && !review.loading && !files.loading && (cloud?.states?.containsKey(pf.file.filename) == true || (review.error != null && review.data == null)),
-                        onLineClick = { d ->
-                            target = if (d.kind == '-') CommentTarget(pf.file.filename, d.oldNo, "LEFT", d.text)
-                            else CommentTarget(pf.file.filename, d.newNo, "RIGHT", d.text)
-                        },
-                        onCopyPath = { ctx.copy(pf.file.filename) },
-                        onFileComment = { target = CommentTarget(pf.file.filename, null) },
-                        onOpen = {
-                            val head = pr.data?.head
-                            nav.push(Screen.FileView(head?.repo?.owner?.login ?: owner, head?.repo?.name ?: name, pf.file.filename, head?.sha))
-                        },
-                        onReply = { t -> target = CommentTarget(t.path, t.line, t.side, replyTo = t.root) },
-                        onEdit = { c -> target = CommentTarget(c.path.orEmpty(), c.line, c.side ?: "RIGHT", edit = c) },
-                        onDelete = { c -> deleting = c },
-                        onApply = { t, text -> applying = t to text },
-                        onToggleThread = { t -> expandedThreads[t.id] = !threadExpanded(expandedThreads, t) },
-                        onResolve = if (access.write || access.author) { t, resolve ->
-                            entry.act({ ctx.toast(it) }, ::reloadComments) {
-                                GitHub.resolveThread(t.root.threadId!!, resolve)
-                                ctx.toast(if (resolve) tr("已标记为已解决") else tr("已重新打开"))
-                            }
-                        } else null,
-                    )
-                }
-                item { Spacer(Modifier.height(32.dp)) }
             }
         }
     }
-
     target?.let { t ->
-        CommentComposer(owner, name, number, headSha, t, { target = null }) {
+        CommentComposer(owner, name, number, selectedCommitSha ?: headSha, t, { rangeStart = t; target = null }, { target = null }) {
             target = null
             ctx.toast(
                 when {
@@ -901,27 +980,29 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
             pending.load(true)
         }
     }
-    applying?.let { (t, text) ->
-        val line = t.line
-        GhDialog(
-            tr("应用建议"), { applying = null }, confirm = tr("加入待提交审查"),
-            confirmEnabled = headSha != null && line != null,
+    applying?.let { commit ->
+        var title by remember(commit) { mutableStateOf("Update ${commit.path.substringAfterLast('/')}") }
+        var description by remember(commit) { mutableStateOf("") }
+        var saving by remember(commit) { mutableStateOf(false) }
+        GhDialog(tr("应用建议"), { if (!saving) applying = null }, confirm = tr("提交更改"),
+            confirmEnabled = !saving && title.isNotBlank() && canApply && commit.head == headSha,
             onConfirm = {
-                applying = null
-                val sha = headSha
-                if (sha != null && line != null) entry.act({ ctx.toast(it) }, { reloadComments(); pending.load(true) }) {
-                    GitHub.addPendingReviewComment(owner, name, number, "```suggestion\n$text\n```", sha, t.path, line, t.side, t.startLine, t.side)
-                    ctx.toast(tr("建议已加入待提交审查"))
+                saving = true
+                entry.act({ saving = false; ctx.toast(it) }) {
+                    commit.commit(owner, name, number, RepoWrite.commitMessage(title, description))
+                    applying = null
+                    ctx.toast(tr("建议已提交到 PR 分支"))
+                    refreshChanges()
                 }
-            },
-        ) {
-            Column {
-                Text(
-                    tr("这条建议会加入你的待提交审查，提交审查后 PR 作者可在 GitHub 上一键应用。"),
-                    fontSize = 13.sp, color = g.fg,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text("${t.path}:${t.line ?: ""}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = g.fgMuted)
+            }) {
+            Column(Modifier.verticalScrollWithBar(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("${commit.owner}/${commit.repo} · ${commit.branch}", color = g.accent)
+                Text("${commit.path} L${commit.range.first}–L${commit.range.last}", color = g.fgMuted, fontSize = 12.sp)
+                Text(commit.original.joinToString("\n"), Modifier.fillMaxWidth().background(g.diffDel).padding(6.dp), style = CodeStyle, color = g.fg)
+                if (commit.replacement.isNotEmpty()) Text(commit.replacement,
+                    Modifier.fillMaxWidth().background(g.diffAdd).padding(6.dp), style = CodeStyle, color = g.fg)
+                GhField(title, { title = it }, tr("提交标题"))
+                GhField(description, { description = it }, tr("详细说明（可选）"), singleLine = false)
             }
         }
     }
@@ -1008,14 +1089,16 @@ private fun LazyListScope.pullFileDiff(
     onViewed: (CommitFile, Boolean) -> Unit,
     threads: FileThreads,
     expanded: MutableMap<Long, Boolean>,
-    onLineClick: (DiffLine) -> Unit,
+    selection: CommentTarget?,
+    moderation: CommentModeration,
+    onLineClick: (DiffLine, Boolean) -> Unit,
     onCopyPath: () -> Unit,
     onFileComment: () -> Unit,
     onOpen: () -> Unit,
     onReply: (ReviewThread) -> Unit,
     onEdit: (ReviewComment) -> Unit,
     onDelete: (ReviewComment) -> Unit,
-    onApply: (ReviewThread, String) -> Unit,
+    onApply: ((ReviewThread, String) -> Unit)?,
     onToggleThread: (ReviewThread) -> Unit,
     onResolve: ((ReviewThread, Boolean) -> Unit)?,
     viewedEnabled: Boolean,
@@ -1035,7 +1118,8 @@ private fun LazyListScope.pullFileDiff(
             onResolve?.let { r -> { resolve -> r(t, resolve) } },
             onEdit,
             onDelete,
-            { onApply(t, it) },
+            onApply?.let { apply -> { text -> apply(t, text) } },
+            moderation,
         )
     }
     item(key = "h:$path") {
@@ -1070,7 +1154,10 @@ private fun LazyListScope.pullFileDiff(
             val scroll = SplitScroll.of("pr:$path")
             itemsIndexed(rows, key = { i, _ -> "$path:$i" }) { _, r ->
                 Column {
-                    SplitDiffRow(r, Gh.c, path, scroll, onLineClick = onLineClick)
+                    SplitDiffRow(r, Gh.c, path, scroll,
+                        selectedLeft = selection?.includes(path, "LEFT", r.left?.oldNo) == true,
+                        selectedRight = selection?.includes(path, "RIGHT", r.right?.newNo) == true,
+                        onLeftClick = { onLineClick(it, true) }, onLineClick = { onLineClick(it, false) })
                     // 行内评论挂在对应那一行的下方：左右两侧各自的评论都显示
                     listOfNotNull(r.left, r.right).distinct().forEach { d ->
                         lineKeys(d).forEach { k -> threads.byLine[k]?.forEach { thread(it) } }
@@ -1079,7 +1166,9 @@ private fun LazyListScope.pullFileDiff(
             }
         } else itemsIndexed(pf.lines, key = { i, _ -> "$path:$i" }) { _, d ->
             Column {
-                DiffRow(d, Gh.c, path, onLineClick = { onLineClick(d) })
+                val left = d.kind == '-' || (d.kind == ' ' && selection?.side == "LEFT")
+                val selected = selection?.includes(path, if (left) "LEFT" else "RIGHT", if (left) d.oldNo else d.newNo) == true
+                DiffRow(d, Gh.c, path, selected = selected, onLineClick = { onLineClick(d, left) })
                 lineKeys(d).forEach { k -> threads.byLine[k]?.forEach { thread(it) } }
             }
         }

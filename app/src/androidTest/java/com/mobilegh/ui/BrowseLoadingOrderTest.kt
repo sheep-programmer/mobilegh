@@ -79,6 +79,7 @@ import com.mobilegh.data.SearchType
 import com.mobilegh.data.User
 import com.mobilegh.i18n.AppLanguage
 import com.mobilegh.i18n.I18n
+import com.mobilegh.i18n.tr
 import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Navigator
@@ -1678,7 +1679,7 @@ class BrowseLoadingOrderTest {
         }
     }
 
-    @Test fun unavailableShortcutsStayDisabledAndCodeSearchStaysInTheRepository() {
+    @Test fun unavailableShortcutsAreHiddenAndCodeSearchStaysInTheRepository() {
         val repository = "/repos/mobile/tools"
         LoopbackApi { _, path, _ ->
             when (path.substringBefore('?')) {
@@ -1692,9 +1693,12 @@ class BrowseLoadingOrderTest {
             mount { RepoScreen("mobile", "tools") }
             compose.waitUntil(10_000) { "GET $repository/languages" in server.requests }
             compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(2)
-            compose.onNodeWithText("Wiki").assertIsNotEnabled()
-            compose.onNodeWithText("Issues").assertIsNotEnabled()
-            compose.onNodeWithText("安全告警").assertIsNotEnabled()
+            compose.onNodeWithText("Pull Requests").assertIsDisplayed()
+            compose.onNodeWithText("Wiki").assertDoesNotExist()
+            compose.onNodeWithText("Issues").assertDoesNotExist()
+            compose.onNodeWithText(tr("讨论")).assertDoesNotExist()
+            compose.onNodeWithText(tr("项目")).assertDoesNotExist()
+            compose.onNodeWithText(tr("安全告警")).assertDoesNotExist()
             compose.onNodeWithText("搜索代码").performClick()
             compose.runOnIdle { assertEquals(Screen.CodeSearch("mobile", "tools"), nav.top.screen) }
         }

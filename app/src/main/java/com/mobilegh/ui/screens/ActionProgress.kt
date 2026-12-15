@@ -10,9 +10,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,14 +44,13 @@ import com.mobilegh.nav.Loader
 import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.ui.components.Card
+import com.mobilegh.ui.components.GhDialog
 import com.mobilegh.ui.components.HDivider
+import com.mobilegh.ui.components.OcButton
 import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.components.fmtDuration
-import com.mobilegh.ui.components.parseInstant
 import com.mobilegh.ui.theme.Gh
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.delay
 
 @Composable
@@ -130,36 +128,9 @@ internal fun StepProgress(job: Job) {
     ActionProgress(trf("步骤 {0}/{1}", finished, job.steps.size), finished, job.steps.size, color)
 }
 
-private val stepTime = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
-
-@Composable
-internal fun StepHeader(step: Step?, selected: Int, follow: (() -> Unit)?) {
-    val colors = Gh.c
-    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val title = if (step == null) trf("GitHub 尚未返回步骤 #{0}", selected) else "#${step.number}  ${step.name}"
-            Text(title, Modifier.weight(1f), color = colors.fg, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-            if (follow != null) SectionActionChip(tr("跟随当前步骤"), onClick = follow)
-        }
-        if (step == null) return@Column
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween) {
-            ActionStatus(step.status, step.conclusion)
-            ActionDuration(step.startedAt, step.completedAt, step.status == "in_progress")
-        }
-        val zone = ZoneId.systemDefault()
-        for ((label, time) in listOf(tr("开始时间") to step.startedAt, tr("结束时间") to step.completedAt)) {
-            val local = parseInstant(time)?.atZone(zone)?.format(stepTime) ?: continue
-            Text("$label  $local", color = colors.fgMuted, fontSize = 12.sp)
-        }
-    }
-}
-
 @Composable
 internal fun JobSteps(
-    job: Job, selected: Int = 0, compact: Boolean = false,
-    activeRow: BringIntoViewRequester? = null, open: (Int) -> Unit,
+    job: Job, compact: Boolean = false, open: (Int) -> Unit,
 ) {
     val colors = Gh.c
     if (job.steps.isEmpty()) {
@@ -179,15 +150,12 @@ internal fun JobSteps(
     } else job.steps
     steps.forEachIndexed { index, step ->
         val active = step.status == "in_progress"
-        val focused = selected > 0 && step.number == selected
         val (icon, tint) = runVisual(step.status, step.conclusion)
         val background = when {
-            focused -> colors.accentSubtle
             active -> colors.attentionSubtle
             else -> colors.canvas
         }
         Row(Modifier.fillMaxWidth().background(background)
-            .then(if (active && activeRow != null) Modifier.bringIntoViewRequester(activeRow) else Modifier)
             .clickable(enabled = step.number > 0) { open(step.number) }
             .drawBehind {
                 val center = 22.dp.toPx()
@@ -200,7 +168,7 @@ internal fun JobSteps(
             if (step.number > 0) Text("#${step.number}", color = colors.fgMuted, fontSize = 12.sp)
             Column(Modifier.weight(1f)) {
                 Text(step.name, color = colors.fg, fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
-                    fontWeight = if (active || focused) FontWeight.SemiBold else FontWeight.Normal)
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
                 if (active || step.conclusion != null && step.conclusion != "success") {
                     Text(statusZh(step.status, step.conclusion), color = tint, fontSize = 11.sp)
                 }
@@ -217,14 +185,15 @@ internal fun JobSteps(
 }
 
 @Composable
-internal fun RunJobCard(job: Job, expanded: Boolean, toggle: () -> Unit, open: (Int) -> Unit) {
+internal fun RunJobCard(job: Job, expanded: Boolean, toggle: () -> Unit, rerun: (() -> Unit)? = null, open: (Int) -> Unit) {
     val colors = Gh.c
     val active = actionActive(job.status)
     Card(Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
         Column {
-            Row(Modifier.fillMaxWidth().clickable(onClick = toggle).padding(12.dp),
+            Row(Modifier.fillMaxWidth().clickable { open(0) }.padding(end = 12.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Oc(if (expanded) R.drawable.oc_chevron_down else R.drawable.oc_chevron_right, colors.fgMuted, 16.dp)
+                OcButton(if (expanded) R.drawable.oc_chevron_down else R.drawable.oc_chevron_right, toggle,
+                    description = if (expanded) tr("折叠步骤") else tr("展开步骤"))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(job.name, fontSize = 15.sp, color = colors.fg, fontWeight = FontWeight.SemiBold)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -232,7 +201,10 @@ internal fun RunJobCard(job: Job, expanded: Boolean, toggle: () -> Unit, open: (
                         ActionDuration(job.startedAt, job.completedAt, job.status == "in_progress")
                     }
                 }
-                SectionActionChip(if (active) tr("查看进度") else tr("日志")) { open(0) }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.End) {
+                    SectionActionChip(if (active) tr("实时终端") else tr("查看日志")) { open(0) }
+                    if (rerun != null) SectionActionChip(tr("重跑此作业"), onClick = rerun)
+                }
             }
             if (active && job.steps.isNotEmpty()) {
                 Column(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp)) { StepProgress(job) }
@@ -240,6 +212,23 @@ internal fun RunJobCard(job: Job, expanded: Boolean, toggle: () -> Unit, open: (
             if (expanded) {
                 HDivider()
                 JobSteps(job, compact = true, open = open)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun RerunJobDialog(job: Job, dismiss: () -> Unit, submit: (Boolean) -> Unit) {
+    var debug by remember(job.id) { mutableStateOf(false) }
+    GhDialog(tr("重跑此作业"), dismiss, confirm = tr("重新运行"), onConfirm = {
+        dismiss()
+        submit(debug)
+    }) {
+        Column {
+            Text(trf("重新运行「{0}」及依赖它的作业？", job.name), color = Gh.c.fg)
+            Row(Modifier.fillMaxWidth().clickable { debug = !debug }, verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(debug, { debug = it })
+                Text(tr("启用调试日志"), color = Gh.c.fg)
             }
         }
     }

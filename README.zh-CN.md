@@ -47,7 +47,7 @@ MobileGH 是一款使用 Kotlin 和 Jetpack Compose 开发的原生 Android GitH
 
 ## 下载与登录
 
-支持 **Android 8.0（API 26）及以上**。当前版本为 **v0.41.8**，各架构的安装包和校验值见最新 Release。 [Release 说明](docs/RELEASE_v0.41.8.md)
+支持 **Android 8.0（API 26）及以上**。当前版本为 **v0.42.0**，各架构的安装包和校验值见最新 Release。 [Release 说明](docs/RELEASE_v0.42.0.md)
 
 | 设备 | 安装包 |
 | --- | --- |

@@ -34,7 +34,7 @@ internal object RepoInsights {
         val path = "/repos/$owner/$name/contributors?per_page=10&page=1"
         val response = request(path, force)
         if (response.contributorListTooLarge()) {
-            throw ApiException(response.code, tr("仓库过大，GitHub 不提供贡献者列表；点「详细统计」可按最近的提交逐页查看。"))
+            throw ApiException(response.code, tr("仓库过大，GitHub 不提供贡献者列表；点「详细统计」可按最近的提交逐页查看。"), ApiException.Kind.Notice)
         }
         return when (response.code) {
             202 -> throw ApiException(202, tr("GitHub 正在生成贡献者列表，请稍后重试"))

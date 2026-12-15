@@ -685,7 +685,11 @@ object SplitScroll {
 }
 
 @Composable
-fun SplitDiffRow(r: SplitRow, g: GhColors, file: String, scroll: ScrollState, onLineClick: ((DiffLine) -> Unit)? = null) {
+fun SplitDiffRow(
+    r: SplitRow, g: GhColors, file: String, scroll: ScrollState,
+    selectedLeft: Boolean = false, selectedRight: Boolean = false,
+    onLeftClick: ((DiffLine) -> Unit)? = null, onLineClick: ((DiffLine) -> Unit)? = null,
+) {
     // 左右两栏各占一半屏宽，一眼同时看到旧、新两侧；长行在栏内换行，不需要左右滑动
     val side = LocalConfiguration.current.screenWidthDp.dp / 2
     val note = r.note
@@ -698,16 +702,17 @@ fun SplitDiffRow(r: SplitRow, g: GhColors, file: String, scroll: ScrollState, on
             )
         } else {
             Row(Modifier.height(IntrinsicSize.Min)) {
-                SplitCell(r.left, old = true, g, file, side, onLineClick)
-                SplitCell(r.right, old = false, g, file, side, onLineClick)
+                SplitCell(r.left, old = true, g, file, side, selectedLeft, onLeftClick ?: onLineClick)
+                SplitCell(r.right, old = false, g, file, side, selectedRight, onLineClick)
             }
         }
     }
 }
 
 @Composable
-private fun SplitCell(d: DiffLine?, old: Boolean, g: GhColors, file: String, width: androidx.compose.ui.unit.Dp, onLineClick: ((DiffLine) -> Unit)?) {
+private fun SplitCell(d: DiffLine?, old: Boolean, g: GhColors, file: String, width: androidx.compose.ui.unit.Dp, selected: Boolean, onLineClick: ((DiffLine) -> Unit)?) {
     val bg = when {
+        selected -> g.accentSubtle
         d == null -> g.border.copy(alpha = 0.12f)
         d.kind == '-' -> g.diffDel
         d.kind == '+' -> g.diffAdd
@@ -740,8 +745,8 @@ fun DiffModeToggle(modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun DiffRow(d: DiffLine, g: GhColors, file: String = "", onLineClick: (() -> Unit)? = null) {
-    val bg = when (d.kind) {
+fun DiffRow(d: DiffLine, g: GhColors, file: String = "", selected: Boolean = false, onLineClick: (() -> Unit)? = null) {
+    val bg = if (selected) g.accentSubtle else when (d.kind) {
         '+' -> g.diffAdd
         '-' -> g.diffDel
         '@' -> g.diffHunk

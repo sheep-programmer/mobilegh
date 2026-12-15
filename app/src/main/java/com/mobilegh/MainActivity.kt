@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 import com.mobilegh.data.AppLock
 import com.mobilegh.data.Session
 import com.mobilegh.data.Downloads
+import com.mobilegh.data.Update
 import com.mobilegh.nav.Links
 import com.mobilegh.nav.NavRestore
 import com.mobilegh.nav.Navigator
@@ -122,6 +123,7 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         if (startedActivities++ == 0) AppLock.onForeground()
         Downloads.setForeground(true)
+        Update.setForeground(true)
         com.mobilegh.data.BackgroundNotificationSettings.setForeground(true)
         com.mobilegh.data.MobileApprovalMonitor.setForeground(this, true)
     }
@@ -129,6 +131,7 @@ class MainActivity : FragmentActivity() {
     override fun onStop() {
         startedActivities = (startedActivities - 1).coerceAtLeast(0)
         Downloads.setForeground(startedActivities > 0)
+        Update.setForeground(startedActivities > 0)
         com.mobilegh.data.BackgroundNotificationSettings.setForeground(startedActivities > 0)
         com.mobilegh.data.MobileApprovalMonitor.setForeground(this, startedActivities > 0)
         // 旋转、切换深浅色等重建不算离开应用

@@ -249,6 +249,15 @@ internal fun rememberRepoInfo(owner: String, name: String, verifyCached: Boolean
 
 internal fun repoSlot(owner: String, name: String) = BrowseCache.slot<Repo>(repoGroup(owner, name, RepoWrite.REPOS), "repo")
 
+internal class RepoShortcutVisibility(repo: Repo, signedIn: Boolean, discussionInfo: Pair<Boolean, Int>?) {
+    val issues = repo.hasIssues
+    val discussions = signedIn && (repo.hasDiscussions || discussionInfo?.first == true || (discussionInfo?.second ?: 0) > 0)
+    val projects = repo.hasProjects && signedIn
+    val wiki = repo.hasWiki
+    val securityAlerts = signedIn && (repo.securityAndAnalysis != null ||
+        repo.permissions?.let { it.admin || it.maintain || it.push } != false)
+}
+
 @Composable
 fun RepoScreen(owner: String, name: String) {
     val nav = LocalNav.current
@@ -288,6 +297,10 @@ fun RepoScreen(owner: String, name: String) {
     val releaseCount = rememberBrowseLoader("release-count", group) { detailsReady.await(); GitHub.releaseCount(owner, name, it) }
     val discussionInfo = rememberBrowseLoader("discussion-info", repoGroup(owner, name, RepoWrite.DISCUSSIONS)) { detailsReady.await(); GitHub.discussionInfo(owner, name, it) }
     val contributorCount = rememberBrowseLoader("contributor-count", group, verifyCached = true) { detailsReady.await(); GitHub.contributorCount(owner, name, it) }
+    val deployments = if (r != null) rememberBrowseLoader("deployments:${r.hasPages}", group, verifyCached = true) {
+        detailsReady.await()
+        GitHub.hasDeployments(owner, name, r.hasPages, it)
+    } else null
     val contributorPreview = rememberContributorPreview(owner, name)
     val previousPush = retain("contributor-push") { arrayOfNulls<String>(1) }
     LaunchedEffect(r?.pushedAt) {
@@ -314,6 +327,7 @@ fun RepoScreen(owner: String, name: String) {
         releaseCount.refresh()
         discussionInfo.refresh()
         contributorCount.refresh()
+        deployments?.refresh()
         contributorPreview.refresh()
     }
     fun canRefreshRepo() = nav.top === entry && !starBusy && !repo.loading && !repo.silentRefreshing
@@ -648,33 +662,26 @@ fun RepoScreen(owner: String, name: String) {
                     HomeShortcuts(buildList {
                         // GitHub's repository count includes PRs. Reuse both results already loaded on this page.
                         val issueCount = openPulls.data?.let { (r.openIssuesCount - it).coerceAtLeast(0) }
-                        val off = tr("仓库未开启此功能")
-                        val loginRequired = tr("登录后可查看")
-                        val securityAccess = when {
-                            Session.token == null -> loginRequired
-                            r.permissions?.let { !it.admin && !it.maintain && !it.push } == true && r.securityAndAnalysis == null -> tr("无权访问")
-                            else -> null
-                        }
-                        add(HomeShortcut(R.drawable.oc_issue_opened, "Issues", g.success, { nav.push(Screen.Issues(owner, name, false)) },
-                            id = "Issues", count = issueCount, unavailable = off.takeUnless { r.hasIssues }))
+                        val visible = RepoShortcutVisibility(r, Session.token != null, discussionInfo.data)
+                        if (visible.issues) add(HomeShortcut(
+                            R.drawable.oc_issue_opened, "Issues", g.success, { nav.push(Screen.Issues(owner, name, false)) },
+                            id = "Issues", count = issueCount,
+                        ))
                         add(HomeShortcut(R.drawable.oc_git_pull_request, "Pull Requests", g.accent, { nav.push(Screen.Issues(owner, name, true)) }, id = "Pulls", count = openPulls.data))
-                        val showDiscussions = r.hasDiscussions || discussionInfo.data?.first == true || (discussionInfo.data?.second ?: 0) > 0
-                        add(HomeShortcut(
+                        if (visible.discussions) add(HomeShortcut(
                             R.drawable.oc_comment_discussion, tr("讨论"), g.done, { nav.push(Screen.Discussions(owner, name)) },
                             count = discussionInfo.data?.second?.takeIf { it > 0 },
-                            unavailable = if (!showDiscussions) off else loginRequired.takeIf { Session.token == null },
                         ))
                         add(HomeShortcut(R.drawable.oc_play, "Actions", g.fgMuted, { nav.push(Screen.Actions(owner, name)) }))
-                        add(HomeShortcut(R.drawable.oc_table, tr("项目"), g.success, { nav.push(Screen.Projects(ProjectOwnerKind.Repo, owner, name)) },
-                            unavailable = if (!r.hasProjects) off else loginRequired.takeIf { Session.token == null }))
-                        add(HomeShortcut(R.drawable.oc_book, "Wiki", g.sponsors, { nav.push(Screen.Wiki(owner, name)) },
-                            unavailable = off.takeUnless { r.hasWiki }))
+                        if (visible.projects) add(HomeShortcut(R.drawable.oc_table, tr("项目"), g.success, { nav.push(Screen.Projects(ProjectOwnerKind.Repo, owner, name)) }))
+                        if (visible.wiki) add(HomeShortcut(R.drawable.oc_book, "Wiki", g.sponsors, { nav.push(Screen.Wiki(owner, name)) }))
                         add(HomeShortcut(R.drawable.oc_tag, "Releases", g.success, { nav.push(Screen.Releases(owner, name)) }, count = releaseCount.data?.takeIf { it > 0 }))
                         add(HomeShortcut(R.drawable.oc_people, tr("贡献者"), g.severe, { nav.push(Screen.Contributors(owner, name)) }, count = contributorCount.data?.takeIf { it > 0 }))
+                        if (deployments?.panelData() == true) add(HomeShortcut(R.drawable.oc_globe, tr("部署"), g.accent,
+                            { nav.push(Screen.Deployments(owner, name)) }))
                         add(HomeShortcut(R.drawable.oc_graph, tr("洞察"), g.done, { nav.push(Screen.Insights(owner, name)) }))
                         add(HomeShortcut(R.drawable.oc_pulse, tr("仓库活动"), g.accent, { nav.push(Screen.RepositoryActivity(owner, name)) }))
-                        add(HomeShortcut(R.drawable.oc_shield_lock, tr("安全告警"), g.danger, { nav.push(Screen.SecurityAlerts(owner, name)) },
-                            unavailable = securityAccess))
+                        if (visible.securityAlerts) add(HomeShortcut(R.drawable.oc_shield_lock, tr("安全告警"), g.danger, { nav.push(Screen.SecurityAlerts(owner, name)) }))
                         add(HomeShortcut(R.drawable.oc_git_branch, tr("分支规则"), g.success, { nav.push(Screen.BranchRules(owner, name)) }))
                         if (admin) {
                             add(HomeShortcut(R.drawable.oc_person, tr("协作者"), g.sponsors, { nav.push(Screen.Collaborators(owner, name)) }))

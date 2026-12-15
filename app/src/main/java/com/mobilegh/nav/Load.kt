@@ -42,6 +42,8 @@ class Loader<T>(private val scope: CoroutineScope, private val block: suspend (f
     private val generation = Session.generation
     var data by mutableStateOf<T?>(null)
     var error by mutableStateOf<String?>(null)
+    internal var apiErrorKind by mutableStateOf<ApiException.Kind?>(null)
+        private set
     var httpErrorCode by mutableStateOf<Int?>(null)
         private set
     var loading by mutableStateOf(false)
@@ -105,6 +107,7 @@ class Loader<T>(private val scope: CoroutineScope, private val block: suspend (f
                 }
                 if (canPublish()) {
                     data = result
+                    apiErrorKind = null
                     populated = true
                     silentErrorCode = null
                     silentErrorMessage = null
@@ -115,7 +118,9 @@ class Loader<T>(private val scope: CoroutineScope, private val block: suspend (f
                 throw e
             } catch (e: Throwable) {
                 if (canPublish()) {
-                    val code = (e as? ApiException)?.code
+                    val apiError = e as? ApiException
+                    apiErrorKind = apiError?.kind
+                    val code = apiError?.code
                     val removed = slot?.version() == version && slot?.discardIfGone(e) == true
                     if (removed) {
                         populated = false
@@ -142,6 +147,7 @@ class Loader<T>(private val scope: CoroutineScope, private val block: suspend (f
         operation++
         job?.cancel()
         data = value
+        apiErrorKind = null
         populated = true
         silentErrorCode = null
         silentErrorMessage = null

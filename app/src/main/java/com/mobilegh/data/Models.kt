@@ -92,6 +92,7 @@ data class Repo(
     val parent: Repo? = null,
     val hasIssues: Boolean = true,
     val hasWiki: Boolean = false,
+    val hasPages: Boolean = false,
     val hasProjects: Boolean = false,
     val hasDiscussions: Boolean = false,
     val isTemplate: Boolean = false,
@@ -578,6 +579,8 @@ data class Job(
     val htmlUrl: String? = null,
     val labels: List<String> = emptyList(),
     val runnerName: String? = null,
+    val runAttempt: Int = 0,
+    val headSha: String? = null,
 )
 
 @Serializable

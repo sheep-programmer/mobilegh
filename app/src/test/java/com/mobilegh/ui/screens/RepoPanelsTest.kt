@@ -2,54 +2,95 @@ package com.mobilegh.ui.screens
 
 import com.mobilegh.data.Api
 import com.mobilegh.data.ApiException
+import com.mobilegh.data.Resp
 import com.mobilegh.data.Ruleset
+import com.mobilegh.data.checkAlertResponse
 import com.mobilegh.i18n.tr
 import com.mobilegh.nav.Loader
 import com.mobilegh.nav.Screen
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import okhttp3.Headers
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class RepoPanelsTest {
-    @Test fun permissionHintsRequireMatchingStatusAndEvidence() {
-        val missing = Api.friendly(404, "Not Found")
-        val limited = Api.friendly(403, "API rate limit exceeded")
-        val noAccess = Api.friendly(403, "Resource not accessible by integration")
-        val needsPush = Api.friendly(403, "Must have push access to repository")
-        assertEquals(missing, panelMessage(404, missing))
-        assertEquals(limited, panelMessage(403, limited))
-        assertEquals(tr("GitHub 拒绝访问，请检查账号或令牌权限"), panelMessage(403, noAccess))
-        assertEquals(tr("需要该仓库的写入权限才能查看"), panelMessage(403, needsPush))
-        assertEquals(needsPush, panelMessage(-1, needsPush))
-        assertEquals("Not Found (403)", panelMessage(null, "Not Found (403)"))
+    private suspend fun panel(code: Int, message: String, headers: Headers = Headers.Builder().build()) = coroutineScope {
+        Loader<List<String>>(this) {
+            val response = Resp(code, """{"message":"$message"}""", headers)
+            response.checkAlertResponse()
+            emptyList()
+        }.also { it.load() }
+    }
+
+    @Test fun optionalPanelsHideOnlyInaccessibleResponses() = runBlocking {
+        val denied = listOf(panel(403, "Forbidden"), panel(403, "Resource not accessible by integration"),
+            panel(403, "Must have push access to repository"), panel(404, "Not Found"))
+        assertTrue(denied.allPanelsHidden())
+        for (code in listOf(401, 429, -1, 500, 502, 503, 504)) {
+            val loader = panel(code, "Failed")
+            assertFalse(loader.panelHidden())
+            assertEquals(Api.friendly(code, "Failed"), loader.panelFailure())
+            assertFalse((denied + loader).allPanelsHidden())
+        }
+        assertFalse((denied + panel(200, "Ok")).allPanelsHidden())
+    }
+
+    @Test fun throttlingByBodyOrHeadersIsRetryableEvenWithStatus403() = runBlocking {
+        val failures = listOf(
+            panel(403, "API rate limit exceeded"),
+            panel(403, "Please wait a few minutes before you try again"),
+            panel(403, "Forbidden", Headers.Builder().add("Retry-After", "60").build()),
+            panel(403, "Forbidden", Headers.Builder().add("X-RateLimit-Remaining", "0").build()),
+        )
+        failures.forEach { loader ->
+            assertFalse(loader.panelHidden())
+            assertEquals(403, loader.httpErrorCode)
+            assertNull(loader.panelNotice())
+            assertTrue(loader.panelFailure() != null)
+        }
+        assertEquals(Api.friendly(403, "Rate limit", 60), failures[2].panelFailure())
     }
 
     @Test fun protectionDenialDoesNotHideReadableRulesets() = runBlocking {
-        val protection = coroutineScope {
-            Loader<String>(this) { throw ApiException(403, "Forbidden (403)") }.also { it.load() }
-        }
+        val protection = panel(404, "Not Found")
         val rulesets = coroutineScope {
             Loader(this) { listOf(Ruleset(id = 7, name = "Team checks")) }.also { it.load() }
         }
         assertNull(protection.panelData())
-        assertEquals(tr("GitHub 拒绝访问，请检查账号或令牌权限"), protection.panelFailure())
+        assertTrue(protection.panelHidden())
+        assertFalse(rulesets.panelHidden())
         assertEquals("Team checks", rulesets.panelData()?.single()?.name)
         assertNull(rulesets.panelFailure())
     }
 
-    @Test fun silentRefreshKeepsAnExplicitDisabledReason() = runBlocking {
-        val message = tr("此仓库未启用该功能")
+    @Test fun disabledAndNoAnalysisAreNotesWithoutRetry() = runBlocking {
+        val disabled = panel(403, "Dependabot alerts are disabled for this repository.")
+        val noAnalysis = panel(404, "No analysis found")
+        assertEquals(tr("此仓库未启用该功能"), disabled.panelNotice())
+        assertEquals(tr("该仓库还没有代码扫描分析"), noAnalysis.panelNotice())
+        for (loader in listOf(disabled, noAnalysis)) {
+            assertFalse(loader.panelHidden())
+            assertNull(loader.panelFailure())
+        }
+    }
+
+    @Test fun silentPermissionLossHidesTheCachedPanelUntilAccessReturns() = runBlocking {
         val loader = coroutineScope {
-            Loader<List<String>>(this) { throw ApiException(403, message) }.also {
-                it.accept(emptyList())
+            Loader<List<String>>(this) { throw ApiException(403, "Forbidden") }.also {
+                it.accept(listOf("cached"))
                 it.refreshSilently()
             }
         }
         assertNull(loader.error)
         assertNull(loader.panelData())
-        assertEquals(message, loader.panelFailure())
+        assertTrue(loader.panelHidden())
+        loader.accept(listOf("restored"))
+        assertFalse(loader.panelHidden())
+        assertEquals(listOf("restored"), loader.panelData())
     }
 
     @Test fun cachedDataSurvivesNetworkErrorsButNotAccessLossOrRemoval() = runBlocking {

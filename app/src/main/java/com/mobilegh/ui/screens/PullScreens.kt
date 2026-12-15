@@ -97,6 +97,7 @@ import com.mobilegh.ui.components.MenuAction
 import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.openHtmlLink
 import com.mobilegh.ui.components.TranslationMoreMenu
+import com.mobilegh.ui.components.MoreMenu
 import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.Pill
 import com.mobilegh.ui.components.SectionActionChip
@@ -1125,24 +1126,33 @@ fun ChecksSummaryRow(checks: Checks, onOpen: (() -> Unit)? = null) {
 }
 
 @Composable
-fun PullChecksScreen(owner: String, name: String, number: Int, sha: String) {
+fun PullChecksScreen(owner: String, name: String, number: Int?, sha: String) {
     val g = Gh.c
     val nav = LocalNav.current
     val ctx = rememberCtx()
     val group = repoGroup(owner, name, RepoWrite.ISSUES)
-    val checks = rememberBrowseLoader("checks", group, "checks:$sha") { GitHub.checks(owner, name, sha, it) }
-    val pr = rememberBrowseLoader("pr", group, "pull:$number:true") { GitHub.pull(owner, name, number, it) }
-    Page(tr("检查"), subtitle = "$owner/$name #$number") { pad ->
+    val pr = number?.let { rememberBrowseLoader("pr", group, "pull:$number:true", verifyCached = true) { GitHub.pull(owner, name, number, it) } }
+    val revision = pr?.data?.head?.sha?.takeIf { it.isNotBlank() } ?: sha
+    if (pr != null && revision.isBlank()) {
+        Page(tr("检查"), subtitle = "$owner/$name #$number") { padding ->
+            LoadBox(pr, Modifier.padding(padding).fillMaxSize()) { InlineError(tr("无法读取 PR 的提交版本")) { pr.refresh() } }
+        }
+        return
+    }
+    val checks = rememberBrowseLoader("checks:$revision", group, verifyCached = true) { GitHub.checks(owner, name, revision, it) }
+    Page(tr("检查"), subtitle = if (pr == null) "$owner/$name" else "$owner/$name #$number", actions = {
+        MoreMenu(listOf(MenuAction(tr("刷新")) { checks.refresh(); pr?.refresh() }))
+    }) { pad ->
         ScrollbarLazyColumn(Modifier.padding(pad).fillMaxSize()) {
             item(key = "checks-header") {
                 Column(Modifier.padding(16.dp)) {
-                    pr.data?.title?.let { MdText(it, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
-                    if (pr.data?.title != null) Spacer(Modifier.height(6.dp))
+                    pr?.data?.title?.let { MdText(it, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
+                    if (pr?.data?.title != null) Spacer(Modifier.height(6.dp))
                     checks.data?.let { c ->
                         ChecksSummaryRow(c)
                         Spacer(Modifier.height(4.dp))
                     }
-                    Text(trf("提交 {0}", sha.take(7)), fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = g.fgMuted)
+                    Text(trf("提交 {0}", revision.take(7)), fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = g.fgMuted)
                 }
                 HDivider()
             }
@@ -1160,7 +1170,7 @@ fun PullChecksScreen(owner: String, name: String, number: Int, sha: String) {
                 if (c.runs.isNotEmpty()) {
                     item { Text(tr("检查"), Modifier.padding(start = 16.dp, top = 16.dp, bottom = 6.dp), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = g.fg) }
                     items(c.runs, key = { "r${it.id}" }) { r ->
-                        CheckRunRow(owner, name, sha, r) { openCheck(ctx, nav, r.htmlUrl ?: r.detailsUrl) }
+                        CheckRunRow(owner, name, revision, r) { openCheck(ctx, nav, r.htmlUrl ?: r.detailsUrl) }
                     }
                 }
                 if (c.statuses.isNotEmpty()) {

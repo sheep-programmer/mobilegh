@@ -21,7 +21,8 @@ import kotlinx.coroutines.launch
 enum class BuiltinShortcut(val id: String, val defaultVisible: Boolean = true) {
     Activity("activity"), Issues("issues"), Pulls("pulls"), Favorites("favorites"), Saved("saved"), Repos("repos"), Orgs("orgs"),
     Stars("stars"), Lists("lists"), Gists("gists"), Recent("recent"),
-    Projects("projects"), Drafts("drafts"), Settings("settings"), Invitations("invitations", defaultVisible = false);
+    Projects("projects"), Drafts("drafts"), Settings("settings"), Invitations("invitations", defaultVisible = false),
+    Codespaces("codespaces", defaultVisible = false), Marketplace("marketplace", defaultVisible = false);
 
     companion object {
         fun of(id: String) = entries.firstOrNull { it.id == id }

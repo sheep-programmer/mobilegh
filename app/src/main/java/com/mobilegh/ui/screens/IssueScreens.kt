@@ -1,5 +1,6 @@
 package com.mobilegh.ui.screens
 
+import androidx.activity.compose.BackHandler
 import com.mobilegh.ui.components.InlineError
 import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.verticalScrollWithBar
@@ -64,6 +65,7 @@ import com.mobilegh.R
 import androidx.compose.ui.text.input.TextFieldValue
 import com.mobilegh.data.CommentAttachments
 import com.mobilegh.data.RepoGovernance
+import com.mobilegh.data.mergeMethods
 import com.mobilegh.data.Api
 import com.mobilegh.data.Checks
 import com.mobilegh.data.Comment
@@ -82,6 +84,7 @@ import com.mobilegh.ui.components.rememberDraft
 import com.mobilegh.ui.components.DraftBinding
 import com.mobilegh.data.Issue
 import com.mobilegh.data.IssueHierarchy
+import com.mobilegh.data.IssueTransfer
 import com.mobilegh.data.IssueDependencies
 import com.mobilegh.data.IssueDependency
 import com.mobilegh.data.IssueQuery
@@ -90,9 +93,13 @@ import com.mobilegh.data.relatedIssueRepo
 import com.mobilegh.data.PendingReview
 import com.mobilegh.data.Pull
 import com.mobilegh.data.Review
+import com.mobilegh.data.ReviewApi
 import com.mobilegh.data.ThreadAccess
 import com.mobilegh.data.User
 import com.mobilegh.nav.LocalEntry
+import com.mobilegh.nav.guarded
+import com.mobilegh.nav.sameAccount
+import com.mobilegh.nav.write
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.act
@@ -146,6 +153,7 @@ import com.mobilegh.nav.friendly
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import com.mobilegh.i18n.tr
+import com.mobilegh.i18n.trc
 import com.mobilegh.i18n.trf
 
 @Composable
@@ -155,25 +163,42 @@ fun IssuesScreen(owner: String, name: String, pulls: Boolean, preset: IssueQuery
     var saving by remember { mutableStateOf(false) }
     val q = query.value
     val repo = rememberRepoInfo(owner, name)
+    val canEdit = Session.token != null && !Session.authExpired && repo.data?.let {
+        ThreadAccess.of(it.permissions, it.archived || it.disabled || (!pulls && !it.hasIssues), null, null).editMeta
+    } == true
+    var selection by retain("issue-batch") { mutableStateOf<IssueBatchSelection?>(null) }
+    val batch = selection?.takeIf { canEdit || it.running }
+    LaunchedEffect(canEdit, batch?.running) {
+        if (!canEdit && batch?.running != true) selection = null
+    }
+    fun exitBatch() {
+        if (batch?.running != true) selection = null
+    }
+    BackHandler(enabled = batch != null) { exitBatch() }
     // 归档或关闭了 Issues 的仓库不能新建；仓库信息未读到时照常显示
     val canOpenIssue = repo.data?.let { !it.archived && it.hasIssues } ?: true
     Page(
-        if (pulls) "Pull Requests" else "Issues", subtitle = "$owner/$name",
+        if (batch != null) trf("已选择 {0} 条", batch.selected.size) else if (pulls) "Pull Requests" else "Issues", subtitle = "$owner/$name",
+        onBack = if (batch != null) ::exitBatch else null,
         actions = {
-            MoreMenu(buildList {
+            if (batch != null) IssueBatchActions(owner, name, pulls, batch) { selection = null }
+            else MoreMenu(buildList {
+                if (canEdit) add(MenuAction(tr("批量编辑"), icon = R.drawable.oc_checklist) { selection = IssueBatchSelection() })
+                add(MenuAction(tr("管理标签"), icon = R.drawable.oc_tag) { nav.push(Screen.IssueCatalog(owner, name, pulls = pulls)) })
+                add(MenuAction(tr("里程碑"), icon = R.drawable.oc_milestone) { nav.push(Screen.IssueCatalog(owner, name, true, pulls)) })
                 add(MenuAction(tr("保存到首页…")) { saving = true })
                 if (q.hasFilters) add(MenuAction(tr("清除筛选")) { query.value = q.cleared() })
             })
         },
         floating = {
-            if (!pulls && canOpenIssue) FloatingActionButton({ nav.push(Screen.NewIssue(owner, name)) }, containerColor = Gh.c.btnPrimary, contentColor = Color.White) {
+            if (batch == null && !pulls && canOpenIssue) FloatingActionButton({ nav.push(Screen.NewIssue(owner, name)) }, containerColor = Gh.c.btnPrimary, contentColor = Color.White) {
                 Oc(R.drawable.oc_plus, Color.White, 20.dp)
             }
         },
     ) { pad ->
         Column(Modifier.padding(pad)) {
-            IssueFilterBar(q, { query.value = it.normalized() }, owner, name)
-            IssueResults(q, { query.value = it.normalized() }, owner, name)
+            if (batch == null) IssueFilterBar(q, { query.value = it.normalized() }, owner, name)
+            IssueResults(q, { query.value = it.normalized() }, owner, name, batch)
         }
     }
     if (saving) SaveSearchDialog(q, "$name ${if (pulls) "PR" else "Issues"}") { saving = false }
@@ -244,6 +269,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
     var reviewDialog by remember { mutableStateOf(false) }
     /** 待确认的关闭 / 重新开启操作；null 表示没有待确认的操作 */
     var stateChange by remember { mutableStateOf<StateChange?>(null) }
+    var transfer by rememberSaveable { mutableStateOf(false) }
     var metaKind by remember { mutableStateOf<String?>(null) }
     /** 正在编辑的评论：id=null 表示编辑 Issue/PR 正文 */
     var editing by remember { mutableStateOf<Pair<Long?, String>?>(null) }
@@ -253,6 +279,9 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
     /** 标题栏就地编辑；null 表示未进入编辑 */
     var editTitle by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<Long?>(null) }
+    var lockTarget by remember { mutableStateOf<Boolean?>(null) }
+    var dismissingReview by remember { mutableStateOf<Review?>(null) }
+    var pickingTeam by remember { mutableStateOf(false) }
     var copilotConfirm by remember { mutableStateOf(false) }
     var copilotBusy by remember { mutableStateOf(false) }
     var copilotUnavailable by remember { mutableStateOf(false) }
@@ -270,7 +299,8 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
     val repo = rememberRepoInfo(owner, name)
     // Issue 是否已置顶到仓库（PR 不能置顶）；读取失败时不显示置顶操作
     val pinned = rememberBrowseLoader("issue-pinned", group, "pinned:$number:$isPull") { if (isPull) null else GitHub.issuePinned(owner, name, number) }
-    val access = ThreadAccess.of(repo.data?.permissions, repo.data?.archived == true, t?.issue?.user?.login, Session.login)
+    val readOnly = repo.data?.archived == true || repo.data?.disabled == true || Session.token == null || Session.authExpired
+    val access = ThreadAccess.of(repo.data?.permissions, readOnly, t?.issue?.user?.login, Session.login)
     // 插入到光标处；视频用原生播放器的链接形式，图片保持 GitHub 的 Markdown 图语法（与新建 Issue 共用）
     val attachLauncher = rememberCommentAttachments(repo.data?.id) { url, alt ->
         comment = insertAtCursor(comment, attachmentMarkdown(url, alt))
@@ -330,7 +360,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
         writing = true
         entry.scope.launch {
             try {
-                block()
+                entry.guarded(block)
                 ownIssueWrite[0] = com.mobilegh.data.RepoChanges.version(owner, name, com.mobilegh.data.RepoWrite.ISSUES)
                 onSuccess()
                 reload()
@@ -401,6 +431,73 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
         }
     }
 
+    val transferable = !isPull && t != null && t.issue.number == number && t.issue.pullRequest == null &&
+        t.issue.state == "open" && !t.issue.nodeId.isNullOrBlank() && access.triage
+    if (transfer && transferable) {
+        var target by rememberSaveable { mutableStateOf("") }
+        var confirmed by rememberSaveable { mutableStateOf(false) }
+        var failure by remember { mutableStateOf<String?>(null) }
+        val destination = IssueTransfer.targetName(owner, name, target)
+        GhDialog(tr("转移 Issue"), { if (!writing) transfer = false },
+            confirm = if (confirmed) tr("确认转移") else tr("下一步"), danger = confirmed,
+            confirmEnabled = destination != null && !writing, dismissEnabled = !writing,
+            onConfirm = {
+                if (writing || destination == null) return@GhDialog
+                if (!confirmed) {
+                    confirmed = true
+                    return@GhDialog
+                }
+                val issueId = t.issue.nodeId
+                writing = true
+                failure = null
+                entry.write(onError = { writing = false; confirmed = false; failure = it }, onDone = { moved ->
+                    writing = false
+                    transfer = false
+                    if (nav.top === entry) nav.replace(Screen.IssueDetail(moved.owner, moved.name, moved.number, false))
+                }) {
+                    val moved = IssueTransfer.transfer(owner, name, number, issueId, destination,
+                        current = { entry.sameAccount() && !Session.authExpired })
+                    RepoWrite.changed(owner, name, RepoWrite.ISSUES)
+                    RepoWrite.changed(moved.owner, moved.name, RepoWrite.ISSUES)
+                    moved
+                }
+            }) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (confirmed) {
+                    Text("$owner/$name#$number  →  $owner/$destination", fontWeight = FontWeight.SemiBold)
+                    Text(tr("转移后会分配新编号，原链接会重定向。评论会保留，目标仓库中不匹配的标签和里程碑会丢失。"))
+                    if (comment.text.isNotBlank()) Text(tr("未发送的评论草稿仍保存在原条目下。"), color = g.attention)
+                } else {
+                    GhField(target, { target = it; failure = null }, tr("目标仓库"), Modifier.fillMaxWidth(), placeholder = "$owner/repo")
+                    Text(trf("输入 {0} 名下的其他仓库名或完整路径", owner), color = g.fgMuted, fontSize = 13.sp)
+                }
+                failure?.let { InlineError(it) }
+            }
+        }
+    }
+    lockTarget?.let { lock ->
+        if (access.triage && t != null && lock != t.issue.locked) LockConversationDialog(lock, writing, { lockTarget = null }) { reason ->
+            write(onSuccess = {
+                lockTarget = null
+                issueLoader.accept(t.issue.copy(locked = lock))
+            }) { com.mobilegh.data.IssueCatalog.setLocked(owner, name, number, lock, reason) }
+        }
+    }
+    dismissingReview?.let { review ->
+        var message by rememberSaveable(review.id) { mutableStateOf("") }
+        val latest = t?.reviews?.firstOrNull { it.id == review.id }
+        val valid = latest != null && ReviewApi.canDismiss(latest, access.write, t.pull?.state == "open")
+        GhDialog(tr("驳回审查"), { if (!writing) dismissingReview = null }, confirm = tr("确认驳回"), danger = true,
+            confirmEnabled = valid && !writing && message.isNotBlank(), dismissEnabled = !writing, onConfirm = {
+                val reason = message.trim()
+                write(onSuccess = { dismissingReview = null }) { ReviewApi.dismiss(owner, name, number, review, reason) }
+            }) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(trf("驳回 {0} 的审查后，该审查将不再影响合并。受保护分支可能需要额外权限。", review.user?.login ?: "ghost"))
+                GhField(message, { message = it }, tr("驳回原因"), singleLine = false, minLines = 2, enabled = !writing)
+            }
+        }
+    }
     Page(
         "#$number", subtitle = "$owner/$name",
         translationInMenu = t != null,
@@ -410,6 +507,10 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                 if (t != null) {
                     val open = t.issue.state == "open"
                     val isLocked = t.issue.locked
+                    if (transferable) add(MenuAction(tr("转移 Issue"), icon = R.drawable.oc_arrow_switch,
+                        enabled = !writing && !sending) { transfer = true })
+                    if (access.triage) add(MenuAction(if (isLocked) tr("解锁对话") else tr("锁定对话"),
+                        icon = if (isLocked) R.drawable.oc_unlock else R.drawable.oc_lock, enabled = !writing) { lockTarget = !isLocked })
                     if (isPull) {
                         val pr = t.pull
                         val isMerged = pr?.merged == true
@@ -428,7 +529,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                                 })
                             }
                             // 自动合并：草稿不能开启；取消时作者本人也可以操作
-                            if (!pr.draft && access.merge && pr.autoMerge == null) {
+                            if (!pr.draft && access.merge && pr.autoMerge == null && repo.data?.allowAutoMerge != false) {
                                 add(MenuAction(tr("开启自动合并…")) { autoMergeDialog = true })
                             }
                             if (pr.autoMerge != null && (access.merge || access.author)) {
@@ -439,6 +540,9 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                             // 不能审查自己的 PR
                             if (!access.author) add(MenuAction(tr("提交审查…")) { reviewDialog = true })
                             if (access.editMeta) add(MenuAction(tr("请求审查…")) { metaKind = "reviewers" })
+                            if (access.editMeta && (repo.data?.owner?.type == "Organization" || pr.requestedTeams.isNotEmpty())) {
+                                add(MenuAction(trf("团队审查 ({0})", pr.requestedTeams.size), enabled = !writing) { pickingTeam = true })
+                            }
                             if (!pr.draft && access.toggleDraft) add(MenuAction(tr("转为草稿")) { setDraft(true) })
                             if (access.changeState) {
                                 add(MenuAction(tr("关闭 Pull Request"), danger = true, enabled = canClose) {
@@ -448,13 +552,14 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                                 })
                             }
                         } else if (pr != null) {
-                            add(MenuAction(tr("重新开启"), enabled = canReopen) {
-                                stateChange = StateChange(tr("重新开启 Pull Request？"), tr("重新开启"), tr("重新开启后会再次出现在开放列表中。"), danger = false) {
+                            add(MenuAction(trc("重新开启", "action"), enabled = canReopen) {
+                                stateChange = StateChange(tr("重新开启 Pull Request？"), trc("重新开启", "action"), tr("重新开启后会再次出现在开放列表中。"), danger = false) {
                                     GitHub.setPullState(owner, name, number, true)
                                 }
                             })
                         }
                         add(MenuAction(tr("查看文件变更")) { nav.push(Screen.PullFiles(owner, name, number)) })
+                        add(MenuAction(tr("提交历史"), icon = R.drawable.oc_git_commit) { nav.push(Screen.PullCommits(owner, name, number)) })
                         add(MenuAction(tr("复制检出命令")) { ctx.copy(prCheckoutCommand(number), tr("检出命令已复制")) })
                     } else {
                         // 置顶到仓库 Issue 列表顶部（网页版的 Pin issue），需要写权限
@@ -489,8 +594,8 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                                 })
                             }
                         } else {
-                            add(MenuAction(tr("重新开启"), enabled = canReopen) {
-                                stateChange = StateChange(tr("重新开启 Issue？"), tr("重新开启"), tr("重新开启后会再次出现在开放列表中。"), danger = false) {
+                            add(MenuAction(trc("重新开启", "action"), enabled = canReopen) {
+                                stateChange = StateChange(tr("重新开启 Issue？"), trc("重新开启", "action"), tr("重新开启后会再次出现在开放列表中。"), danger = false) {
                                     GitHub.setIssueState(owner, name, number, true, "reopened")
                                 }
                             })
@@ -519,7 +624,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
             })
         },
         bottomBar = {
-            if (t != null && !t.issue.locked) {
+            if (t != null && (!t.issue.locked || access.write) && !readOnly) {
                 CommentComposerBar(
                     comment, { comment = it }, previewComment, { previewComment = it },
                     "$owner/$name", sending, draft,
@@ -735,7 +840,10 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                                 "DISMISSED" -> tr("的审查已被驳回") to g.fgMuted
                                 else -> tr("审查了代码") to g.fgMuted
                             }
-                            if (!e.bodyHtml.isNullOrBlank()) TimelineCard(e.user, e.submittedAt, label, e.bodyHtml, base, menu = emptyList())
+                            val menu = if (ReviewApi.canDismiss(e, access.write, th.pull?.state == "open")) {
+                                listOf(MenuAction(tr("驳回审查"), danger = true, enabled = !writing) { dismissingReview = e })
+                            } else emptyList()
+                            if (!e.bodyHtml.isNullOrBlank()) TimelineCard(e.user, e.submittedAt, label, e.bodyHtml, base, menu = menu)
                             else Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 val icon = when (e.state) {
                                     "APPROVED" -> R.drawable.oc_check_circle
@@ -747,7 +855,8 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                                 val reviewerLogin = e.user?.login
                                 Avatar(e.user?.avatarUrl, 20.dp, if (reviewerLogin != null) Modifier.clickable { nav.push(Screen.Profile(reviewerLogin)) } else Modifier)
                                 Spacer(Modifier.width(6.dp))
-                                Text("${e.user?.login ?: ""} $label  ${relTime(e.submittedAt)}", fontSize = 13.sp, color = g.fgMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text("${e.user?.login ?: ""} $label  ${relTime(e.submittedAt)}", Modifier.weight(1f), fontSize = 13.sp, color = g.fgMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                if (menu.isNotEmpty()) MoreMenu(menu)
                             }
                         }
                     }
@@ -910,7 +1019,14 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
     }
 
     val pr = t?.pull
-    if (mergeDialog && pr != null) MergeDialog(pr, busy = writing, onDismiss = { mergeDialog = false }) { m ->
+    if (pickingTeam && pr != null && pr.state == "open" && access.editMeta) {
+        TeamReviewDialog(owner, name, pr.requestedTeams, writing, { pickingTeam = false }) { slug, add ->
+            write(onSuccess = { pickingTeam = false; ctx.toast(tr("已更新")) }) {
+                ReviewApi.requestTeam(owner, name, number, slug, add)
+            }
+        }
+    }
+    if (mergeDialog && pr != null) MergeDialog(pr, repo.data ?: pr.base.repo, busy = writing, onDismiss = { mergeDialog = false }) { m ->
         write {
             GitHub.merge(owner, name, number, m.method, m.title, m.message, pr.head.sha)
             mergeDialog = false
@@ -930,7 +1046,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
             }
         }
     }
-    if (autoMergeDialog && pr != null) AutoMergeDialog(busy = writing, onDismiss = { autoMergeDialog = false }) { method ->
+    if (autoMergeDialog && pr != null) AutoMergeDialog(busy = writing, methods = (repo.data ?: pr.base.repo).mergeMethods(), onDismiss = { autoMergeDialog = false }) { method ->
         autoMergeDialog = false
         write {
             RepoGovernance.setAutoMerge(pr.nodeId, method)
@@ -1194,6 +1310,7 @@ private fun ThreadHeader(
                 }
                 ButtonRowAdaptive {
                     GhButton(tr("文件变更"), icon = R.drawable.oc_file_diff) { nav.push(Screen.PullFiles(owner, name, pr.number)) }
+                    GhButton(trf("提交 ({0})", pr.commits), icon = R.drawable.oc_git_commit) { nav.push(Screen.PullCommits(owner, name, pr.number)) }
                     GhButton(tr("浏览分支"), icon = R.drawable.oc_code) {
                         val repo = pr.head.repo
                         if (repo != null) nav.push(Screen.Files(repo.owner.login, repo.name, "", pr.head.ref))
@@ -1218,30 +1335,32 @@ private class MergeRequest(val method: String, val title: String, val message: S
 
 /** 合并：方式 + 提交标题/说明（变基合并不生成合并提交，故不显示）+ 合并后删除分支 */
 @Composable
-private fun MergeDialog(pr: Pull, busy: Boolean, onDismiss: () -> Unit, onMerge: (MergeRequest) -> Unit) {
+private fun MergeDialog(pr: Pull, base: com.mobilegh.data.Repo?, busy: Boolean, onDismiss: () -> Unit, onMerge: (MergeRequest) -> Unit) {
     val g = Gh.c
-    var method by remember { mutableStateOf("merge") }
+    val methods = base.mergeMethods()
+    var method by remember(methods) { mutableStateOf(methods.firstOrNull()?.lowercase().orEmpty()) }
     fun defaultTitle(m: String) = when (m) {
         "squash" -> "${pr.title} (#${pr.number})"
         else -> "Merge pull request #${pr.number} from ${pr.head.label.replaceFirst(':', '/')}"
     }
     fun defaultMessage(m: String) = if (m == "squash") "" else pr.title
-    var title by remember { mutableStateOf(defaultTitle("merge")) }
-    var message by remember { mutableStateOf(defaultMessage("merge")) }
+    var title by remember(methods) { mutableStateOf(defaultTitle(method)) }
+    var message by remember(methods) { mutableStateOf(defaultMessage(method)) }
     var edited by remember { mutableStateOf(false) }
     // 只有分支在同一仓库、或在自己的 Fork 里时才能删除
     val repo = pr.head.repo
-    val canDelete = repo != null && (repo.fullName.equals(pr.base.repo?.fullName, true) || repo.owner.login.equals(Session.login, true)) &&
+    val sameRepo = repo != null && repo.fullName.equals(base?.fullName, true)
+    val canDelete = repo != null && !(sameRepo && base?.deleteBranchOnMerge == true) && (sameRepo || repo.owner.login.equals(Session.login, true)) &&
         pr.head.ref != repo.defaultBranch
     var deleteBranch by remember { mutableStateOf(false) }
     GhDialog(
         trf("合并 #{0}", pr.number), { if (!busy) onDismiss() }, confirm = if (busy) tr("合并中…") else tr("确认合并"),
-        confirmEnabled = !busy && (method == "rebase" || title.isNotBlank()),
+        confirmEnabled = !busy && method.isNotEmpty() && (method == "rebase" || title.isNotBlank()),
         onConfirm = { onMerge(MergeRequest(method, if (method == "rebase") "" else title.trim(), if (method == "rebase") "" else message, deleteBranch && canDelete)) },
     ) {
         Column(Modifier.heightIn(max = 480.dp).verticalScrollWithBar()) {
             listOf("merge" to tr("创建合并提交"), "squash" to tr("压缩合并（Squash）"), "rebase" to tr("变基合并（Rebase）")).forEach { (k, v) ->
-                RadioRow(method == k, v, enabled = !busy) {
+                if (k.uppercase() in methods) RadioRow(method == k, v, enabled = !busy) {
                     method = k
                     if (!edited) {
                         title = defaultTitle(k)

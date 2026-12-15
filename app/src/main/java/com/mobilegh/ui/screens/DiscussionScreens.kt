@@ -17,6 +17,7 @@ import com.mobilegh.ui.components.MarkdownEditor
 import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.SectionTitle
 import com.mobilegh.ui.components.SectionActionChip
+import com.mobilegh.ui.components.ChoicePicker
 import com.mobilegh.ui.components.copy
 import com.mobilegh.ui.components.toast
 import androidx.compose.foundation.clickable
@@ -450,8 +451,11 @@ fun DiscussionDetailScreen(
     var editingComment by remember { mutableStateOf<DiscussionComment?>(null) }
     var deletingComment by remember { mutableStateOf<DiscussionComment?>(null) }
     var deletingDiscussion by remember { mutableStateOf(false) }
+    var stateTarget by remember { mutableStateOf<Boolean?>(null) }
     var busy by remember { mutableStateOf(false) }
     val t = thread.data
+    val canChangeState = t != null && t.repository.canWrite(canWrite && Session.token != null && !Session.authExpired) &&
+        (if (t.discussion.closed) t.discussion.viewerCanReopen else t.discussion.viewerCanClose)
     val seenThread = retain("discussion:seen") { intArrayOf(thread.successVersion) }
     var repliesFor by remember(replies) { mutableStateOf<String?>(null) }
     LaunchedEffect(t?.comments, thread.successVersion) {
@@ -476,7 +480,8 @@ fun DiscussionDetailScreen(
     }
 
     fun afterWrite() {
-        BrowseCache.expire(group)
+        BrowseCache.expire(group, RepoWrite.DISCUSSIONS)
+        com.mobilegh.data.RepoChanges.bump(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.DISCUSSIONS)
         reload()
         nav.refreshDiscussionList(owner, name)
     }
@@ -524,6 +529,8 @@ fun DiscussionDetailScreen(
                 })
             }
             if (d != null && d.viewerCanUpdate) add(MenuAction(tr("编辑讨论")) { editingDiscussion = true })
+            if (d != null && canChangeState) add(MenuAction(if (d.closed) tr("重新开启讨论") else tr("关闭讨论"),
+                enabled = !busy) { stateTarget = !d.closed })
             add(MenuAction(tr("刷新")) { reload() })
             addLinkActions(ctx, url)
             if (d != null && d.viewerCanDelete) add(MenuAction(tr("删除讨论"), danger = true) { deletingDiscussion = true })
@@ -681,6 +688,24 @@ fun DiscussionDetailScreen(
     }
 
     val d = t?.discussion
+    stateTarget?.let { closing ->
+        if (canChangeState && d != null && closing != d.closed) {
+            var selected by rememberSaveable { mutableIntStateOf(0) }
+            val title = if (closing) tr("关闭讨论") else tr("重新开启讨论")
+            GhDialog(title, { if (!busy) stateTarget = null }, confirm = title, confirmEnabled = !busy, dismissEnabled = !busy, onConfirm = {
+                val reason = if (closing) DiscussionsClient.CloseReason.entries[selected] else null
+                busy = true
+                entry.write<Unit>({ busy = false; ctx.toast(it) }, {
+                    busy = false
+                    stateTarget = null
+                    afterWrite()
+                }) { Discussions.setClosed(d.id, reason) }
+            }) {
+                if (closing) ChoicePicker(tr("关闭原因"), listOf(tr("已解决"), tr("重复讨论"), tr("已过时")), selected) { selected = it }
+                else Text(d.title, color = g.fg)
+            }
+        }
+    }
     if (editingDiscussion && d != null) {
         EditDialog(tr("编辑讨论"), d.title, d.body.orEmpty(), "$owner/$name", onDismiss = { editingDiscussion = false }, busy = busy) { title, body ->
             busy = true

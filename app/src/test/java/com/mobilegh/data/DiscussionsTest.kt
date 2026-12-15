@@ -15,6 +15,27 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 class DiscussionsTest {
+    @Test fun closeAndReopenUseDifferentInputsAndRequireServerConfirmation() = runBlocking {
+        val client = DiscussionsClient { query, variables ->
+            val input = variables["input"] as JsonObject
+            assertEquals("thread", input.str("discussionId"))
+            if ("closeDiscussion(" in query) {
+                assertEquals("OUTDATED", input.str("reason"))
+                json("""{"closeDiscussion":{"discussion":{"id":"thread","closed":true}}}""")
+            } else {
+                assertTrue("reopenDiscussion(" in query)
+                assertFalse("reason" in input)
+                json("""{"reopenDiscussion":{"discussion":{"id":"thread","closed":false}}}""")
+            }
+        }
+        client.setClosed("thread", DiscussionsClient.CloseReason.OUTDATED)
+        client.setClosed("thread", null)
+        listOf("{}", """{"id":"wrong","closed":true}""", """{"id":"thread","closed":false}""").forEach { reply ->
+            val invalid = DiscussionsClient { _, _ -> json("""{"closeDiscussion":{"discussion":$reply}}""") }
+            assertTrue(failure { invalid.setClosed("thread", DiscussionsClient.CloseReason.RESOLVED) } is ApiException)
+        }
+    }
+
     private fun json(text: String) = Json.parseToJsonElement(text).jsonObject
     private val category = """{"id":"cat","name":"Questions","emoji":":question:","description":null,"isAnswerable":true}"""
     private val discussion = """{
@@ -84,6 +105,8 @@ class DiscussionsTest {
             put("body", JsonPrimitive("<script>raw Markdown is not HTML</script>"))
             put("comments", json(connection(comment)))
             put("answer", json(comment))
+            put("viewerCanClose", JsonPrimitive(true))
+            put("viewerCanReopen", JsonPrimitive(false))
         }
         val client = DiscussionsClient { query, _ ->
             assertEquals(1, Regex("comments\\s*\\(").findAll(query).count())
@@ -92,6 +115,8 @@ class DiscussionsTest {
             json("""{"repository":{"id":"repo","hasDiscussionsEnabled":true,"isArchived":false,"discussion":${JsonObject(fields)}}}""")
         }
         val thread = client.detail("o", "r", 42)
+        assertTrue(thread.discussion.viewerCanClose)
+        assertFalse(thread.discussion.viewerCanReopen)
         assertEquals("<p>GitHub-rendered <em>Markdown</em></p>", thread.discussion.bodyHtml)
         assertEquals("<p><strong>Answer</strong></p>", thread.comments.items.single().bodyHtml)
         assertNull(thread.answer!!.author)

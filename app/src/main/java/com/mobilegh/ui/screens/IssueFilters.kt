@@ -57,6 +57,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
+import com.mobilegh.data.BatchTarget
+import com.mobilegh.data.IssueLocalChanges
 import com.mobilegh.data.GitHub
 import com.mobilegh.data.HomeLayout
 import com.mobilegh.data.HomePrefs
@@ -391,9 +393,10 @@ private fun ActiveFilters(query: IssueQuery, onChange: (IssueQuery) -> Unit) {
  * 空状态区分「没有内容」与「没有符合筛选的内容」。
  */
 @Composable
-fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: String?, name: String?) {
+internal fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: String?, name: String?, batch: IssueBatchSelection? = null) {
     val nav = LocalNav.current
     val q = query.normalized()
+    val batchRepo = if (owner != null && name != null) "$owner/$name" else null
     val group = if (owner != null && name != null) repoGroup(owner, name, RepoWrite.ISSUES) else RepoWrite.ISSUES
     val noun = if (q.pulls) "Pull Request" else "Issue"
     val filtered = q.hasFilters
@@ -409,8 +412,8 @@ fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Strin
         else -> trf("没有 {0}", noun)
     }
     val emptyIcon = if (filtered) R.drawable.oc_filter else if (q.pulls) R.drawable.oc_git_pull_request else R.drawable.oc_issue_opened
-    val clear: (() -> Unit)? = if (filtered) ({ onChange(query.cleared()) }) else null
-    val emptyAction = if (filtered) tr("清除筛选") else tr("刷新")
+    val clear: (() -> Unit)? = if (filtered && batch == null) ({ onChange(query.cleared()) }) else null
+    val emptyAction = if (clear != null) tr("清除筛选") else tr("刷新")
     val openIssue: (Issue) -> Unit = { issue ->
         val repo = issue.repositoryUrl?.substringAfter("/repos/")?.takeIf { it.contains('/') } ?: "$owner/$name"
         nav.push(Screen.IssueDetail(repo.substringBefore('/'), repo.substringAfter('/'), issue.number, issue.pullRequest != null))
@@ -430,11 +433,21 @@ fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Strin
             }
             PagedList(
                 pager, state = listState, empty = empty, emptyIcon = emptyIcon, emptyAction = emptyAction, onEmptyAction = clear,
-                itemFilter = { issueMatchesStateFilter(com.mobilegh.data.IssueLocalChanges.apply(it, owner, name).state, q.state) },
+                itemFilter = { issueMatchesStateFilter(IssueLocalChanges.apply(it, owner, name).state, q.state) &&
+                    (batch == null || BatchTarget.fromSearch(it, batchRepo, q.pulls) != null) },
                 itemKey = { it.id },
+                header = {
+                    if (batch != null) item(key = "batch") {
+                        BatchSelectLoaded(batch, q.state, pager.items.asSequence().mapNotNull {
+                            BatchTarget.fromSearch(IssueLocalChanges.apply(it, owner, name), batchRepo, q.pulls)
+                        })
+                    }
+                },
             ) { issue ->
-                val effective = com.mobilegh.data.IssueLocalChanges.apply(issue, owner, name)
-                SwipeCloseRow(enabled = canCloseHere(effective.user?.login, effective.state), onClose = { close(effective) }) {
+                val effective = IssueLocalChanges.apply(issue, owner, name)
+                if (batch != null) {
+                    BatchTarget.fromSearch(effective, batchRepo, q.pulls)?.let { IssueBatchRow(batch, it, effective.title) }
+                } else SwipeCloseRow(enabled = canCloseHere(effective.user?.login, effective.state), onClose = { close(effective) }) {
                     IssueItem(effective, repoName = if (q.repo == null) effective.repositoryUrl?.substringAfter("/repos/") else null) { openIssue(effective) }
                 }
             }
@@ -452,11 +465,21 @@ fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Strin
             }
             PagedList(
                 pager, state = listState, empty = empty, emptyIcon = emptyIcon, emptyAction = emptyAction, onEmptyAction = clear,
-                itemFilter = { issueMatchesStateFilter(com.mobilegh.data.IssueLocalChanges.apply(it, owner, name).state, q.state) },
+                itemFilter = { issueMatchesStateFilter(IssueLocalChanges.apply(it, owner, name).state, q.state) },
                 itemKey = { it.id },
+                header = {
+                    if (batch != null) item(key = "batch") {
+                        BatchSelectLoaded(batch, q.state, pager.items.asSequence().map {
+                            val pull = IssueLocalChanges.apply(it, owner, name)
+                            BatchTarget(pull.number, pull.state, pull.merged || pull.mergedAt != null)
+                        })
+                    }
+                },
             ) { pr ->
-                val effective = com.mobilegh.data.IssueLocalChanges.apply(pr, owner, name)
-                SwipeCloseRow(enabled = canCloseHere(effective.user?.login, effective.state), onClose = { close(effective) }) {
+                val effective = IssueLocalChanges.apply(pr, owner, name)
+                if (batch != null) {
+                    IssueBatchRow(batch, BatchTarget(effective.number, effective.state, effective.merged || effective.mergedAt != null), effective.title)
+                } else SwipeCloseRow(enabled = canCloseHere(effective.user?.login, effective.state), onClose = { close(effective) }) {
                     PullItem(effective) { nav.push(Screen.IssueDetail(owner, name, effective.number, true)) }
                 }
             }
@@ -476,14 +499,21 @@ fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Strin
             val pins = pinned.data.orEmpty().takeIf { !q.hasFilters && q.state != IssueStateFilter.Closed }.orEmpty()
             PagedList(
                 pager, state = listState, empty = empty, emptyIcon = emptyIcon, emptyAction = emptyAction, onEmptyAction = clear,
-                itemFilter = { it.pullRequest == null && issueMatchesStateFilter(com.mobilegh.data.IssueLocalChanges.apply(it, owner, name).state, q.state) },
+                itemFilter = { it.pullRequest == null && issueMatchesStateFilter(IssueLocalChanges.apply(it, owner, name).state, q.state) },
                 itemKey = { it.id },
                 header = {
-                    if (pins.isNotEmpty()) item(key = "pinned") { PinnedIssues(pins) { n -> nav.push(Screen.IssueDetail(owner, name, n, false)) } }
+                    if (batch != null) item(key = "batch") {
+                        BatchSelectLoaded(batch, q.state, pager.items.asSequence().filter { it.pullRequest == null }.map {
+                            BatchTarget(it.number, IssueLocalChanges.apply(it, owner, name).state, false)
+                        })
+                    }
+                    if (batch == null && pins.isNotEmpty()) item(key = "pinned") { PinnedIssues(pins) { n -> nav.push(Screen.IssueDetail(owner, name, n, false)) } }
                 },
             ) { i ->
-                val effective = com.mobilegh.data.IssueLocalChanges.apply(i, owner, name)
-                SwipeCloseRow(enabled = canCloseHere(effective.user?.login, effective.state), onClose = { close(effective) }) {
+                val effective = IssueLocalChanges.apply(i, owner, name)
+                if (batch != null) {
+                    IssueBatchRow(batch, BatchTarget(effective.number, effective.state, false), effective.title)
+                } else SwipeCloseRow(enabled = canCloseHere(effective.user?.login, effective.state), onClose = { close(effective) }) {
                     IssueItem(effective) { nav.push(Screen.IssueDetail(owner, name, effective.number, false)) }
                 }
             }

@@ -134,12 +134,27 @@ class ReadmeScreenshotsTest {
     ).joinToString("\n")
     private val sampleReadme = "# demo\n\nHello **world**, a [rendered](https://github.com) README.\n"
 
-    private fun commitHistory(): String {
+    private fun commitHistory(wide: Boolean = false): String {
         fun change(sha: String, message: String, hours: Int, author: Int, vararg parents: String): String {
-            val login = listOf("mona", "octocat", "hubot")[author - 1]
+            val login = listOf("mona", "octocat", "hubot", "luna", "drew", "kai")[author - 1]
             val refs = parents.joinToString(",") { """{"sha":"$it"}""" }
             return """{"sha":"$sha","commit":{"message":"$message","author":{"date":"${ago(hours)}"}},"author":${user(login, id = author)},"parents":[$refs]}"""
         }
+        if (wide) return listOf(
+            change("ae27810", "Refresh repository info on open", 1, 1, "28ce632"),
+            change("28ce632", "Keep the last selected branch", 2, 2, "d821bc7"),
+            change("d821bc7", "Restore scroll position after navigation", 3, 4, "7188ef4"),
+            change("7188ef4", "Merge six topics for the next release", 4, 1,
+                "bb65719", "ad62e83", "591ac29", "3aa09ec", "d7af8e4", "05bbf14", "fa73182"),
+            change("ad62e83", "Show branch and tag labels", 5, 2, "63f0da9"),
+            change("591ac29", "Keep cached previews while offline", 6, 3, "63f0da9"),
+            change("3aa09ec", "Draw merge paths in the commit graph", 7, 4, "63f0da9"),
+            change("d7af8e4", "Support animated previews", 8, 5, "63f0da9"),
+            change("05bbf14", "Improve scrolling on small screens", 9, 6, "63f0da9"),
+            change("fa73182", "Add repository browser", 10, 3, "63f0da9"),
+            change("bb65719", "Update release notes", 13, 1, "63f0da9"),
+            change("63f0da9", "Prepare release", 24, 1),
+        ).joinToString(",", "[", "]")
         return listOf(
             change("ae27810", "Refresh repository info on open", 1, 1, "7188ef4"),
             change("7188ef4", "Merge branch 'feature/history'", 3, 1, "bb65719", "ad62e83"),
@@ -158,6 +173,9 @@ class ReadmeScreenshotsTest {
         val p = path
         return when {
             p == "/repos/mona/atlas/commits" -> commitHistory()
+            p == "/repos/mona/forest/commits" -> commitHistory(wide = true)
+            p == "/repos/mona/forest/branches" -> """[{"name":"main","commit":{"sha":"ae27810"}}]"""
+            p == "/repos/mona/forest/tags" -> "[]"
             p == "/repos/mona/atlas/branches" -> """[{"name":"main","commit":{"sha":"ae27810"}},{"name":"feature/history","commit":{"sha":"ad62e83"}},{"name":"fix/previews","commit":{"sha":"591ac29"}}]"""
             p == "/repos/mona/atlas/tags" -> """[{"name":"v1.3.0","commit":{"sha":"63f0da9"}}]"""
             // 文件内容：原始地址（raw 主机）与 contents 接口的 raw 形式都返回原文；README 的 html 形式返回渲染结果
@@ -466,6 +484,7 @@ class ReadmeScreenshotsTest {
         save("commit-graph")
         compose.onNodeWithText(if (lang == "en") "List" else "列表").performClick()
     }) { it.push(Screen.Commits("mona", "atlas", null)) }
+    @Test fun wideCommitGraph() = shot("commit-graph-wide") { it.push(Screen.Commits("mona", "forest", null)) }
     @Test fun readmeToc() {
         val headings = listOf(
             ReadmeHeading(1, "mobilegh", "mobilegh"),

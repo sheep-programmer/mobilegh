@@ -3,9 +3,6 @@ package com.mobilegh.data
 import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.content.ContentUris
-import android.content.ContentValues
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -16,7 +13,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -237,6 +233,7 @@ data class DownloadTask(
     val isAppUpdate: Boolean = false,
     val expectedSha256: String? = null,
     val actionsArchive: Boolean = false,
+    val requestedFilename: String? = null,
 ) {
     val active get() = state in setOf(DownloadState.Preparing, DownloadState.Queued, DownloadState.Running, DownloadState.Waiting)
     /** 还在应用内排队、尚未交给 DownloadManager 的任务（没有 managerId） */
@@ -813,12 +810,15 @@ object Downloads {
         ))
         scope.launch {
             val published = try {
-                withContext(Dispatchers.IO) { publish(task, partial) }
+                withContext(Dispatchers.IO) {
+                    val mime = task.mimeType ?: mimeFor(task.filename) ?: "application/octet-stream"
+                    publishDownload(context, partial, task.filename, mime)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                AppLog.warn("download", task.filename + "：" + (e.message ?: e.javaClass.simpleName))
-                update(task.copy(state = DownloadState.Failed, message = tr("无法保存到「下载」文件夹，请检查存储空间后重试")))
+                AppLog.warn("download", task.filename, e)
+                update(task.copy(state = DownloadState.Failed, message = downloadFailureMessage(downloadStorageError(e))))
                 save(); pump()
                 return@launch
             }
@@ -826,6 +826,7 @@ object Downloads {
             val current = tasks.firstOrNull { it.key == key } ?: return@launch
             update(current.copy(
                 state = DownloadState.Complete, filename = published.name, filePath = published.filePath,
+                requestedFilename = task.filename.takeIf { it != published.name },
                 contentUri = published.contentUri, downloaded = if (current.total > 0) current.total else current.downloaded,
                 message = null, paused = false,
             ))
@@ -928,55 +929,6 @@ object Downloads {
         return File(File(base, "transfers").apply { mkdirs() }, "${task.key}.part")
     }
 
-    /**
-     * 把完成的部分文件放进「下载」文件夹：Android 10 及以上通过 MediaStore 写入（分区存储，不需要额外权限）；
-     * 更早的系统直接写入公共下载目录，没有写入权限时退回应用自己的目录。
-     */
-    private fun publish(task: DownloadTask, partial: File): Published {
-        val mime = task.mimeType ?: mimeFor(task.filename) ?: "application/octet-stream"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, task.filename)
-                put(MediaStore.Downloads.MIME_TYPE, mime)
-                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                put(MediaStore.Downloads.IS_PENDING, 1)
-            }
-            val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            val uri = context.contentResolver.insert(collection, values) ?: error(tr("无法创建下载文件"))
-            try {
-                val out = context.contentResolver.openOutputStream(uri) ?: error(tr("无法写入下载文件"))
-                out.use { stream ->
-                    partial.inputStream().use { input ->
-                        // Android 10+ 使用内核级 FileUtils.copy（sendfile / copy_file_range），大文件落盘显著更快
-                        android.os.FileUtils.copy(input, stream)
-                    }
-                }
-                context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
-            } catch (e: Exception) {
-                context.contentResolver.delete(uri, null, null)
-                throw e
-            }
-            val name = context.contentResolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)
-                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: task.filename
-            return Published(name, null, uri.toString())
-        }
-        @Suppress("DEPRECATION")
-        val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        val canWritePublic = ContextCompat.checkSelfPermission(context, android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-        val directory = if (canWritePublic && publicDir != null) publicDir else context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
-        directory.mkdirs()
-        val name = uniqueFilename(task.filename, directory)
-        val target = File(directory, name)
-        if (!partial.renameTo(target)) {
-            partial.inputStream().use { input ->
-                target.outputStream().use { output -> input.copyTo(output, 256 * 1024) }
-            }
-        }
-        return Published(name, target.absolutePath, null)
-    }
-
-    private class Published(val name: String, val filePath: String?, val contentUri: String?)
-
     /** 暂停或继续。排队中的：切换是否参与排队；传输中的：中断传输并保留部分文件；已暂停的：重新排队。 */
     fun togglePause(task: DownloadTask) {
         val current = tasks.firstOrNull { it.key == task.key } ?: return
@@ -1050,7 +1002,7 @@ object Downloads {
         if (pendingAutoInstallKey == task.key) pendingAutoInstallKey = null
         if (task.state == DownloadState.Complete) {
             tasks.removeAll { it.key == task.key }
-            start(task.url, task.filename, task.isPrivate, task.mimeType, isAppUpdate = task.isAppUpdate, openDialog = true,
+            start(task.url, task.requestedFilename ?: task.filename, task.isPrivate, task.mimeType, isAppUpdate = task.isAppUpdate, openDialog = true,
                 digest = task.expectedSha256?.let { "sha256:$it" }, actionsArchive = task.actionsArchive)
             return
         }
@@ -1059,6 +1011,7 @@ object Downloads {
             if (current.active) return
             val targets = if (current.isPrivate) emptyList() else Net.downloadTargets(current.url)
             update(current.copy(state = DownloadState.Queued, paused = false, message = null, attempt = 0,
+                filename = current.requestedFilename ?: current.filename, requestedFilename = null,
                 targets = targets, downloaded = if (current.state == DownloadState.Cancelled) 0L else current.downloaded))
             save(); pump()
         }
@@ -1166,25 +1119,13 @@ object Downloads {
             val f = File(path)
             if (f.isFile) runCatching { FileProvider.getUriForFile(ctx, authority(ctx), f) }.getOrNull()?.let { return it }
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            mediaStoreUri(ctx, task.filename)?.let { return it }
-        }
-        return null
+        return legacyUri(ctx, task)
     }
 
-    /** 在 MediaStore.Downloads 中按显示名查找文件 */
-    private fun mediaStoreUri(ctx: Context, name: String): Uri? = runCatching {
-        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL)
-        } else return null
-        ctx.contentResolver.query(
-            collection,
-            arrayOf(MediaStore.Downloads._ID),
-            "${MediaStore.Downloads.DISPLAY_NAME} = ?",
-            arrayOf(name),
-            "${MediaStore.Downloads._ID} DESC",
-        )?.use { c -> if (c.moveToFirst()) ContentUris.withAppendedId(collection, c.getLong(0)) else null }
-    }.getOrNull()
+    private fun legacyUri(ctx: Context, task: DownloadTask): Uri? {
+        val id = task.managerId ?: return null
+        return runCatching { ctx.getSystemService(DownloadManager::class.java)?.getUriForDownloadedFile(id) }.getOrNull()
+    }
 
     /** 在文件管理器里显示文件所在的「下载」文件夹 */
     fun revealFolder(ctx: Context, task: DownloadTask) {
@@ -1224,7 +1165,8 @@ object Downloads {
     suspend fun deleteFile(ctx: Context, task: DownloadTask): Boolean {
         val ok = withContext(Dispatchers.IO) { deleteFileQuiet(ctx, task) }
         if (ok) {
-            tasks.firstOrNull { it.key == task.key }?.let { current ->
+            tasks.firstOrNull { it.key == task.key && it.state == DownloadState.Complete &&
+                it.contentUri == task.contentUri && it.filePath == task.filePath }?.let { current ->
                 update(current.copy(filePath = null, contentUri = null, state = DownloadState.Cancelled, message = tr("本地文件已删除")))
                 save()
             }
@@ -1265,23 +1207,18 @@ object Downloads {
 
     /** 删除本地文件但不改动记录状态（用于后台删除/清空历史） */
     private fun deleteFileQuiet(ctx: Context, task: DownloadTask): Boolean {
-        task.contentUri?.let { raw ->
-            if (runCatching { ctx.contentResolver.delete(Uri.parse(raw), null, null) > 0 }.getOrDefault(false)) return true
+        if (task.state != DownloadState.Complete) return false
+        val uri = task.contentUri?.let(Uri::parse) ?: legacyUri(ctx, task)
+        if (uri != null) {
+            return runCatching { ctx.contentResolver.delete(uri, null, null) > 0 }.getOrDefault(false)
         }
-        val file = task.filePath?.let { File(it) }?.takeIf { it.isFile }
-        var ok = file != null && runCatching { file.delete() }.getOrDefault(false)
-        if (!ok && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // 记录里没有 URI 的旧任务：按显示名在 MediaStore 中查找后删除
-            ok = mediaStoreUri(ctx, task.filename)?.let { uri ->
-                runCatching { ctx.contentResolver.delete(uri, null, null) > 0 }.getOrDefault(false)
-            } ?: false
-        }
-        return ok
+        val file = task.filePath?.let(::File) ?: return false
+        return runCatching { file.isFile && file.delete() }.getOrDefault(false)
     }
 
     fun fileExists(task: DownloadTask): Boolean {
         task.filePath?.let { if (File(it).isFile) return true }
-        val uri = task.contentUri?.let { Uri.parse(it) } ?: return false
+        val uri = task.contentUri?.let(Uri::parse) ?: task.managerId?.let { legacyUri(context, task) } ?: return false
         return runCatching {
             context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.moveToFirst() } == true
         }.getOrDefault(false)
@@ -1321,13 +1258,6 @@ object Downloads {
     private fun safeFilename(name: String): String = name.substringAfterLast('/').substringAfterLast('\\')
         .replace(Regex("[\\p{Cntrl}:*?\"<>|]"), "_").trim().take(180)
         .takeUnless { it.isBlank() || it == "." || it == ".." } ?: "download"
-    private fun uniqueFilename(name: String, directory: File): String {
-        val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
-        var candidate = name
-        var suffix = 1
-        while (File(directory, candidate).exists()) candidate = name.take(dot) + " (" + suffix++ + ")" + name.drop(dot)
-        return candidate
-    }
     private fun mimeFor(name: String): String? = when {
         name.endsWith(".apk", true) -> "application/vnd.android.package-archive"
         else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())

@@ -161,6 +161,7 @@ object WidgetStore {
             "saved" to "稍后阅读", "repos" to "仓库", "orgs" to "组织", "stars" to "已 Star",
             "lists" to "Star 列表", "gists" to "Gists", "recent" to "最近浏览", "projects" to "项目",
             "drafts" to "草稿", "settings" to "设置", "invitations" to "待处理邀请",
+            "codespaces" to "Codespaces", "marketplace" to "Marketplace",
         )
         val items = layout.visibleSlots().mapNotNull { slot ->
             val search = layout.search(slot.id)

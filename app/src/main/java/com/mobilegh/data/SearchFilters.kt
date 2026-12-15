@@ -4,6 +4,7 @@ import java.time.LocalDate
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import com.mobilegh.i18n.tr
+import com.mobilegh.i18n.trc
 import com.mobilegh.i18n.trf
 
 /** 搜索类型，顺序与界面 Chips 一致 */
@@ -13,7 +14,10 @@ object SearchType {
     const val ISSUE = 2
     const val PR = 3
     const val CODE = 4
-    val labels get() = listOf(tr("仓库"), tr("用户"), "Issue", "PR", tr("代码"))
+    const val COMMIT = 5
+    const val DISCUSSION = 6
+    const val TOPIC = 7
+    val labels get() = listOf(tr("仓库"), tr("用户"), "Issue", "PR", tr("代码"), trc("提交", "count"), tr("讨论"), trc("主题", "topic"))
 }
 
 /** 常见语言（筛选菜单用；仍可直接在关键词里写 language:xxx） */
@@ -25,6 +29,11 @@ val SEARCH_LANGUAGES = listOf(
 )
 
 private fun searchName(value: String): String = value.trim().replace(Regex("[^A-Za-z0-9_./-]"), "")
+private fun commitIdentity(input: String): String {
+    val value = input.trim().removePrefix("@")
+    if ('@' !in value) return searchName(value)
+    return value.takeIf { it.matches(Regex("[a-zA-Z0-9_.+%-]+@[a-zA-Z0-9.-]+")) }.orEmpty()
+}
 private fun searchValue(value: String): String = value.trim().replace("\\", "").replace("\"", "").trim()
 
 /**
@@ -63,9 +72,18 @@ data class SearchFilters(
     val codeLanguage: String = "",
     val path: String = "",
     val filename: String = "",
+    val commitRepo: String = "",
+    val commitAuthor: String = "",
+    val committer: String = "",
+    val mergeMode: Int = 0,
+    val discussionRepo: String = "",
+    val discussionAuthor: String = "",
+    val answered: Int = 0,
+    val topicFeatured: Int = 0,
 ) {
     /** 当前类型下实际生效的筛选数量（用于按钮角标） */
     fun activeCount(type: Int): Int = when (type) {
+        SearchType.COMMIT, SearchType.DISCUSSION, SearchType.TOPIC -> activeChips(type).size
         SearchType.REPO -> listOf(
             searchName(repoOwner).isNotEmpty(), searchValue(repoLanguage).isNotEmpty(), searchName(topic).isNotEmpty(),
             minStars > 0, minForks > 0, archived in 1..2,
@@ -94,6 +112,18 @@ data class SearchFilters(
         fun name(v: String) = searchName(v).takeIf { it.isNotEmpty() }
         fun value(v: String) = searchValue(v).takeIf { it.isNotEmpty() }
         return when (type) {
+            SearchType.COMMIT -> buildList {
+                name(commitRepo)?.let { add("repo" to it) }
+                commitIdentity(commitAuthor).takeIf { it.isNotBlank() }?.let { add("author" to trf("作者 {0}", it)) }
+                commitIdentity(committer).takeIf { it.isNotBlank() }?.let { add("committer" to trf("提交者 {0}", it)) }
+                if (mergeMode in 1..2) add("mergeMode" to if (mergeMode == 1) tr("仅合并提交") else tr("排除合并提交"))
+            }
+            SearchType.DISCUSSION -> buildList {
+                name(discussionRepo)?.let { add("repo" to it) }
+                name(discussionAuthor)?.let { add("author" to trf("作者 {0}", it)) }
+                if (answered in 1..2) add("answered" to if (answered == 1) tr("已回答") else tr("未回答"))
+            }
+            SearchType.TOPIC -> if (topicFeatured == 1) listOf("featured" to tr("精选主题")) else emptyList()
             SearchType.REPO -> buildList {
                 name(repoOwner)?.let { add("owner" to it) }
                 value(repoLanguage)?.let { add("language" to it) }
@@ -133,6 +163,20 @@ data class SearchFilters(
 
     /** 移除单个条件；标签里的多个值（如多个 label）只移除被点的那一个 */
     fun remove(type: Int, key: String): SearchFilters = when {
+        type == SearchType.COMMIT -> when (key) {
+            "repo" -> copy(commitRepo = "")
+            "author" -> copy(commitAuthor = "")
+            "committer" -> copy(committer = "")
+            "mergeMode" -> copy(mergeMode = 0)
+            else -> this
+        }
+        type == SearchType.DISCUSSION -> when (key) {
+            "repo" -> copy(discussionRepo = "")
+            "author" -> copy(discussionAuthor = "")
+            "answered" -> copy(answered = 0)
+            else -> this
+        }
+        type == SearchType.TOPIC -> if (key == "featured") copy(topicFeatured = 0) else this
         key.startsWith("label:") -> {
             val target = key.removePrefix("label:")
             copy(labels = labels.split(',').filterNot { searchValue(it) == target }.joinToString(","))
@@ -175,6 +219,9 @@ data class SearchFilters(
 
     /** 只重置当前类型的筛选，避免影响其他类型已设置的条件 */
     fun cleared(type: Int): SearchFilters = when (type) {
+        SearchType.COMMIT -> copy(commitRepo = "", commitAuthor = "", committer = "", mergeMode = 0)
+        SearchType.DISCUSSION -> copy(discussionRepo = "", discussionAuthor = "", answered = 0)
+        SearchType.TOPIC -> copy(topicFeatured = 0)
         SearchType.REPO -> copy(repoOwner = "", repoLanguage = "", topic = "", minStars = 0, minForks = 0, archived = 0)
         SearchType.USER -> copy(location = "", userLanguage = "", userType = 0, minFollowers = 0)
         SearchType.ISSUE, SearchType.PR -> copy(author = "", labels = "", issueRepo = "", issueOwner = "",
@@ -196,6 +243,18 @@ object SearchQuery {
     fun build(type: Int, text: String, f: SearchFilters, includeType: Boolean = true): String {
         val parts = mutableListOf(text.trim())
         when (type) {
+            SearchType.COMMIT -> {
+                searchName(f.commitRepo).takeIf { it.isNotEmpty() }?.let { parts += "repo:$it" }
+                commitIdentity(f.commitAuthor).takeIf { it.isNotEmpty() }?.let { parts += if ('@' in it) "author-email:$it" else "author:$it" }
+                commitIdentity(f.committer).takeIf { it.isNotEmpty() }?.let { parts += if ('@' in it) "committer-email:$it" else "committer:$it" }
+                if (f.mergeMode in 1..2) parts += if (f.mergeMode == 1) "merge:true" else "merge:false"
+            }
+            SearchType.DISCUSSION -> {
+                searchName(f.discussionRepo).takeIf { it.isNotEmpty() }?.let { parts += "repo:$it" }
+                searchName(f.discussionAuthor).takeIf { it.isNotEmpty() }?.let { parts += "author:$it" }
+                if (f.answered in 1..2) parts += if (f.answered == 1) "is:answered" else "is:unanswered"
+            }
+            SearchType.TOPIC -> if (f.topicFeatured == 1) parts += "is:featured"
             SearchType.REPO -> {
                 if (f.repoOwner.isNotBlank()) searchName(f.repoOwner).takeIf { it.isNotEmpty() }?.let { parts += "user:$it" }
                 parts.addValue("language", f.repoLanguage)

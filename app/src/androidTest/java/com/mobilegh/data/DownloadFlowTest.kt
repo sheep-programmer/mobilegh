@@ -1,8 +1,12 @@
 package com.mobilegh.data
 
 import android.content.ContentResolver
+import android.content.ContentValues
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.os.StrictMode
+import android.provider.MediaStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -28,12 +32,90 @@ import okhttp3.tls.HeldCertificate
 import okio.Buffer
 import okio.BufferedSink
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class DownloadFlowTest {
+    @Test fun deletingAndDownloadingANumberedCopyKeepsBothFilesAndTheirIdentities() = runBlocking {
+        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val resolver = context.contentResolver
+        val stem = "Snap2Excel-PP-win64-${System.nanoTime()}"
+        val filename = "$stem.zip"
+        val previousWifiOnly = Downloads.wifiOnly
+        MockWebServer().use { server ->
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            val url = "http://127.0.0.1:${server.port}/$filename"
+            suspend fun download(body: String, retry: DownloadTask? = null): DownloadTask {
+                server.enqueue(MockResponse.Builder().body(body).build())
+                val key = withContext(Dispatchers.Main) {
+                    if (retry == null) Downloads.start(url, filename, false, "application/zip") else Downloads.retry(retry)
+                    Downloads.tasks.first { it.url == url && it.active }.key
+                }
+                return withTimeout(15_000) {
+                    var task = Downloads.tasks.first { it.key == key }
+                    while (task.active) {
+                        delay(50)
+                        task = Downloads.tasks.first { it.key == key }
+                    }
+                    assertEquals(task.message, DownloadState.Complete, task.state)
+                    val uri = Uri.parse(checkNotNull(task.contentUri))
+                    resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME, MediaStore.Downloads.IS_PENDING), null, null, null)!!.use { cursor ->
+                        assertTrue(cursor.moveToFirst())
+                        assertEquals(task.filename, cursor.getString(0))
+                        assertEquals(0, cursor.getInt(1))
+                    }
+                    assertEquals(body, readAll(resolver, task).decodeToString())
+                    task
+                }
+            }
+            try {
+                withContext(Dispatchers.Main) { Downloads.changeWifiOnly(false) }
+                val original = download("original")
+                val copy = download("copy")
+                assertEquals(filename, original.filename)
+                assertEquals("$stem (1).zip", copy.filename)
+                assertTrue(withContext(Dispatchers.Main) { Downloads.deleteFile(context, copy) })
+                val deleted = Downloads.tasks.first { it.key == copy.key }
+                val replacement = download("replacement", deleted)
+                assertEquals(copy.filename, replacement.filename)
+                assertNotEquals(copy.contentUri, replacement.contentUri)
+                assertEquals(1, resolver.delete(Uri.parse(replacement.contentUri), null, null))
+                val reserved = checkNotNull(resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, copy.filename)
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/zip")
+                }))
+                try {
+                    val another = download("after stale entry", replacement)
+                    assertEquals("$stem (2).zip", another.filename)
+                } finally {
+                    resolver.delete(reserved, null, null)
+                }
+                val latest = download("latest")
+                assertEquals(copy.filename, latest.filename)
+                assertFalse(withContext(Dispatchers.Main) { Downloads.deleteFile(context, replacement) })
+                assertFalse(withContext(Dispatchers.Main) { Downloads.deleteFile(context, deleted) })
+                assertEquals("latest", readAll(resolver, latest).decodeToString())
+                assertEquals("original", readAll(resolver, original).decodeToString())
+                assertEquals(5, server.requestCount)
+            } finally {
+                withContext(Dispatchers.Main) {
+                    Downloads.tasks.filter { it.url == url }.forEach { task ->
+                        if (task.state == DownloadState.Complete && Downloads.fileExists(task)) Downloads.deleteFile(context, task)
+                        Downloads.forget(context, task)
+                    }
+                    Downloads.changeWifiOnly(previousWifiOnly)
+                }
+            }
+        }
+    }
+
     @Test fun cancellingBeforeServiceStartupDoesNotLeaveAForegroundService() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val url = "http://127.0.0.1:1/cancel-now.bin"

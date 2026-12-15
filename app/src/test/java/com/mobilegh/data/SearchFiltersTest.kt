@@ -5,6 +5,26 @@ import org.junit.Test
 import java.time.LocalDate
 
 class SearchFiltersTest {
+    @Test fun commitEmailFiltersDoNotLoseAtSignsOrAliases() {
+        val filters = SearchFilters(commitAuthor = "alice+git@example.com", committer = "bob@example.org")
+        assertEquals("author-email:alice+git@example.com committer-email:bob@example.org", SearchQuery.build(SearchType.COMMIT, "", filters))
+    }
+
+    @Test fun discoveryTypesHaveIndependentQueriesAndRestorableChips() {
+        val filters = SearchFilters(commitRepo = "octo/repo", commitAuthor = "@alice", committer = "bob", mergeMode = 2,
+            discussionRepo = "octo/docs", discussionAuthor = "mona", answered = 1, topicFeatured = 1)
+        assertEquals("fix repo:octo/repo author:alice committer:bob merge:false", SearchQuery.build(SearchType.COMMIT, "fix", filters))
+        assertEquals("repo:octo/docs author:mona is:answered", SearchQuery.build(SearchType.DISCUSSION, "", filters))
+        assertEquals("kotlin is:featured", SearchQuery.build(SearchType.TOPIC, "kotlin", filters))
+        assertEquals(filters, SearchFilterCodec.decode(SearchFilterCodec.encode(filters)))
+        assertEquals(4, filters.activeCount(SearchType.COMMIT))
+        val cleared = filters.remove(SearchType.COMMIT, "repo").cleared(SearchType.DISCUSSION)
+        assertEquals("author:alice committer:bob merge:false", SearchQuery.build(SearchType.COMMIT, "", cleared))
+        assertFalse(SearchQuery.hasCriteria(SearchType.DISCUSSION, "", cleared))
+        assertEquals(1, cleared.activeCount(SearchType.TOPIC))
+        assertEquals(0, cleared.remove(SearchType.TOPIC, "featured").activeCount(SearchType.TOPIC))
+    }
+
     private fun since(days: Int) = LocalDate.now().minusDays(days.toLong()).toString()
 
     @Test fun repoQueryCombinesAllFilters() {

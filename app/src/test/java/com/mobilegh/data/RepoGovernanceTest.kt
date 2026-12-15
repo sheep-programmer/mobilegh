@@ -7,6 +7,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RepoGovernanceTest {
+    @Test fun mergeOptionsHonorExplicitRestrictionsAndPreserveUnspecifiedMethods() {
+        val repo = Api.json.decodeFromString<Repo>("""{"allow_merge_commit":false,"allow_rebase_merge":false,
+            "allow_squash_merge":true,"allow_auto_merge":false,"delete_branch_on_merge":true}""")
+        assertEquals(listOf("SQUASH"), repo.mergeMethods())
+        assertEquals(false, repo.allowAutoMerge)
+        assertEquals(true, repo.deleteBranchOnMerge)
+        assertEquals(AUTO_MERGE_METHODS, Repo().mergeMethods())
+        assertEquals(AUTO_MERGE_METHODS, null.mergeMethods())
+    }
+
     @Test fun severityNamesFromDifferentApisMapToOneLevel() {
         assertEquals(AlertLevel.Critical, alertLevel("critical"))
         assertEquals(AlertLevel.Medium, alertLevel("moderate"))

@@ -49,6 +49,8 @@ data class Discussion(
     val viewerCanUpvote: Boolean = false,
     val viewerCanUpdate: Boolean = false,
     val viewerCanDelete: Boolean = false,
+    val viewerCanClose: Boolean = false,
+    val viewerCanReopen: Boolean = false,
 ) {
     fun canReply(repository: DiscussionRepository, allowed: Boolean) =
         repository.canWrite(allowed) && !locked && !closed
@@ -259,6 +261,24 @@ open class DiscussionsClient(
             ?: throw ApiException(400, tr("GitHub 未确认保存成功，请刷新后查看"))
     }
 
+    enum class CloseReason { RESOLVED, DUPLICATE, OUTDATED }
+
+    suspend fun setClosed(discussionId: String, reason: CloseReason?) {
+        require(discussionId.isNotBlank())
+        val closing = reason != null
+        val field = if (closing) "closeDiscussion" else "reopenDiscussion"
+        val type = if (closing) "CloseDiscussionInput" else "ReopenDiscussionInput"
+        val input = buildJsonObject {
+            put("discussionId", discussionId)
+            if (reason != null) put("reason", reason.name)
+        }
+        val query = "mutation ChangeDiscussionState(\$input: $type!) { $field(input: \$input) { discussion { id closed } } }"
+        val result = graphql(query, mapOf("input" to input)).obj(field)?.obj("discussion")
+        if (result == null || result.str("id") != discussionId || result.bool("closed") != closing) {
+            throw ApiException(400, tr("GitHub 未确认讨论状态，请刷新后查看"))
+        }
+    }
+
     suspend fun delete(discussionId: String) {
         graphql(DELETE_MUTATION, mapOf("input" to idInput("id", discussionId))).obj("deleteDiscussion")
             ?: throw ApiException(400, tr("GitHub 未确认删除成功，请刷新后查看"))
@@ -312,6 +332,8 @@ open class DiscussionsClient(
         viewerCanUpvote = node.bool("viewerCanUpvote") ?: false,
         viewerCanUpdate = node.bool("viewerCanUpdate") ?: false,
         viewerCanDelete = node.bool("viewerCanDelete") ?: false,
+        viewerCanClose = node.bool("viewerCanClose") ?: false,
+        viewerCanReopen = node.bool("viewerCanReopen") ?: false,
     )
 
     private fun parseComment(node: JsonObject): DiscussionComment {
@@ -371,7 +393,7 @@ open class DiscussionsClient(
         private const val VIEWER_STATE = "viewerHasUpvoted viewerCanUpvote"
         private const val DISCUSSION_FIELDS = """
             id number title url createdAt updatedAt upvoteCount isAnswered locked closed
-            $VIEWER_STATE viewerCanUpdate viewerCanDelete
+            $VIEWER_STATE viewerCanUpdate viewerCanDelete viewerCanClose viewerCanReopen
             $AUTHOR_FIELDS category { $CATEGORY_FIELDS }
         """
         private const val COMMENT_BASE = """

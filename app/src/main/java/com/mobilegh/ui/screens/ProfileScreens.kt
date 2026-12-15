@@ -837,6 +837,7 @@ fun OrgScreen(login: String) {
         actions = {
             MoreMenu(buildList {
                 if (isAdmin) add(MenuAction(tr("编辑组织信息")) { nav.push(Screen.EditOrg(login)) })
+                add(MenuAction(tr("团队"), icon = R.drawable.oc_people) { nav.push(Screen.OrgTeams(login)) })
                 add(MenuAction(tr("成员")) { nav.push(Screen.Users(UserKind.Members, login)) })
                 add(MenuAction(tr("项目")) { nav.push(Screen.Projects(ProjectOwnerKind.Org, login)) })
                 addLinkActions(ctx, "https://github.com/orgs/$login")
@@ -883,6 +884,7 @@ fun OrgScreen(login: String) {
                     }
                 }
                 MenuGroup(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
+                    MenuRow(R.drawable.oc_people, tr("团队"), g.accent) { nav.push(Screen.OrgTeams(login)) }
                     MenuRow(R.drawable.oc_table, tr("项目"), g.success) { nav.push(Screen.Projects(ProjectOwnerKind.Org, login)) }
                 }
                 HDivider()

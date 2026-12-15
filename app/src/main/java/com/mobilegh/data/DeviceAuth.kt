@@ -26,6 +26,8 @@ object DeviceAuth {
     const val SCOPES = "repo read:org notifications user gist workflow project delete_repo"
     val REQUIRED_SCOPES = SCOPES.split(" ")
 
+    internal fun requestedScopes(codespaces: Boolean) = if (codespaces) "$SCOPES codespace" else SCOPES
+
     /** X-OAuth-Scopes 响应头 → 已授权集合；细粒度 PAT 不返回该头，返回 null 表示无法获知 */
     fun parseScopes(header: String?): Set<String>? =
         header?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
@@ -78,10 +80,10 @@ object DeviceAuth {
     /** 发起授权时使用的登录站点：轮询必须发往同一站点，不能因为设置被改掉而转发到别处 */
     private var pendingBase: String? = null
 
-    suspend fun start(clientId: String): DeviceAuthorization {
+    suspend fun start(clientId: String, codespaces: Boolean = false): DeviceAuthorization {
         val base = Net.loginBase
         pendingBase = base
-        return decodeAuthorization(post(deviceCodeUrl(base), "client_id" to clientId, "scope" to SCOPES), base)
+        return decodeAuthorization(post(deviceCodeUrl(base), "client_id" to clientId, "scope" to requestedScopes(codespaces)), base)
     }
 
     /** verification_uri 必须与登录站点同源且路径为 /login/device，默认即 https://github.com/login/device */

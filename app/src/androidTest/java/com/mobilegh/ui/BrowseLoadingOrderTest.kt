@@ -20,6 +20,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.swipe
@@ -37,6 +38,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pinch
@@ -47,6 +51,10 @@ import androidx.compose.ui.graphics.toPixelMap
 import java.util.concurrent.atomic.AtomicInteger
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.data.Net
+import com.mobilegh.data.ApiException
+import com.mobilegh.data.BatchAction
+import com.mobilegh.data.BatchTarget
+import com.mobilegh.data.IssueBatchEdit
 import com.mobilegh.data.BrowseCache
 import com.mobilegh.data.browseKey
 import com.mobilegh.data.repoGroup
@@ -56,7 +64,18 @@ import com.mobilegh.data.ContribWeek
 import com.mobilegh.data.Contributions
 import com.mobilegh.data.Repo
 import com.mobilegh.data.RepoWrite
+import com.mobilegh.data.DiscussionPage
+import com.mobilegh.data.MarketDetails
+import com.mobilegh.data.MarketItem
+import com.mobilegh.data.ProjectColor
+import com.mobilegh.data.ProjectDetail
+import com.mobilegh.data.ProjectField
+import com.mobilegh.data.ProjectItem
+import com.mobilegh.data.ProjectItemType
+import com.mobilegh.data.ProjectOption
+import com.mobilegh.data.withSingleSelect
 import com.mobilegh.data.Session
+import com.mobilegh.data.SearchType
 import com.mobilegh.data.User
 import com.mobilegh.i18n.AppLanguage
 import com.mobilegh.i18n.I18n
@@ -73,6 +92,20 @@ import com.mobilegh.ui.screens.defaultReadmeHtml
 import com.mobilegh.ui.screens.ContribState
 import com.mobilegh.ui.screens.ContributionBody
 import com.mobilegh.ui.screens.CommitsScreen
+import com.mobilegh.ui.screens.CommitConversationScreen
+import com.mobilegh.ui.screens.CommitDetailScreen
+import com.mobilegh.ui.screens.IssueCatalogScreen
+import com.mobilegh.ui.screens.IssuesScreen
+import com.mobilegh.ui.screens.SearchScreen
+import com.mobilegh.ui.screens.WatchedRepositoriesScreen
+import com.mobilegh.ui.screens.CommunityScreen
+import com.mobilegh.ui.screens.CodespacesScreen
+import com.mobilegh.ui.screens.EnterprisePoliciesScreen
+import com.mobilegh.ui.screens.OrgTeamsScreen
+import com.mobilegh.ui.screens.ProjectDetailScreen
+import com.mobilegh.ui.screens.ProjectWorkflowsScreen
+import com.mobilegh.ui.screens.MarketplaceScreen
+import com.mobilegh.ui.screens.RepositoryActivityScreen
 import com.mobilegh.ui.screens.AddToStarListsDialog
 import com.mobilegh.ui.screens.ContributorsScreen
 import com.mobilegh.ui.screens.ContributorPreview
@@ -1200,6 +1233,349 @@ class BrowseLoadingOrderTest {
         }
     }
 
+    @Test fun commitSearchOpensNativeDetailThenCommentsAndCanPost() {
+        val root = "/repos/fixture/parity/commits/123abcd"
+        val search = Screen.Search(SearchType.COMMIT, "inspect")
+        val commit = """{"sha":"123abcd","commit":{"message":"Inspect history","comment_count":0,
+            "verification":{"verified":true}},"repository":{"owner":{"login":"fixture"},"name":"parity","full_name":"fixture/parity"}}"""
+        val posted = AtomicInteger()
+        LoopbackApi { method, path, body ->
+            when {
+                path.startsWith("/search/commits?") -> 200 to """{"total_count":1,"items":[$commit]}"""
+                path == root -> 200 to commit
+                path == "/repos/fixture/parity" -> 200 to """{"name":"parity","permissions":{"pull":true}}"""
+                path == "$root/comments" && method == "POST" && "Feedback" in body -> {
+                    posted.incrementAndGet()
+                    201 to """{"id":7}"""
+                }
+                path.startsWith("$root/comments?") -> 200 to if (posted.get() == 0) "[]" else
+                    """[{"id":7,"user":{"login":"$fixtureLogin"},"body":"Feedback","path":"App.kt","line":7}]"""
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+                nav.push(search)
+            }
+            mount {
+                when (val screen = nav.top.screen) {
+                    is Screen.Search -> SearchScreen(screen.type, screen.query)
+                    is Screen.CommitDetail -> CommitDetailScreen(screen.owner, screen.name, screen.sha)
+                    is Screen.CommitConversation -> CommitConversationScreen(screen.owner, screen.name, screen.sha)
+                    else -> Unit
+                }
+            }
+            compose.waitUntil(10_000) { compose.onNodeWithText("Inspect history").isDisplayed() }
+            compose.onNodeWithText("Inspect history").performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithText("已验证").isDisplayed() }
+            compose.onNodeWithContentDescription("更多").performClick()
+            compose.onNodeWithText("提交评论 (0)").performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithContentDescription("添加评论").isDisplayed() }
+            compose.onNodeWithContentDescription("添加评论").performClick()
+            compose.onNode(hasSetTextAction()).performTextInput("Feedback")
+            compose.onNodeWithText("保存").performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithText("App.kt#L7").isDisplayed() }
+            compose.onNodeWithText("Feedback").assertIsDisplayed()
+            assertEquals(1, posted.get())
+        }
+    }
+
+    @Test fun discussionAndTopicSearchUseSeparateResultsAndNativeDestinations() {
+        val search = Screen.Search(SearchType.DISCUSSION, "compose")
+        LoopbackApi { _, path, body ->
+            when {
+                path == "/graphql" && "FindDiscussions" in body -> 200 to """{"data":{"search":{"discussionCount":1,
+                    "pageInfo":{"hasNextPage":false},"nodes":[{"number":6,"title":"Compose question","isAnswered":true,
+                    "repository":{"name":"docs","owner":{"login":"fixture"}}}]}}}"""
+                path.startsWith("/search/topics?") -> 200 to """{"total_count":1,"items":[{"name":"compose-ui","display_name":"Compose UI"}]}"""
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base; nav.push(search) }
+            mount { if (nav.top.screen == search) SearchScreen(search.type, search.query) }
+            compose.waitUntil(10_000) { compose.onNodeWithText("Compose question").isDisplayed() }
+            compose.onNodeWithText("Compose question").performClick()
+            compose.runOnIdle { assertEquals(Screen.DiscussionDetail("fixture", "docs", 6), nav.top.screen); nav.pop() }
+            compose.onNodeWithText("主题").performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithText("Compose UI").isDisplayed() }
+            compose.onNodeWithText("Compose UI").performClick()
+            compose.runOnIdle { assertEquals("compose-ui", (nav.top.screen as Screen.Search).filters.topic) }
+        }
+    }
+
+    @Test fun readOnlyMilestonesOpenScopedPullsAndNeverOfferCreation() {
+        val screen = Screen.IssueCatalog("fixture", "dates", milestones = true, pulls = true)
+        LoopbackApi { _, path, _ ->
+            when {
+                path == "/repos/fixture/dates" -> 200 to """{"permissions":{"pull":true,"push":false}}"""
+                path.contains("milestones?state=closed") -> 200 to """[{"number":9,"title":"Legacy","state":"closed","closed_issues":4}]"""
+                path.contains("milestones?state=open") -> 200 to """[{"number":11,"title":"Next","open_issues":3,"closed_issues":1}]"""
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+                nav.push(screen)
+            }
+            mount { if (nav.top.screen == screen) IssueCatalogScreen(screen.owner, screen.name, true, true) }
+            compose.waitUntil(10_000) { compose.onNodeWithText("Next").isDisplayed() }
+            compose.onNodeWithText("25% 完成，3 个开放，1 个已关闭").assertIsDisplayed()
+            compose.onNodeWithContentDescription("新建里程碑").assertDoesNotExist()
+            compose.onNodeWithText("已关闭").performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithText("Legacy").isDisplayed() }
+            compose.onNodeWithText("Legacy").performClick()
+            compose.runOnIdle {
+                val result = nav.top.screen as Screen.Issues
+                assertTrue(result.pulls)
+                assertEquals("Legacy", result.preset?.milestone)
+            }
+        }
+    }
+
+    @Test fun activityShowsRealBranchEventsAndComparesTheExactRevisions() {
+        val before = "a".repeat(40)
+        val after = "b".repeat(40)
+        val screen = Screen.RepositoryActivity("fixture", "activity")
+        LoopbackApi { _, path, _ ->
+            if (path.startsWith("/repos/fixture/activity/activity?")) 200 to """[{"id":1,"activity_type":"force_push",
+                "ref":"refs/heads/fix/demo","actor":{"login":"octo"},"before":"$before","after":"$after","timestamp":"2026-12-15T00:00:00Z"}]"""
+            else 404 to "{}"
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base; nav.push(screen) }
+            mount { if (nav.top.screen == screen) RepositoryActivityScreen(screen.owner, screen.name) }
+            compose.waitUntil(8_000) { compose.onNodeWithText("强制推送").isDisplayed() }
+            compose.onNodeWithText("fix/demo").performClick()
+            compose.waitUntil(8_000) { server.requests.any { "ref=fix%2Fdemo" in it } }
+            compose.waitUntil(8_000) { compose.onNodeWithText("比较变更").isDisplayed() }
+            compose.onNodeWithText("比较变更").performClick()
+            compose.runOnIdle { assertEquals(Screen.Compare(screen.owner, screen.name, before, after), nav.top.screen) }
+        }
+    }
+
+    @Test fun communityFilesCanOpenAnInheritedCodeOfConduct() {
+        val screen = Screen.Community("fixture", "community")
+        LoopbackApi { _, path, _ ->
+            if (path == "/repos/fixture/community/community/profile") 200 to """{"health_percentage":75,"files":{
+                "code_of_conduct_file":{"html_url":"https://github.com/fixture/.github/blob/main/CODE_OF_CONDUCT.md"},"license":null}}"""
+            else 404 to "{}"
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base; nav.push(screen) }
+            mount { if (nav.top.screen == screen) CommunityScreen(screen.owner, screen.name) }
+            compose.waitUntil(8_000) { compose.onNodeWithText("社区标准完成度 75%").isDisplayed() }
+            compose.onNodeWithText("行为准则").performClick()
+            compose.runOnIdle { assertEquals(Screen.Blob("fixture", ".github", "main/CODE_OF_CONDUCT.md"), nav.top.screen) }
+        }
+    }
+
+    @Test fun labelCreationRefreshesTheCatalogAndPreservesTheSelectedLabel() {
+        val screen = Screen.IssueCatalog("fixture", "manage-labels")
+        val created = AtomicInteger()
+        LoopbackApi { method, path, body ->
+            when {
+                path == "/repos/fixture/manage-labels" -> 200 to """{"permissions":{"push":true}}"""
+                method == "POST" && path.endsWith("/labels") && "bug/fix" in body -> {
+                    created.incrementAndGet()
+                    201 to """{"id":5,"name":"bug/fix"}"""
+                }
+                path.startsWith("/repos/fixture/manage-labels/labels?") -> 200 to if (created.get() > 0)
+                    """[{"id":5,"name":"bug/fix","color":"0969da"}]""" else "[]"
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+                nav.push(screen)
+            }
+            mount { if (nav.top.screen == screen) IssueCatalogScreen(screen.owner, screen.name, false, false) }
+            compose.waitUntil(8_000) { compose.onNodeWithContentDescription("新建标签").isDisplayed() }
+            compose.onNodeWithContentDescription("新建标签").performClick()
+            compose.onNodeWithText("名称").performTextInput("bug/fix")
+            compose.onNodeWithText("保存").performClick()
+            compose.waitUntil(8_000) { created.get() == 1 && compose.onNodeWithText("bug/fix").isDisplayed() }
+            compose.onNodeWithText("bug/fix").performClick()
+            compose.runOnIdle { assertEquals(listOf("bug/fix"), (nav.top.screen as Screen.Issues).preset?.labels) }
+        }
+    }
+
+    @Test fun issueBatchStopsOnFailureAndRetriesOnlyUnconfirmedChanges() {
+        val screen = Screen.Issues("fixture", "bulk", false)
+        val attempts = AtomicInteger()
+        LoopbackApi { method, path, body ->
+            when {
+                path == "/repos/fixture/bulk" -> 200 to """{"permissions":{"triage":true}}"""
+                path.startsWith("/repos/fixture/bulk/issues?") -> 200 to """[{"id":41,"number":41,"title":"First task"},{"id":42,"number":42,"title":"Second task"}]"""
+                method == "PATCH" && path.endsWith("/issues/41") && "closed" in body -> 200 to """{"number":41,"state":"closed"}"""
+                method == "PATCH" && path.endsWith("/issues/42") && "closed" in body -> if (attempts.incrementAndGet() == 1)
+                    422 to """{"message":"not permitted"}""" else 200 to """{"number":42,"state":"closed"}"""
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+                nav.push(screen)
+            }
+            mount { IssuesScreen(screen.owner, screen.name, screen.pulls) }
+            compose.waitUntil(10_000) { compose.onNodeWithText("Second task").isDisplayed() }
+            compose.onNodeWithContentDescription("更多").performClick()
+            compose.waitUntil(5_000) { compose.onNodeWithText("批量编辑").isDisplayed() }
+            compose.onNodeWithText("批量编辑").performClick()
+            compose.onNodeWithText("First task").performClick()
+            compose.onNodeWithText("Second task").performClick()
+            compose.onNodeWithText("已选择 2 条").assertIsDisplayed()
+            fun confirmClose() {
+                compose.onNodeWithContentDescription("更多").performClick()
+                compose.onNodeWithText("关闭所选").performClick()
+                compose.onNodeWithText("应用").performClick()
+            }
+            confirmClose()
+            compose.waitUntil(10_000) { compose.onNodeWithText("在 #42 停止", substring = true).isDisplayed() }
+            compose.onNodeWithText("关闭").performClick()
+            compose.onNodeWithText("已选择 1 条").assertIsDisplayed()
+            compose.onNodeWithText("First task").assertDoesNotExist()
+            confirmClose()
+            compose.waitUntil(8_000) { attempts.get() == 2 && compose.onNodeWithText("Issues").isDisplayed() }
+            compose.onNodeWithText("Second task").assertDoesNotExist()
+            assertEquals(1, server.requests.count { it == "PATCH /repos/fixture/bulk/issues/41" })
+        }
+    }
+
+    @Test fun addingLabelsToSelectedPullsPreservesUnrelatedLabels() {
+        val screen = Screen.Issues("fixture", "bulk-pulls", true)
+        val applied = AtomicInteger()
+        LoopbackApi { method, path, body ->
+            when {
+                path == "/repos/fixture/bulk-pulls" -> 200 to """{"permissions":{"push":true}}"""
+                path.startsWith("/repos/fixture/bulk-pulls/pulls?") -> 200 to """[{"id":46,"number":46,"title":"Fix card","labels":[{"name":"existing"}]}]"""
+                path.startsWith("/repos/fixture/bulk-pulls/labels?") -> 200 to """[{"name":"mobile"}]"""
+                method == "POST" && path.endsWith("/issues/46/labels") && "mobile" in body -> {
+                    applied.incrementAndGet()
+                    200 to """[{"name":"existing"},{"name":"mobile"}]"""
+                }
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+                nav.push(screen)
+            }
+            mount { IssuesScreen(screen.owner, screen.name, screen.pulls) }
+            compose.waitUntil(10_000) { compose.onNodeWithText("Fix card").isDisplayed() }
+            compose.onNodeWithContentDescription("更多").performClick()
+            compose.waitUntil(5_000) { compose.onNodeWithText("批量编辑").isDisplayed() }
+            compose.onNodeWithText("批量编辑").performClick()
+            compose.onNodeWithText("选择已加载的 1 条").performClick()
+            compose.onNodeWithContentDescription("更多").performClick()
+            compose.onNodeWithText("添加标签").performClick()
+            compose.waitUntil(5_000) { compose.onNodeWithText("mobile").isDisplayed() }
+            compose.onNodeWithText("确定").assertIsNotEnabled()
+            compose.onNodeWithText("mobile").performClick()
+            compose.onNodeWithText("确定").performClick()
+            assertEquals(0, applied.get())
+            compose.onNodeWithText("应用").performClick()
+            compose.waitUntil(8_000) { applied.get() == 1 && compose.onNodeWithText("Pull Requests").isDisplayed() }
+            assertFalse(server.requests.any { it.startsWith("PUT ") })
+        }
+    }
+
+    @Test fun missingLabelIsOnlyAcceptedAfterCheckingTheActualIssue() {
+        LoopbackApi { method, path, _ ->
+            when {
+                method == "GET" && path.endsWith("/issues/61") -> 200 to """{"number":61,"labels":[{"name":"keep"}]}"""
+                method == "GET" && path.endsWith("/issues/62") -> 200 to """{"number":62,"labels":[{"name":"target"}]}"""
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+            }
+            val edit = IssueBatchEdit(BatchAction.RemoveLabel, listOf("target"))
+            kotlinx.coroutines.runBlocking {
+                edit.apply("fixture", "bulk-missing", false, BatchTarget(61, "open", false))
+                val failure = runCatching { edit.apply("fixture", "bulk-missing", false, BatchTarget(62, "open", false)) }.exceptionOrNull()
+                assertEquals(404, (failure as? ApiException)?.code)
+            }
+            assertEquals(2, server.requests.count { it.startsWith("DELETE ") && it.endsWith("/labels/target") })
+            assertEquals(2, server.requests.count { it.startsWith("GET /repos/fixture/bulk-missing/issues/") })
+        }
+    }
+
+    @Test fun readOnlyRepositoryNeverOffersBulkEditing() {
+        val screen = Screen.Issues("fixture", "bulk-readonly", false)
+        LoopbackApi { _, path, _ ->
+            when {
+                path == "/repos/fixture/bulk-readonly" -> 200 to """{"permissions":{"pull":true}}"""
+                path.startsWith("/repos/fixture/bulk-readonly/issues?") -> 200 to """[{"id":51,"number":51,"title":"Read only"}]"""
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+                nav.push(screen)
+            }
+            mount { IssuesScreen(screen.owner, screen.name, screen.pulls) }
+            compose.waitUntil(10_000) { compose.onNodeWithText("Read only").isDisplayed() }
+            compose.onNodeWithContentDescription("更多").performClick()
+            compose.onNodeWithText("管理标签").assertIsDisplayed()
+            compose.onNodeWithText("批量编辑").assertDoesNotExist()
+        }
+    }
+
+    @Test fun watchedRepositoriesCanUnwatchAndRestore() {
+        LoopbackApi { method, path, _ ->
+            when {
+                path.startsWith("/user/subscriptions?") -> 200 to """[{"id":31,"name":"watched","full_name":"fixture/watched","owner":{"login":"fixture"}}]"""
+                path == "/repos/fixture/watched/subscription" && method == "DELETE" -> 204 to ""
+                path == "/repos/fixture/watched/subscription" && method == "PUT" -> 200 to """{"subscribed":true,"ignored":false}"""
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+                nav.push(Screen.WatchedRepositories)
+            }
+            mount { WatchedRepositoriesScreen() }
+            compose.waitUntil(10_000) { compose.onNodeWithText("取消订阅").isDisplayed() }
+            compose.onNodeWithText("取消订阅").performClick()
+            compose.onAllNodesWithText("取消订阅").onLast().performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithText("恢复订阅").isDisplayed() }
+            compose.onNodeWithText("恢复订阅").performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithText("取消订阅").isDisplayed() }
+            assertEquals(1, server.requests.count { it == "DELETE /repos/fixture/watched/subscription" })
+            assertEquals(1, server.requests.count { it == "PUT /repos/fixture/watched/subscription" })
+        }
+    }
+
+    @Test fun pullHistoryIncludesCommitsAfterTheFirstHundred() {
+        val screen = Screen.PullCommits("fixture", "large-pr", 13)
+        val commits = (1..100).joinToString(",", "[", "]") { index ->
+            """{"sha":"${index.toString(16).padStart(40, '0')}","commit":{"message":"Change $index"}}"""
+        }
+        LoopbackApi { _, path, _ ->
+            when {
+                path.endsWith("/commits?per_page=100&page=1") -> 200 to commits
+                path.endsWith("/commits?per_page=100&page=2") -> 200 to """[{"sha":"abcdef0","commit":{"message":"Latest change"}}]"""
+                else -> 200 to "[]"
+            }
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base; nav.push(screen) }
+            mount { if (nav.top.screen == screen) CommitsScreen(screen.owner, screen.name, null, null, pullNumber = screen.number) }
+            compose.waitUntil(10_000) { compose.onNodeWithText("Latest change").isDisplayed() }
+            compose.onNodeWithText("提交 (101)").assertIsDisplayed()
+            compose.onNodeWithText("列表").performClick()
+            compose.onNodeWithText("Latest change").performClick()
+            compose.runOnIdle { assertEquals(Screen.CommitDetail(screen.owner, screen.name, "abcdef0"), nav.top.screen) }
+            assertEquals(2, server.requests.count { "/pulls/13/commits?" in it })
+        }
+    }
+
     @Test fun commitHistoryStartsWithGraphAndKeepsItsPageWhenSwitchingViews() {
         val root = "/repos/history/graph"
         val history = Screen.Commits("history", "graph", "main")
@@ -1211,7 +1587,8 @@ class BrowseLoadingOrderTest {
                     """[{"name":"v1.0","commit":{"sha":"1122334"}}]"""
                 } else """[{"name":"v1.1.0-rc.2","commit":{"sha":"abcdef0"}},$otherTags]"""
                 "$root/commits" -> 200 to if ("sha=topic" in path) {
-                    """[{"sha":"1234567","commit":{"message":"Topic only"}}]"""
+                    """[{"sha":"1234567","commit":{"message":"Topic only","author":{"name":"octocat"}},"parents":[{"sha":"1111111"}]},
+                        {"sha":"1111111","commit":{"message":"Earlier change","author":{"name":"小明"}}}]"""
                 } else """[
                     {"sha":"abcdef0","commit":{"message":"Merge topic","author":{"name":"mona","date":"2026-12-14T01:00:00Z"}},"parents":[{"sha":"ffe1207"},{"sha":"1234567"}]},
                     {"sha":"1234567","commit":{"message":"Sample change","author":{"name":"octocat","date":"2026-12-13T01:00:00Z"}},"parents":[{"sha":"1122334"}]},
@@ -1249,6 +1626,13 @@ class BrowseLoadingOrderTest {
             compose.onAllNodesWithText("main").onFirst().performClick()
             compose.onAllNodesWithText("topic").onLast().performClick()
             compose.waitUntil(5_000) { compose.onNodeWithText("Topic only").isDisplayed() }
+            val title = compose.onNodeWithText("Topic only", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            val initial = compose.onNodeWithText("O", useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue(initial.right < title.left)
+            compose.onNodeWithText("小", useUnmergedTree = true).assertIsDisplayed()
+            compose.onNodeWithText("列表").performClick()
+            compose.onNodeWithText("O", useUnmergedTree = true).assertDoesNotExist()
+            compose.onNodeWithText("Earlier change").assertIsDisplayed()
             assertEquals(2, server.requests.count { it.startsWith("GET $root/commits?") })
         }
     }
@@ -1614,6 +1998,215 @@ class BrowseLoadingOrderTest {
             }
             assertEquals(1, server.requests.count { it == "GET $path" })
             assertEquals(2, server.requests.count { it.startsWith("GET $path/comments?") })
+        }
+    }
+
+    private fun openAsFixture(server: LoopbackApi, target: Screen) = compose.runOnUiThread {
+        Net.apiProxy = server.base
+        Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+        nav.push(target)
+    }
+
+    @Test fun codespaceDetailsCheckRemoteStateAndRequireDeletionConfirmation() {
+        val record = """{"id":17,"name":"blue-sky-17","display_name":"Fixture workspace","owner":{"login":"$fixtureLogin"},
+            "repository":{"full_name":"octo/mobile"},"state":"Available","git_status":{"ref":"feature/ui","has_uncommitted_changes":true}}"""
+        LoopbackApi { method, path, _ ->
+            when {
+                method != "GET" -> 403 to "{}"
+                path.startsWith("/user/codespaces?") -> 200 to """{"total_count":1,"codespaces":[$record]}"""
+                path == "/user/codespaces/blue-sky-17" -> 200 to record
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            openAsFixture(server, Screen.Codespaces())
+            mount { CodespacesScreen(null, null, null) }
+            compose.waitUntil(10_000) { compose.onNodeWithText("Fixture workspace").isDisplayed() }
+            compose.onNodeWithText("Fixture workspace").performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithText("有未提交或未推送的更改").isDisplayed() }
+            compose.onNodeWithText("删除").performClick()
+            compose.onNodeWithText("删除工作区？").assertIsDisplayed()
+            compose.onAllNodesWithText("删除").onLast().assertIsNotEnabled()
+            assertTrue(server.requests.none { it.startsWith("DELETE") })
+        }
+    }
+
+    @Test fun cachedMarketplaceActionLinksToTheNativeRepository() {
+        val listing = MarketItem("Example build", "build-fixture", "Compile a project", null, true)
+        val action = MarketDetails(listing, "octo", "octo/build", "<p>Build example</p>", listOf("Build"),
+            listOf("v4", "v3"), "octo/build@", emptyList(), emptyList(), null, 3)
+        val target = Screen.Marketplace(true, slug = listing.slug)
+        compose.runOnUiThread {
+            nav.push(target)
+            BrowseCache.slot<MarketDetails>("marketplace", "market:true:${listing.slug}")!!.save(action)
+        }
+        mount { if (nav.top.screen == target) MarketplaceScreen(true, "", listing.slug) }
+        compose.waitUntil(10_000) { compose.onNodeWithText("复制用法").isDisplayed() }
+        compose.onNodeWithText("v4").performClick()
+        compose.onNodeWithText("v3").performClick()
+        compose.onNodeWithText("v3").assertIsDisplayed()
+        compose.onNodeWithText("octo/build").performClick()
+        compose.runOnIdle { assertEquals(Screen.Repo("octo", "build"), nav.top.screen) }
+    }
+
+    @Test fun inlineCommitCommentPostsTheRealDiffPosition() {
+        val root = "/repos/octo/diff/commits/abc1234"
+        val commit = """{"sha":"abc1234","files":[{"filename":"Main.kt","additions":1,"deletions":1,"changes":2,
+            "patch":"@@ -10 +10 @@\n-oldValue\n+newValue"}]}"""
+        val writes = AtomicInteger()
+        LoopbackApi { method, path, _ ->
+            when {
+                path == "/repos/octo/diff" -> 200 to """{"name":"diff","permissions":{"pull":true}}"""
+                path == root -> 200 to commit
+                path == "$root/comments" && method == "POST" -> {
+                    writes.incrementAndGet()
+                    201 to """{"id":41}"""
+                }
+                path.startsWith("$root/comments?") -> 200 to if (writes.get() == 0) "[]" else
+                    """[{"id":41,"path":"Main.kt","line":10,"body":"Inline feedback","user":{"login":"$fixtureLogin"}}]"""
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            openAsFixture(server, Screen.CommitConversation("octo", "diff", "abc1234"))
+            mount { CommitConversationScreen("octo", "diff", "abc1234") }
+            compose.waitUntil(10_000) { compose.onNodeWithContentDescription("添加行内评论").isDisplayed() }
+            compose.onNodeWithContentDescription("添加行内评论").performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithText("Main.kt").isDisplayed() }
+            compose.onNodeWithText("Main.kt").performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithText("newValue").isDisplayed() }
+            compose.onNodeWithText("newValue").performClick()
+            compose.onNode(hasSetTextAction()).performTextInput("Inline feedback")
+            compose.onNodeWithText("保存").performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithText("Main.kt#L10").isDisplayed() }
+            val request = server.requestBodies.single { it.startsWith("POST $root/comments ") }
+            assertTrue(request.contains("\"position\":2"))
+            assertTrue(request.contains("\"path\":\"Main.kt\""))
+        }
+    }
+
+    @Test fun orgTeamsOpenMembersAndInheritedRolesAreReadOnly() {
+        val team = """"name":"Mobile team","slug":"mobile","privacy":"VISIBLE""""
+        val page = """"totalCount":1,"pageInfo":{"hasNextPage":false}"""
+        LoopbackApi { _, path, body ->
+            val child = body.contains("CHILD_TEAM")
+            val login = if (child) "inherited-user" else "direct-user"
+            val rows = when {
+                body.contains("query OrgTeams") -> """"viewerCanCreateTeams":true,"teams":{$page,"nodes":[{$team}]}"""
+                body.contains("query OrgTeamMembers") -> """"team":{$team,"viewerCanAdminister":true,"members":{$page,
+                    "edges":[{"role":"MEMBER","node":{"login":"$login"}}]}}"""
+                else -> null
+            }
+            if (path == "/graphql" && rows != null) 200 to """{"data":{"viewer":{"login":"$fixtureLogin"},"organization":{"login":"octo",$rows}}}"""
+            else 404 to "{}"
+        }.use { server ->
+            openAsFixture(server, Screen.OrgTeams("octo"))
+            mount {
+                val target = nav.top.screen as Screen.OrgTeams
+                androidx.compose.runtime.key(target) { OrgTeamsScreen(target.org, target.slug) }
+            }
+            compose.waitUntil(10_000) { compose.onNodeWithText("Mobile team").isDisplayed() }
+            compose.onNodeWithText("Mobile team").performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithText("添加成员").isDisplayed() }
+            compose.onNodeWithText("子团队成员").performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithText("只读").isDisplayed() }
+            compose.onNodeWithText("添加成员").assertDoesNotExist()
+            assertTrue(server.requestBodies.any { it.contains("CHILD_TEAM") })
+        }
+    }
+
+    @Test fun insufficientEnterpriseScopeDoesNotRequestPolicies() {
+        LoopbackApi { _, _, _ -> 403 to "{}" }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin), scopes = setOf("repo"))
+                nav.push(Screen.EnterprisePolicies("octo"))
+            }
+            mount { EnterprisePoliciesScreen("octo") }
+            compose.onNodeWithText("当前令牌缺少 admin:enterprise 权限").assertIsDisplayed()
+            assertTrue(server.requests.none { it.contains("/enterprises/") })
+        }
+    }
+
+    @Test fun transferChecksBothRepositoriesAndNavigatesToTheNewIssueNumber() {
+        val source = Screen.IssueDetail("octo", "old", 7, false)
+        val issue = "/repos/octo/old/issues/7"
+        val attributes = """"visibility":"PUBLIC","viewerPermission":"WRITE","isArchived":false,"isDisabled":false,"hasIssuesEnabled":true"""
+        LoopbackApi { _, path, body ->
+            when {
+                path == issue -> 200 to """{"id":71,"number":7,"node_id":"issue7","title":"Move this","state":"open"}"""
+                path == "/repos/octo/old" -> 200 to """{"name":"old","owner":{"login":"octo"},"permissions":{"push":true}}"""
+                path.startsWith("$issue/") -> 200 to "[]"
+                path == "/graphql" && body.contains("TransferTargets") -> 200 to """{"data":{
+                    "source":{"id":"src","nameWithOwner":"octo/old","issue":{"id":"issue7","state":"OPEN"},$attributes},
+                    "target":{"id":"dst","nameWithOwner":"octo/new",$attributes}}}"""
+                path == "/graphql" && body.contains("MoveIssue") -> 200 to """{"data":{"transferIssue":{"issue":{"number":25,"repository":{"id":"dst","nameWithOwner":"octo/new"}}}}}"""
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            openAsFixture(server, source)
+            mount { if (nav.top.screen == source) IssueDetailScreen("octo", "old", 7, false) }
+            compose.waitUntil(10_000) { compose.onNodeWithText("Move this").isDisplayed() }
+            compose.onAllNodesWithContentDescription("更多").onLast().performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithText("转移 Issue").isDisplayed() }
+            compose.onNodeWithText("转移 Issue").performClick()
+            compose.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextInput("new")
+            compose.onNodeWithText("下一步").performClick()
+            assertTrue(server.requestBodies.none { it.contains("MoveIssue") })
+            compose.onNodeWithText("确认转移").performClick()
+            compose.waitUntil(10_000) { compose.runOnIdle { nav.top.screen == Screen.IssueDetail("octo", "new", 25, false) } }
+            assertEquals(1, server.requestBodies.count { it.contains("MoveIssue") })
+        }
+    }
+
+    @Test fun projectRoadmapAndLocalRuleOnlyWriteAfterPreviewConfirmation() {
+        val id = "fixture-project-${System.nanoTime()}"
+        val options = listOf(ProjectOption("from", "Waiting", ProjectColor.Gray), ProjectOption("to", "Done", ProjectColor.Green))
+        val status = ProjectField("field", "Status", "SINGLE_SELECT", options)
+        val task = ProjectItem("task", ProjectItemType.Issue, false, "Scheduled change", state = "CLOSED", stateReason = "COMPLETED")
+            .withSingleSelect(status, options[0])
+        val detail = ProjectDetail(id, 7, "Release plan", null, false, "", true,
+            listOf(status, ProjectField("start", "Start", "DATE"), ProjectField("end", "End", "DATE")),
+            emptyList(), DiscussionPage(listOf(task, task.copy(id = "second-task", title = "Other change")), null, false, 2))
+        val attempts = AtomicInteger()
+        LoopbackApi { _, _, body ->
+            val taskId = if (body.contains("second-task")) "second-task" else "task"
+            when {
+                body.contains("query ProjectWorkflows") -> 200 to """{"data":{"node":{"id":"$id","viewerCanUpdate":true,"closed":false,
+                    "fields":{"nodes":[{"name":"Status","id":"field","options":[{"id":"from","name":"Waiting"},{"id":"to","name":"Done"}]}]},
+                    "workflows":{"nodes":[{"id":"actual","name":"Auto-close","enabled":true}],"pageInfo":{"hasNextPage":false}}}}}"""
+                body.contains("query CheckRuleItem") -> 200 to """{"data":{"node":{"id":"$taskId","isArchived":false,"project":{"id":"$id","closed":false,"viewerCanUpdate":true},
+                    "content":{"__typename":"Issue","issueState":"CLOSED","stateReason":"COMPLETED"},
+                    "fieldValues":{"nodes":[{"optionId":"from","field":{"id":"field"}}]}}}}"""
+                body.contains("mutation ApplyRule") && taskId == "second-task" && attempts.incrementAndGet() == 1 ->
+                    200 to """{"data":null,"errors":[{"message":"Fixture conflict"}]}"""
+                body.contains("mutation ApplyRule") -> 200 to """{"data":{"updateProjectV2ItemFieldValue":{"projectV2Item":{"id":"$taskId",
+                    "fieldValues":{"nodes":[{"optionId":"to","field":{"id":"field"}}]}}}}}"""
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            openAsFixture(server, Screen.ProjectDetail(id, detail.title))
+            mount {
+                if (nav.top.screen is Screen.ProjectWorkflows) ProjectWorkflowsScreen(id, detail.title)
+                else ProjectDetailScreen(id, detail.title) { detail }
+            }
+            compose.waitUntil(10_000) { compose.onNodeWithText("路线图").isDisplayed() }
+            compose.onNodeWithText("路线图").performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithText("未排期").isDisplayed() }
+            compose.onAllNodesWithContentDescription("更多").onLast().performClick()
+            compose.onNodeWithText("自动化规则").performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithText("Auto-close").isDisplayed() }
+            compose.onNodeWithText("设置规则").performClick()
+            compose.onNodeWithText("启用预览").performClick()
+            compose.runOnIdle { nav.pop() }
+            compose.waitUntil(10_000) { compose.onNodeWithText("本机规则匹配 2 项，查看").isDisplayed() }
+            compose.onNodeWithText("本机规则匹配 2 项，查看").performClick()
+            assertTrue(server.requestBodies.none { it.contains("mutation") })
+            compose.onNodeWithText("应用到 2 项").performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithText("Fixture conflict", substring = true).isDisplayed() }
+            compose.onNodeWithText("应用到 1 项").performClick()
+            compose.waitUntil(10_000) { !compose.onNodeWithText("确认更新项目字段").isDisplayed() }
+            compose.onNodeWithText("本机规则匹配 1 项，查看").assertDoesNotExist()
+            assertEquals(1, server.requestBodies.count { it.contains("mutation ApplyRule") && !it.contains("second-task") })
+            assertEquals(2, attempts.get())
         }
     }
 

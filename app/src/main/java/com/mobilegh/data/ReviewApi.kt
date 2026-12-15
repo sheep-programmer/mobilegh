@@ -1,5 +1,8 @@
 package com.mobilegh.data
 
+import com.mobilegh.i18n.tr
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -16,6 +19,39 @@ data class PendingReview(val id: Long, val commentCount: Int)
  * - 放弃：DELETE /pulls/{n}/reviews/{id}
  */
 object ReviewApi {
+    internal fun teamSlug(owner: String, input: String): String? {
+        val value = input.trim().removePrefix("@")
+        if ('/' in value && !value.substringBefore('/').equals(owner, true)) return null
+        return value.substringAfter('/').lowercase().takeIf { it.matches(Regex("[a-z0-9][a-z0-9_-]{0,99}")) }
+    }
+
+    internal suspend fun teams(owner: String, name: String, force: Boolean): List<ReviewTeam> =
+        GitHub.collectPages(100, 10) { page ->
+            Api.get<List<ReviewTeam>>("${CodeReading.repoPath(owner, name)}/teams?per_page=100&page=$page", force)
+        }.distinctBy { it.slug }
+
+    internal suspend fun requestTeam(owner: String, name: String, number: Int, slug: String, add: Boolean) {
+        require(number > 0 && teamSlug(owner, slug) == slug)
+        val path = "${CodeReading.repoPath(owner, name)}/pulls/$number/requested_reviewers"
+        Api.exec(if (add) "POST" else "DELETE", path, buildJsonObject {
+            put("team_reviewers", JsonArray(listOf(JsonPrimitive(slug))))
+        })
+        RepoWrite.changed(owner, name, RepoWrite.ISSUES)
+    }
+
+    internal fun canDismiss(review: Review, write: Boolean, open: Boolean): Boolean =
+        write && open && review.id > 0 && (review.state == "APPROVED" || review.state == "CHANGES_REQUESTED")
+
+    internal suspend fun dismiss(owner: String, name: String, number: Int, review: Review, message: String) {
+        require(number > 0 && review.id > 0 && message.isNotBlank())
+        val path = "${CodeReading.repoPath(owner, name)}/pulls/$number/reviews/${review.id}/dismissals"
+        val result = Api.send<Review>("PUT", path, buildJsonObject { put("message", message.trim()) })
+        if (result.id != review.id || result.state != "DISMISSED") {
+            throw ApiException(502, tr("GitHub 未确认审查已驳回，请刷新后查看"))
+        }
+        RepoWrite.changed(owner, name, RepoWrite.ISSUES)
+    }
+
     /** GitHub 接受的审查结论 */
     val EVENTS = setOf("APPROVE", "REQUEST_CHANGES", "COMMENT")
 

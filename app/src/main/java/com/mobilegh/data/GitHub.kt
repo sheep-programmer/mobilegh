@@ -621,8 +621,14 @@ object GitHub {
             .also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
     suspend fun pullFiles(o: String, n: String, num: Int, page: Int, force: Boolean = false) = Api.get<List<CommitFile>>("${r(o, n)}/pulls/$num/files?per_page=50&page=$page", force)
     suspend fun pullCommits(o: String, n: String, num: Int, force: Boolean = false) =
-        Api.get<List<Commit>>("${r(o, n)}/pulls/$num/commits?per_page=100", force)
-    suspend fun pullReviews(o: String, n: String, num: Int, force: Boolean) = Api.get<List<Review>>("${r(o, n)}/pulls/$num/reviews?per_page=100", force, Api.FULL)
+        collectPages(100, 3) { page ->
+            Api.get<List<Commit>>("${r(o, n)}/pulls/$num/commits?per_page=100&page=$page", force)
+        }.distinctBy { it.sha }
+
+    suspend fun pullReviews(o: String, n: String, num: Int, force: Boolean) =
+        collectPages(100, MAX_COMMENT_PAGES) { page ->
+            Api.get<List<Review>>("${r(o, n)}/pulls/$num/reviews?per_page=100&page=$page", force, Api.FULL)
+        }.distinctBy { it.id }
     suspend fun addComment(o: String, n: String, num: Int, body: String) =
         Api.send<Comment>("POST", "${r(o, n)}/issues/$num/comments", buildJsonObject { put("body", body) })
             .also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
@@ -976,7 +982,9 @@ object GitHub {
     suspend fun repoAssignees(o: String, n: String) = collectPages(CANDIDATE_PAGE, CANDIDATE_MAX_PAGES) { p ->
         Api.get<List<Assignable>>("${r(o, n)}/assignees?per_page=$CANDIDATE_PAGE&page=$p", true)
     }
-    suspend fun repoMilestones(o: String, n: String) = Api.get<List<Milestone>>("${r(o, n)}/milestones?state=open&per_page=100", true)
+    suspend fun repoMilestones(o: String, n: String) = collectPages(IssueCatalog.PAGE, CANDIDATE_MAX_PAGES) { page ->
+        IssueCatalog.milestones(o, n, closed = false, page = page, force = true)
+    }
     suspend fun setLabels(o: String, n: String, num: Int, names: List<String>) =
         Api.exec("PUT", "${r(o, n)}/issues/$num/labels", buildJsonObject { put("labels", JsonArray(names.map { JsonPrimitive(it) })) })
             .also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }

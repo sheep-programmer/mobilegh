@@ -1,5 +1,8 @@
 package com.mobilegh.data
 
+import com.mobilegh.nav.Links
+import com.mobilegh.nav.Screen
+import com.mobilegh.i18n.tr
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -7,14 +10,36 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.put
-import java.time.LocalDate
-import java.time.format.DateTimeFormatter
-import java.time.format.DateTimeParseException
 
 // ======================= 模型 =======================
 
 /** 项目列表的归属：用户、组织或仓库（仓库列出的是关联到该仓库的项目） */
 enum class ProjectOwnerKind { User, Org, Repo }
+
+internal data class ProjectItemRef(val owner: String, val name: String, val number: Int) {
+    val reference: String get() = "$owner/$name#$number"
+}
+
+private val projectShortRef = Regex("""([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9_.-]{1,100})#([0-9]+)""")
+private val projectNumber = Regex("""#?[0-9]+""")
+
+internal fun isProjectNumber(input: String) = projectNumber.matches(input.trim())
+
+internal fun parseProjectItemRef(input: String, repository: String = "", apiHost: String = "api.github.com"): ProjectItemRef? {
+    val raw = input.trim()
+    val short = if (isProjectNumber(raw)) "${repository.trim()}#${raw.removePrefix("#")}" else raw
+    projectShortRef.matchEntire(short)?.let { match ->
+        val (owner, name, digits) = match.destructured
+        if (name == "." || name == "..") return null
+        val number = digits.toIntOrNull()?.takeIf { it > 0 } ?: return null
+        return ProjectItemRef(owner, name, number)
+    }
+    return when (val target = Links.fromInput(raw, apiHost)) {
+        is Screen.IssueDetail -> ProjectItemRef(target.owner, target.name, target.number)
+        is Screen.PullFiles -> ProjectItemRef(target.owner, target.name, target.number)
+        else -> null
+    }?.takeIf { it.number > 0 }
+}
 
 /** GitHub ProjectV2SingleSelectFieldOptionColor；界面再映射到 Gh.c 令牌 */
 enum class ProjectColor {
@@ -76,8 +101,8 @@ enum class ProjectLayout {
 
     companion object {
         fun of(name: String?): ProjectLayout = when (name) {
-            "BOARD_LAYOUT" -> Board
-            "ROADMAP_LAYOUT" -> Roadmap
+            "BOARD_LAYOUT", "BOARD" -> Board
+            "ROADMAP_LAYOUT", "ROADMAP" -> Roadmap
             else -> Table
         }
     }
@@ -250,13 +275,8 @@ fun normalizeProjectFieldInput(field: ProjectField, raw: String): String? {
                 ?: throw IllegalArgumentException("${field.name} 必须是有效数字")
             number.stripTrailingZeros().toPlainString()
         }
-        ProjectValueKind.Date -> {
-            try {
-                LocalDate.parse(value, DateTimeFormatter.ISO_LOCAL_DATE).toString()
-            } catch (_: DateTimeParseException) {
-                throw IllegalArgumentException("${field.name} 必须使用 YYYY-MM-DD")
-            }
-        }
+        ProjectValueKind.Date -> parseProjectDate(value)?.toString()
+            ?: throw IllegalArgumentException(tr("请输入有效日期 YYYY-MM-DD"))
         else -> throw IllegalArgumentException("${field.name} 不支持编辑")
     }
 }
@@ -423,8 +443,9 @@ open class ProjectsClient(
             put("value", fieldValue)
         }
         val r = write(UPDATE_MUTATION, mapOf("input" to input))
-        r.data.obj("updateProjectV2ItemFieldValue")?.obj("projectV2Item")?.str("id")
-            ?: throw r.failure("GitHub 未确认字段已修改；请刷新检查")
+        if (r.data.obj("updateProjectV2ItemFieldValue")?.obj("projectV2Item")?.str("id") != itemId) {
+            throw r.failure(tr("GitHub 未确认字段已修改；请刷新检查"))
+        }
     }
 
     private suspend fun clearFieldValue(projectId: String, itemId: String, fieldId: String) {
@@ -434,14 +455,34 @@ open class ProjectsClient(
             put("fieldId", fieldId)
         }
         val r = write(CLEAR_MUTATION, mapOf("input" to input))
-        r.data.obj("clearProjectV2ItemFieldValue")?.obj("projectV2Item")?.str("id")
-            ?: throw r.failure("GitHub 未确认字段已修改；请刷新检查")
+        if (r.data.obj("clearProjectV2ItemFieldValue")?.obj("projectV2Item")?.str("id") != itemId) {
+            throw r.failure(tr("GitHub 未确认字段已修改；请刷新检查"))
+        }
     }
 
     suspend fun delete(projectId: String, itemId: String) {
         val input = buildJsonObject { put("projectId", projectId); put("itemId", itemId) }
         val r = write(DELETE_MUTATION, mapOf("input" to input))
-        r.data.obj("deleteProjectV2Item")?.str("deletedItemId") ?: throw r.failure("GitHub 未确认条目已移除；请刷新检查")
+        if (r.data.obj("deleteProjectV2Item")?.str("deletedItemId") != itemId) {
+            throw r.failure("GitHub 未确认条目已移除；请刷新检查")
+        }
+    }
+
+    internal suspend fun resolveContentId(ref: ProjectItemRef): String {
+        val result = read(CONTENT_QUERY, mapOf("owner" to ref.owner, "name" to ref.name, "number" to ref.number))
+        return result.data.obj("repository")?.obj("issueOrPullRequest")?.str("id")?.takeIf { it.isNotBlank() }
+            ?: throw result.failure(tr("未找到该 Issue 或 PR，或当前账号无权访问"))
+    }
+
+    internal suspend fun addExisting(projectId: String, contentId: String): ProjectItem {
+        val input = buildJsonObject {
+            put("projectId", projectId)
+            put("contentId", contentId)
+        }
+        val result = write(ADD_EXISTING_MUTATION, mapOf("input" to input))
+        val node = result.data.obj("addProjectV2ItemById")?.obj("item")
+            ?: throw result.failure(tr("GitHub 未确认条目已添加，请刷新检查"))
+        return parseItem(node)
     }
 
     suspend fun addDraft(projectId: String, title: String, body: String): ProjectItem {
@@ -606,7 +647,7 @@ open class ProjectsClient(
                 ... on PullRequest { number title url prState: state isDraft merged repository { nameWithOwner } }
                 ... on DraftIssue { title body }
             }
-            fieldValues(first: 20) { nodes {
+            fieldValues(first: 50) { nodes {
                 __typename
                 ... on ProjectV2ItemFieldSingleSelectValue { name optionId $VALUE_FIELD }
                 ... on ProjectV2ItemFieldTextValue { text $VALUE_FIELD }
@@ -643,6 +684,18 @@ open class ProjectsClient(
         private const val CLEAR_MUTATION = """
             mutation ClearProjectItemField(${'$'}input: ClearProjectV2ItemFieldValueInput!) {
                 clearProjectV2ItemFieldValue(input: ${'$'}input) { projectV2Item { id } }
+            }
+        """
+        private const val CONTENT_QUERY = """
+            query ProjectContent(${'$'}owner: String!, ${'$'}name: String!, ${'$'}number: Int!) {
+                repository(owner: ${'$'}owner, name: ${'$'}name) {
+                    issueOrPullRequest(number: ${'$'}number) { ... on Issue { id } ... on PullRequest { id } }
+                }
+            }
+        """
+        private const val ADD_EXISTING_MUTATION = """
+            mutation AddExistingProjectItem(${'$'}input: AddProjectV2ItemByIdInput!) {
+                addProjectV2ItemById(input: ${'$'}input) { item { $ITEM_FIELDS } }
             }
         """
         private const val DELETE_MUTATION = """

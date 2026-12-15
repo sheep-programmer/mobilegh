@@ -238,6 +238,8 @@ fun homeShortcuts(
     onSettings: () -> Unit = {},
     onInvitations: () -> Unit = {},
     invitationsCount: Int? = null,
+    onCodespaces: () -> Unit = {},
+    onMarketplace: () -> Unit = {},
 ): List<HomeShortcut> {
     val g = Gh.c
     return listOf(
@@ -256,6 +258,8 @@ fun homeShortcuts(
         HomeShortcut(R.drawable.oc_pencil, tr("草稿"), g.attention, onDrafts, BuiltinShortcut.Drafts.id),
         HomeShortcut(R.drawable.oc_gear, tr("设置"), g.fgMuted, onSettings, BuiltinShortcut.Settings.id),
         HomeShortcut(R.drawable.oc_mail, tr("待处理邀请"), g.done, onInvitations, BuiltinShortcut.Invitations.id, count = invitationsCount),
+        HomeShortcut(R.drawable.oc_code_square, "Codespaces", g.accent, onCodespaces, BuiltinShortcut.Codespaces.id),
+        HomeShortcut(R.drawable.oc_apps, "Marketplace", g.done, onMarketplace, BuiltinShortcut.Marketplace.id),
     )
 }
 

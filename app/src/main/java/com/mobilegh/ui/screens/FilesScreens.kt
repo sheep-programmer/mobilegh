@@ -57,6 +57,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.data.GitHub
+import com.mobilegh.data.Branch
+import com.mobilegh.data.Repo
+import com.mobilegh.data.canRenameBranch
+import com.mobilegh.data.canSyncFork
+import com.mobilegh.nav.sameAccount
 import com.mobilegh.data.Api
 import com.mobilegh.data.BrowseCache
 import com.mobilegh.data.Net
@@ -897,6 +902,7 @@ private fun JumpToLineDialog(total: Int, onDismiss: () -> Unit, onJump: (Int) ->
 @Composable
 fun BranchesScreen(owner: String, name: String) {
     val nav = LocalNav.current
+    val entry = LocalEntry.current
     val ctx = rememberCtx()
     val g = Gh.c
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -904,7 +910,11 @@ fun BranchesScreen(owner: String, name: String) {
     val repo = rememberRepoInfo(owner, name)
     val branches = rememberBrowsePager("branches", repoGroup(owner, name), 100) { p, f -> GitHub.branches(owner, name, p, f) }
     val tags = rememberBrowsePager("tags", repoGroup(owner, name), 100) { p, f -> GitHub.tags(owner, name, p, f) }
-    OnRepoChanged(owner, name) { branches.refresh(); tags.refresh() }
+    OnRepoChanged(owner, name) {
+        repo.refresh()
+        branches.refresh()
+        tags.refresh()
+    }
     // 筛选只作用于已加载的条目：有关键词时把剩余页全部读完，否则结果会漏掉后面页的分支。
     // 出错后不自动重试（error 不为空时跳过），避免失败的请求被循环触发。
     LaunchedEffect(q, branches.canLoadMore) { if (q.isNotBlank() && branches.canLoadMore && branches.error == null) branches.loadAll() }
@@ -913,6 +923,8 @@ fun BranchesScreen(owner: String, name: String) {
     val canPush = r?.permissions?.push == true && !r.archived
     // 新建分支的来源；null 表示弹窗关闭
     var creatingFrom by remember { mutableStateOf<String?>(null) }
+    var renaming by remember { mutableStateOf<Pair<Repo, Branch>?>(null) }
+    var syncing by remember { mutableStateOf<Pair<Repo, String>?>(null) }
     var deleting by remember { mutableStateOf<com.mobilegh.data.Branch?>(null) }
     Page(
         tr("分支与标签"), subtitle = "$owner/$name",
@@ -958,6 +970,10 @@ fun BranchesScreen(owner: String, name: String) {
                             add(MenuAction(tr("浏览代码")) { nav.push(Screen.Files(owner, name, "", b.name)) })
                             add(MenuAction(tr("提交历史")) { nav.push(Screen.Commits(owner, name, b.name)) })
                             if (canPush) add(MenuAction(tr("从此分支新建分支")) { creatingFrom = b.name })
+                            if (r != null && entry.sameAccount()) {
+                                if (r.canSyncFork()) add(MenuAction(tr("同步上游")) { syncing = r to b.name })
+                                if (r.canRenameBranch(b)) add(MenuAction(tr("重命名分支")) { renaming = r to b })
+                            }
                             if (!isDefault && r != null) add(MenuAction(trf("与 {0} 比较", r.defaultBranch)) { nav.push(Screen.Compare(owner, name, r.defaultBranch, b.name)) })
                             if (!isDefault && r != null && canPush) add(MenuAction(tr("发起拉取请求")) { nav.push(Screen.NewPull(owner, name, b.name, r.defaultBranch, b.name)) })
                             add(MenuAction(tr("复制分支名")) { ctx.copy(b.name) })
@@ -992,6 +1008,29 @@ fun BranchesScreen(owner: String, name: String) {
             creatingFrom = null
             tab = 0
             ctx.toast(trf("已创建分支 {0}", created))
+        }
+    }
+    syncing?.let { (fork, target) ->
+        ForkSyncDialog(owner, name, fork, target) { syncing = null }
+    }
+    renaming?.let { (snapshot, branch) ->
+        RenameBranchDialog(owner, name, snapshot, branch, branches.items, onDismiss = { renaming = null }) { renamed ->
+            renaming = null
+            q = ""
+            branches.update { rows ->
+                val index = rows.indexOfFirst { it.name == branch.name }
+                if (index >= 0) rows[index] = branch.copy(name = renamed)
+            }
+            if (snapshot.defaultBranch == branch.name) {
+                repo.accept(snapshot.copy(defaultBranch = renamed), persist = false)
+            }
+            nav.stack.forEach { page ->
+                val screen = page.screen as? Screen.Repo ?: return@forEach
+                if (page.sameAccount() && screen.owner.equals(owner, true) && screen.name.equals(name, true)) {
+                    (page.bag["ref"] as? RepoRefSelection)?.renamed(branch.name, renamed)
+                }
+            }
+            ctx.toast(trf("已重命名为 {0}，GitHub 可能需要一点时间更新分支", renamed))
         }
     }
     deleting?.let { b ->

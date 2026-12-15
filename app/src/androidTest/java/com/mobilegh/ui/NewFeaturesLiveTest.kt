@@ -61,6 +61,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -73,6 +74,7 @@ class NewFeaturesLiveTest {
     private var server: LoopbackApi? = null
     private val nav = Navigator()
     private val sha = "a".repeat(40)
+    private val writer = "mobilegh-issue-write-fixture"
 
     @Before fun setUp() {
         val inst = InstrumentationRegistry.getInstrumentation()
@@ -85,7 +87,13 @@ class NewFeaturesLiveTest {
     }
 
     @After fun tearDown() {
-        compose.runOnUiThread { nav.dispose() }
+        compose.runOnUiThread {
+            nav.dispose()
+            if (Session.login == writer) {
+                Session.signOut()
+                previousLogin?.let(Session::switchTo)
+            }
+        }
         Net.apiProxy = previousProxy
         Session.login = previousLogin
         server?.close()
@@ -121,26 +129,34 @@ class NewFeaturesLiveTest {
     }
 
     @Test fun prBehindShowsUpdateBranchButtonAndCallsApi() {
+        val updated = AtomicBoolean()
         server = LoopbackApi { method, path, _ ->
             when {
-                method == "PUT" && path.contains("/pulls/7/update-branch") -> 202 to """{"message":"Updating pull request branch."}"""
+                method == "PUT" && path.contains("/pulls/7/update-branch") -> {
+                    updated.set(true)
+                    202 to """{"message":"Updating pull request branch."}"""
+                }
                 path.endsWith("/repos/mona/repo") -> 200 to """{"name":"repo","full_name":"mona/repo","owner":{"login":"mona"},"default_branch":"main","permissions":{"push":true,"pull":true}}"""
                 path.contains("/issues/7/comments") || path.contains("/issues/7/timeline") || path.contains("/pulls/7/reviews") || path.contains("/pulls/7/commits") -> 200 to "[]"
                 path.contains("/issues/7") -> 200 to """{"id":7,"number":7,"title":"Behind PR","state":"open","user":{"login":"mona"},"body":"desc","created_at":"2026-11-27T00:00:00Z","pull_request":{"url":"https://api.github.com/repos/mona/repo/pulls/7"}}"""
-                path.contains("/pulls/7") -> 200 to """{"id":7,"number":7,"node_id":"PR_7","title":"Behind PR","state":"open","mergeable_state":"behind","user":{"login":"mona"},"head":{"ref":"feat","label":"mona:feat","sha":"$sha","repo":{"name":"repo","full_name":"mona/repo","owner":{"login":"mona"},"default_branch":"main"}},"base":{"ref":"main","label":"mona:main","sha":"$sha","repo":{"name":"repo","full_name":"mona/repo","owner":{"login":"mona"},"default_branch":"main"}}}"""
+                path.contains("/pulls/7") -> 200 to """{"id":7,"number":7,"node_id":"PR_7","title":"Behind PR","state":"open","mergeable_state":"${if (updated.get()) "clean" else "behind"}","user":{"login":"mona"},"head":{"ref":"feat","label":"mona:feat","sha":"$sha","repo":{"name":"repo","full_name":"mona/repo","owner":{"login":"mona"},"default_branch":"main"}},"base":{"ref":"main","label":"mona:main","sha":"$sha","repo":{"name":"repo","full_name":"mona/repo","owner":{"login":"mona"},"default_branch":"main"}}}"""
                 path.contains("/commits/$sha/check-runs") -> 200 to """{"total_count":0,"check_runs":[]}"""
                 path.contains("/commits/$sha/status") -> 200 to """{"state":"success","statuses":[]}"""
                 else -> 200 to "{}"
             }
         }.also { Net.apiProxy = it.base }
 
-        compose.runOnUiThread { nav.push(Screen.IssueDetail("mona", "repo", 7, isPull = true)) }
+        compose.runOnUiThread {
+            Session.signIn("loopback-issue-write-token", User(login = writer))
+            nav.push(Screen.IssueDetail("mona", "repo", 7, isPull = true))
+        }
         compose.setContent {
             MobileGhTheme { CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.top) { IssueDetailScreen("mona", "repo", 7, isPull = true) } }
         }
         compose.waitUntil(5_000) { compose.onAllNodesWithText("更新分支").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("更新分支").performClick()
-        compose.waitUntil(5_000) { server!!.requests.any { it.startsWith("PUT ") && it.contains("/pulls/7/update-branch") } }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("可以合并").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("更新分支").assertDoesNotExist()
         assertTrue(server!!.requestBodies.any { it.contains("/pulls/7/update-branch") && it.contains(sha) })
     }
 
@@ -269,12 +285,15 @@ class NewFeaturesLiveTest {
                 path == pageTwoPath -> 200 to "[${comment(101, secondPageText, "2026-11-27T00:02:00Z")}]"
                 path == "/repos/mona/repo/issues/73/comments?per_page=100&page=1" -> 200 to firstPage
                 path == "/repos/mona/repo" -> 200 to """{"name":"repo","full_name":"mona/repo","owner":{"login":"mona"},"default_branch":"main","permissions":{"pull":true}}"""
-                path.substringBefore('?') == "/repos/mona/repo/issues/73" -> 200 to """{"id":73,"number":73,"title":"Editable Issue","state":"open","user":{"login":"mona"},"body":"Issue body","created_at":"2026-11-27T00:00:00Z"}"""
+                path.substringBefore('?') == "/repos/mona/repo/issues/73" -> 200 to """{"id":73,"number":73,"title":"Editable Issue","state":"open","user":{"login":"$writer"},"body":"Issue body","created_at":"2026-11-27T00:00:00Z"}"""
                 else -> 404 to "{}"
             }
         }.also { server = it; Net.apiProxy = it.base }
 
-        compose.runOnUiThread { nav.push(Screen.IssueDetail("mona", "repo", 73, isPull = false)) }
+        compose.runOnUiThread {
+            Session.signIn("loopback-issue-write-token", User(login = writer))
+            nav.push(Screen.IssueDetail("mona", "repo", 73, isPull = false))
+        }
         compose.setContent {
             MobileGhTheme { CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.top) { IssueDetailScreen("mona", "repo", 73, isPull = false) } }
         }

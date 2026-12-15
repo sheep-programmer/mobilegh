@@ -186,6 +186,14 @@ fun ExploreScreen() {
                                             subtitle = tr("探索优质开源项目集合与技术指南"),
                                             onClick = { nav.push(Screen.CuratedLists) },
                                         )
+                                        HDivider()
+                                        DiscoverEntryRow(
+                                            icon = R.drawable.oc_apps,
+                                            tint = g.accent,
+                                            title = "GitHub Marketplace",
+                                            subtitle = tr("查找应用和工作流组件"),
+                                            onClick = { nav.push(Screen.Marketplace()) },
+                                        )
                                     }
                                 }
                             }

@@ -30,6 +30,8 @@ object WidgetRoutes {
             "drafts" -> home(Screen.Drafts)
             "settings" -> home(Screen.Settings)
             "invitations" -> home(Screen.Invitations)
+            "codespaces" -> home(Screen.Codespaces())
+            "marketplace" -> home(Screen.Marketplace())
             else -> id.removePrefix("search/").takeIf { id.startsWith("search/") }
                 ?.let { layout.search(HomeLayout.searchSlotId(it)) }
                 ?.let { home(Screen.MyIssues(it.query.pulls, it.query)) }

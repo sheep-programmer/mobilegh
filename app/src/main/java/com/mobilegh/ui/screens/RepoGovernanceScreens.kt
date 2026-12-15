@@ -469,22 +469,22 @@ private fun describeDocument(resolver: ContentResolver, uri: Uri): Pair<String, 
 }
 
 @Composable
-fun AutoMergeDialog(busy: Boolean, onDismiss: () -> Unit, onEnable: (String) -> Unit) {
+fun AutoMergeDialog(busy: Boolean, onDismiss: () -> Unit, methods: List<String> = AUTO_MERGE_METHODS, onEnable: (String) -> Unit) {
     val g = Gh.c
-    var method by remember { mutableStateOf(AUTO_MERGE_METHODS.first()) }
+    var method by remember(methods) { mutableStateOf(methods.firstOrNull().orEmpty()) }
     val labels = mapOf(
         "MERGE" to tr("合并提交"),
         "SQUASH" to tr("压缩合并"),
         "REBASE" to tr("变基合并"),
     )
-    GhDialog(tr("开启自动合并？"), onDismiss, confirm = tr("开启"), confirmEnabled = !busy, onConfirm = { onEnable(method) }) {
+    GhDialog(tr("开启自动合并？"), onDismiss, confirm = tr("开启"), confirmEnabled = !busy && method in methods, onConfirm = { onEnable(method) }) {
         Column {
             Text(
                 tr("必需的检查通过并获得所需审查后，GitHub 会自动按所选方式合并。"),
                 fontSize = 13.sp, color = g.fgMuted,
             )
             Spacer(Modifier.height(8.dp))
-            AUTO_MERGE_METHODS.forEach { m ->
+            methods.forEach { m ->
                 RadioRow(method == m, labels[m].orEmpty()) { method = m }
             }
         }

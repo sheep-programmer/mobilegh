@@ -76,7 +76,7 @@ object MobileApprovalOAuth {
     private val client = OkHttpClient.Builder().proxySelector(AppNetwork.proxySelector()).connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS).followRedirects(false).build()
 
-    fun begin(context: Context, purpose: ApprovalOAuthPurpose = ApprovalOAuthPurpose.ApprovalOnly): String {
+    fun begin(context: Context, purpose: ApprovalOAuthPurpose = ApprovalOAuthPurpose.ApprovalOnly, codespaces: Boolean = false): String {
         if (state.value.busy) {
             cancel(context)
         }
@@ -95,7 +95,7 @@ object MobileApprovalOAuth {
             .putString("pending", Crypto.encrypt(pending.toString())).commit()) { tr("无法保存授权请求") }
         mutableState.value = ApprovalSetupState(busy = true, waitingForBrowser = true)
         val values = listOf("client_id" to ApprovalOAuthProtocol.CLIENT_ID, "redirect_uri" to ApprovalOAuthProtocol.REDIRECT,
-            "scope" to DeviceAuth.SCOPES, "state" to state,
+            "scope" to DeviceAuth.requestedScopes(codespaces), "state" to state,
             "code_challenge" to ApprovalOAuthProtocol.challenge(verifier), "code_challenge_method" to "S256")
         return ApprovalOAuthProtocol.authorizeUrl(base) + "?" + values.joinToString("&") { (k, v) -> "$k=${URLEncoder.encode(v, "UTF-8")}" }
     }

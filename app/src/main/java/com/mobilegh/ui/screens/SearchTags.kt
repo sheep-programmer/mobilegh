@@ -88,6 +88,18 @@ internal fun searchFields(type: Int, filters: SearchFilters, scoped: Boolean = f
     val owner = tr("归属用户或组织")
     val ownerHint = tr("未填写仓库时生效")
     when (type) {
+        SearchType.COMMIT -> {
+            text("repo", tr("仓库"), R.drawable.oc_repo, filters.commitRepo, "owner/name") { filters.copy(commitRepo = it) }
+            text("author", tr("作者"), R.drawable.oc_person, filters.commitAuthor, tr("GitHub 用户名或邮箱")) { filters.copy(commitAuthor = it) }
+            text("committer", tr("提交者"), R.drawable.oc_git_commit, filters.committer, tr("GitHub 用户名或邮箱")) { filters.copy(committer = it) }
+            choice("mergeMode", tr("合并提交"), R.drawable.oc_git_merge, filters.mergeMode, listOf(tr("不限"), tr("仅合并提交"), tr("排除合并提交"))) { filters.copy(mergeMode = it) }
+        }
+        SearchType.DISCUSSION -> {
+            text("repo", tr("仓库"), R.drawable.oc_repo, filters.discussionRepo, "owner/name") { filters.copy(discussionRepo = it) }
+            text("author", tr("作者"), R.drawable.oc_person, filters.discussionAuthor, tr("GitHub 用户名")) { filters.copy(discussionAuthor = it) }
+            choice("answered", tr("回答状态"), R.drawable.oc_comment, filters.answered, listOf(tr("不限"), tr("已回答"), tr("未回答"))) { filters.copy(answered = it) }
+        }
+        SearchType.TOPIC -> choice("featured", tr("主题标签（Topics）"), R.drawable.oc_tag, filters.topicFeatured, listOf(tr("不限"), tr("精选主题"))) { filters.copy(topicFeatured = it) }
         SearchType.REPO -> {
             language("language", filters.repoLanguage) { filters.copy(repoLanguage = it) }
             number("stars", tr("最少 Star"), R.drawable.oc_star, filters.minStars, listOf(0, 10, 100, 500, 1000, 5000, 10000)) { filters.copy(minStars = it) }

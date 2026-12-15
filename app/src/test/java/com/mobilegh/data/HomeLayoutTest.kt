@@ -16,7 +16,8 @@ class HomeLayoutTest {
         assertEquals(visibleDefaults, l.visibleSlots().map { it.id })
         assertTrue("settings" in l.visibleSlots().map { it.id })
         assertFalse("invitations" in l.visibleSlots().map { it.id })
-        assertEquals(listOf("activity", "issues", "pulls", "favorites", "saved", "repos", "orgs", "stars", "lists", "gists", "recent", "projects", "drafts", "settings", "invitations"), defaults)
+        assertEquals(listOf("activity", "issues", "pulls", "favorites", "saved", "repos", "orgs", "stars", "lists", "gists", "recent", "projects", "drafts", "settings", "invitations", "codespaces", "marketplace"), defaults)
+        assertEquals(listOf("invitations", "codespaces", "marketplace"), defaults - visibleDefaults.toSet())
     }
 
     @Test fun shortcutsCanBeHiddenReorderedAndReset() {

@@ -1,6 +1,7 @@
 package com.mobilegh.ui.screens
 
 import com.mobilegh.data.RepoChanges
+import com.mobilegh.data.canSyncFork
 import com.mobilegh.data.RepoWrite
 import com.mobilegh.ui.components.verticalScrollWithBar
 import com.mobilegh.ui.components.ScrollbarDragState
@@ -257,7 +258,7 @@ fun RepoScreen(owner: String, name: String) {
     val revisiting = remember(entry) { repoSlot(owner, name)?.mayHaveSnapshot() == true }
     val repo = rememberRepoInfo(owner, name, verifyCached = true)
     val group = repoGroup(owner, name)
-    val ref = retain("ref") { mutableStateOf<String?>(null) }
+    val ref = retain("ref") { RepoRefSelection() }
     val requestedRef = ref.value
     val readme = rememberReadmeLoader(owner, name, requestedRef, verifyCached = revisiting || requestedRef != null)
     var requestedImageRefresh by remember(readme) { mutableIntStateOf(0) }
@@ -377,6 +378,7 @@ fun RepoScreen(owner: String, name: String) {
     var showBranches by remember { mutableStateOf(false) }
     var showClone by remember { mutableStateOf(false) }
     var showFork by remember { mutableStateOf(false) }
+    var syncTarget by remember { mutableStateOf<Pair<Repo, String>?>(null) }
     var showSubscription by remember { mutableStateOf(false) }
     var showLists by remember { mutableStateOf(false) }
     // README 目录：标题取自 README 的 HTML 源串；点选后经 anchorRequest 滚到该标题
@@ -442,6 +444,9 @@ fun RepoScreen(owner: String, name: String) {
                 add(MenuAction(tr("刷新")) { refreshPage() })
                 addLinkActions(ctx, "https://github.com/$owner/$name")
                 add(MenuAction(tr("克隆地址…")) { showClone = true })
+                add(MenuAction("Codespaces", icon = R.drawable.oc_code_square) {
+                    nav.push(Screen.Codespaces(owner, name, if (ref.isTag) null else branch))
+                })
                 // 和网页上 Code → Download ZIP 一样：把当前分支/标签的源码打包下来，不用 clone
                 if (r != null) add(MenuAction(tr("下载源码 zip")) {
                     val refName = branch ?: r.defaultBranch
@@ -621,6 +626,11 @@ fun RepoScreen(owner: String, name: String) {
                     }
                     MenuGroup {
                         MenuRow(R.drawable.oc_code, tr("浏览代码"), g.accent) { nav.push(Screen.Files(owner, name, "", ref.value)) }
+                        if (r != null && r.canSyncFork() && entry.sameAccount() && !ref.isTag && !branch.isNullOrBlank()) {
+                            MenuRow(R.drawable.oc_sync, tr("同步上游"), g.accent, value = branch) {
+                                syncTarget = r to branch
+                            }
+                        }
                         if (r != null) {
                             MenuRow(R.drawable.oc_search, tr("查找文件"), g.fgMuted) { nav.push(Screen.FileFinder(owner, name, branch)) }
                             MenuRow(R.drawable.oc_code_square, tr("搜索代码"), g.fgMuted) { nav.push(Screen.CodeSearch(owner, name)) }
@@ -662,6 +672,7 @@ fun RepoScreen(owner: String, name: String) {
                         add(HomeShortcut(R.drawable.oc_tag, "Releases", g.success, { nav.push(Screen.Releases(owner, name)) }, count = releaseCount.data?.takeIf { it > 0 }))
                         add(HomeShortcut(R.drawable.oc_people, tr("贡献者"), g.severe, { nav.push(Screen.Contributors(owner, name)) }, count = contributorCount.data?.takeIf { it > 0 }))
                         add(HomeShortcut(R.drawable.oc_graph, tr("洞察"), g.done, { nav.push(Screen.Insights(owner, name)) }))
+                        add(HomeShortcut(R.drawable.oc_pulse, tr("仓库活动"), g.accent, { nav.push(Screen.RepositoryActivity(owner, name)) }))
                         add(HomeShortcut(R.drawable.oc_shield_lock, tr("安全告警"), g.danger, { nav.push(Screen.SecurityAlerts(owner, name)) },
                             unavailable = securityAccess))
                         add(HomeShortcut(R.drawable.oc_git_branch, tr("分支规则"), g.success, { nav.push(Screen.BranchRules(owner, name)) }))
@@ -787,10 +798,13 @@ fun RepoScreen(owner: String, name: String) {
         anchorRequest = HtmlAnchorRequest(h.anchor)
     }
     if (showBranches && r != null) {
-        BranchPicker(owner, name, branch ?: r.defaultBranch, onDismiss = { showBranches = false }) {
-            ref.value = if (it == r.defaultBranch) null else it
+        RepoRefPicker(owner, name, branch ?: r.defaultBranch, onDismiss = { showBranches = false }, currentIsTag = ref.isTag) { selected, isTag ->
+            ref.pick(selected, isTag, r.defaultBranch)
             showBranches = false
         }
+    }
+    syncTarget?.let { (fork, target) ->
+        ForkSyncDialog(owner, name, fork, target) { syncTarget = null }
     }
     if (showFork && r != null) {
         ForkDialog(
@@ -1374,10 +1388,13 @@ internal fun ReadmeTocSheet(headings: List<ReadmeHeading>, onDismiss: () -> Unit
 }
 
 @Composable
-internal fun rememberBranchRefs(owner: String, name: String) =
-    rememberBrowsePager("pick:branches", repoGroup(owner, name), 100) { page, force ->
+internal fun rememberBranchRefs(owner: String, name: String): com.mobilegh.nav.Pager<Pair<String, String>> {
+    val branches = rememberBrowsePager("pick:branches", repoGroup(owner, name), 100) { page, force ->
         GitHub.branches(owner, name, page, force).map { it.name to it.commit.sha }
     }
+    OnRepoChanged(owner, name) { branches.refresh() }
+    return branches
+}
 
 @Composable
 internal fun rememberTagRefs(owner: String, name: String) =
@@ -1393,8 +1410,21 @@ internal fun rememberTagRefs(owner: String, name: String) =
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BranchPicker(owner: String, name: String, current: String, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    RepoRefPicker(owner, name, current, onDismiss) { selected, _ -> onPick(selected) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RepoRefPicker(
+    owner: String,
+    name: String,
+    current: String,
+    onDismiss: () -> Unit,
+    currentIsTag: Boolean? = null,
+    onPick: (String, Boolean) -> Unit,
+) {
     val g = Gh.c
-    var tab by rememberSaveable { mutableStateOf(0) }
+    var tab by rememberSaveable { mutableStateOf(if (currentIsTag == true) 1 else 0) }
     var q by rememberSaveable { mutableStateOf("") }
     val branches = rememberBranchRefs(owner, name)
     val tags = rememberTagRefs(owner, name)
@@ -1428,9 +1458,9 @@ fun BranchPicker(owner: String, name: String, current: String, onDismiss: () -> 
                         .background(g.canvasSubtle, RoundedCornerShape(12.dp)).border(1.dp, g.borderMuted.copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
                 ) {
                     itemsIndexed(list, key = { _, (branch, _) -> branch }) { i, (branch, sha) ->
-                        val selected = branch == current
+                        val selected = branch == current && (currentIsTag == null || currentIsTag == (tab == 1))
                         Row(
-                            Modifier.fillMaxWidth().clickable { onPick(branch) }.padding(horizontal = 14.dp, vertical = 12.dp),
+                            Modifier.fillMaxWidth().clickable { onPick(branch, tab == 1) }.padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Oc(if (tab == 0) R.drawable.oc_git_branch else R.drawable.oc_tag, if (selected) g.accent else g.fgMuted, 16.dp)

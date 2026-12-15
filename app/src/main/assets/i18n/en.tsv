@@ -2723,6 +2723,7 @@ CI 无	No CI
 标记|event	labeled
 更新|event	updated
 请求审查|event	requested review
+请求审查|action	Request review
 分支|event	branch
 标签|event	tag
 标签|git	Tags
@@ -2779,7 +2780,6 @@ GitHub 搜索最多返回 1000 条结果，请缩小关键词或使用筛选	Git
 钻石级	Diamond
 旧版下载记录已失效，请重新下载	The old download record is no longer valid. Please download again.
 应用已重启，已暂停，可以继续下载	The app restarted and the download is paused. You can resume it.
-无法保存到「下载」文件夹，请检查存储空间后重试	Could not save to the Downloads folder. Check storage and try again.
 文件不存在或已被删除	The file does not exist or was deleted.
 请求太频繁，请稍后重试	Too many requests. Please try again later.
 网络中断，可以点击重试从断点继续	Network interrupted. Tap retry to continue from where it stopped.
@@ -2922,6 +2922,7 @@ Issue 不能添加为自身的子 Issue	An issue cannot be added as its own sub-
 已开启自动合并	Auto-merge enabled
 必需的检查通过并获得所需审查后，GitHub 会自动按所选方式合并。	Once required checks pass and required reviews are approved, GitHub merges automatically using the chosen method.
 合并提交	Merge commit
+已折叠 {0} 条支线	Folded lanes: {0}
 压缩合并	Squash and merge
 变基合并	Rebase and merge
 不支持的合并方式	Unsupported merge method
@@ -3729,3 +3730,328 @@ README 大纲	README Outline
  关注者	 followers
 快速筛选	Quick filters
 编辑筛选条件 {0}	Edit filter {0}
+GitHub 会尝试快进或合并上游更改。遇到冲突时停止，不会强制推送。	GitHub will fast-forward or merge upstream changes. A conflict stops the sync without force-pushing.
+GitHub 未确认讨论状态，请刷新后查看	GitHub did not confirm the discussion state. Refresh to check.
+GitHub 用户名或邮箱	GitHub username or email
+{0} 条结果	{0} results
+{0}% 完成，{1} 个开放，{2} 个已关闭	{0}% complete, {1} open, {2} closed
+{0}：{1}	{0}: {1}
+上游仓库或写入权限已变化，请刷新后重试	The upstream repository or your write access changed. Refresh and try again.
+上游仓库：{0}	Upstream repository: {0}
+不指定	No reason
+与父提交比较	Compare with parent
+主题|topic	Topics
+主题名称	Topic name
+仅合并提交	Merge commits only
+仓库已变化，请刷新后重试	The repository changed. Refresh and try again.
+仓库订阅分页重复，请刷新后重试	GitHub repeated a page of watched repositories. Refresh and try again.
+仓库订阅数据不完整，请刷新后重试	The list of watched repositories is incomplete. Refresh and try again.
+以此分支为来源的拉取请求会关闭。请通知协作者更新本地分支，并检查工作流中的旧名称。	Pull requests from this branch will close. Ask collaborators to update their local branches and check workflows for the old name.
+作者日期	Author date
+偏离主题	Off topic
+允许自动合并	Allow auto-merge
+全部展开	Expand all
+关闭原因	Reason for closing
+关闭讨论	Close discussion
+关闭里程碑	Close milestone
+分支 {0} 与上游有合并冲突（409），同步未完成。请在本地合并上游、解决冲突后再推送，或通过拉取请求处理。未强制覆盖分支。	Branch {0} conflicts with upstream (409). Resolve the conflicts locally or in a pull request. Your branch was left unchanged.
+分支 {0} 已与上游同步，无需更新	Branch {0} is up to date with upstream
+分支 {0} 已快进到上游版本	Fast-forwarded {0} to upstream
+分支保护、默认分支或写入权限已变化，请刷新后重试	Branch protection, the default branch or your write access changed. Refresh and try again.
+分支名称无效，请检查空格、路径和特殊字符	Invalid branch name. Check for spaces, invalid path components or special characters.
+分支已变化，请刷新后重试	The branch changed. Refresh and try again.
+删除「{0}」会移除所有关联的 Issue 和 PR 上的这项标记，不会删除 Issue 或 PR。	Deleting “{0}” removes it from all linked issues and pull requests. The issues and pull requests will remain.
+取消后，{0} 仍会发送你参与的讨论和提及你的通知。	You’ll still get notifications from {0} when you participate or someone mentions you.
+取消订阅	Unwatch
+取消订阅？	Stop watching?
+合并后自动删除源分支	Automatically delete head branches after merging
+合并设置	Merge settings
+同步上游	Sync fork
+同步中…	Syncing…
+回答状态	Answer status
+垃圾内容	Spam
+将「{0}」从项目「{1}」移除？原 Issue 或 PR 会保留。	Remove “{0}” from “{1}”? The original issue or pull request will remain.
+已取消订阅	Unwatched
+已合并上游更改到分支 {0}	Merged upstream changes into {0}
+已同步分支 {0}	Synced branch {0}
+已回答	Answered
+已添加到项目	Added to project
+已重命名为 {0}，GitHub 可能需要一点时间更新分支	Renamed to {0}. GitHub may need a moment to update the branch.
+当前分支：{0} → {1}	Current branch: {0} → {1}
+截止日期（UTC）	Due date (UTC)
+截止日期：{0}	Due {0}
+排除合并提交	Exclude merge commits
+提交日期	Committer date
+提交者	Committer
+提交者 {0}	Committer {0}
+提交评论	Commit comments
+提交评论 ({0})	Commit comments ({0})
+提交说明或哈希	Commit message or hash
+搜索仓库、所有者或简介	Search repositories, owners or descriptions
+搜索提交	Search commits
+搜索结果可能不完整	Search results may be incomplete
+新建标签	New label
+新建里程碑	New milestone
+暂无订阅的仓库	No watched repositories
+暂无评论	No comments yet
+未回答	Unanswered
+未能确认订阅状态，请刷新后重试	Could not confirm the subscription. Refresh and try again.
+正在关注 {0} 个仓库	Watching {0} repositories
+正在刷新…	Refreshing…
+添加 Issue/PR	Add issue/PR
+添加已有 Issue 或 PR	Add an existing issue or pull request
+添加评论	Add comment
+生成说明的起始标签	Previous tag for release notes
+目标分支：{0} → {1}	Target branch: {0} → {1}
+确认删除	Confirm deletion
+确认同步	Confirm sync
+确认重命名	Confirm rename
+筛选变更文件	Filter changed files
+筛选提交	Filter commits
+签名未验证：{0}	Unverified signature: {0}
+管理标签	Manage labels
+粘贴 GitHub 链接，或输入 owner/repo#123、#123 或 123	Paste a GitHub link or enter owner/repo#123, #123 or 123
+精选主题	Featured topics
+自动选择	Automatic
+至少保留一种合并方式	Keep at least one merge method enabled
+草稿已删除	Draft deleted
+解锁后，其他用户可以继续参与对话。	Unlocking lets other users join the conversation again.
+解锁对话	Unlock conversation
+讨论标题或正文	Discussion title or body
+讨论过激	Too heated
+该条目已在项目中	This item is already in the project
+该条目已在项目中归档	This item is archived in the project
+请填写仓库名，格式为 owner/repo	Enter a repository as owner/repo
+请检查分支保护规则和 Contents 写入权限。	Check branch protection rules and Contents write access.
+请检查分支规则和 Contents 写入权限。重命名默认分支还需 Administration 写入权限。	Check branch rules and Contents write access. Renaming the default branch also requires Administration write access.
+请输入 6 位颜色值	Enter a six-digit hex color
+请输入不同的分支名称	Enter a different branch name
+请输入有效日期 YYYY-MM-DD	Enter a valid date in YYYY-MM-DD format
+请选择目标分支	Select a target branch
+请重新登录后查看仓库订阅	Sign in again to view watched repositories
+账号已切换或登录已过期，请重新打开页面	Your account changed or your session expired. Reopen this page.
+这是受保护分支，仓库或组织规则可能阻止改名。	Repository or organization rules may prevent renaming this protected branch.
+这是默认分支，仓库的默认分支名称也会更新。需要管理员权限。	This will rename the default branch. Administrator access is required.
+重命名中…	Renaming…
+重命名分支	Rename branch
+重复讨论	Duplicate
+重新开启讨论	Reopen discussion
+链接或编号	Link or number
+锁定原因	Reason for locking
+锁定后，只有拥有写入权限的协作者可以继续评论。	Once locked, only collaborators with write access can comment.
+锁定对话	Lock conversation
+颜色（6 位十六进制）	Color (six hex digits)
+未找到该 Issue 或 PR，或当前账号无权访问	Issue or pull request not found or inaccessible to this account
+GitHub 未确认条目已添加，请刷新检查	GitHub did not confirm the addition. Refresh to check.
+GitHub 未确认审查已驳回，请刷新后查看	GitHub did not confirm the review dismissal. Refresh to check.
+Issue 模板	Issue template
+PR 模板	Pull request template
+仓库活动	Activity
+创建分支	Branch creation
+合并 PR	Pull request merge
+强制推送	Force push
+所有分支	All branches
+操作者	Actor
+时间范围	Time period
+最近一个月	Past month
+最近一周	Past week
+最近一天	Past day
+最近三个月	Past quarter
+未检测到	Not detected
+比较变更	Compare changes
+活动类型	Activity type
+确认驳回	Confirm dismissal
+社区健康度	Community health
+社区标准完成度 {0}%	Community standards: {0}% complete
+筛选仓库活动	Filter repository activity
+行为准则	Code of conduct
+许可证	License
+贡献指南	Contributing guidelines
+驳回 {0} 的审查后，该审查将不再影响合并。受保护分支可能需要额外权限。	Dismissing the review by {0} removes it from the merge decision. Protected branches may require additional permissions.
+驳回原因	Reason for dismissal
+驳回审查	Dismiss review
+GitHub 的 PR 接口最多返回 250 条提交。	GitHub returns at most 250 commits per pull request.
+团队审查	Team reviews
+团队审查 ({0})	Team reviews ({0})
+团队标识	Team slug
+将撤回对 {0} 的审查请求。	Remove the review request for {0}.
+将请求 {0} 审查此 PR。	Request a review from {0}.
+提交 ({0})	Commits ({0})
+撤回请求	Remove request
+无法列出团队，可直接输入团队标识。	Couldn’t list teams. Enter the team slug directly.
+无法读取 PR 的提交版本	Could not resolve the head commit of this pull request
+GitHub 未确认更改，请刷新检查	GitHub did not confirm the change. Refresh to check.
+关闭所选	Close selected
+在 #{0} 停止，未完成的条目仍已选中。{1}	Stopped at #{0}. Unfinished items are still selected. {1}
+已更新 {0}/{1} 条	Updated {0} of {1}
+批量编辑	Bulk edit
+每次最多选择 {0} 条	Select up to {0} items at a time
+添加指派人	Add assignees
+添加标签|issue	Add labels
+移除里程碑	Remove milestone
+设置里程碑	Set milestone
+重新开启|action	Reopen
+选择前 {0} 条	Select first {0}
+再选 {0} 条	Select {0} more
+选择已加载的 {0} 条	Select {0} loaded items
+移除标签	Remove label
+移除指派人	Remove assignees
+Codespaces 工作区	Codespaces
+GITHUB_TOKEN 默认权限	Default GITHUB_TOKEN permissions
+GitHub 工作流	GitHub workflows
+GitHub 未确认转移结果，请先刷新原 Issue	GitHub didn’t confirm the transfer. Refresh the original issue first.
+Issue 已关闭	Issue closed
+Issue 已变更或关闭，请刷新后再试	This issue has changed or closed. Refresh and try again.
+Issue 已完成	Issue completed
+PR 已关闭且未合并	PR closed without merging
+PR 已合并	PR merged
+{0} 个 Star	{0} stars
+{0} 个团队	{0} teams
+{0} 分钟	{0} min
+{0} 名成员	{0} members
+{0} 次安装	{0} installs
+{0} 的团队角色：{1}	Team role for {0}: {1}
+上次使用	Last used
+下一步	Next
+不可用	Unavailable
+不能转移到可见范围更大的仓库	You can’t transfer an issue to a repository with broader visibility.
+为 {0} 停用 Actions	Disable Actions for {0}
+为 {0} 启用 Actions	Enable Actions for {0}
+仅在这台设备上预览，不会创建后台工作流。	This preview runs only on this device. It won’t create a background workflow.
+仅限企业内部的 Actions 和可重用工作流	Only actions and reusable workflows from this enterprise
+从 {0}	From {0}
+企业 Actions 策略不支持细粒度 PAT 或 GitHub App 令牌	Enterprise Actions policies don’t support fine-grained PATs or GitHub App tokens.
+企业 slug	Enterprise slug
+企业内部和选定的外部 Actions	Enterprise actions and selected external actions
+企业按组织启用 Actions。组织和仓库可以进一步限制使用范围。	The enterprise controls which organizations can use Actions. Organizations and repositories can restrict usage further.
+企业策略	Enterprise policies
+企业策略已改变，请刷新后核对	The enterprise policy has changed. Refresh to review it.
+企业组织列表不完整，请刷新后重试	The list of organizations in this enterprise is incomplete. Refresh and try again.
+保存会替换全部规则，留空会清空规则。	Saving replaces all rules. Leave this blank to clear them.
+修改角色	Change role
+停止中	Stopping
+停止工作区？	Stop codespace?
+停用	Disable
+允许工作流创建和批准拉取请求	Allow workflows to create and approve pull requests
+允许所有 Actions 和可重用工作流	Allow all actions and reusable workflows
+公开仓库的 Fork PR 审批	Approval for PRs from forks of public repositories
+创建中	Creating
+创建工作区	Create codespace
+删除「{0}」会影响项目的所有成员，无法撤销。	Deleting “{0}” affects everyone on the project. This can’t be undone.
+删除工作区？	Delete codespace?
+区域	Region
+发布者已验证	Verified publisher
+可使用 Actions 的组织	Organizations allowed to use Actions
+可用套餐	Available plans
+同时提交当前组织范围（接口必填）：{0}	The API also requires the current organization scope: {0}
+启动	Start
+启动中	Starting
+启动工作区？	Start codespace?
+启用预览	Enable preview
+团队	Teams
+团队成员	Team members
+复制用法	Copy usage example
+子团队成员	Child team members
+字段或选项已失效，请重新设置。	The field or option is no longer available. Set up the rule again.
+导出中	Exporting
+将中断当前连接和运行中的进程。停止后仍可能收取存储费用。	This will disconnect your session and stop running processes. Storage charges may still apply.
+将使用 GitHub 默认配置，并可能运行仓库中的代码。请只选择信任的仓库和分支。	GitHub will use the default settings and may run code from the repository. Choose only repositories and branches you trust.
+将永久删除 {0} 的这个工作区。未提交的文件和未推送的提交都会丢失，无法恢复。	This will permanently delete the codespace for {0}. Uncommitted files and unpushed commits will be lost.
+工作区信息不匹配，请刷新后重试	The codespace details don’t match. Refresh and try again.
+工作区状态已变化，请刷新后重试	The codespace status has changed. Refresh and try again.
+工作流或权限已变化，请刷新后重试	The workflow or your permissions have changed. Refresh and try again.
+已从团队移除 {0}	Removed {0} from the team
+已停止	Stopped
+已更新 {0} 项，状态有变化的条目已跳过	Updated {0} items. Skipped items whose status changed.
+已禁用 Actions	Actions disabled
+已移动	Moved
+已选组织	Selected organizations
+应用到 {0} 项	Apply to {0} items
+开始：{0}	Start: {0}
+当前令牌缺少 admin:enterprise 权限	Your token lacks the admin:enterprise scope.
+当前接口支持查看和删除工作流，暂不支持编辑触发条件。	The API lets you view and delete workflows, but not edit their triggers.
+成员角色已变更，请刷新后重试	This member’s role has changed. Refresh and try again.
+所有外部贡献者均需审批	Require approval for all outside contributors
+打开项目时自动检查已加载的条目。确认后才会修改 GitHub 上的字段。	When you open the project, the app checks loaded items. It updates fields on GitHub only after you confirm.
+搜索 Marketplace	Search Marketplace
+搜索工作区、仓库或分支	Search codespaces, repositories, or branches
+改为 {0}	Change to {0}
+新建团队	New team
+无法确认操作结果，请先刷新工作区列表	Couldn’t confirm the result. Refresh the codespace list first.
+无法读取 Marketplace 数据	Couldn’t load Marketplace data.
+无法读取项目工作流	Couldn’t load project workflows.
+无法读取项目，请检查访问权限	Couldn’t load the project. Check your access.
+暂无可见的团队	No visible teams
+暂无工作区	No codespaces yet
+暂无工作流	No workflows yet
+暂无成员	No members yet
+更改会影响企业 {0} 下的工作流。输入企业 slug 确认。	This change affects workflows across the {0} enterprise. Enter the enterprise slug to confirm.
+更新中	Updating
+有未提交或未推送的更改	Uncommitted or unpushed changes
+未发送的评论草稿仍保存在原条目下。	Your unsent comment draft will stay with the original issue.
+未找到该 Marketplace 条目	Marketplace listing not found
+未排期	Unscheduled
+未能确认策略是否生效，请刷新后核对	Couldn’t confirm whether the policy took effect. Refresh to check.
+未返回，无法编辑	Can’t edit: the API returned no value.
+未选中的组织将停用 Actions。保存后可逐个添加组织。	Actions will be disabled for unselected organizations. After saving, you can add organizations one at a time.
+本机规则	Local rule
+本机规则匹配 {0} 项，查看	View {0} items matching the local rule
+机器规格	Machine type
+查找应用和工作流组件	Find apps and actions
+每行填写一条规则，不能有空行、逗号或首尾空格	Enter one rule per line. No blank lines, commas, or leading or trailing spaces.
+永久删除 GitHub 工作流？	Permanently delete this GitHub workflow?
+没有可评论的变更行	No changed lines available for comments
+添加成员	Add member
+添加行内评论	Add inline comment
+点按新增行或删除行	Tap an added or deleted line
+目标仓库	Destination repository
+直接成员	Direct members
+确认将 {0} 从 {1} 移除？对方可能失去通过该团队获得的仓库访问权限。	Remove {0} from {1}? They may lose repository access granted through this team.
+确认更新项目字段	Confirm project field updates
+确认转移	Confirm transfer
+禁止所有组织使用自托管运行器	Block self-hosted runners in all organizations
+秘密团队	Secret team
+移除成员	Remove member
+空闲后停止	Idle timeout
+策略未改变	No policy changes
+组织内可见	Visible to the organization
+组织名称无效或已在列表中	The organization name is invalid or already on the list.
+组织所有者添加组织外用户时，GitHub 会发送邀请。	When an organization owner adds someone outside the organization, GitHub sends an invitation.
+结束：{0}	End: {0}
+维护者	Maintainer
+编辑日期	Edit dates
+自动删除时间	Scheduled deletion
+自动化规则	Automation rules
+补丁不完整或没有可评论的变更行	The patch is incomplete or has no changed lines available for comments.
+要求 Actions 固定到完整提交 SHA	Require actions to be pinned to a full commit SHA
+计费账号	Billing account
+设置规则	Set up rule
+该用户已是团队成员	This user is already on the team.
+该用户已有待处理的邀请	This user already has a pending invitation.
+请核对企业 slug、访问权限和策略是否可用	Check the enterprise slug, your access, and whether the policy is available.
+请检查 Codespaces 的用量和计费设置。	Check your Codespaces usage and billing settings.
+请检查两个仓库是否启用 Issues，以及你是否都有分流权限。	Check that both repositories have Issues enabled and that you have triage access to both.
+请检查仓库访问权限、组织策略和 Codespaces 授权。OAuth 或经典 PAT 需要 codespace 权限。	Check repository access, organization policies, and Codespaces permissions. OAuth tokens and classic PATs need the codespace scope.
+请求已提交，请以刷新后的工作区状态为准	Request submitted. Refresh to see the latest codespace status.
+请求的权限	Requested permissions
+请输入团队名称	Enter a team name
+请输入有效的企业 slug	Enter a valid enterprise slug
+转移 Issue	Transfer issue
+转移后会分配新编号，原链接会重定向。评论会保留，目标仓库中不匹配的标签和里程碑会丢失。	The issue will get a new number, and the old link will redirect. Comments will be kept. Labels and milestones without a match in the destination repository will be lost.
+输入 {0} 名下的其他仓库名或完整路径	Enter the name or full path of another repository owned by {0}
+输入下面的工作区名称以确认删除	Enter the codespace name shown below to confirm deletion
+运行会消耗计算额度，停止后仍占用存储空间。超出免费额度可能产生费用。	Running a codespace uses compute time. Stopped codespaces still use storage. Charges may apply beyond your free quota.
+重建中	Rebuilding
+需要企业所有者使用带 admin:enterprise 权限的 OAuth 令牌或经典 PAT。	An enterprise owner must use an OAuth token or classic PAT with the admin:enterprise scope.
+需要至少有两个选项的单选字段。	A single-select field with at least two options is required.
+项目中没有日期字段	This project has no date fields.
+首次向 GitHub 贡献的新用户需要审批	Require approval for first-time contributors who are new to GitHub
+首次向此仓库贡献的用户需要审批	Require approval for first-time contributors to this repository
+可选：允许管理工作区，创建或运行可能产生费用。	Optional: manage Codespaces. Creating or running a codespace may incur charges.
+开始	Start
+开始日期	Start date
+起始日期	Start date
+结束	End
+结束日期	End date
+截止日期	Due date
+目标日期	Target date

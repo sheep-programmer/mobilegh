@@ -6,6 +6,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DeviceAuthTest {
+    @Test fun codespacesIsOptionalAndDoesNotRequestEnterpriseAdministration() {
+        assertEquals(DeviceAuth.SCOPES, DeviceAuth.requestedScopes(false))
+        assertEquals(DeviceAuth.REQUIRED_SCOPES + "codespace", DeviceAuth.requestedScopes(true).split(' '))
+        assertFalse("codespace" in DeviceAuth.REQUIRED_SCOPES)
+    }
+
     private fun decode(text: String) = DeviceAuth.decodePoll(Json.parseToJsonElement(text).jsonObject)
     @Test fun deviceFlowHandlesPendingBackoffAndCompletion() {
         assertEquals(DevicePoll.Pending, decode("""{"error":"authorization_pending"}"""))

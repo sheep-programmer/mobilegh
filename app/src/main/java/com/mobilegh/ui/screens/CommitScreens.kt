@@ -42,6 +42,9 @@ import com.mobilegh.R
 import com.mobilegh.data.Commit
 import com.mobilegh.data.CommitFile
 import com.mobilegh.data.GitHub
+import com.mobilegh.data.RepoWrite
+import com.mobilegh.nav.OnRepoChanged
+import com.mobilegh.nav.PagerPage
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.rememberBrowseLoader
@@ -52,6 +55,11 @@ import com.mobilegh.nav.retain
 import com.mobilegh.ui.components.addLinkActions
 import com.mobilegh.ui.components.RegisterScrollTop
 import com.mobilegh.ui.components.Avatar
+import com.mobilegh.ui.components.ActiveFilterChips
+import com.mobilegh.ui.components.CompactSearchField
+import com.mobilegh.ui.components.FilterEntry
+import com.mobilegh.ui.components.OcButton
+import com.mobilegh.ui.components.Pill
 import com.mobilegh.ui.components.DiffLine
 import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.LoadBox
@@ -77,16 +85,32 @@ import com.mobilegh.i18n.trc
 import com.mobilegh.i18n.trf
 
 @Composable
-fun CommitsScreen(owner: String, name: String, ref: String?, path: String?, author: String? = null, since: String? = null, until: String? = null) {
+fun CommitsScreen(owner: String, name: String, ref: String?, path: String?, author: String? = null, since: String? = null,
+    until: String? = null, pullNumber: Int? = null) {
     val nav = LocalNav.current
+    var filterOpen by rememberSaveable { mutableStateOf(false) }
+    var selectedAuthor by rememberSaveable { mutableStateOf(author) }
+    var start by rememberSaveable { mutableStateOf(since) }
+    var end by rememberSaveable { mutableStateOf(until) }
+    val filter = CommitFilter(selectedAuthor, start, end)
+    fun applyFilter(value: CommitFilter) {
+        selectedAuthor = value.author
+        start = value.since
+        end = value.until
+        filterOpen = false
+    }
     var tree by rememberSaveable { mutableStateOf(true) }
     var selectedRef by rememberSaveable(ref) { mutableStateOf(ref) }
     var picking by remember { mutableStateOf(false) }
     val currentRef = selectedRef
-    val historyKey = browseKey("commits", currentRef, path, author, since, until)
-    val pager = rememberBrowsePager(historyKey, repoGroup(owner, name), verifyCached = author != null) { page, force ->
-        GitHub.commits(owner, name, currentRef, path, page, force || (author != null && page == 1), author, since, until)
+    val historyKey = if (pullNumber != null) "pr-history:$pullNumber" else browseKey("commits", currentRef, path, filter.author, filter.since, filter.until)
+    val pager = if (pullNumber != null) rememberBrowsePager(historyKey, repoGroup(owner, name, RepoWrite.ISSUES),
+        verifyCached = true, fetchPage = { _, force ->
+            PagerPage(GitHub.pullCommits(owner, name, pullNumber, force).reversed(), hasMore = false)
+        }) else rememberBrowsePager(historyKey, repoGroup(owner, name), verifyCached = filter.author != null) { page, force ->
+        GitHub.commits(owner, name, currentRef, path, page, force || (filter.author != null && page == 1), filter.author, filter.since, filter.until)
     }
+    OnRepoChanged(owner, name, if (pullNumber != null) RepoWrite.ISSUES else RepoWrite.CODE) { pager.refresh() }
     val branches = rememberBranchRefs(owner, name)
     val tags = rememberTagRefs(owner, name)
     if (tags.canLoadMore && tags.error == null && tags.committedPages < pager.committedPages + 1) {
@@ -94,7 +118,8 @@ fun CommitsScreen(owner: String, name: String, ref: String?, path: String?, auth
     }
     val branchNames = remember(branches.items.toList()) { branches.items.groupBy({ it.second }, { it.first }) }
     val tagNames = remember(tags.items.toList()) { tags.items.groupBy({ it.second }, { it.first }) }
-    val filtered = path != null || author != null || since != null || until != null
+    val chips = filter.chips()
+    val filtered = path != null || chips.isNotEmpty()
     val commits = pager.items.toList()
     val branch = currentRef ?: if (filtered) null else branchNames[commits.firstOrNull()?.sha]?.singleOrNull()
     val graph = remember(commits, pager.end, filtered) { CommitGraph(commits, !filtered && !pager.end) }
@@ -104,16 +129,23 @@ fun CommitsScreen(owner: String, name: String, ref: String?, path: String?, auth
     }
     Page(
         tr("提交历史"),
-        subtitle = listOfNotNull("$owner/$name", path, author).joinToString(" / "),
+        subtitle = if (pullNumber != null) "$owner/$name #$pullNumber" else listOfNotNull("$owner/$name", path).joinToString(" / "),
         onSubtitleClick = { nav.push(Screen.Repo(owner, name)) },
         actions = {
             com.mobilegh.ui.components.OcButton(R.drawable.oc_repo, { nav.push(Screen.Repo(owner, name)) }, description = tr("打开仓库"))
-            MoreMenu(listOf(MenuAction(tr("刷新")) { pager.refresh(); refreshRefs() }))
+            if (pullNumber == null) FilterEntry(chips.size) { filterOpen = true }
+            MoreMenu(buildList {
+                if (pullNumber != null) add(MenuAction(tr("查看文件变更")) { nav.push(Screen.PullFiles(owner, name, pullNumber)) })
+                else add(MenuAction(tr("搜索提交")) { nav.push(Screen.Search(com.mobilegh.data.SearchType.COMMIT,
+                    filters = com.mobilegh.data.SearchFilters(commitRepo = "$owner/$name", commitAuthor = filter.author.orEmpty()))) })
+                add(MenuAction(tr("刷新")) { pager.refresh(); refreshRefs() })
+            })
         },
     ) { pad ->
         Column(Modifier.padding(pad)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Row(
+                if (pullNumber != null) Text(trf("提交 ({0})", commits.size), Modifier.weight(1f), fontSize = 14.sp, color = Gh.c.fg)
+                else Row(
                     Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(Gh.c.btnBg)
                         .border(1.dp, Gh.c.border, RoundedCornerShape(8.dp))
                         .clickable(onClickLabel = tr("切换分支 / 标签")) { picking = true }.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -127,29 +159,30 @@ fun CommitsScreen(owner: String, name: String, ref: String?, path: String?, auth
                 Spacer(Modifier.width(12.dp))
                 Segmented(listOf(tr("树图"), trc("列表", "git")), if (tree) 0 else 1, Modifier.width(144.dp)) { tree = it == 0 }
             }
+            if (chips.isNotEmpty()) ActiveFilterChips(chips, { key ->
+                applyFilter(if (key == "author") filter.copy(author = null) else filter.copy(since = null, until = null))
+            }, { applyFilter(CommitFilter()) })
+            if (pullNumber != null && commits.size >= 250) {
+                Text(tr("GitHub 的 PR 接口最多返回 250 条提交。"), Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 12.sp, color = Gh.c.attention)
+            }
             HDivider()
             PagedList(
                 pager, Modifier.weight(1f), state = rememberEntryLazyListState(historyKey),
                 itemKey = { it.sha }, boxed = !tree, divider = false, onRefresh = ::refreshRefs,
                 itemSort = if (tree) graph.order else null,
-                header = {
-                    if (since != null || until != null) item {
-                        Text(trf("{0} 至 {1}（按提交时间筛选，UTC）", since?.take(10) ?: tr("不限"), until?.take(10) ?: tr("不限")),
-                            Modifier.padding(16.dp), fontSize = 12.sp, color = Gh.c.fgMuted)
-                    }
-                },
             ) { commit ->
                 val row = graph.rows[commit.sha]
                 val commitBranches = branchNames[commit.sha].orEmpty()
                 val commitTags = tagNames[commit.sha].orEmpty()
                 if (tree && row != null) {
-                    GraphCommitRow(row, graph.laneCount, commit, commitBranches, commitTags) {
+                    GraphCommitRow(row, commit, commitBranches, commitTags) {
                         nav.push(Screen.CommitDetail(owner, name, commit.sha))
                     }
                 } else CommitRow(owner, name, commit, commitBranches, commitTags)
             }
         }
     }
+    if (filterOpen) CommitFilterSheet(filter, commits, { filterOpen = false }, ::applyFilter)
     if (picking) BranchPicker(owner, name, branch.orEmpty(), onDismiss = { picking = false }) {
         if (it != branch) selectedRef = it
         picking = false
@@ -165,21 +198,31 @@ fun CommitRow(owner: String, name: String, c: Commit, branches: List<String> = e
     ) { CommitSummary(c, branches, tags) }
 }
 
+internal val Commit.authorName: String
+    get() = author?.login.orEmpty().ifBlank { commit.author?.name.orEmpty().trim() }
+
 @Composable
-internal fun CommitSummary(commit: Commit, branches: List<String> = emptyList(), tags: List<String> = emptyList(), lane: Int = 0) {
+internal fun CommitSummary(
+    commit: Commit, branches: List<String>, tags: List<String>, lane: Int = 0, showAvatar: Boolean = true,
+) {
     val colors = Gh.c
     val hasRefs = branches.isNotEmpty() || tags.isNotEmpty()
-    val author = commit.author?.login.orEmpty().ifBlank { commit.commit.author?.name.orEmpty() }
+    val author = commit.authorName.ifBlank { tr("未知作者") }
     MdText(commit.commit.message.lineSequence().first(), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2)
     Spacer(Modifier.height(6.dp))
     Row(verticalAlignment = Alignment.CenterVertically) {
-        val avatar = commit.author?.avatarUrl
-        if (avatar.isNullOrBlank()) Oc(R.drawable.oc_person, colors.fgMuted, 18.dp) else Avatar(avatar, 18.dp)
-        Spacer(Modifier.width(6.dp))
+        if (showAvatar) {
+            val avatar = commit.author?.avatarUrl
+            if (avatar.isNullOrBlank()) Oc(R.drawable.oc_person, colors.fgMuted, 18.dp) else Avatar(avatar, 18.dp)
+            Spacer(Modifier.width(6.dp))
+        }
         Text(
             trf("{0} 提交于 {1}", author, relTime(commit.commit.author?.date)),
             fontSize = 12.sp, color = colors.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
         )
+        if (commit.commit.verification?.verified == true) {
+            Oc(R.drawable.oc_verified, colors.success, 16.dp, contentDescription = tr("已验证"))
+        }
         if (!hasRefs) {
             Spacer(Modifier.width(8.dp))
             CommitSha(commit.sha)
@@ -196,9 +239,11 @@ internal fun CommitSummary(commit: Commit, branches: List<String> = emptyList(),
 
 @Composable
 private fun CommitSha(sha: String) {
+    val context = rememberCtx()
     Text(
         sha.take(7),
-        Modifier.background(Gh.c.neutralMuted, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+        Modifier.clip(RoundedCornerShape(6.dp)).background(Gh.c.neutralMuted)
+            .clickable(onClickLabel = tr("复制 SHA")) { context.copy(sha) }.padding(horizontal = 6.dp, vertical = 2.dp),
         fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Gh.c.fg, maxLines = 1,
     )
 }
@@ -220,7 +265,9 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
     val nav = LocalNav.current
     val g = Gh.c
     val data = rememberBrowseLoader("commit", repoGroup(owner, name), "commit:$sha") { GitHub.commit(owner, name, sha, it) }
+    OnRepoChanged(owner, name) { data.refreshSilently() }
     val collapsed = retain("collapsed") { mutableStateMapOf<String, Boolean>() }
+    var pathFilter by rememberSaveable { mutableStateOf("") }
     // 链接里可能是分支名或 HEAD，加载后统一换成实际 SHA
     val sha = data.data?.sha?.takeIf { it.isNotBlank() } ?: sha
     Page(
@@ -234,12 +281,24 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
                 add(MenuAction(tr("复制 SHA")) { ctx.copy(sha) })
                 add(MenuAction(tr("刷新")) { data.refresh() })
                 add(MenuAction(tr("浏览此版本的文件")) { nav.push(Screen.Files(owner, name, "", sha)) })
+                data.data?.let { commit ->
+                    add(MenuAction(trf("提交评论 ({0})", commit.commit.commentCount), icon = R.drawable.oc_comment) {
+                        nav.push(Screen.CommitConversation(owner, name, commit.sha))
+                    })
+                }
+                add(MenuAction(tr("检查")) { nav.push(Screen.PullChecks(owner, name, null, sha)) })
+                data.data?.parents?.firstOrNull()?.let { parent ->
+                    add(MenuAction(tr("与父提交比较")) { nav.push(Screen.Compare(owner, name, parent.sha, sha)) })
+                }
                 addLinkActions(ctx, "https://github.com/$owner/$name/commit/$sha")
             })
         },
     ) { pad ->
         LoadBox(data, Modifier.padding(pad).fillMaxSize()) { c ->
             val files = remember(c) { c.files.orEmpty().map { ParsedFile(it) } }
+            val visible = remember(files, pathFilter) {
+                if (pathFilter.isBlank()) files else files.filter { it.file.filename.contains(pathFilter.trim(), ignoreCase = true) }
+            }
             val fileCount = files.size
             val state = rememberLazyListState()
             RegisterScrollTop(state)
@@ -263,9 +322,15 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
                             Avatar(c.author?.avatarUrl, 22.dp, if (authorLogin != null) Modifier.clickable { nav.push(Screen.Profile(authorLogin)) } else Modifier)
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                trf("{0} 于 {1} 提交", c.author?.login ?: c.commit.author?.name, fmtDateTime(c.commit.author?.date)),
+                                trf("{0} 于 {1} 提交", c.authorName.ifBlank { tr("未知作者") }, fmtDateTime(c.commit.author?.date)),
                                 fontSize = 13.sp, color = g.fgMuted,
                             )
+                        }
+                        c.commit.verification?.let { signature ->
+                            if (signature.verified) Pill(tr("已验证"), g.success)
+                            else if (signature.reason != null && signature.reason != "unsigned") {
+                                Text(trf("签名未验证：{0}", signature.reason), fontSize = 12.sp, color = g.attention)
+                            }
                         }
                         if (c.committer?.login != null && c.committer.login != c.author?.login) {
                             Text(trf("{0} 于 {1} 合入", c.committer.login, fmtDateTime(c.commit.committer?.date)), fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.padding(top = 4.dp))
@@ -289,8 +354,24 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
                     }
                     HDivider()
                 }
-                item { Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.End) { DiffModeToggle() } }
-                fileDiffs(files, collapsed, g) { file -> nav.push(Screen.FileView(owner, name, file.filename, sha)) }
+                if (fileCount > 1) item {
+                    CompactSearchField(pathFilter, { pathFilter = it }, tr("筛选变更文件"), Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                }
+                item {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val expand = visible.any { collapsed[it.file.filename] != false }
+                        OcButton(if (expand) R.drawable.oc_unfold else R.drawable.oc_fold,
+                            { visible.forEach { collapsed[it.file.filename] = !expand } }, enabled = visible.isNotEmpty(),
+                            description = if (expand) tr("全部展开") else tr("全部折叠"))
+                        Text("${visible.size}/$fileCount", Modifier.weight(1f), fontSize = 12.sp, color = g.fgMuted)
+                        DiffModeToggle()
+                    }
+                    if (visible.isEmpty() && pathFilter.isNotBlank()) Text(tr("无匹配结果"), Modifier.padding(16.dp), color = g.fgMuted)
+                }
+                fileDiffs(visible, collapsed, g) { file ->
+                    val revision = if (file.status == "removed") c.parents.firstOrNull()?.sha ?: sha else sha
+                    nav.push(Screen.FileView(owner, name, file.filename, revision))
+                }
                 item { Spacer(Modifier.height(32.dp)) }
             }
         }

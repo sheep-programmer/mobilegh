@@ -24,7 +24,7 @@ internal fun searchCompletion(text: String, cursor: Int, type: Int, history: His
         "is", "state" -> if (threads) {
             if (type == SearchType.PR && qualifier == "is") listOf("open", "closed", "merged", "unmerged", "draft") else listOf("open", "closed")
         } else emptyList()
-        "repo" -> if (threads || type == SearchType.CODE) history.repositories.map(RecentRepository::fullName) else emptyList()
+        "repo" -> if (threads || type in SearchType.CODE..SearchType.DISCUSSION) history.repositories.map(RecentRepository::fullName) else emptyList()
         "label" -> if (threads) {
             val used = history.searches.asSequence().filter { it.type == type }.flatMap { queryToken.findAll(it.query) }
                 .mapNotNull { match -> match.value.removePrefix("-").takeIf { it.startsWith("label:", true) }?.substringAfter(':')?.trim('"') }

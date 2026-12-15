@@ -177,6 +177,9 @@ fun SearchScreen(initialType: Int = SearchType.REPO, initialQuery: String = "", 
                 type == SearchType.REPO -> RepoResults(query, listState, repoSort) { repoSort = it }
                 type == SearchType.USER -> UserResults(query, listState)
                 type == SearchType.CODE -> CodeSearchResults(query, submitted, listState)
+                type == SearchType.COMMIT -> CommitResults(query, listState)
+                type == SearchType.DISCUSSION -> DiscussionResults(query, listState)
+                type == SearchType.TOPIC -> TopicResults(query, listState)
                 else -> IssueResults(query, type == SearchType.PR, listState, issueSort) { issueSort = it }
             }
         }
@@ -187,15 +190,19 @@ fun SearchScreen(initialType: Int = SearchType.REPO, initialQuery: String = "", 
     }
     // 搜索条件真正变化时（新关键词、新筛选）从首条结果展示。
     // 从仓库详情等页面返回时，界面状态被恢复、查询未变：保持原来的滚动位置，不回到顶部。
-    LaunchedEffect(query) {
-        if (shownQuery != null && shownQuery != query) listState.scrollToItem(0)
-        shownQuery = query
+    LaunchedEffect(type, query) {
+        val key = "$type:$query"
+        if (shownQuery != null && shownQuery != key) listState.scrollToItem(0)
+        shownQuery = key
     }
 }
 
 private fun placeholder(type: Int): String = when (type) {
     SearchType.REPO -> tr("名称或描述")
     SearchType.USER -> tr("用户名或昵称")
+    SearchType.COMMIT -> tr("提交说明或哈希")
+    SearchType.DISCUSSION -> tr("讨论标题或正文")
+    SearchType.TOPIC -> tr("主题名称")
     SearchType.ISSUE, SearchType.PR -> tr("标题、正文或评论中的关键词")
     else -> tr("搜索代码内容")
 }

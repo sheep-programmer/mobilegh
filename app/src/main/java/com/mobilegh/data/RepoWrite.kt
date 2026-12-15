@@ -76,7 +76,7 @@ object RepoWrite {
     suspend fun changed(owner: String, name: String, kind: String = CODE) {
         val group = repoGroup(owner, name, kind)
         val repo = repoGroup(owner, name, REPOS)
-        if (kind == ISSUES || kind == CODE) BrowseCache.expire(group, repo, kind)
+        if (kind == ISSUES || kind == CODE || kind == DISCUSSIONS) BrowseCache.expire(group, repo, kind)
         else BrowseCache.expire(group, repo)
         val path = "/repos/$owner/$name"
         if (kind == ISSUES) Api.invalidate(path, "/search/issues") else Api.invalidate(path)

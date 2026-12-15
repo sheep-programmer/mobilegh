@@ -56,18 +56,27 @@ sealed interface Screen {
     @Serializable data class EditRelease(val owner: String, val name: String, val releaseId: Long? = null) : Screen
     @Serializable data class RunWorkflow(val owner: String, val name: String, val workflowId: Long, val path: String, val title: String, val ref: String? = null) : Screen
     @Serializable data object RecentRepositories : Screen
+    @Serializable data object WatchedRepositories : Screen
+    @Serializable data class Codespaces(val owner: String? = null, val name: String? = null, val ref: String? = null) : Screen
+    @Serializable data class Marketplace(val actions: Boolean = false, val query: String = "", val slug: String? = null) : Screen
+    @Serializable data class OrgTeams(val org: String, val slug: String? = null) : Screen
+    @Serializable data class EnterprisePolicies(val enterprise: String? = null) : Screen
+    @Serializable data class ProjectWorkflows(val id: String, val title: String) : Screen
     @Serializable data object SearchHistory : Screen
     @Serializable data object EditProfile : Screen
     @Serializable data class Commits(val owner: String, val name: String, val ref: String?, val path: String? = null,
         val author: String? = null, val since: String? = null, val until: String? = null) : Screen
     @Serializable data class CommitDetail(val owner: String, val name: String, val sha: String) : Screen
+    @Serializable data class CommitConversation(val owner: String, val name: String, val sha: String) : Screen
+    @Serializable data class IssueCatalog(val owner: String, val name: String, val milestones: Boolean = false, val pulls: Boolean = false) : Screen
     @Serializable data class Compare(val owner: String, val name: String, val base: String = "HEAD~1", val head: String = "HEAD") : Screen
     /** preset：从首页保存的搜索打开时带入的筛选条件 */
     @Serializable data class Issues(val owner: String, val name: String, val pulls: Boolean, val preset: IssueQuery? = null) : Screen
     /** [commentId] 来自 `#issuecomment-N` / `#pullrequestreview-N` 链接：打开后滚动到这条评论或审查；为空时停在正文 */
     @Serializable data class IssueDetail(val owner: String, val name: String, val number: Int, val isPull: Boolean, val commentId: Long? = null) : Screen
     @Serializable data class PullFiles(val owner: String, val name: String, val number: Int) : Screen
-    @Serializable data class PullChecks(val owner: String, val name: String, val number: Int, val sha: String) : Screen
+    @Serializable data class PullCommits(val owner: String, val name: String, val number: Int) : Screen
+    @Serializable data class PullChecks(val owner: String, val name: String, val number: Int?, val sha: String) : Screen
     @Serializable data class NewIssue(val owner: String, val name: String, val parentNodeId: String? = null, val parentNumber: Int? = null, val shareId: String? = null) : Screen
     @Serializable data class ShareIssue(val shareId: String) : Screen
     @Serializable data class Actions(val owner: String, val name: String, val workflow: String? = null) : Screen
@@ -84,6 +93,8 @@ sealed interface Screen {
     @Serializable data class Pushes(val owner: String, val name: String) : Screen
     @Serializable data class Branches(val owner: String, val name: String) : Screen
     @Serializable data class Insights(val owner: String, val name: String) : Screen
+    @Serializable data class RepositoryActivity(val owner: String, val name: String) : Screen
+    @Serializable data class Community(val owner: String, val name: String) : Screen
     @Serializable data class SecurityAlerts(val owner: String, val name: String) : Screen
     /** 合并队列（网页 /owner/repo/queue） */
     @Serializable data class MergeQueue(val owner: String, val name: String) : Screen
@@ -333,10 +344,13 @@ internal fun repoHomeOf(screen: Screen): Screen.Repo? = when (screen) {
     is Screen.RunWorkflow -> Screen.Repo(screen.owner, screen.name)
     is Screen.Commits -> Screen.Repo(screen.owner, screen.name)
     is Screen.CommitDetail -> Screen.Repo(screen.owner, screen.name)
+    is Screen.CommitConversation -> Screen.Repo(screen.owner, screen.name)
+    is Screen.IssueCatalog -> Screen.Repo(screen.owner, screen.name)
     is Screen.Compare -> Screen.Repo(screen.owner, screen.name)
     is Screen.Issues -> Screen.Repo(screen.owner, screen.name)
     is Screen.IssueDetail -> Screen.Repo(screen.owner, screen.name)
     is Screen.PullFiles -> Screen.Repo(screen.owner, screen.name)
+    is Screen.PullCommits -> Screen.Repo(screen.owner, screen.name)
     is Screen.PullChecks -> Screen.Repo(screen.owner, screen.name)
     is Screen.NewIssue -> Screen.Repo(screen.owner, screen.name)
     is Screen.Actions -> Screen.Repo(screen.owner, screen.name)
@@ -347,6 +361,8 @@ internal fun repoHomeOf(screen: Screen): Screen.Repo? = when (screen) {
     is Screen.Pushes -> Screen.Repo(screen.owner, screen.name)
     is Screen.Branches -> Screen.Repo(screen.owner, screen.name)
     is Screen.Insights -> Screen.Repo(screen.owner, screen.name)
+    is Screen.RepositoryActivity -> Screen.Repo(screen.owner, screen.name)
+    is Screen.Community -> Screen.Repo(screen.owner, screen.name)
     is Screen.SecurityAlerts -> Screen.Repo(screen.owner, screen.name)
     is Screen.MergeQueue -> Screen.Repo(screen.owner, screen.name)
     is Screen.BranchRules -> Screen.Repo(screen.owner, screen.name)
@@ -354,6 +370,7 @@ internal fun repoHomeOf(screen: Screen): Screen.Repo? = when (screen) {
     is Screen.Discussions -> Screen.Repo(screen.owner, screen.name)
     is Screen.DiscussionDetail -> Screen.Repo(screen.owner, screen.name)
     is Screen.RepoSettings -> Screen.Repo(screen.owner, screen.name)
+    is Screen.Codespaces -> if (screen.owner != null && screen.name != null) Screen.Repo(screen.owner, screen.name) else null
     is Screen.Collaborators -> Screen.Repo(screen.owner, screen.name)
     is Screen.Projects -> if (screen.kind == ProjectOwnerKind.Repo) Screen.Repo(screen.login, screen.name) else null
     is Screen.Users -> when (screen.kind) {

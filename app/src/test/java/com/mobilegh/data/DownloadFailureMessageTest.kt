@@ -11,6 +11,15 @@ import org.junit.Test
  * 原始错误码只写日志，界面文案里不出现数字。
  */
 class DownloadFailureMessageTest {
+    @Test fun storageErrorsSeparateDuplicateNamesFromSpaceAndAccessFailures() {
+        val collision = IllegalStateException("UNIQUE constraint failed: files._data (code 2067 SQLITE_CONSTRAINT_UNIQUE)")
+        assertEquals(DownloadManager.ERROR_FILE_ALREADY_EXISTS, downloadStorageError(java.io.IOException(collision)))
+        assertEquals(DownloadManager.ERROR_FILE_ALREADY_EXISTS, downloadStorageError(java.nio.file.FileAlreadyExistsException("build.zip")))
+        assertEquals(DownloadManager.ERROR_INSUFFICIENT_SPACE, downloadStorageError(java.io.IOException("write failed: ENOSPC")))
+        assertEquals(DownloadManager.ERROR_FILE_ERROR, downloadStorageError(SecurityException("Permission denied")))
+        assertEquals(DownloadManager.ERROR_FILE_ERROR, downloadStorageError(IllegalStateException("UNIQUE constraint failed: other.id")))
+    }
+
     @Test fun storageProblemsHaveTheirOwnMessages() {
         assertEquals("存储空间不足，请清理后重试", downloadFailureMessage(DownloadManager.ERROR_INSUFFICIENT_SPACE))
         assertEquals("同名文件已存在，请重试", downloadFailureMessage(DownloadManager.ERROR_FILE_ALREADY_EXISTS))

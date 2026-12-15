@@ -88,6 +88,8 @@ import com.mobilegh.ui.components.MetadataRow
 import com.mobilegh.ui.components.BarChart
 import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.SectionActionChip
+import com.mobilegh.ui.components.RadioRow
+import com.mobilegh.nav.guarded
 import com.mobilegh.ui.components.Dropdown
 import com.mobilegh.ui.components.ErrorState
 import com.mobilegh.ui.components.InlineError
@@ -451,6 +453,8 @@ private fun ReleaseForm(owner: String, name: String, seed: ReleaseSeed, modifier
     var isDraft by rememberSaveable { mutableStateOf(rel?.draft ?: false) }
     var latest by rememberSaveable { mutableStateOf(rel == null || seed.latestId == rel.id) }
     var pickTag by remember { mutableStateOf(false) }
+    var pickPrevious by remember { mutableStateOf(false) }
+    var previousTag by rememberSaveable { mutableStateOf("") }
     var pickTarget by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var generating by remember { mutableStateOf(false) }
@@ -460,6 +464,7 @@ private fun ReleaseForm(owner: String, name: String, seed: ReleaseSeed, modifier
     val canPush = seed.repo.permissions?.push == true && !seed.repo.archived
     val tagName = tag.trim()
     val existingTag = tagName in seed.tags
+    val previous = previousTag.takeIf { it.isNotBlank() && it != tagName }
     val tagOk = tagName.isNotEmpty() && tagName.none { it.isWhitespace() }
 
     Column(modifier.fillMaxSize().imePadding().verticalScrollWithBar().padding(vertical = 12.dp)) {
@@ -495,13 +500,21 @@ private fun ReleaseForm(owner: String, name: String, seed: ReleaseSeed, modifier
         } else Spacer(Modifier.height(12.dp))
         Column(Modifier.padding(horizontal = 16.dp)) {
             GhField(title, { title = it }, tr("标题"), placeholder = tagName.ifEmpty { null })
+            if (seed.tags.any { it != tagName }) {
+                Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr("生成说明的起始标签"), Modifier.weight(1f), fontSize = 14.sp, color = g.fg)
+                    SectionActionChip(previous ?: tr("自动选择"), Modifier.weight(1f, fill = false), enabled = !generating && !busy) {
+                        pickPrevious = true
+                    }
+                }
+            }
             Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("发布说明"), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = g.fg)
                 GhButton(if (generating) tr("生成中…") else tr("自动生成说明"), enabled = tagOk && !generating && !busy) {
                     generating = true
                     error = null
                     entry.act({ generating = false; error = trf("生成失败：{0}", it) }) {
-                        val n = GitHub.generateNotes(owner, name, tagName, if (existingTag) null else target, null)
+                        val n = GitHub.generateNotes(owner, name, tagName, if (existingTag) null else target, previous)
                         val text = notes.text
                         val merged = if (text.isBlank()) n.body else text.trimEnd() + "\n\n" + n.body
                         notes = TextFieldValue(merged, androidx.compose.ui.text.TextRange(merged.length))
@@ -567,17 +580,27 @@ private fun ReleaseForm(owner: String, name: String, seed: ReleaseSeed, modifier
         }
     }
 
-    if (pickTag) {
+    if (pickTag || pickPrevious) {
         var q by remember { mutableStateOf("") }
-        GhDialog(tr("选择标签"), onDismiss = { pickTag = false }) {
+        fun dismissPicker() {
+            pickTag = false
+            pickPrevious = false
+        }
+        GhDialog(if (pickPrevious) tr("生成说明的起始标签") else tr("选择标签"), onDismiss = ::dismissPicker) {
             Column {
                 CompactSearchField(q, { q = it }, tr("筛选"))
                 Spacer(Modifier.height(8.dp))
-                val list = seed.tags.filter { it.contains(q, true) }
+                val list = seed.tags.filter { it.contains(q, true) && (!pickPrevious || it != tagName) }
                 ScrollbarLazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    if (pickPrevious) item {
+                        RadioRow(previous == null, tr("自动选择")) { previousTag = ""; dismissPicker() }
+                    }
                     boxedItems(list) { t ->
-                        val selected = t == tagName
-                        Row(Modifier.fillMaxWidth().clickable { tag = t; pickTag = false }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val selected = t == (if (pickPrevious) previous else tagName)
+                        Row(Modifier.fillMaxWidth().clickable {
+                            if (pickPrevious) previousTag = t else tag = t
+                            dismissPicker()
+                        }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Oc(R.drawable.oc_tag, if (selected) g.accent else g.fgMuted)
                             Spacer(Modifier.width(10.dp))
                             Text(
@@ -618,7 +641,12 @@ fun InsightsScreen(owner: String, name: String) {
     val langs = rememberBrowseLoader("langs", group) { GitHub.languages(owner, name, it) }
     val contributors = rememberBrowseLoader("contrib", group) { com.mobilegh.data.RepoInsights.contributors(owner, name, it) }
     val all = listOf<Loader<*>>(views, clones, refs, paths, activity, langs, contributors)
-    Page(tr("洞察"), subtitle = "$owner/$name") { pad ->
+    Page(tr("洞察"), subtitle = "$owner/$name", actions = {
+        MoreMenu(listOf(
+            MenuAction(tr("仓库活动"), icon = R.drawable.oc_pulse) { nav.push(Screen.RepositoryActivity(owner, name)) },
+            MenuAction(tr("社区健康度"), icon = R.drawable.oc_people) { nav.push(Screen.Community(owner, name)) },
+        ))
+    }) { pad ->
         PullToRefreshBox(all.any { it.refreshing }, { all.forEach { it.refresh(fromPull = true) } }, Modifier.padding(pad)) {
             Column(Modifier.fillMaxSize().verticalScrollWithBar(rememberEntryScrollState("insights")).padding(bottom = 28.dp)) {
                 RepoPanelTitle(tr("提交活跃度（最近一年）"), R.drawable.oc_pulse, colors.success)
@@ -1038,9 +1066,9 @@ private fun SettingsForm(r: Repo, reload: () -> Unit) {
         if (saving) return
         saving = true
         entry.act({ saving = false; ctx.toast(it) }, { saving = false; reload() }) {
-            GitHub.updateRepo(o, r.name, buildJsonObject {
+            entry.guarded { GitHub.updateRepo(o, r.name, buildJsonObject {
                 kv.forEach { (k, v) -> put(k, if (v is Boolean) JsonPrimitive(v) else JsonPrimitive(v.toString())) }
-            })
+            }) }
             ctx.toast(msg)
         }
     }
@@ -1081,6 +1109,29 @@ private fun SettingsForm(r: Repo, reload: () -> Unit) {
         SwitchRow("Discussions", null, r.hasDiscussions, enabled = canEditFeatures) { patch(tr("已更新"), "has_discussions" to it) }
         SwitchRow(tr("模板仓库"), tr("允许他人以此仓库为模板创建新仓库"), r.isTemplate, enabled = canEditFeatures) { patch(tr("已更新"), "is_template" to it) }
         SwitchRow(tr("允许 Fork"), tr("仅对私有仓库/组织仓库有效"), r.allowForking, enabled = !saving && canToggleRepoForking(r)) { forkTarget = it; confirm = "forking" }
+
+        val strategies = listOf(r.allowMergeCommit, r.allowSquashMerge, r.allowRebaseMerge)
+        if (r.permissions?.admin == true && (strategies + r.allowAutoMerge + r.deleteBranchOnMerge).any { it != null }) {
+            SectionTitle(tr("合并设置"))
+            val enabledCount = strategies.count { it == true }
+            fun canChange(selected: Boolean) = canEditFeatures && !r.disabled && (!selected || enabledCount > 1)
+            val hint = if (enabledCount == 1) tr("至少保留一种合并方式") else null
+            r.allowMergeCommit?.let { selected ->
+                SwitchRow(tr("创建合并提交"), hint.takeIf { selected }, selected, enabled = canChange(selected)) { patch(tr("已更新"), "allow_merge_commit" to it) }
+            }
+            r.allowSquashMerge?.let { selected ->
+                SwitchRow(tr("压缩合并（Squash）"), hint.takeIf { selected }, selected, enabled = canChange(selected)) { patch(tr("已更新"), "allow_squash_merge" to it) }
+            }
+            r.allowRebaseMerge?.let { selected ->
+                SwitchRow(tr("变基合并（Rebase）"), hint.takeIf { selected }, selected, enabled = canChange(selected)) { patch(tr("已更新"), "allow_rebase_merge" to it) }
+            }
+            r.allowAutoMerge?.let { selected ->
+                SwitchRow(tr("允许自动合并"), null, selected, enabled = canEditFeatures && !r.disabled) { patch(tr("已更新"), "allow_auto_merge" to it) }
+            }
+            r.deleteBranchOnMerge?.let { selected ->
+                SwitchRow(tr("合并后自动删除源分支"), null, selected, enabled = canEditFeatures && !r.disabled) { patch(tr("已更新"), "delete_branch_on_merge" to it) }
+            }
+        }
 
         SectionTitle(tr("协作者"))
         MenuGroup {

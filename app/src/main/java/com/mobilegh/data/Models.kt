@@ -99,13 +99,21 @@ data class Repo(
     val cloneUrl: String? = null,
     val sshUrl: String? = null,
     val securityAndAnalysis: JsonObject? = null,
+    val allowMergeCommit: Boolean? = null,
+    val allowSquashMerge: Boolean? = null,
+    val allowRebaseMerge: Boolean? = null,
+    val allowAutoMerge: Boolean? = null,
+    val deleteBranchOnMerge: Boolean? = null,
 )
 
 @Serializable
 data class Label(val id: Long = 0, val name: String = "", val color: String = "888888", val description: String? = null)
 
 @Serializable
-data class Milestone(val number: Int = 0, val title: String = "", val state: String = "open")
+data class Milestone(
+    val number: Int = 0, val title: String = "", val state: String = "open",
+    val description: String? = null, val dueOn: String? = null, val openIssues: Int = 0, val closedIssues: Int = 0,
+)
 
 @Serializable
 data class PrRef(val url: String? = null, val htmlUrl: String? = null, val mergedAt: String? = null)
@@ -175,6 +183,8 @@ data class Comment(
     val htmlUrl: String = "",
     val reactions: Reactions? = null,
     @SerialName("node_id") val nodeId: String? = null,
+    val path: String? = null,
+    val line: Int? = null,
 )
 
 @Serializable
@@ -213,8 +223,12 @@ data class Pull(
     val htmlUrl: String = "",
     val mergedBy: User? = null,
     val requestedReviewers: List<User> = emptyList(),
+    val requestedTeams: List<ReviewTeam> = emptyList(),
     val authorAssociation: String? = null,
 )
+
+@Serializable
+data class ReviewTeam(val slug: String, val name: String = "")
 
 @Serializable
 data class Review(
@@ -404,7 +418,13 @@ data class CommitFile(
 data class GitActor(val name: String? = null, val email: String? = null, val date: String? = null)
 
 @Serializable
-data class CommitInfo(val message: String = "", val author: GitActor? = null, val committer: GitActor? = null, val commentCount: Int = 0, val tree: ShaRef? = null)
+data class CommitInfo(
+    val message: String = "", val author: GitActor? = null, val committer: GitActor? = null,
+    val commentCount: Int = 0, val tree: ShaRef? = null, val verification: CommitVerification? = null,
+)
+
+@Serializable
+data class CommitVerification(val verified: Boolean = false, val reason: String? = null, val verifiedAt: String? = null)
 
 @Serializable
 data class CommitStats(val total: Int = 0, val additions: Int = 0, val deletions: Int = 0)
@@ -422,6 +442,7 @@ data class Commit(
     val stats: CommitStats? = null,
     val files: List<CommitFile>? = null,
     val parents: List<ShaRef> = emptyList(),
+    val repository: Repo? = null,
 )
 
 @Serializable

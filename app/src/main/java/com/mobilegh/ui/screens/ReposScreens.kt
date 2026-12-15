@@ -702,6 +702,8 @@ fun OrgsScreen() {
                     GhButton(tr("重新读取组织"), Modifier.padding(horizontal = 16.dp).fillMaxWidth(), icon = R.drawable.oc_sync) { access.refresh() }
                     Spacer(Modifier.height(8.dp))
                     GhButton(tr("待处理组织邀请"), Modifier.padding(horizontal = 16.dp).fillMaxWidth(), icon = R.drawable.oc_mail) { nav.push(Screen.Invitations) }
+                    Spacer(Modifier.height(8.dp))
+                    GhButton(tr("企业策略"), Modifier.padding(horizontal = 16.dp).fillMaxWidth(), icon = R.drawable.oc_shield_lock) { nav.push(Screen.EnterprisePolicies()) }
                 }
             }
         }

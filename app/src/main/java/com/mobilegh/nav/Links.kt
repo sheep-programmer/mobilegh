@@ -1,6 +1,7 @@
 package com.mobilegh.nav
 
 import com.mobilegh.data.ProjectOwnerKind
+import com.mobilegh.data.MarketplaceSlug
 import com.mobilegh.data.SearchType
 import java.net.URI
 import java.net.URLDecoder
@@ -12,7 +13,7 @@ object Links {
         "new", "pulls", "issues", "sponsors", "about", "pricing", "enterprise", "collections", "events", "search",
         "codespaces", "dashboard", "account", "apps", "site", "security", "customer-stories", "readme", "team",
         "contact", "join", "signup", "password_reset", "copilot", "github-copilot", "resources", "solutions", "stars",
-        "oauth", "sessions", "organizations", "orgs", "users", "404", "user-attachments", "assets",
+        "oauth", "sessions", "organizations", "orgs", "users", "404", "user-attachments", "assets", "enterprises",
     )
 
     /** 安全页面里应用支持的三类告警；其余子页（如 advisories）交给浏览器 */
@@ -235,6 +236,9 @@ object Links {
             "issues" -> SearchType.ISSUE
             "pullrequests" -> SearchType.PR
             "code" -> SearchType.CODE
+            "commits" -> SearchType.COMMIT
+            "discussions" -> SearchType.DISCUSSION
+            "topics" -> SearchType.TOPIC
             else -> SearchType.REPO
         }
         return Screen.Search(type, q)
@@ -251,8 +255,27 @@ object Links {
 
     private fun web(u: URI, segs: List<String>): Screen? {
         if (segs.isEmpty()) return null
+        if (segs[0] == "marketplace") {
+            val params = queryParams(u)
+            if (segs.size == 1) {
+                val type = params["type"]
+                if (type != null && type !in setOf("apps", "actions")) return null
+                return Screen.Marketplace(type == "actions", params["query"].orEmpty().take(200))
+            }
+            val action = segs[1] == "actions"
+            if (action && segs.size == 2) return Screen.Marketplace(actions = true)
+            if (segs.size != (if (action) 3 else 2) || segs[1] in setOf("models", "categories")) return null
+            return segs.last().takeIf(MarketplaceSlug::matches)?.let { Screen.Marketplace(action, slug = it) }
+        }
+        if (segs[0] == "enterprises" && segs.size in 3..4 && segs[2] == "policies" &&
+            (segs.size == 3 || segs[3] == "actions") && ownerPattern.matches(segs[1])) return Screen.EnterprisePolicies(segs[1])
+        if (segs.size == 2 && segs[0] == "topics" && segs[1].matches(Regex("[a-z0-9-]+"))) {
+            return Screen.Search(filters = com.mobilegh.data.SearchFilters(topic = segs[1]))
+        }
         if (segs.size == 1) when (segs[0]) {
             "notifications" -> return Screen.Notifications
+            "watching" -> return Screen.WatchedRepositories
+            "codespaces" -> return Screen.Codespaces()
             "trending" -> return Screen.Trending
             "issues", "pulls" -> {
                 val pulls = segs[0] == "pulls"
@@ -266,6 +289,13 @@ object Links {
             return when (segs.getOrNull(2)) {
                 null -> if (org) Screen.Org(login) else Screen.Profile(login)
                 "people" -> if (org) Screen.Users(UserKind.Members, login) else null
+                "teams" -> when {
+                    !org -> null
+                    segs.size == 3 -> Screen.OrgTeams(login)
+                    (segs.size == 4 || (segs.size == 5 && segs[4] == "members")) &&
+                        segs[3].matches(Regex("[a-zA-Z0-9][a-zA-Z0-9_-]{0,254}")) -> Screen.OrgTeams(login, segs[3])
+                    else -> null
+                }
                 "repositories" -> Screen.Repos(if (org) RepoKind.Org else RepoKind.User, login)
                 "projects" -> {
                     val number = segs.getOrNull(3)?.toIntOrNull()?.takeIf { it > 0 }
@@ -298,9 +328,17 @@ object Links {
             }
             "pull" -> segs.getOrNull(3)?.toIntOrNull()?.let { num ->
                 // pull/N/files 直接进入文件变更页，而不是讨论串
-                if (segs.getOrNull(4) == "files") Screen.PullFiles(o, r, num) else Screen.IssueDetail(o, r, num, true)
+                when (segs.getOrNull(4)) {
+                    "files" -> Screen.PullFiles(o, r, num)
+                    "commits" -> segs.getOrNull(5)?.takeIf { it.matches(Regex("[a-fA-F0-9]{7,40}")) }
+                        ?.let { Screen.CommitDetail(o, r, it) } ?: Screen.PullCommits(o, r, num)
+                    "checks" -> Screen.PullChecks(o, r, num, "")
+                    else -> Screen.IssueDetail(o, r, num, true)
+                }
             } ?: listScreen(u, o, r, pulls = true)
             "pulls" -> listScreen(u, o, r, pulls = true)
+            "labels" -> Screen.IssueCatalog(o, r)
+            "milestones" -> Screen.IssueCatalog(o, r, milestones = true)
             // 提交链接可能带 .patch / .diff 后缀，SHA 本身不含点
             "commit" -> segs.getOrNull(3)?.substringBefore('.')?.takeIf { it.isNotEmpty() }?.let { Screen.CommitDetail(o, r, it) }
             "commits" -> Screen.Commits(o, r, segs.getOrNull(3), segs.drop(4).joinToString("/").ifBlank { null },
@@ -327,7 +365,8 @@ object Links {
             "graphs" -> if (segs.getOrNull(3) == "contributors") Screen.Contributors(o, r) else Screen.Insights(o, r)
             "pulse" -> Screen.Insights(o, r)
             "contributors" -> Screen.Contributors(o, r)
-            "activity" -> Screen.Pushes(o, r)
+            "activity" -> Screen.RepositoryActivity(o, r)
+            "community" -> Screen.Community(o, r)
             "rules" -> Screen.BranchRules(o, r, segs.getOrNull(3)?.toLongOrNull()?.takeIf { it > 0 })
             "projects" -> Screen.Projects(ProjectOwnerKind.Repo, o, r)
             "discussions" -> segs.getOrNull(3)?.toIntOrNull()?.let { Screen.DiscussionDetail(o, r, it) } ?: Screen.Discussions(o, r)

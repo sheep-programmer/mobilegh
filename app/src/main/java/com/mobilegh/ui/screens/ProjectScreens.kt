@@ -39,6 +39,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.data.BrowseCache
 import com.mobilegh.data.DiscussionPage
+import com.mobilegh.data.Net
 import com.mobilegh.data.ProjectColumn
 import com.mobilegh.data.ProjectDetail
 import com.mobilegh.data.ProjectErrorKind
@@ -62,6 +64,7 @@ import com.mobilegh.data.ProjectItemType
 import com.mobilegh.data.ProjectLayout
 import com.mobilegh.data.ProjectOption
 import com.mobilegh.data.ProjectOwnerKind
+import com.mobilegh.data.ProjectRoadmapFields
 import com.mobilegh.data.ProjectSummary
 import com.mobilegh.data.ProjectValueKind
 import com.mobilegh.data.Projects
@@ -72,9 +75,13 @@ import com.mobilegh.data.boardGroupField
 import com.mobilegh.data.cardFieldValues
 import com.mobilegh.data.filterProjectItems
 import com.mobilegh.data.groupProjectItems
+import com.mobilegh.data.isProjectNumber
 import com.mobilegh.data.normalizeProjectFieldInput
+import com.mobilegh.data.parseProjectItemRef
 import com.mobilegh.data.withSingleSelect
 import com.mobilegh.data.withFieldValue
+import com.mobilegh.i18n.tr
+import com.mobilegh.i18n.trf
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.friendly
@@ -199,10 +206,11 @@ private fun WriteError(msg: String) {
 // ======================= 项目详情 =======================
 
 private data class AddTarget(val option: ProjectOption?)
-private data class EditTarget(val item: ProjectItem)
+private data class EditTarget(val item: ProjectItem, val dates: ProjectRoadmapFields? = null)
 
 @Composable
 fun ProjectDetailScreen(id: String, title: String, initialView: Int? = null, load: suspend () -> ProjectDetail = { Projects.detail(id) }) {
+    val nav = LocalNav.current
     val ctx = rememberCtx()
     val project = rememberBrowseLoader("project:$id", "projects") { load() }
     val items = retain("project:items:$id") { e -> DiscussionCursorPager<ProjectItem>(e.scope, ProjectsClient.MAX_ITEMS) { it.id } }
@@ -224,10 +232,11 @@ fun ProjectDetailScreen(id: String, title: String, initialView: Int? = null, loa
         if (seeded.value != null && items.loaded && items.hasMore && !items.loading && items.error == null) items.loadMore()
     }
     Page(
-        d?.title ?: title, subtitle = d?.let { "项目 #${it.number}" + if (it.closed) "（已关闭）" else "" },
+        d?.title ?: title, subtitle = d?.let { trf("项目 #{0}", it.number) + if (it.closed) " (${tr("已关闭")})" else "" },
         actions = {
             MoreMenu(buildList {
-                add(MenuAction(com.mobilegh.i18n.tr("刷新"), icon = R.drawable.oc_sync) { project.refresh() })
+                add(MenuAction(tr("刷新"), icon = R.drawable.oc_sync) { project.refresh() })
+                if (d != null) add(MenuAction(tr("自动化规则"), icon = R.drawable.oc_workflow) { nav.push(Screen.ProjectWorkflows(d.id, d.title)) })
                 if (d != null && d.url.isNotBlank()) addLinkActions(ctx, d.url)
             })
         },
@@ -262,10 +271,12 @@ private fun ProjectBody(
     val ctx = rememberCtx()
     val scope = rememberCoroutineScope()
     val account = remember { Session.login to Session.generation }
-    var viewIndex by rememberSaveable(initialView) { mutableIntStateOf(d.views.indexOfFirst { it.number == initialView }.coerceAtLeast(0)) }
-    var mode by rememberSaveable { mutableStateOf<Int?>(null) }
+    val roadmapState = rememberSaveableStateHolder()
+    var viewIndex by rememberSaveable(d.id, initialView) { mutableIntStateOf(d.views.indexOfFirst { it.number == initialView }.coerceAtLeast(0)) }
+    var mode by rememberSaveable(d.id, initialView) { mutableStateOf<ProjectLayout?>(null) }
     var moving by remember { mutableStateOf<ProjectItem?>(null) }
     var removing by remember { mutableStateOf<ProjectItem?>(null) }
+    var addingExisting by rememberSaveable(d.id) { mutableStateOf(false) }
     var addTarget by remember { mutableStateOf<AddTarget?>(null) }
     var viewingDraft by remember { mutableStateOf<ProjectItem?>(null) }
     var editing by remember { mutableStateOf<EditTarget?>(null) }
@@ -273,23 +284,23 @@ private fun ProjectBody(
 
     val view = d.views.getOrNull(viewIndex) ?: d.views.firstOrNull()
     val groupField = boardGroupField(d.fields, view)
-    val board = (mode ?: if (view == null) (if (groupField != null) 0 else 1) else if (view.layout == ProjectLayout.Board) 0 else 1) == 0
+    val layout = mode ?: view?.layout ?: if (groupField != null) ProjectLayout.Board else ProjectLayout.Table
+    val board = layout == ProjectLayout.Board
     val shown = remember(all, query) { filterProjectItems(all, query) }
-    val columns = remember(shown, groupField) { groupProjectItems(shown, groupField) }
-    val canUpdate = d.viewerCanUpdate && Session.token != null && !Session.authExpired
+    fun sameAccount() = Session.login == account.first && Session.generation == account.second && Session.token != null && !Session.authExpired
+    val canUpdate = d.viewerCanUpdate && sameAccount()
     val editableFields = remember(d.fields) { d.fields.filter { it.editableValueKind() != null } }
 
-    fun sameAccount() = Session.login == account.first && Session.generation == account.second && Session.token != null
-
     /** 写入：发出前与返回后都校验账号未切换，避免旧账号的结果写进当前页面 */
-    fun guarded(onError: (String) -> Unit, onFinally: () -> Unit, block: suspend () -> Unit, onDone: () -> Unit) {
+    fun <Result> guarded(onError: (String) -> Unit, onFinally: () -> Unit, block: suspend () -> Result, onDone: (Result) -> Unit) {
         scope.launch {
             try {
-                check(sameAccount()) { "账号已切换，请重新打开项目" }
-                block()
-                check(sameAccount()) { "账号已切换，旧账号的修改结果不再更新当前页面" }
+                check(sameAccount()) { tr("账号已切换或登录已过期，请重新打开页面") }
+                check(d.viewerCanUpdate) { tr("只读") }
+                val result = block()
+                check(sameAccount()) { tr("账号已切换，旧账号的修改结果不再更新当前页面") }
                 BrowseCache.invalidate("projects")
-                onDone()
+                onDone(result)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -306,55 +317,83 @@ private fun ProjectBody(
             item.type == ProjectItemType.DraftIssue -> viewingDraft = item
             repo != null && item.number != null -> nav.push(Screen.IssueDetail(repo.first, repo.second, item.number, item.type == ProjectItemType.PullRequest))
             item.url != null -> openHtmlLink(ctx, nav, item.url, item.title)
-            else -> ctx.toast("当前账号无权查看此条目")
+            else -> ctx.toast(tr("当前账号无权查看此条目"))
         }
     }
 
-    fun actions(item: ProjectItem): List<MenuAction> = buildList {
-        if (canUpdate && groupField != null) add(MenuAction("移动到…") { moving = item })
-        if (canUpdate && editableFields.isNotEmpty()) add(MenuAction("编辑字段") { editing = EditTarget(item) })
+    fun actions(item: ProjectItem, dates: ProjectRoadmapFields? = null): List<MenuAction> = buildList {
+        if (canUpdate && groupField != null) add(MenuAction(tr("移动到…")) { moving = item })
+        if (canUpdate && editableFields.isNotEmpty() && item.type != ProjectItemType.Redacted) {
+            add(MenuAction(tr("编辑字段")) { editing = EditTarget(item, dates) })
+        }
         if (item.url != null) addLinkActions(ctx, item.url)
-        if (canUpdate) add(MenuAction("从项目移除", danger = true) { removing = item })
+        if (canUpdate) {
+            val label = if (item.type == ProjectItemType.DraftIssue) tr("删除草稿") else tr("从项目移除")
+            add(MenuAction(label, danger = true) { removing = item })
+        }
     }
 
     val longPress: (ProjectItem) -> Unit = { item -> if (canUpdate && groupField != null) moving = item }
 
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (d.views.isNotEmpty() && view != null) {
-                    Dropdown(view.name.ifBlank { "视图 ${view.number}" }, d.views.map { "${it.name.ifBlank { "视图 ${it.number}" }} (${layoutLabel(it.layout)})" }, {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (view != null) {
+                    Dropdown(view.name.ifBlank { trf("视图 {0}", view.number) }, d.views.map { "${it.name.ifBlank { trf("视图 {0}", it.number) }} (${layoutLabel(it.layout)})" }, {
                         viewIndex = it
                         mode = null
-                    }, Modifier.weight(1f, false))
+                    }, Modifier.weight(1f))
                 }
-                Spacer(Modifier.weight(1f))
-                Segmented(listOf("看板", "列表"), if (board) 0 else 1, Modifier.width(150.dp)) { mode = it }
+                Segmented(listOf(tr("看板"), tr("列表"), tr("路线图")), layout.ordinal, Modifier.weight(2f)) {
+                    mode = ProjectLayout.entries[it]
+                }
             }
             GhField(
                 query,
                 { query = it },
-                "搜索条目",
+                tr("搜索条目"),
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val status = buildList {
-                    add("已加载 ${all.size}/${pager.totalCount.coerceAtLeast(all.size)} 个条目")
-                    if (query.isNotBlank()) add("显示 ${shown.size}")
-                    if (pager.loading) add("加载中…")
-                    if (!d.viewerCanUpdate) add("只读")
+                    val remaining = (pager.totalCount - pager.items.size).coerceAtLeast(0)
+                    add(trf("已加载 {0}/{1} 个条目", all.size, all.size + remaining))
+                    if (query.isNotBlank()) add(trf("显示 {0}", shown.size))
+                    if (pager.loading) add(tr("加载中…"))
+                    if (!canUpdate) add(tr("只读"))
                 }
                 com.mobilegh.ui.components.MetadataRow(Modifier.weight(1f)) { status.forEach { Text(it) } }
-                if (canUpdate && !board) SectionActionChip("添加草稿") { addTarget = AddTarget(null) }
+                if (canUpdate && !d.closed) {
+                    SectionActionChip(tr("添加 Issue/PR")) { addingExisting = true }
+                    if (!board) Spacer(Modifier.width(6.dp))
+                }
+                if (canUpdate && !d.closed && !board) SectionActionChip(tr("添加草稿")) { addTarget = AddTarget(null) }
             }
-            if (view?.layout == ProjectLayout.Roadmap && mode == null) Text("路线图视图暂以列表显示", color = g.fgMuted, fontSize = 12.sp)
-            view?.filter?.let { Text("此视图的筛选条件「$it」未应用，显示全部条目", color = g.fgMuted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-            if (pager.limited) Text("条目较多，仅显示前 ${ProjectsClient.MAX_ITEMS} 个", color = g.fgMuted, fontSize = 12.sp)
+            if (canUpdate && !d.closed) ProjectRulePreview(d, all) { updated -> edits[updated.id] = updated }
+            view?.filter?.let { Text(trf("此视图的筛选条件「{0}」未应用，显示全部条目", it), color = g.fgMuted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+            if (pager.limited) Text(trf("条目较多，仅显示前 {0} 个", ProjectsClient.MAX_ITEMS), color = g.fgMuted, fontSize = 12.sp)
             pager.error?.let { InlineError(it, retry = pager::retry) }
         }
         HDivider()
         RefreshBox(refreshing, onRefresh, Modifier.fillMaxSize(), refreshError) {
-            if (board) {
+            if (layout == ProjectLayout.Roadmap) {
+                roadmapState.SaveableStateProvider("${d.id}:${view?.id}") {
+                    ProjectRoadmapView(
+                        fields = d.fields,
+                        items = shown,
+                        emptyMessage = when {
+                            pager.loading || pager.error != null -> null
+                            query.isBlank() -> tr("项目中暂无条目")
+                            else -> tr("没有匹配的条目")
+                        },
+                        canUpdate = canUpdate,
+                        onOpen = ::open,
+                        onEdit = { item, dates -> editing = EditTarget(item, dates) },
+                        actions = ::actions,
+                    )
+                }
+            } else if (board) {
+                val columns = remember(shown, groupField) { groupProjectItems(shown, groupField) }
                 LazyRow(
                     Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
@@ -385,7 +424,7 @@ private fun ProjectBody(
                             listState,
                             if (query.isBlank()) "项目中暂无条目" else "没有匹配的条目",
                             R.drawable.oc_table,
-                            if (query.isBlank() && canUpdate) "添加草稿" else null,
+                            if (query.isBlank() && canUpdate && !d.closed) tr("添加草稿") else null,
                         ) { addTarget = AddTarget(null) }
                     }
                 }
@@ -425,24 +464,82 @@ private fun ProjectBody(
     removing?.let { item ->
         var busy by remember(item.id) { mutableStateOf(false) }
         var error by remember(item.id) { mutableStateOf<String?>(null) }
+        val draft = item.type == ProjectItemType.DraftIssue
         GhDialog(
-            "从项目移除", { if (!busy) removing = null }, confirm = if (busy) "移除中…" else "移除", danger = true, confirmEnabled = !busy,
+            if (draft) tr("删除草稿") else tr("从项目移除"), { if (!busy) removing = null },
+            confirm = if (draft) tr("删除草稿") else tr("移除"), danger = true,
+            confirmEnabled = canUpdate && !busy, dismissEnabled = !busy,
             onConfirm = {
+                if (busy || !canUpdate) return@GhDialog
                 busy = true
                 error = null
                 guarded({ error = it }, { busy = false }, { Projects.delete(d.id, item.id) }) {
                     edits[item.id] = null
                     removing = null
-                    ctx.toast("已从项目移除")
+                    ctx.toast(if (draft) tr("草稿已删除") else tr("已从项目移除"))
                 }
             },
         ) {
-            Column {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                item.reference?.let { Text(it, color = g.fgMuted, fontSize = 13.sp) }
                 Text(
-                    if (item.type == ProjectItemType.DraftIssue) "草稿「${item.title}」将被永久删除，无法恢复。"
-                    else "将「${item.title}」从项目中移除。议题或拉取请求本身不会被删除。",
+                    if (draft) trf("草稿「{0}」将被永久删除，无法恢复。", item.title)
+                    else trf("将「{0}」从项目「{1}」移除？原 Issue 或 PR 会保留。", item.title, d.title),
                     fontSize = 14.sp,
                 )
+                error?.let { WriteError(it) }
+            }
+        }
+    }
+
+    if (addingExisting && canUpdate && !d.closed) {
+        val source = nav.stack.getOrNull(nav.stack.lastIndex - 1)?.screen as? Screen.Projects
+        var repository by rememberSaveable(d.id) {
+            mutableStateOf(if (source?.kind == ProjectOwnerKind.Repo) "${source.login}/${source.name}" else "")
+        }
+        var input by rememberSaveable(d.id) { mutableStateOf("") }
+        var busy by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf<String?>(null) }
+        val numberOnly = isProjectNumber(input)
+        val ref = remember(input, repository) { parseProjectItemRef(input, repository, Net.apiHost) }
+        val duplicate = ref != null && all.any { it.reference.equals(ref.reference, ignoreCase = true) }
+        GhDialog(
+            tr("添加已有 Issue 或 PR"), { if (!busy) addingExisting = false },
+            confirm = if (busy) tr("添加中…") else tr("添加"),
+            confirmEnabled = !busy && ref != null && !duplicate, dismissEnabled = !busy,
+            onConfirm = {
+                if (busy || ref == null || duplicate) return@GhDialog
+                busy = true
+                error = null
+                guarded({ error = it }, { busy = false }, {
+                    val contentId = Projects.resolveContentId(ref)
+                    check(sameAccount() && !Session.authExpired) { tr("账号已切换，请重新打开项目") }
+                    Projects.addExisting(d.id, contentId)
+                }) { item ->
+                    if (item.archived) {
+                        error = tr("该条目已在项目中归档")
+                    } else {
+                        edits.remove(item.id)
+                        added.removeAll { it.id == item.id }
+                        added.add(0, item)
+                        query = ""
+                        addingExisting = false
+                        ctx.toast(tr("已添加到项目"))
+                    }
+                }
+            },
+        ) {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                GhField(input, { input = it; error = null }, tr("链接或编号"), enabled = !busy, placeholder = "owner/repo#123")
+                if (numberOnly) {
+                    GhField(repository, { repository = it; error = null }, tr("仓库"), enabled = !busy, placeholder = "owner/repo")
+                }
+                when {
+                    duplicate -> Text(tr("该条目已在项目中"), color = g.fgMuted, fontSize = 13.sp)
+                    ref != null -> Text(ref.reference, color = g.fgMuted, fontSize = 13.sp)
+                    numberOnly -> Text(tr("请填写仓库名，格式为 owner/repo"), color = g.fgMuted, fontSize = 13.sp)
+                    else -> Text(tr("粘贴 GitHub 链接，或输入 owner/repo#123、#123 或 123"), color = g.fgMuted, fontSize = 13.sp)
+                }
                 error?.let { WriteError(it) }
             }
         }
@@ -462,7 +559,7 @@ private fun ProjectBody(
                 error = null
                 var created: ProjectItem? = null
                 var statusError: String? = null
-                guarded({ error = it }, { busy = false }, {
+                guarded<Unit>({ error = it }, { busy = false }, {
                     val item = Projects.addDraft(d.id, draftTitle, draftBody)
                     created = item
                     if (option != null && groupField != null) {
@@ -499,10 +596,10 @@ private fun ProjectBody(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Oc(R.drawable.oc_issue_draft, g.fgMuted, 14.dp)
                     Spacer(Modifier.width(6.dp))
-                    Text("草稿", color = g.fgMuted, fontSize = 13.sp)
+                    Text(tr("草稿"), color = g.fgMuted, fontSize = 13.sp)
                 }
                 val body = item.body?.takeIf { it.isNotBlank() }
-                Text(body ?: "没有正文", color = if (body == null) g.fgMuted else g.fg, fontSize = 14.sp)
+                Text(body ?: tr("没有正文"), color = if (body == null) g.fgMuted else g.fg, fontSize = 14.sp)
                 val values = cardFieldValues(item, limit = 8)
                 if (values.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     values.forEach { ValuePill(it, d) }
@@ -513,53 +610,70 @@ private fun ProjectBody(
 
     editing?.let { target ->
         val fields = editableFields
-        if (fields.isEmpty()) {
+        val current = all.firstOrNull { it.id == target.item.id }
+        if (fields.isEmpty() || current == null) {
             editing = null
         } else {
-            var fieldIndex by remember(target.item.id) { mutableIntStateOf(0) }
-            val field = fields.getOrNull(fieldIndex) ?: fields.first()
-            var value by remember(target.item.id, field.id) { mutableStateOf(target.item.value(field.id)?.text.orEmpty()) }
-            var busy by remember(target.item.id, field.id) { mutableStateOf(false) }
-            var error by remember(target.item.id, field.id) { mutableStateOf<String?>(null) }
+            val dates = target.dates
+            var fieldId by remember(target) { mutableStateOf(dates?.editField(current)?.id ?: fields.first().id) }
+            val field = fields.firstOrNull { it.id == fieldId }
+            val isDate = field?.editableValueKind() == ProjectValueKind.Date
+            var value by remember(target, fieldId) { mutableStateOf(current.value(fieldId)?.text.orEmpty()) }
+            var busy by remember(target) { mutableStateOf(false) }
+            var error by remember(target, fieldId) { mutableStateOf<String?>(null) }
+            val enabled = canUpdate && field != null && current.type != ProjectItemType.Redacted && !busy
             GhDialog(
-                "编辑字段",
+                tr("编辑字段"),
                 { if (!busy) editing = null },
-                confirm = if (busy) "保存中…" else "保存",
-                confirmEnabled = !busy,
+                confirm = if (busy) tr("保存中…") else tr("保存"),
+                confirmEnabled = enabled,
+                dismissEnabled = !busy,
                 onConfirm = {
+                    if (!enabled || busy) return@GhDialog
                     val normalized = try {
                         normalizeProjectFieldInput(field, value)
-                    } catch (e: IllegalArgumentException) {
-                        error = e.message ?: "字段值无效"
+                    } catch (invalid: IllegalArgumentException) {
+                        error = invalid.message ?: tr("字段值无效")
+                        return@GhDialog
+                    }
+                    val updated = current.withFieldValue(field, normalized)
+                    if (dates != null && (field.id == dates.start?.id || field.id == dates.end?.id) && dates.entry(updated).reversed) {
+                        error = tr("开始日期不能晚于结束日期")
                         return@GhDialog
                     }
                     busy = true
                     error = null
-                    guarded({ error = it }, { busy = false }, { Projects.setFieldValue(d.id, target.item.id, field, normalized) }) {
-                        edits[target.item.id] = target.item.withFieldValue(field, normalized)
+                    guarded({ error = it }, { busy = false }, { Projects.setFieldValue(d.id, current.id, field, normalized) }) {
+                        edits[current.id] = updated
                         editing = null
                     }
                 },
             ) {
                 Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(target.item.title, color = g.fgMuted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(current.title, color = g.fgMuted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    val labels = fields.map { dates?.label(it) ?: it.name }
                     Dropdown(
-                        field.name,
-                        fields.map { it.name },
-                        { fieldIndex = it },
+                        field?.let { dates?.label(it) ?: it.name } ?: tr("字段值无效"),
+                        labels,
+                        { fieldId = fields[it].id },
                         Modifier.fillMaxWidth(),
                         enabled = !busy,
                     )
-                    GhField(
-                        value,
-                        { if (!busy) value = it },
-                        field.name,
-                        singleLine = field.editableValueKind() != ProjectValueKind.Text,
-                        minLines = if (field.editableValueKind() == ProjectValueKind.Text) 3 else 1,
-                        enabled = !busy,
-                        placeholder = if (field.editableValueKind() == ProjectValueKind.Date) "YYYY-MM-DD" else null,
-                    )
-                    Text("清空字段可提交空值", color = g.fgMuted, fontSize = 12.sp)
+                    if (field != null) {
+                        GhField(
+                            value,
+                            { value = it; error = null },
+                            field.name,
+                            singleLine = field.editableValueKind() != ProjectValueKind.Text,
+                            minLines = if (field.editableValueKind() == ProjectValueKind.Text) 3 else 1,
+                            enabled = enabled,
+                            placeholder = if (isDate) "YYYY-MM-DD" else null,
+                            trailing = if (isDate) {
+                                { ProjectRoadmapDatePicker(field.name, value, enabled) { value = it; error = null } }
+                            } else null,
+                        )
+                        Text(tr("清空字段可提交空值"), color = g.fgMuted, fontSize = 12.sp)
+                    }
                     error?.let { WriteError(it) }
                 }
             }
@@ -568,9 +682,9 @@ private fun ProjectBody(
 }
 
 private fun layoutLabel(l: ProjectLayout) = when (l) {
-    ProjectLayout.Board -> "看板"
-    ProjectLayout.Table -> "表格"
-    ProjectLayout.Roadmap -> "路线图"
+    ProjectLayout.Board -> tr("看板")
+    ProjectLayout.Table -> tr("表格")
+    ProjectLayout.Roadmap -> tr("路线图")
 }
 
 @Composable
@@ -629,7 +743,7 @@ private fun BoardColumn(
 }
 
 @Composable
-private fun itemIcon(item: ProjectItem): Pair<Int, Color> {
+internal fun projectItemIcon(item: ProjectItem): Pair<Int, Color> {
     val g = Gh.c
     return when (item.type) {
         ProjectItemType.DraftIssue -> R.drawable.oc_issue_draft to g.fgMuted
@@ -650,7 +764,7 @@ private fun itemSubtitle(item: ProjectItem) = item.reference ?: when (item.type)
 @Composable
 private fun ItemCard(item: ProjectItem, d: ProjectDetail, groupField: ProjectField?, actions: List<MenuAction>, click: Modifier) {
     val g = Gh.c
-    val (icon, color) = itemIcon(item)
+    val (icon, color) = projectItemIcon(item)
     Card(Modifier.clip(RoundedCornerShape(8.dp)).then(click)) {
         Column(Modifier.padding(start = 12.dp, bottom = 10.dp, top = if (actions.isEmpty()) 10.dp else 0.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -673,7 +787,7 @@ private fun ItemCard(item: ProjectItem, d: ProjectDetail, groupField: ProjectFie
 @Composable
 private fun ItemRow(item: ProjectItem, d: ProjectDetail, groupField: ProjectField?, actions: List<MenuAction>, click: Modifier) {
     val g = Gh.c
-    val (icon, color) = itemIcon(item)
+    val (icon, color) = projectItemIcon(item)
     Row(Modifier.fillMaxWidth().then(click).padding(start = 16.dp, top = 10.dp, bottom = 10.dp, end = 4.dp)) {
         Oc(icon, color, 16.dp, Modifier.padding(top = 2.dp))
         Spacer(Modifier.width(10.dp))

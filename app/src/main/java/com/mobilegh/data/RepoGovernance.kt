@@ -146,6 +146,12 @@ fun rulesetEnforcement(raw: String): RulesetEnforcement = when (raw.lowercase())
 /** 自动合并的合并方式（GraphQL 枚举值） */
 val AUTO_MERGE_METHODS = listOf("MERGE", "SQUASH", "REBASE")
 
+internal fun Repo?.mergeMethods(): List<String> = buildList {
+    if (this@mergeMethods?.allowMergeCommit != false) add("MERGE")
+    if (this@mergeMethods?.allowSquashMerge != false) add("SQUASH")
+    if (this@mergeMethods?.allowRebaseMerge != false) add("REBASE")
+}
+
 internal const val ENABLE_AUTO_MERGE =
     "mutation(\$id: ID!, \$method: PullRequestMergeMethod!) { enablePullRequestAutoMerge(input: { pullRequestId: \$id, mergeMethod: \$method }) { clientMutationId } }"
 

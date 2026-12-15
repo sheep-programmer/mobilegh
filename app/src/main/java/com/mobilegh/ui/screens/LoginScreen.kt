@@ -71,13 +71,16 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
     var showUpdate by remember { mutableStateOf(false) }
     var logs by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    var codespaces by retain("login-codespaces") {
+        mutableStateOf(reauthorizing && Session.grantedScopes?.contains("codespace") == true)
+    }
     val flow = retain("login-flow") { entry ->
         fun checkAccount(user: User) {
             check(Session.generation == entry.generation) { tr("账号已切换，请重新登录") }
             check(!reauthorizing || entry.login.equals(user.login, true)) { trf("请授权当前账号 @{0}", entry.login) }
         }
         LoginFlow(entry.scope,
-            start = { DeviceAuth.start(BuildConfig.GITHUB_CLIENT_ID) },
+            start = { DeviceAuth.start(BuildConfig.GITHUB_CLIENT_ID, codespaces) },
             poll = { code -> DeviceAuth.poll(BuildConfig.GITHUB_CLIENT_ID, code) },
             complete = { result ->
                 val v = verify(result.token)
@@ -215,6 +218,8 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
                                 lineHeight = 18.sp,
                             )
                         }
+                        SwitchRow(tr("Codespaces 工作区"), tr("可选：允许管理工作区，创建或运行可能产生费用。"),
+                            checked = codespaces, enabled = !busy && !approvalSetup.busy && !isStartingAuth) { codespaces = it }
                         GhButton(
                             text = if (isStartingAuth) tr("正在打开授权…") else tr("继续"),
                             modifier = Modifier.fillMaxWidth(),
@@ -229,7 +234,7 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
                             }
                             if (adding && !reauthorizing) Session.prepareWebCookiesForNewLogin()
                             runCatching {
-                                MobileApprovalOAuth.begin(ctx, if (reauthorizing) ApprovalOAuthPurpose.Reauthorize else ApprovalOAuthPurpose.SignIn)
+                                MobileApprovalOAuth.begin(ctx, if (reauthorizing) ApprovalOAuthPurpose.Reauthorize else ApprovalOAuthPurpose.SignIn, codespaces)
                             }.onSuccess { authUrl ->
                                 isStartingAuth = false
                                 GitHubWebLogin.request(

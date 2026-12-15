@@ -185,6 +185,7 @@ fun HomeScreen() {
                 }
                 item(key = "work") {
                     HomeSectionHeader(tr("我的工作")) {
+                        SectionActionChip(tr("仓库订阅")) { nav.push(Screen.WatchedRepositories) }
                         SectionActionChip(tr("编辑"), tooltip = tr("自定义快捷入口")) {
                             nav.push(Screen.HomeCustomize)
                         }
@@ -326,6 +327,8 @@ internal fun HomeWorkGrid(login: String, layout: HomeLayout, invitationCount: In
         onFavorites = { nav.push(Screen.Favorites) },
         onSaved = { nav.push(Screen.Saved) },
         onProjects = { nav.push(Screen.Projects(ProjectOwnerKind.User, login)) },
+        onCodespaces = { nav.push(Screen.Codespaces()) },
+        onMarketplace = { nav.push(Screen.Marketplace()) },
         onDrafts = { nav.push(Screen.Drafts) },
         onSettings = { nav.push(Screen.Settings) },
         onInvitations = { nav.push(Screen.Invitations) },

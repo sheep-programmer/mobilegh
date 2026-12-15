@@ -5,6 +5,39 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class LinksTest {
+    @Test fun nativeTeamEnterpriseAndWorkspaceLinksStayInTheirScope() {
+        val base = "https://github.com"
+        assertEquals(Screen.OrgTeams("octo"), Links.route("$base/orgs/octo/teams"))
+        assertEquals(Screen.OrgTeams("octo", "build"), Links.route("$base/orgs/octo/teams/build/members"))
+        assertNull(Links.route("$base/orgs/octo/teams/build/settings"))
+        assertEquals(Screen.EnterprisePolicies("octo"), Links.route("$base/enterprises/octo/policies/actions"))
+        assertNull(Links.route("$base/enterprises/octo/policies/security"))
+        assertEquals(Screen.Codespaces(), Links.route("$base/codespaces"))
+        assertEquals(Screen.Marketplace(true, "build test"), Links.route("$base/marketplace?type=actions&query=build+test"))
+        assertEquals(Screen.Marketplace(true, slug = "checkout"), Links.route("$base/marketplace/actions/checkout"))
+        assertEquals(Screen.Marketplace(slug = "slack-github"), Links.route("$base/marketplace/slack-github"))
+        assertNull(Links.route("$base/marketplace/models"))
+        assertNull(Links.route("https://not-github.example/marketplace/actions/checkout"))
+    }
+
+    @Test fun discoveryAndRepositoryLinksOpenNativeScreens() {
+        val base = "https://github.com"
+        val types = mapOf("commits" to com.mobilegh.data.SearchType.COMMIT, "discussions" to com.mobilegh.data.SearchType.DISCUSSION,
+            "topics" to com.mobilegh.data.SearchType.TOPIC)
+        types.forEach { (type, index) ->
+            assertEquals(Screen.Search(index, "test"), Links.route("$base/search?q=test&type=$type"))
+        }
+        assertEquals(Screen.Search(filters = com.mobilegh.data.SearchFilters(topic = "compose-ui")), Links.route("$base/topics/compose-ui"))
+        assertEquals(Screen.IssueCatalog("octo", "repo"), Links.route("$base/octo/repo/labels"))
+        assertEquals(Screen.IssueCatalog("octo", "repo", true), Links.route("$base/octo/repo/milestones"))
+        assertEquals(Screen.RepositoryActivity("octo", "repo"), Links.route("$base/octo/repo/activity"))
+        assertEquals(Screen.Community("octo", "repo"), Links.route("$base/octo/repo/community"))
+        assertEquals(Screen.WatchedRepositories, Links.route("$base/watching"))
+        assertEquals(Screen.PullCommits("octo", "repo", 42), Links.route("$base/octo/repo/pull/42/commits"))
+        assertEquals(Screen.CommitDetail("octo", "repo", "abcdef0"), Links.route("$base/octo/repo/pull/42/commits/abcdef0"))
+        assertEquals(Screen.PullChecks("octo", "repo", 42, ""), Links.route("$base/octo/repo/pull/42/checks"))
+    }
+
     @Test fun sharedUrlsKeepTheirNativeTargetAndDropSessionQueryParameters() {
         assertEquals(Screen.Profile("octocat"), Links.sharedLink("作者主页：https://github.com/octocat")?.target)
         assertEquals("https://github.com/octocat/Hello-World", Links.inputLink("https://github.com/octocat/Hello-World?tab=readme#top")?.url)

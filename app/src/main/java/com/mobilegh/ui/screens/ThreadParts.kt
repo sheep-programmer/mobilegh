@@ -89,6 +89,7 @@ import com.mobilegh.ui.components.toast
 import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.launch
 import com.mobilegh.i18n.tr
+import com.mobilegh.i18n.trc
 import com.mobilegh.i18n.trf
 import com.mobilegh.ui.components.CompactSearchField
 
@@ -466,6 +467,7 @@ private fun MetaOptionList(
     enabled: Boolean = true,
     /** 多选时最多可选的个数；已达上限后未选中的选项不可再选，而不是静默丢弃 */
     maxSelect: Int? = null,
+    requireSelection: Boolean = false,
 ) {
     val g = Gh.c
     val opts = state.options?.filter { filter.isBlank() || it.label.contains(filter.trim(), true) }
@@ -477,7 +479,7 @@ private fun MetaOptionList(
             color = g.fgMuted, fontSize = 14.sp,
         )
         else -> Column(Modifier.heightIn(max = 360.dp).verticalScrollWithBar()) {
-            if (single) Row(
+            if (single && !requireSelection) Row(
                 Modifier.fillMaxWidth().clickable(enabled = enabled) { selected.clear() }, verticalAlignment = Alignment.CenterVertically,
             ) {
                 RadioButton(selected.isEmpty(), { selected.clear() }, enabled = enabled)
@@ -521,7 +523,7 @@ fun MetaDialog(
     val ctx = rememberCtx()
     val scope = rememberCoroutineScope()
     val single = kind == "milestone" || kind == "issueType"
-    val title = when (kind) { "labels" -> tr("编辑标签"); "assignees" -> tr("编辑指派人"); "reviewers" -> tr("请求审查"); "issueType" -> tr("选择 Issue 类型"); else -> tr("选择里程碑") }
+    val title = when (kind) { "labels" -> tr("编辑标签"); "assignees" -> tr("编辑指派人"); "reviewers" -> trc("请求审查", "action"); "issueType" -> tr("选择 Issue 类型"); else -> tr("选择里程碑") }
     val initialReviewers = remember { mutableStateListOf<String>().apply { addAll(pull?.requestedReviewers.orEmpty().map { it.login }) } }
     val state = rememberMetaOptions(kind, owner, name, exclude = pull?.user?.login)
     val selected = remember {
@@ -600,13 +602,15 @@ fun MetaPicker(
     /** 多选上限：达到后其余选项禁用，并在框内显示 [limitNote] */
     maxSelect: Int? = null,
     limitNote: String? = null,
+    requireSelection: Boolean = false,
     onPick: (List<MetaOpt>) -> Unit,
 ) {
     val g = Gh.c
     val state = rememberMetaOptions(kind, owner, name, milestoneByTitle, optionByName = optionByName)
     val selected = remember { mutableStateListOf<String>().also { it.addAll(initial) } }
     var text by remember { mutableStateOf("") }
-    GhDialog(title, onDismiss, confirm = tr("确定"), confirmEnabled = state.options != null || (freeText && text.isNotBlank()), onConfirm = {
+    val canConfirm = (state.options != null && (!requireSelection || selected.isNotEmpty())) || (freeText && text.isNotBlank())
+    GhDialog(title, onDismiss, confirm = tr("确定"), confirmEnabled = canConfirm, onConfirm = {
         val opts = state.options.orEmpty()
         val typed = text.trim().removePrefix("@")
         val keys = if (freeText && single && typed.isNotEmpty() && selected.none { k -> opts.any { it.key == k } }) listOf(typed) else selected.toList()
@@ -627,7 +631,7 @@ fun MetaPicker(
                 Text(limitNote, color = g.fgMuted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
             }
             if (state.error != null && freeText) Text(tr("候选列表读取失败，仍可直接输入用户名"), color = g.fgMuted, fontSize = 12.sp)
-            else MetaOptionList(kind, state, selected, single, noneLabel, text.removePrefix("@"), maxSelect = maxSelect)
+            else MetaOptionList(kind, state, selected, single, noneLabel, text.removePrefix("@"), maxSelect = maxSelect, requireSelection = requireSelection)
         }
     }
 }

@@ -123,10 +123,16 @@ class HistoryStoreTest {
         store.search("alice", "kotlin", 4)
         assertEquals(3, store.read("alice").searches.size)
     }
+    @Test fun discoverySearchesRememberTheirOwnTypes() {
+        val types = listOf(SearchType.COMMIT, SearchType.DISCUSSION, SearchType.TOPIC)
+        types.forEach { store.search("alice", "kotlin", it) }
+        assertEquals(types.reversed(), store.read("alice").searches.map { it.type })
+    }
     @Test fun historiesAreBoundedAndInvalidInputsDoNotReplaceThem() {
         repeat(25) { store.search("alice", "query $it", 0) }
         assertEquals(20, store.read("alice").searches.size)
-        store.search("alice", "invalid", 5)
+        store.search("alice", "invalid", SearchType.TOPIC + 1)
+        store.search("alice", "invalid", -1)
         store.search("alice", "x".repeat(513), 0)
         store.search("alice", "", 0)
         assertEquals("query 24", store.read("alice").searches.first().query)

@@ -140,7 +140,7 @@ class HistoryStore internal constructor(
     fun restoreRepositories(login: String, entries: List<RecentRepository>): HistoryData = change(login) { old ->
         old.copy(repositories = recent(entries.filter { validRepo(it) }))
     }
-    private fun validSearch(entry: SearchHistoryEntry) = entry.query.length in 1..512 && entry.query.isNotBlank() && entry.query.none(Char::isISOControl) && entry.type in 0..4
+    private fun validSearch(entry: SearchHistoryEntry) = entry.query.length in 1..512 && entry.query.isNotBlank() && entry.query.none(Char::isISOControl) && entry.type in SearchType.REPO..SearchType.TOPIC
     private fun validRepo(entry: RecentRepository) = Links.fromInput(entry.fullName) is Screen.Repo
 }
 

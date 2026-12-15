@@ -12,6 +12,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReviewApiTest {
+    @Test fun teamReviewUsesTheSlugOnlyInTheRepositoryOwnerScope() {
+        assertEquals("dev-docs", ReviewApi.teamSlug("octo", " @Octo/dev-docs "))
+        assertEquals("dev-docs", ReviewApi.teamSlug("octo", "DEV-docs"))
+        assertNull(ReviewApi.teamSlug("octo", "other/dev-docs"))
+        assertNull(ReviewApi.teamSlug("octo", "octo/team/sub"))
+        assertNull(ReviewApi.teamSlug("octo", ""))
+    }
+
+    @Test fun dismissalRequiresAnOpenPullWriteAccessAndAnActiveDecision() {
+        val approval = review(1, "APPROVED", "mona")
+        assertTrue(ReviewApi.canDismiss(approval, write = true, open = true))
+        assertTrue(ReviewApi.canDismiss(approval.copy(state = "CHANGES_REQUESTED"), true, true))
+        assertFalse(ReviewApi.canDismiss(approval, write = false, open = true))
+        assertFalse(ReviewApi.canDismiss(approval, write = true, open = false))
+        listOf("DISMISSED", "PENDING", "COMMENTED").forEach { state ->
+            assertFalse(ReviewApi.canDismiss(approval.copy(state = state), true, true))
+        }
+    }
+
     private fun JsonObject.s(key: String): String? = (this[key] as? JsonPrimitive)?.content
 
     private fun json(text: String): JsonObject = Json.parseToJsonElement(text).jsonObject

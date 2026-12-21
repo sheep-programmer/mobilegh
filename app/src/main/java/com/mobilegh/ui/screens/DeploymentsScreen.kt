@@ -3,6 +3,7 @@ package com.mobilegh.ui.screens
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -34,13 +35,20 @@ import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.Pill
 import com.mobilegh.ui.components.ScrollbarLazyColumn
 import com.mobilegh.ui.components.relTime
+import com.mobilegh.ui.components.GhButton
+import com.mobilegh.ui.components.rememberCtx
+import com.mobilegh.ui.components.toast
 import com.mobilegh.ui.theme.Gh
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 @Composable
 fun DeploymentsScreen(owner: String, name: String) {
     val site = rememberLoader("pages") { GitHub.pagesSite(owner, name, it) }
     val deployments = rememberLoader("deployments") { GitHub.deployments(owner, name, it) }
     val builds = if (site.panelData() != null) rememberLoader("builds") { GitHub.pagesBuilds(owner, name, it) } else null
+    val repo = rememberRepoInfo(owner, name)
     val loaders = listOfNotNull(site, deployments, builds)
     Page(tr("部署"), subtitle = "$owner/$name") { pad ->
         PullToRefreshBox(loaders.any { it.refreshing }, { loaders.forEach { it.refresh(fromPull = true) } }, Modifier.padding(pad)) {
@@ -52,7 +60,7 @@ fun DeploymentsScreen(owner: String, name: String) {
                         RepoPanelTitle("GitHub Pages", R.drawable.oc_globe)
                         Card(Modifier.padding(horizontal = 16.dp)) {
                             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                SiteDetails(owner, name, pages)
+                        SiteDetails(owner, name, pages, repo.data?.permissions?.admin == true, site)
                                 if (builds != null && !builds.panelHidden()) {
                                     builds.panelFailure()?.let { InlineError(it) { builds.refresh() } }
                                     builds.panelData()?.forEach { build ->
@@ -88,8 +96,9 @@ fun DeploymentsScreen(owner: String, name: String) {
 }
 
 @Composable
-private fun SiteDetails(owner: String, name: String, site: PagesSite) {
+private fun SiteDetails(owner: String, name: String, site: PagesSite, canAdmin: Boolean, loader: com.mobilegh.nav.Loader<PagesSite>) {
     val nav = LocalNav.current
+    val scope = rememberCoroutineScope(); val ctx = rememberCtx()
     site.htmlUrl?.takeIf { it.isNotBlank() }?.let { url ->
         Text(url, Modifier.clickable { LinkMenu.show(url) }, color = Gh.c.accent)
     }
@@ -102,6 +111,13 @@ private fun SiteDetails(owner: String, name: String, site: PagesSite) {
         site.buildType?.let { Text(if (it == "workflow") "GitHub Actions" else it) }
         site.status?.let { Text(it) }
         site.httpsEnforced?.let { Text(if (it) tr("强制 HTTPS") else tr("未强制 HTTPS")) }
+    }
+    if (canAdmin) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+            GhButton(tr("触发构建"), onClick = { scope.launch { runCatching { GitHub.buildPages(owner, name) }.onSuccess { loader.load(true) }.onFailure { ctx.toast(it.message ?: tr("操作失败")) } } })
+            GhButton(tr("停用 Pages"), danger = true, onClick = { scope.launch { runCatching { GitHub.disablePages(owner, name) }.onSuccess { loader.load(true) }.onFailure { ctx.toast(it.message ?: tr("操作失败")) } } })
+            GhButton(tr("启用主分支"), onClick = { scope.launch { runCatching { GitHub.updatePages(owner, name, buildJsonObject { put("source", buildJsonObject { put("branch", site.source?.branch ?: "main"); put("path", site.source?.path ?: "/") }) }) }.onSuccess { loader.load(true) }.onFailure { ctx.toast(it.message ?: tr("操作失败")) } } })
+        }
     }
 }
 

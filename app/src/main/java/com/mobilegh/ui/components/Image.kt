@@ -99,7 +99,7 @@ object Images {
     /** Different refreshes must never wait for an older decode at the same URL and size. */
     private val decoding = HashMap<DecodeKey, CompletableDeferred<Decoded?>>()
     /** 按目标源主机限流（每主机最多 6 并发，防止打爆 shields.io/单一源站），同时不让大图阻塞其他主机的徽章加载。 */
-    private val globalLoads = Semaphore(24)
+    private val globalLoads = Semaphore(32)
     private val hostLoads = java.util.concurrent.ConcurrentHashMap<String, Semaphore>()
 
     private fun hostPermit(target: String): Semaphore {
@@ -107,7 +107,9 @@ object Images {
             ?.let { com.mobilegh.data.ImageContent.parseUrl(it)?.first }
             ?: com.mobilegh.data.ImageContent.parseUrl(target)?.first
             ?: "default"
-        return hostLoads.computeIfAbsent(host) { Semaphore(6) }
+        return hostLoads.computeIfAbsent(host) {
+            Semaphore(if (host == "avatars.githubusercontent.com") 16 else 6)
+        }
     }
 
     /** Includes the last good bitmap while a same-URL refresh is still being downloaded or decoded. */
@@ -123,6 +125,16 @@ object Images {
 
     internal fun cachedByKey(raw: String, maxDim: Int, fitWidth: Boolean = false): ImageBitmap? {
         mem.get(bitmapKey(raw, maxDim, fitWidth))?.let { return it }
+        // Avatar requests are quantized into 128px and 256px buckets. Reuse the
+        // other bucket when it is already decoded instead of downloading again.
+        avatarCacheVariantKeys(raw).forEach { variant ->
+            mem.get(bitmapKey(variant, maxDim, fitWidth))?.let { return it }
+            for (dim in ladder) {
+                if (dim <= maxDim) continue
+                val bmp = mem.get(bitmapKey(variant, dim, fitWidth)) ?: continue
+                if (fitWidth || maxOf(bmp.width, bmp.height) >= maxDim) return bmp
+            }
+        }
         for (dim in ladder) {
             if (dim <= maxDim) continue
             val bmp = mem.get(bitmapKey(raw, dim, fitWidth)) ?: continue
@@ -567,8 +579,33 @@ internal fun AnimatedImageBox(
     )
 }
 
-fun sizedAvatar(url: String, px: Int): String =
-    if (url.contains("avatars.githubusercontent.com")) url + (if (url.contains('?')) "&" else "?") + "s=$px" else url
+internal fun avatarBucket(px: Int): Int = if (px <= 128) 128 else 256
+
+private fun rewriteAvatarSize(url: String, bucket: Int): String {
+    val parsed = com.mobilegh.data.ImageContent.parseUrl(url) ?: return url
+    if (parsed.first != "avatars.githubusercontent.com") return url
+    val query = parsed.third.orEmpty().split('&').filter { part ->
+        val key = part.substringBefore('=').trim().lowercase()
+        key != "s" && key != "size"
+    }.filter { it.isNotEmpty() }.toMutableList()
+    query += "s=$bucket"
+    val fragment = url.substringAfter('#', "").takeIf { '#' in url }
+    val base = url.substringBefore('?').substringBefore('#')
+    return base + "?" + query.joinToString("&") + (fragment?.let { "#$it" } ?: "")
+}
+
+fun sizedAvatar(url: String, px: Int): String = rewriteAvatarSize(url, avatarBucket(px))
+
+private fun avatarCacheVariantKeys(raw: String): List<String> {
+    val start = listOf("https://avatars.githubusercontent.com", "http://avatars.githubusercontent.com")
+        .mapNotNull { raw.indexOf(it).takeIf { index -> index >= 0 } }
+        .minOrNull() ?: return emptyList()
+    val prefix = raw.substring(0, start)
+    val source = raw.substring(start)
+    val current = com.mobilegh.data.ImageContent.parseUrl(source) ?: return emptyList()
+    if (current.first != "avatars.githubusercontent.com") return emptyList()
+    return listOf(128, 256).map { prefix + rewriteAvatarSize(source, it) }.filter { it != raw }
+}
 
 /**
  * 小图按显示尺寸解码。
@@ -608,7 +645,7 @@ fun NetImage(
     }
     val imageAlpha by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (bmp != null) 1f else 0f,
-        animationSpec = if (cachedAtStart) androidx.compose.animation.core.snap() else androidx.compose.animation.core.tween(160),
+        animationSpec = if (cachedAtStart) androidx.compose.animation.core.snap() else androidx.compose.animation.core.tween(80),
         label = "net-image-alpha",
     )
     val desc = contentDescription
@@ -622,13 +659,14 @@ fun NetImage(
 
 @Composable
 fun Avatar(url: String?, size: Dp, modifier: Modifier = Modifier, square: Boolean = false, contentDescription: String? = null) {
-    val px = with(LocalDensity.current) { size.roundToPx() }.coerceAtLeast(40)
+    val bucket = avatarBucket(with(LocalDensity.current) { size.roundToPx() })
+    val source = url?.takeIf { it.isNotBlank() }
     val shape = if (square) RoundedCornerShape(size / 5) else CircleShape
     NetImage(
-        url?.takeIf { it.isNotBlank() }?.let { sizedAvatar(it, px) },
+        source?.let { sizedAvatar(it, bucket) },
         modifier.size(size).clip(shape).border(1.dp, Gh.c.borderMuted, shape),
         contentDescription = contentDescription,
-        targetDim = px,
+        targetDim = bucket,
     )
 }
 

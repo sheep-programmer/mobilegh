@@ -42,4 +42,20 @@ object MergeQueues {
         val entries = Api.plain.decodeFromJsonElement(ListSerializer(MergeQueueEntry.serializer()), nodes)
         return MergeQueueInfo(true, entries)
     }
+
+    suspend fun enqueuePullRequest(pullRequestId: String) {
+        require(pullRequestId.isNotBlank())
+        Api.graphql(
+            "mutation(\$id: ID!) { enqueuePullRequest(input: { pullRequestId: \$id }) { mergeQueueEntry { id } } }",
+            mapOf("id" to pullRequestId), force = true,
+        )
+    }
+
+    suspend fun dequeuePullRequest(pullRequestId: String) {
+        require(pullRequestId.isNotBlank())
+        Api.graphql(
+            "mutation(\$id: ID!) { dequeuePullRequest(input: { pullRequestId: \$id }) { mergeQueueEntry { id } } }",
+            mapOf("id" to pullRequestId), force = true,
+        )
+    }
 }

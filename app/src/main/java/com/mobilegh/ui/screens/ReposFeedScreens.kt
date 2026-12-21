@@ -92,10 +92,13 @@ internal fun RepoFeedScreen(kind: RepoKind, login: String, name: String) {
 
 /** 读取旧列表时不阻塞首帧，也不更新磁盘时间戳。 */
 @Composable
-internal fun rememberCachedRepoPager(key: String, fetch: suspend (Int, Boolean) -> List<Repo>): Pager<Repo> {
+internal fun rememberCachedRepoPager(
+    key: String, cacheFirstPageOnly: Boolean = false, fetch: suspend (Int, Boolean) -> List<Repo>,
+): Pager<Repo> {
     return retain(key) { entry ->
         Pager(entry.scope, fetch = fetch).also { pager ->
-            pager.loadCached(BrowseCache.slot<BrowsePages<Repo>>(RepoWrite.REPOS, key), fallback = { readRepoFeed(key) })
+            pager.loadCached(BrowseCache.slot<BrowsePages<Repo>>(RepoWrite.REPOS, key),
+                fallback = { readRepoFeed(key) }, cacheFirstPageOnly = cacheFirstPageOnly)
         }
     }
 }

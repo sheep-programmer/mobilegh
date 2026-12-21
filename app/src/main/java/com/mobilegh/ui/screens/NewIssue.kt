@@ -70,6 +70,7 @@ import com.mobilegh.nav.Screen
 import com.mobilegh.nav.act
 import com.mobilegh.nav.rememberLoader
 import com.mobilegh.nav.refreshRetained
+import com.mobilegh.nav.sameAccount
 import com.mobilegh.nav.retain
 import com.mobilegh.ui.components.DraftBinding
 import com.mobilegh.ui.components.GhButton
@@ -396,10 +397,11 @@ fun NewIssueScreen(owner: String, name: String, parentNodeId: String? = null, pa
             AppLog.info("issue", trf("已创建 {0}", "$owner/$name" + (i?.let { " #${it.number}" } ?: "")))
             typeFailure?.let { ctx.toast(trf("Issue 已创建，但类型未设置：{0}", it.message ?: tr("操作失败"))) }
             parentFailure?.let { ctx.toast(trf("Issue 已创建，但未关联父 Issue：{0}", it.message ?: tr("操作失败"))) }
-            // 新 Issue 会出现在列表里；子 Issue 创建也要刷新仍处于导航栈中的父详情
-            nav.refreshRetained { s ->
-                s is Screen.Issues && s.owner.equals(owner, true) && s.name.equals(name, true) ||
-                    s is Screen.IssueDetail && parentNumber != null && s.number == parentNumber &&
+            // Paint the confirmed result while the active list is revalidating. Avoid
+            // refreshing every retained query (including filters that are no longer visible).
+            if (i != null && entry.sameAccount()) com.mobilegh.data.IssueLocalChanges.recordCreated(owner, name, i)
+            if (parentNumber != null) nav.refreshRetained { s ->
+                s is Screen.IssueDetail && s.number == parentNumber &&
                     s.owner.equals(owner, true) && s.name.equals(name, true)
             }
             if (i == null) {

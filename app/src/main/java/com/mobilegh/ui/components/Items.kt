@@ -31,6 +31,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
@@ -97,7 +100,7 @@ fun RepoItem(
     val g = Gh.c
     var menu by remember { mutableStateOf(false) }
     Column(
-        Modifier.fillMaxWidth()
+        Modifier.fillMaxWidth().clipToBounds()
             .combinedClickable(
                 onClick = { nav.openRepo(repo) },
                 onLongClick = if (repo.htmlUrl.isBlank() && longPressActions.isEmpty()) null else ({ menu = true }),
@@ -241,7 +244,7 @@ fun IssueItem(issue: Issue, repoName: String? = null, onClick: () -> Unit) {
     val (icon, color, statusText) = stateVisual(st)
     var menu by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth()
+        Modifier.fillMaxWidth().clipToBounds()
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = if (issue.htmlUrl.isBlank()) null else ({ menu = true }),
@@ -281,11 +284,13 @@ fun PullItem(pr: Pull, onClick: () -> Unit) {
     val st = issueState(pr.state, null, true, pr.mergedAt != null, pr.draft)
     val (icon, color, statusText) = stateVisual(st)
     // 审查与 CI 状态由列表页加载时后台补充；未到达或读取失败时这里为 null，行上不显示
-    val statuses by PullRequestStatuses.flow.collectAsState()
-    val status = statuses[PullRequestStatuses.key(Session.generation, pr.nodeId)]
+    val statusKey = PullRequestStatuses.key(Session.generation, pr.nodeId)
+    val status by remember(statusKey) {
+        PullRequestStatuses.flow.map { it[statusKey] }.distinctUntilChanged()
+    }.collectAsState(initial = PullRequestStatuses.flow.value[statusKey])
     var menu by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth()
+        Modifier.fillMaxWidth().clipToBounds()
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = if (pr.htmlUrl.isBlank()) null else ({ menu = true }),
@@ -311,7 +316,11 @@ fun PullItem(pr: Pull, onClick: () -> Unit) {
             }
             if (pr.head.label.isNotBlank() && pr.base.ref.isNotBlank())
                 Text("${pr.head.label} → ${pr.base.ref}", fontSize = 12.sp, color = g.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (status != null) PullStatusPills(status)
+            status?.let { PullStatusPills(it) }
+        }
+        if (pr.comments > 0) {
+            Spacer(Modifier.width(8.dp))
+            IconText(R.drawable.oc_comment, pr.comments.toString())
         }
     }
 }

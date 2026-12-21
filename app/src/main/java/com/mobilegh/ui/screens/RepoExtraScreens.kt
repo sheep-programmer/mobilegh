@@ -60,6 +60,11 @@ import com.mobilegh.data.Release
 import com.mobilegh.data.releaseAssetDownloadUrl
 import com.mobilegh.data.repoArchiveDownloadUrl
 import com.mobilegh.data.Repo
+import com.mobilegh.data.Session
+import com.mobilegh.data.RepoSecurity
+import com.mobilegh.data.RepoOps
+import com.mobilegh.data.activeWeeklyRange
+import com.mobilegh.data.transferRepositoryPayload
 import com.mobilegh.data.Invitation
 import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
@@ -86,6 +91,8 @@ import androidx.compose.ui.text.input.TextFieldValue
 import com.mobilegh.ui.components.Avatar
 import com.mobilegh.ui.components.MetadataRow
 import com.mobilegh.ui.components.BarChart
+import com.mobilegh.ui.components.CodeFrequencyChart
+import com.mobilegh.ui.components.PunchCardChart
 import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.components.RadioRow
@@ -127,12 +134,16 @@ import com.mobilegh.ui.components.TypeToConfirmDialog
 import com.mobilegh.ui.theme.Gh
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trc
 import com.mobilegh.i18n.trf
 import com.mobilegh.ui.components.CompactSearchField
 import com.mobilegh.data.User
+import com.mobilegh.data.canDeleteRepo
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.material3.CircularProgressIndicator
@@ -640,7 +651,12 @@ fun InsightsScreen(owner: String, name: String) {
     val activity = rememberBrowseLoader("weekly-activity", group) { com.mobilegh.data.RepoInsights.activity(owner, name, it) }
     val langs = rememberBrowseLoader("langs", group) { GitHub.languages(owner, name, it) }
     val contributors = rememberBrowseLoader("contrib", group) { com.mobilegh.data.RepoInsights.contributors(owner, name, it) }
-    val all = listOf<Loader<*>>(views, clones, refs, paths, activity, langs, contributors)
+    val codeFrequency = rememberBrowseLoader("code-frequency", group) { com.mobilegh.data.RepoInsights.codeFrequency(owner, name, it) }
+    val punchCard = rememberBrowseLoader("punch-card", group) { com.mobilegh.data.RepoInsights.punchCard(owner, name, it) }
+    val participation = rememberBrowseLoader("participation", group) { com.mobilegh.data.RepoInsights.participation(owner, name, it) }
+    val sbom = rememberBrowseLoader("sbom", group) { com.mobilegh.data.RepoInsights.sbom(owner, name, it) }
+    var showFullYear by rememberSaveable { mutableStateOf(false) }
+    val all = listOf<Loader<*>>(views, clones, refs, paths, activity, langs, contributors, codeFrequency, punchCard, participation, sbom)
     Page(tr("洞察"), subtitle = "$owner/$name", actions = {
         MoreMenu(listOf(
             MenuAction(tr("仓库活动"), icon = R.drawable.oc_pulse) { nav.push(Screen.RepositoryActivity(owner, name)) },
@@ -651,20 +667,27 @@ fun InsightsScreen(owner: String, name: String) {
             Column(Modifier.fillMaxSize().verticalScrollWithBar(rememberEntryScrollState("insights")).padding(bottom = 28.dp)) {
                 if (all.allPanelsHidden()) RepoPanelNote(tr("没有可查看的洞察数据"))
                 if (!activity.panelHidden()) {
-                    RepoPanelTitle(tr("提交活跃度（最近一年）"), R.drawable.oc_pulse, colors.success)
                     RepoPanel(activity) { weeks ->
                         if (weeks.isEmpty()) {
                             RepoPanelNote(tr("暂无数据"))
                         } else {
-                            val total = weeks.sumOf { it.total.toLong() }
+                            val range = activeWeeklyRange(weeks.map { it.total })
+                            val active = if (showFullYear || range.isEmpty()) weeks else weeks.subList(range.first, range.last + 1)
+                            RepoPanelTitle(
+                                if (showFullYear || active.size == weeks.size) tr("提交活跃度（最近一年）") else trf("提交活跃度（最近活跃 · {0} 周）", active.size),
+                                R.drawable.oc_pulse, colors.success,
+                            ) {
+                                if (active.size < weeks.size) SectionActionChip(if (showFullYear) tr("最近活跃") else tr("近一年")) { showFullYear = !showFullYear }
+                            }
+                            val total = active.sumOf { it.total.toLong() }
                             Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     InsightMetric(total.toString(), tr("提交"), colors.success, Modifier.weight(1f))
-                                    InsightMetric("%.1f".format(total.toDouble() / weeks.size), tr("平均每周提交"), colors.done, Modifier.weight(1f))
+                                    InsightMetric("%.1f".format(total.toDouble() / active.size.coerceAtLeast(1)), tr("平均每周提交"), colors.done, Modifier.weight(1f))
                                 }
                                 BarChart(
-                                    weeks.map { it.total }, colors.success, height = 104.dp, unit = tr(" 次提交"),
-                                    labels = weeks.map { week ->
+                                    active.map { it.total }, colors.success, height = 104.dp, unit = tr(" 次提交"),
+                                    labels = active.map { week ->
                                         val date = java.time.Instant.ofEpochSecond(week.week).atZone(java.time.ZoneOffset.UTC).toLocalDate()
                                         trf("{0} 起的一周", date)
                                     },
@@ -678,6 +701,57 @@ fun InsightsScreen(owner: String, name: String) {
                     RepoPanel(langs) { languages ->
                         if (languages.isEmpty()) RepoPanelNote(tr("暂无数据"))
                         else LanguageBar(languages, Modifier.padding(14.dp))
+                    }
+                }
+                if (!codeFrequency.panelHidden()) {
+                    RepoPanel(codeFrequency) { weeks ->
+                        val range = activeWeeklyRange(weeks.map { it.additions + it.deletions })
+                        val active = if (showFullYear || range.isEmpty()) weeks else weeks.subList(range.first, range.last + 1)
+                        RepoPanelTitle(tr("代码频率"), R.drawable.oc_code, colors.accent) {
+                            if (active.size < weeks.size) SectionActionChip(if (showFullYear) tr("最近活跃") else tr("近一年")) { showFullYear = !showFullYear }
+                        }
+                        val additions = active.sumOf { it.additions.toLong() }
+                        val deletions = active.sumOf { -it.deletions.toLong() }
+                        Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            InsightMetric(additions.toString(), tr("新增行"), colors.success, Modifier.weight(1f))
+                            InsightMetric(deletions.toString(), tr("删除行"), colors.danger, Modifier.weight(1f))
+                        }
+                        CodeFrequencyChart(active)
+                    }
+                }
+                InsightPair(punchCard, participation,
+                    first = {
+                        RepoPanelTitle(tr("提交时段热力图"), R.drawable.oc_clock)
+                        RepoPanel(punchCard) { card ->
+                            InsightMetric(card.commits.toString(), tr("提交"), colors.done, Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                            PunchCardChart(card)
+                        }
+                    },
+                    second = {
+                        RepoPanelTitle(tr("参与者趋势"), R.drawable.oc_people)
+                        RepoPanel(participation) { stats ->
+                            val range = activeWeeklyRange(stats.all)
+                            val activeAll = if (showFullYear || range.isEmpty()) stats.all else stats.all.subList(range.first, range.last + 1)
+                            val activeOwner = if (showFullYear || range.isEmpty()) stats.owner else stats.owner.drop(range.first).take(activeAll.size)
+                            Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                InsightMetric(activeOwner.sum().toString(), tr("维护者提交"), colors.accent, Modifier.weight(1f))
+                                InsightMetric(activeAll.sum().toString(), tr("全部提交"), colors.success, Modifier.weight(1f))
+                            }
+                            if (activeAll.isNotEmpty()) LineChart(
+                                activeAll.indices.map { trf("第 {0} 周", it + 1) }, activeAll, activeOwner,
+                                colors.success, colors.accent, nameA = tr("全部提交"), nameB = tr("维护者提交"),
+                            )
+                        }
+                    },
+                )
+                if (!sbom.panelHidden()) {
+                    RepoPanelTitle(tr("依赖清单"), R.drawable.oc_package)
+                    RepoPanel(sbom) { document ->
+                        val packages = com.mobilegh.data.sbomPackages(document)
+                        if (packages.isEmpty()) RepoPanelNote(tr("暂无依赖数据"))
+                        packages.take(30).forEachIndexed { index, pkg ->
+                            InsightRankingRow(index, pkg.name, pkg.versionInfo.orEmpty())
+                        }
                     }
                 }
                 InsightPair(views, clones,
@@ -849,7 +923,11 @@ private fun TrafficCard(
 fun RepoSettingsScreen(owner: String, name: String) {
     val repo = rememberLoader("repo") { GitHub.repo(owner, name, true) }
     Page(tr("仓库设置"), subtitle = "$owner/$name") { pad ->
-        LoadBox(repo, Modifier.padding(pad).fillMaxSize()) { r -> SettingsForm(r) { repo.load(true) } }
+        LoadBox(repo, Modifier.padding(pad).fillMaxSize()) { r ->
+            Column {
+                SettingsForm(r) { repo.load(true) }
+            }
+        }
     }
 }
 
@@ -1070,13 +1148,17 @@ private fun SettingsForm(r: Repo, reload: () -> Unit) {
     var home by rememberSaveable(r.id) { mutableStateOf(r.homepage.orEmpty()) }
     var topics by rememberSaveable(r.id) { mutableStateOf(r.topics) }
     var branch by rememberSaveable(r.id) { mutableStateOf(r.defaultBranch) }
+    var pickBranch by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<String?>(null) }
     // 「允许 Fork」开关待确认的目标值；确认后才真正提交
     var forkTarget by remember { mutableStateOf(false) }
     var deleteBusy by remember { mutableStateOf(false) }
     var inviting by remember { mutableStateOf(false) }
+    var transferOwner by remember { mutableStateOf("") }
+    var transferName by remember { mutableStateOf("") }
     val o = r.owner.login
+    val vulnerabilityAlerts = if (r.permissions?.admin == true) rememberLoader("vulnerability-alerts:${o}:${r.name}") { RepoSecurity.vulnerabilityAlertsEnabled(o, r.name, it) } else null
 
     fun patch(msg: String, vararg kv: Pair<String, Any>) {
         if (saving) return
@@ -1111,7 +1193,13 @@ private fun SettingsForm(r: Repo, reload: () -> Unit) {
             GhField(desc, { desc = it }, tr("描述"), singleLine = false)
             GhField(home, { home = it }, tr("主页网址"))
             TopicsEditor(topics = topics, onTopicsChange = { topics = it }, enabled = !saving)
-            GhField(branch, { branch = it }, tr("默认分支"))
+            Row(Modifier.fillMaxWidth().clickable { pickBranch = true }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(tr("默认分支"), color = g.fgMuted, fontSize = 12.sp)
+                    Text(branch, color = g.fg, fontSize = 15.sp)
+                }
+                Oc(R.drawable.oc_chevron_down, g.fgMuted, 16.dp)
+            }
             GhButton(tr("保存修改"), Modifier.fillMaxWidth(), primary = true, enabled = !saving) {
                 // 改名会改变仓库地址，先确认；其余字段直接保存
                 if (newName.trim() != r.name) confirm = "rename" else saveBasics()
@@ -1125,6 +1213,30 @@ private fun SettingsForm(r: Repo, reload: () -> Unit) {
         SwitchRow("Discussions", null, r.hasDiscussions, enabled = canEditFeatures) { patch(tr("已更新"), "has_discussions" to it) }
         SwitchRow(tr("模板仓库"), tr("允许他人以此仓库为模板创建新仓库"), r.isTemplate, enabled = canEditFeatures) { patch(tr("已更新"), "is_template" to it) }
         SwitchRow(tr("允许 Fork"), tr("仅对私有仓库/组织仓库有效"), r.allowForking, enabled = !saving && canToggleRepoForking(r)) { forkTarget = it; confirm = "forking" }
+
+        if (r.permissions?.admin == true) {
+            SectionTitle(tr("安全与分析"))
+            val security = r.securityAndAnalysis
+            fun enabled(key: String): Boolean = security?.get(key)?.jsonObject?.get("status")?.jsonPrimitive?.content.equals("enabled", true)
+            fun toggle(key: String, on: Boolean, action: suspend () -> Unit) {
+                entry.act({ ctx.toast(it) }) { action(); reload() }
+            }
+            SwitchRow(tr("Dependabot 警报"), null, vulnerabilityAlerts?.data ?: enabled("dependabot_alerts"), enabled = !saving) { toggle("dependabot_alerts", it) { RepoSecurity.setVulnerabilityAlerts(o, r.name, it); vulnerabilityAlerts?.accept(it) } }
+            SwitchRow(tr("自动安全修复"), null, enabled("automated_security_fixes"), enabled = !saving) { toggle("automated_security_fixes", it) { RepoSecurity.setAutomatedSecurityFixes(o, r.name, it) } }
+            SwitchRow(tr("私密漏洞报告"), null, enabled("private_vulnerability_reporting"), enabled = !saving) { toggle("private_vulnerability_reporting", it) { RepoSecurity.setPrivateVulnerabilityReporting(o, r.name, it) } }
+            SwitchRow(tr("Secret scanning"), null, enabled("secret_scanning"), enabled = !saving) { toggle("secret_scanning", it) { RepoSecurity.patchSecurityAnalysis(o, r.name, "secret_scanning", it) } }
+            SwitchRow(tr("Push protection"), null, enabled("secret_scanning_push_protection"), enabled = !saving) { toggle("secret_scanning_push_protection", it) { RepoSecurity.patchSecurityAnalysis(o, r.name, "secret_scanning_push_protection", it) } }
+
+            SectionTitle(tr("仓库管理"))
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GhButton(tr("Webhooks"), Modifier.weight(1f)) { nav.push(Screen.RepoWebhooks(o, r.name)) }
+                GhButton(tr("部署密钥"), Modifier.weight(1f)) { nav.push(Screen.RepoDeployKeys(o, r.name)) }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GhButton(tr("自动链接"), Modifier.weight(1f)) { nav.push(Screen.RepoAutolinks(o, r.name)) }
+                GhButton(tr("转移仓库"), Modifier.weight(1f), danger = true) { confirm = "transfer" }
+            }
+        }
 
         val strategies = listOf(r.allowMergeCommit, r.allowSquashMerge, r.allowRebaseMerge)
         if (r.permissions?.admin == true && (strategies + r.allowAutoMerge + r.deleteBranchOnMerge).any { it != null }) {
@@ -1161,12 +1273,15 @@ private fun SettingsForm(r: Repo, reload: () -> Unit) {
                 HDivider()
                 DangerRow(if (r.archived) tr("取消归档") else tr("归档仓库"), tr("归档后仓库变为只读"), if (r.archived) tr("取消归档") else tr("归档")) { confirm = "archive" }
                 HDivider()
-                DangerRow(tr("删除仓库"), tr("此操作不可撤销（需要 delete_repo 权限）"), tr("删除")) { confirm = "delete" }
+                if (canDeleteRepo(Session.grantedScopes)) {
+                    DangerRow(tr("删除仓库"), tr("此操作不可撤销（需要 delete_repo 权限）"), tr("删除")) { confirm = "delete" }
+                }
             }
         }
     }
 
     if (inviting) InviteCollaboratorDialog(o, r.name, { inviting = false })
+    if (pickBranch) BranchPicker(o, r.name, branch, onDismiss = { pickBranch = false }) { branch = it; pickBranch = false }
     when (confirm) {
         "visibility" -> GhDialog(tr("更改可见性"), { confirm = null }, confirm = tr("确认"), danger = true, onConfirm = {
             confirm = null
@@ -1203,6 +1318,18 @@ private fun SettingsForm(r: Repo, reload: () -> Unit) {
                 else tr("关闭后，其他人无法再 Fork 此仓库；对私有仓库关闭 Fork 时，GitHub 可能删除已有的 Fork。"),
                 color = g.fg,
             )
+        }
+        "transfer" -> GhDialog(tr("转移仓库"), { confirm = null }, confirm = tr("转移"), danger = true, confirmEnabled = transferOwner.isNotBlank(), onConfirm = {
+            confirm = null
+            entry.act({ ctx.toast(it) }, { ctx.toast(tr("转移请求已提交")); nav.popToRoot() }) {
+                RepoOps.transfer(o, r.name, transferRepositoryPayload(transferOwner, transferName.ifBlank { null }))
+            }
+        }) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(tr("转移后仓库将由新的所有者管理，请确认目标所有者。"), color = g.fgMuted)
+                GhField(transferOwner, { transferOwner = it }, tr("新所有者"))
+                GhField(transferName, { transferName = it }, tr("新仓库名称（可选）"))
+            }
         }
         "delete" -> TypeToConfirmDialog(
             title = tr("删除仓库"), expected = r.fullName, ignoreCase = true,

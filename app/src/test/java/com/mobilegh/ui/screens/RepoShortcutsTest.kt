@@ -38,6 +38,19 @@ class RepoShortcutsTest {
         assertFalse(RepoShortcutVisibility(reader, true, null).discussions)
     }
 
+    @Test fun knownScopesHideProjectsAndPackagesUntilTheirReadScopesAreGranted() {
+        val missing = setOf("repo")
+        val hidden = RepoShortcutVisibility(reader, true, null, missing)
+        assertFalse(hidden.projects)
+        assertFalse(hidden.packages)
+        assertTrue(RepoShortcutVisibility(reader, true, null, setOf("read:project")).projects)
+        assertTrue(RepoShortcutVisibility(reader, true, null, setOf("project")).projects)
+        assertTrue(RepoShortcutVisibility(reader, true, null, setOf("read:packages")).packages)
+        assertTrue(RepoShortcutVisibility(reader, true, null, setOf("write:packages")).packages)
+        assertTrue(RepoShortcutVisibility(reader, true, null, null).projects)
+        assertTrue(RepoShortcutVisibility(reader, true, null, null).packages)
+    }
+
     @Test fun securityAccessIncludesMaintainersWritersAndSecurityManagers() {
         listOf(Permissions(admin = true), Permissions(maintain = true), Permissions(push = true)).forEach {
             assertTrue(RepoShortcutVisibility(reader.copy(permissions = it), true, null).securityAlerts)

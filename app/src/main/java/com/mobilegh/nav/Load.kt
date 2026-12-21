@@ -270,6 +270,8 @@ class Pager<T>(
     var end by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
     var loadedOnce by mutableStateOf(false)
+    internal var contentVersion by mutableIntStateOf(0)
+        private set
     var silentRefreshVersion by mutableIntStateOf(0)
         private set
     var silentRefreshSucceeded by mutableStateOf(false)
@@ -294,6 +296,11 @@ class Pager<T>(
     /** 最近一次提交的页所报告的总页数；未知时为 null */
     private var knownTotalPages: Int? = null
     private var cache: BrowseSlot<BrowsePages<T>>? = null
+    // A long conversation should neither serialize its entire history on every append
+    // nor fetch every previously visited page when its snapshot becomes stale.
+    private var cacheFirstPageOnly = false
+    internal var windowVersion by mutableIntStateOf(0)
+        private set
     internal val usesBrowseCache get() = cache != null
     private var fetchAfter: (suspend (String?, Boolean) -> PagerPage<T>)? = null
     var metadata by mutableStateOf(PageMetadata())
@@ -315,6 +322,7 @@ class Pager<T>(
     fun restoreFrom(cached: List<T>, pages: Int, ended: Boolean): Boolean {
         if (loadedOnce || items.isNotEmpty() || pages <= 0) return false
         items.addAll(cached)
+        contentVersion++
         page = pages
         end = ended
         loadedOnce = true
@@ -322,7 +330,11 @@ class Pager<T>(
     }
 
     private fun restore(snapshot: PagerRestore<T>): Boolean {
-        if (!restoreFrom(snapshot.items, snapshot.pages, snapshot.ended)) return false
+        // Legacy offset-based feeds may contain every page from a previous local search.
+        val firstOnly = cacheFirstPageOnly && snapshot.pages > 1 && fetchAfter == null && fetchPage == null
+        if (firstOnly) {
+            if (!restoreFrom(snapshot.items.take(pageSize), 1, false)) return false
+        } else if (!restoreFrom(snapshot.items, snapshot.pages, snapshot.ended)) return false
         snapshot.onRestore()
         return true
     }
@@ -358,7 +370,9 @@ class Pager<T>(
         fetchAfter: (suspend (String?, Boolean) -> PagerPage<T>)? = null,
         verifyCached: Boolean = false,
         fallback: (() -> PagerRestore<T>?)? = null,
+        cacheFirstPageOnly: Boolean = false,
     ) {
+        this.cacheFirstPageOnly = cacheFirstPageOnly
         cache = slot
         this.fetchAfter = fetchAfter
         if (slot == null) return loadMore()
@@ -490,6 +504,8 @@ class Pager<T>(
                     val removed = cache?.discardIfGone(e) == true
                     if (removed) {
                         items.clear()
+                        contentVersion++
+                        windowVersion++
                         page = 0
                         end = false
                         knownTotalPages = null
@@ -525,6 +541,10 @@ class Pager<T>(
         pages.forEach { it.onCommit() }
         replaceItems(pages.flatMap { it.items })
         publish(pages.last(), pages.size, ended, version)
+        if (cacheFirstPageOnly && pages.size > 1) {
+            val first = pages.first()
+            cache?.save(BrowsePages(first.items, 1, false, first.totalPages, first.metadata), version)
+        }
     }
 
     private suspend fun fetchResult(next: Int, force: Boolean, cursor: String?) = withContext(Dispatchers.Default) {
@@ -573,7 +593,11 @@ class Pager<T>(
         metadata = result.metadata
         if (silentRefreshing) silentRefreshSucceeded = true
         successVersion++
-        if (version != null) cache?.save(BrowsePages(items.toList(), page, end, knownTotalPages, metadata), version)
+        contentVersion++
+        if (number == 1 || refreshing || silentRefreshing) windowVersion++
+        if (version != null && (!cacheFirstPageOnly || page == 1)) {
+            cache?.save(BrowsePages(items.toList(), page, end, knownTotalPages, metadata), version)
+        }
     }
 
     /** 已确认的本地写操作会使旧响应失效，避免进行中的刷新把已删除条目加回来。 */
@@ -584,6 +608,7 @@ class Pager<T>(
         refreshing = false
         silentRefreshing = false
         transform(items)
+        contentVersion++
     }
 }
 
@@ -610,12 +635,13 @@ internal inline fun <reified T> rememberBrowsePager(
     pageSize: Int = 30,
     cacheKey: String = key,
     verifyCached: Boolean = false,
+    cacheFirstPageOnly: Boolean = false,
     noinline fetchPage: (suspend (page: Int, force: Boolean) -> PagerPage<T>)? = null,
     noinline fetchAfter: (suspend (cursor: String?, force: Boolean) -> PagerPage<T>)? = null,
     noinline fetch: suspend (page: Int, force: Boolean) -> List<T> = { _, _ -> error(tr("Pager 缺少数据源")) },
 ): Pager<T> = retain(key) { entry ->
     Pager(entry.scope, pageSize, fetchPage = fetchPage, fetch = fetch).also {
-        it.loadCached(BrowseCache.slot<BrowsePages<T>>(group, cacheKey), fetchAfter, verifyCached)
+        it.loadCached(BrowseCache.slot<BrowsePages<T>>(group, cacheKey), fetchAfter, verifyCached, cacheFirstPageOnly = cacheFirstPageOnly)
     }
 }
 

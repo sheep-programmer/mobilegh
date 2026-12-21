@@ -311,6 +311,7 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
         }
     }
     val arts = rememberBrowseLoader("arts", group, "artifacts:$runId", verifyCached = true) { GitHub.artifacts(owner, name, runId, true) }
+    val timing = rememberBrowseLoader("timing", group, "timing:$runId", verifyCached = true) { GitHub.runTiming(owner, name, runId, it) }
     val repo = rememberRepoInfo(owner, name)
     // 审批是独立 GraphQL 能力，schema 或权限错误不能阻断 REST 运行详情
     val deployments = retain("deployment-reviews:$attempt") {
@@ -321,6 +322,7 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
     val canRun = repo.data?.let { it.permissions?.push == true && !it.archived } == true
     val r = run.data
     val running = actionActive(r?.status)
+    var artifactToDelete by remember { mutableStateOf<Long?>(null) }
     val waitingNode = r?.nodeId?.takeIf { it.isNotBlank() && r.status == "waiting" }
     LaunchedEffect(waitingNode) {
         if (waitingNode != null) deployments.pollActions()
@@ -345,7 +347,14 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
         run.refresh(fromPull)
         jobs.refresh(fromPull)
         arts.refresh(fromPull)
+        timing.refresh(fromPull)
         if (waitingNode != null) deployments.load(true)
+    }
+    artifactToDelete?.let { artifactId ->
+        GhDialog(tr("删除产物"), { artifactToDelete = null }, confirm = tr("删除"), danger = true, onConfirm = {
+            artifactToDelete = null
+            entry.act({ ctx.toast(it) }) { GitHub.deleteArtifact(owner, name, artifactId); arts.refresh(true) }
+        }) { Text(tr("确定删除这个 Actions 产物吗？"), color = g.fg) }
     }
     fun openJob(job: Job, step: Int, focusFailure: Boolean = false) {
         if (entry.generation == Session.generation) nav.openJob(Screen.RunDetail(owner, name, runId), job, step, focusFailure)
@@ -428,6 +437,9 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
                     add(MenuAction(tr("删除运行日志"), danger = true) { deleteAction = RunDeletion.Logs })
                     add(MenuAction(tr("删除运行记录"), danger = true) { deleteAction = RunDeletion.Record })
                 }
+                if (canRun && running) add(MenuAction(tr("强制取消运行"), danger = true) {
+                    entry.act({ ctx.toast(it) }) { GitHub.forceCancelRun(owner, name, runId); reload() }
+                })
                 r?.let { addLinkActions(ctx, it.htmlUrl) }
                 r?.let { add(MenuAction(tr("复制提交 SHA")) { ctx.copy(it.headSha) }) }
             })
@@ -441,11 +453,24 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
             ScrollbarLazyColumn(Modifier.fillMaxSize()) {
                 item {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (canRun && rr.status == "action_required") {
+                            Card(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(12.dp)) {
+                                    Text(tr("此 Fork Pull Request 运行需要批准"), color = g.attention, fontWeight = FontWeight.SemiBold)
+                                    GhButton(tr("批准运行"), primary = true, onClick = {
+                                        entry.act({ ctx.toast(it) }) { GitHub.approveRun(owner, name, runId); reload() }
+                                    })
+                                }
+                            }
+                        }
                         MetadataRow {
                             ActionStatus(rr.status, rr.conclusion)
                             Text(trf("{0} 触发", eventZh(rr.event)))
                             Text(relTime(rr.createdAt))
                             ActionDuration(rr.runStartedAt ?: rr.createdAt, if (running) null else rr.updatedAt, running)
+                        }
+                        timing.data?.takeIf { it.isNotEmpty() }?.let { value ->
+                            Card(Modifier.fillMaxWidth()) { Text(trf("计费耗时：{0}", value.toString()), color = g.fgMuted, fontSize = 12.sp, modifier = Modifier.padding(10.dp)) }
                         }
                         MdText(rr.displayTitle ?: rr.name.orEmpty(), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                         MetadataRow {
@@ -575,6 +600,7 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
                                     openDialog = true,
                                 )
                             })
+                            if (canRun) OcButton(R.drawable.oc_trash, { artifactToDelete = art.id }, description = tr("删除产物"))
                         }
                     }
                 }

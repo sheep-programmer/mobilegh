@@ -57,6 +57,7 @@ import com.mobilegh.data.ContributionRange
 import com.mobilegh.data.ContributionSnapshot
 import com.mobilegh.data.ContributionSource
 import com.mobilegh.data.ContributionStats
+import com.mobilegh.data.ImageFetch
 import com.mobilegh.data.ContributionStatus
 import com.mobilegh.data.ContributionSummary
 import com.mobilegh.data.ContributorContribution
@@ -195,6 +196,10 @@ fun ContributorsScreen(owner: String, name: String) {
         else ContributionRange.entries.getOrElse(selected) { ContributionRange.All }
     val totals = if (range == ContributionRange.All) preview.data else null
     val snapshot = remember(baseSnapshot, totals) { baseSnapshot?.withPreviewTotals(totals) }
+    val avatarUrls = remember(snapshot) {
+        snapshot?.records.orEmpty().mapNotNull { it.author?.avatarUrl?.takeIf(String::isNotBlank) }.distinct()
+    }
+    LaunchedEffect(avatarUrls) { ImageFetch.prefetchAvatars(avatarUrls) }
     val summary = remember(snapshot, range, dates.dates, today) {
         snapshot?.let { aggregateContributions(it, range, dates.dates, today.atStartOfDay(ZoneOffset.UTC).toInstant(), keepOrder = it.commitPaged) }
     }

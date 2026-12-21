@@ -31,7 +31,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import com.mobilegh.ui.components.HtmlParser
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.runtime.snapshotFlow
+import com.mobilegh.ui.components.SelectionContainer
+import androidx.compose.ui.draw.clipToBounds
+import com.mobilegh.data.commentWarmupWindow
+import com.mobilegh.data.shouldSeekComment
+import com.mobilegh.nav.Pager
+import com.mobilegh.ui.components.SectionActionChip
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -69,6 +74,13 @@ import com.mobilegh.data.mergeMethods
 import com.mobilegh.data.Api
 import com.mobilegh.data.Checks
 import com.mobilegh.data.Comment
+import com.mobilegh.data.CommentWrites
+import com.mobilegh.data.IssueLocalChanges
+import com.mobilegh.nav.PagerPage
+import com.mobilegh.data.IssueTimelineEntry
+import com.mobilegh.data.mergeIssueTimeline
+import com.mobilegh.data.toggleTasklistCheckbox
+import com.mobilegh.data.MergeQueues
 import com.mobilegh.data.CopilotAssign
 import com.mobilegh.data.Session
 import androidx.compose.foundation.lazy.items
@@ -107,7 +119,6 @@ import com.mobilegh.nav.Screen
 import com.mobilegh.nav.act
 import com.mobilegh.data.repoGroup
 import com.mobilegh.data.RepoWrite
-import com.mobilegh.nav.PagerPage
 import com.mobilegh.nav.rememberBrowseLoader
 import com.mobilegh.nav.rememberBrowsePager
 import com.mobilegh.nav.retain
@@ -206,7 +217,7 @@ fun IssuesScreen(owner: String, name: String, pulls: Boolean, preset: IssueQuery
     if (saving) SaveSearchDialog(q, "$name ${if (pulls) "PR" else "Issues"}") { saving = false }
 }
 
-class IssueThread(val issue: Issue, val pull: Pull?, val comments: List<Comment>, val reviews: List<Review>, val checks: Checks? = null)
+class IssueThread(val issue: Issue, val pull: Pull?, val reviews: List<Review>, val checks: Checks? = null)
 
 /** 关闭 / 重新开启 Issue 或 PR 前的确认内容；action 执行真正的写入 */
 private class StateChange(
@@ -259,17 +270,40 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
     val listState = rememberLazyListState()
     val group = repoGroup(owner, name, RepoWrite.ISSUES)
     val issueLoader = rememberBrowseLoader("thread:issue", group, "issue:$number") { GitHub.issue(owner, name, number, it) }
-    val pullLoader = rememberBrowseLoader("thread:pull", group, "pull:$number:$isPull") { f -> if (isPull) GitHub.pull(owner, name, number, f) else null }
-    val commentsLoader = rememberBrowsePager("thread:comments", group, GitHub.COMMENT_PAGE_SIZE, "comments:$number", fetchPage = { page, force ->
-        val part = GitHub.issueCommentsPage(owner, name, number, page, force)
-        PagerPage(part, hasMore = page < GitHub.MAX_COMMENT_PAGES && part.size >= GitHub.COMMENT_PAGE_SIZE)
-    })
-    LaunchedEffect(commentsLoader) {
-        snapshotFlow { commentsLoader.canLoadMore && commentsLoader.error == null }
-            .collect { if (it) commentsLoader.loadAll() }
+    val loadedIssue = issueLoader.data?.let { IssueLocalChanges.apply(it, owner, name) }
+    val effectiveIsPull = isPull || loadedIssue?.pullRequest != null
+    val confirmedIssue = loadedIssue != null && !effectiveIsPull
+    val pullLoader = rememberBrowseLoader("thread:pull:$effectiveIsPull", group, "pull:$number:$effectiveIsPull") { f ->
+        if (effectiveIsPull) GitHub.pull(owner, name, number, f) else null
     }
-    val reviewsLoader = rememberBrowseLoader("thread:reviews", group, "reviews:$number:$isPull") { force ->
-        if (isPull) GitHub.pullReviews(owner, name, number, force) else emptyList()
+    val commentWrites = retain("thread:edits") { CommentWrites() }
+    val commentsLoader = rememberBrowsePager("thread:comments", group, GitHub.COMMENT_PAGE_SIZE, "comments-v2:$number",
+        cacheFirstPageOnly = true, fetchPage = { page, force ->
+            val raw = GitHub.issueCommentsPage(owner, name, number, page, force)
+            PagerPage(commentWrites.merge(raw, page == 1), hasMore = raw.size >= GitHub.COMMENT_PAGE_SIZE)
+        })
+    val timelineLoader = rememberBrowsePager("thread:timeline", group, 100, "timeline-v2:$number",
+        cacheFirstPageOnly = true) { page, force -> GitHub.issueTimeline(owner, name, number, page, force) }
+    val reviewsLoader = rememberBrowsePager("thread:reviews:$effectiveIsPull", group, 100, "reviews-v2:$number:$effectiveIsPull",
+        cacheFirstPageOnly = true) { page, force ->
+        if (effectiveIsPull) GitHub.pullReviews(owner, name, number, force, page) else emptyList()
+    }
+    val comments = commentsLoader.threadSnapshot()
+    val reviews = reviewsLoader.threadSnapshot()
+    val events = timelineLoader.threadSnapshot()
+    var postedId by retain("thread:posted-id") { mutableStateOf<Long?>(null) }
+    var located by rememberSaveable(commentId) { mutableStateOf(false) }
+    if (commentId != null && !located && loadedIssue != null) {
+        // Search only conversation pages, never the separate timeline endpoint. Stop at the first hit.
+        LaunchedEffect(commentId, commentsLoader.loading, commentsLoader.silentRefreshing, commentsLoader.contentVersion,
+            reviewsLoader, reviewsLoader.loading, reviewsLoader.silentRefreshing, reviewsLoader.successVersion) {
+            if (commentsLoader.loading || reviewsLoader.loading || commentsLoader.silentRefreshing || reviewsLoader.silentRefreshing) return@LaunchedEffect
+            if (!shouldSeekComment(commentId, comments, reviews)) return@LaunchedEffect
+            when {
+                commentsLoader.canLoadMore && commentsLoader.error == null -> commentsLoader.loadMore()
+                reviewsLoader.canLoadMore && reviewsLoader.error == null -> reviewsLoader.loadMore()
+            }
+        }
     }
     val headSha = pullLoader.data?.head?.sha
     val checksLoader = rememberBrowseLoader("thread:checks:$headSha", group, "checks:$headSha") { force ->
@@ -303,19 +337,14 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
     var copilotBusy by remember { mutableStateOf(false) }
     var copilotUnavailable by remember { mutableStateOf(false) }
     var writing by retain("thread:writing") { mutableStateOf(false) }
-    val url = "https://github.com/$owner/$name/${if (isPull) "pull" else "issues"}/$number"
-    val t = issueLoader.data?.let { issue ->
-        IssueThread(
-            issue = issue,
-            pull = pullLoader.data,
-            comments = commentsLoader.items.toList(),
-            reviews = reviewsLoader.data.orEmpty(),
-            checks = checksLoader.data,
-        )
+    val url = "https://github.com/$owner/$name/${if (effectiveIsPull) "pull" else "issues"}/$number"
+    val t = remember(loadedIssue, pullLoader.data, reviewsLoader, reviewsLoader.contentVersion, checksLoader.data) {
+        loadedIssue?.let { IssueThread(it, pullLoader.data, reviews, checksLoader.data) }
     }
     val repo = rememberRepoInfo(owner, name)
+    val mergeQueue = rememberBrowseLoader("issue-merge-queue:$effectiveIsPull", repoGroup(owner, name), "merge-queue:$effectiveIsPull") { if (effectiveIsPull) MergeQueues.load(owner, name) else null }
     // Issue 是否已置顶到仓库（PR 不能置顶）；读取失败时不显示置顶操作
-    val pinned = rememberBrowseLoader("issue-pinned", group, "pinned:$number:$isPull") { if (isPull) null else GitHub.issuePinned(owner, name, number) }
+    val pinned = rememberBrowseLoader("issue-pinned:$confirmedIssue", group, "pinned-v2:$number:$confirmedIssue") { if (!confirmedIssue) null else GitHub.issuePinned(owner, name, number) }
     val readOnly = repo.data?.archived == true || repo.data?.disabled == true || Session.token == null || Session.authExpired
     val access = ThreadAccess.of(repo.data?.permissions, readOnly, t?.issue?.user?.login, Session.login)
     // 插入到光标处；视频用原生播放器的链接形式，图片保持 GitHub 的 Markdown 图语法（与新建 Issue 共用）
@@ -323,40 +352,42 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
         comment = insertAtCursor(comment, attachmentMarkdown(url, alt))
     }
     /** 相关议题（网页版 Issue 侧栏的 Relationships）；接口不可用时整块隐藏，不影响正文 */
-    val related = rememberBrowseLoader("related", group, "related:$number") { GitHub.relatedIssues(owner, name, number, it) }
+    val related = rememberBrowseLoader("related:$confirmedIssue", group, "related-v2:$number:$confirmedIssue") { if (confirmedIssue) GitHub.relatedIssues(owner, name, number, it) else null }
     // Issue Type 只存在 GraphQL 中，单独加载；部分 Token 无权限时不能阻塞整个详情
-    val issueType = rememberBrowseLoader("issue-type", group, "type:$number:$isPull") { if (isPull) null else GitHub.issueType(owner, name, number) }
+    val issueType = rememberBrowseLoader("issue-type:$confirmedIssue", group, "type-v2:$number:$confirmedIssue") { if (!confirmedIssue) null else GitHub.issueType(owner, name, number) }
     // 父子层级单独失败时不影响 Issue 正文、评论或类型编辑
-    val hierarchy = rememberBrowseLoader("hierarchy", group, "hierarchy:$number:$isPull") { f -> if (isPull) null else GitHub.issueHierarchy(owner, name, number, f) }
+    val hierarchy = rememberBrowseLoader("hierarchy:$confirmedIssue", group, "hierarchy-v2:$number:$confirmedIssue") { f -> if (!confirmedIssue) null else GitHub.issueHierarchy(owner, name, number, f) }
     // PR 的关闭关联只读；空列表不展示卡片，失败不影响正文
-    val closing = rememberBrowseLoader("closing-issues", group, "closing:$number:$isPull") { f -> if (isPull) GitHub.closingIssues(owner, name, number, f) else null }
-    val blockedBy = rememberBrowseLoader("blocked-by", group, "blocked-by:$number:$isPull") { f -> if (isPull) null else IssueDependencies.blockedBy(owner, name, number, f) }
-    val blocking = rememberBrowseLoader("blocking", group, "blocking:$number:$isPull") { f -> if (isPull) null else IssueDependencies.blocking(owner, name, number, f) }
-    val node = (if (isPull) t?.pull?.nodeId else t?.issue?.nodeId)?.takeIf { it.isNotBlank() }
+    val closing = rememberBrowseLoader("closing-issues:$effectiveIsPull", group, "closing:$number:$effectiveIsPull") { f -> if (effectiveIsPull) GitHub.closingIssues(owner, name, number, f) else null }
+    val blockedBy = rememberBrowseLoader("blocked-by:$confirmedIssue", group, "blocked-by-v2:$number:$confirmedIssue") { f -> if (!confirmedIssue) null else IssueDependencies.blockedBy(owner, name, number, f) }
+    val blocking = rememberBrowseLoader("blocking:$confirmedIssue", group, "blocking-v2:$number:$confirmedIssue") { f -> if (!confirmedIssue) null else IssueDependencies.blocking(owner, name, number, f) }
+    val node = (if (effectiveIsPull) t?.pull?.nodeId else t?.issue?.nodeId)?.takeIf { it.isNotBlank() }
     val subscription = if (node != null && Session.token != null && !Session.authExpired) {
         rememberLoader("subscription:$node") { GitHub.threadSubscription(node) }
     } else null
-    val linked = if (!isPull && node != null && Session.token != null) {
+    val linked = if (!effectiveIsPull && node != null && Session.token != null) {
         rememberLoader("branches:$node") { GitHub.linkedBranches(node) }
     } else null
     val branches = linked?.data.orEmpty()
-    val showDevelopment = !isPull && (branches.isNotEmpty() || (access.triage && linked?.data != null))
+    val showDevelopment = !effectiveIsPull && (branches.isNotEmpty() || (access.triage && linked?.data != null))
     var creatingBranch by remember { mutableStateOf(false) }
     var deletingIssue by remember { mutableStateOf(false) }
-    val canDeleteIssue = !isPull && !readOnly && repo.data?.permissions?.admin == true && node != null
+    val canDeleteIssue = !effectiveIsPull && !readOnly && repo.data?.permissions?.admin == true && node != null
     var relatedPicker by remember { mutableStateOf(false) }
     var dependencyPicker by remember { mutableStateOf(false) }
     var childPicker by remember { mutableStateOf(false) }
     var parentPicker by remember { mutableStateOf(false) }
+    var changingBase by remember { mutableStateOf(false) }
 
     fun reload(fromPull: Boolean = false) {
         issueLoader.refresh(fromPull)
-        if (isPull) {
+        if (effectiveIsPull) {
             pullLoader.refresh(fromPull)
-            reviewsLoader.load(true)
+            reviewsLoader.refresh()
             if (!pullLoader.data?.head?.sha.isNullOrBlank()) checksLoader.load(true)
         }
         if (fromPull) commentsLoader.pullRefresh(keepPages = true) else commentsLoader.refresh()
+        timelineLoader.refresh()
         related.refresh()
         linked?.load(true)
         subscription?.load(true)
@@ -373,11 +404,11 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
 
     val ownIssueWrite = retain("issue-own-write") { intArrayOf(0) }
     com.mobilegh.nav.OnRepoChanged(owner, name, com.mobilegh.data.RepoWrite.ISSUES, canRefresh = {
-        nav.top === entry && !issueLoader.loading && !writing
+        nav.top === entry && !issueLoader.loading && !writing && !sending
     }) {
         if (com.mobilegh.data.RepoChanges.version(owner, name, com.mobilegh.data.RepoWrite.ISSUES) != ownIssueWrite[0]) {
             issueLoader.refreshSilently()
-            if (isPull) {
+            if (effectiveIsPull) {
                 pullLoader.refreshSilently()
                 reviewsLoader.refreshSilently()
                 checksLoader.refreshSilently()
@@ -386,7 +417,30 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
         }
     }
 
-    fun write(onSuccess: () -> Unit = {}, block: suspend () -> Unit) {
+    fun applyComment(id: Long, value: Comment?, countDelta: Int) {
+        if (!entry.sameAccount()) return
+        ownIssueWrite[0] = com.mobilegh.data.RepoChanges.version(owner, name, RepoWrite.ISSUES)
+        commentWrites.record(id, value?.withDisplayBody(), added = countDelta > 0)
+        commentsLoader.update { rows ->
+            val updated = commentWrites.merge(rows, true)
+            rows.clear()
+            rows.addAll(updated)
+        }
+        if (countDelta > 0) postedId = id
+        issueLoader.data?.let { raw ->
+            val current = IssueLocalChanges.apply(raw, owner, name)
+            val count = (current.comments + countDelta).coerceAtLeast(0)
+            IssueLocalChanges.recordComments(owner, name, number, count)
+            issueLoader.accept(current.copy(comments = count))
+        }
+        issueLoader.refreshSilently()
+        // Deletion shifts page boundaries. A post/edit does not invalidate the entire comment window.
+        if (!commentsLoader.loadedOnce || commentsLoader.committedPages == 0) commentsLoader.refresh()
+        else if (countDelta < 0 || commentsLoader.committedPages == 1) commentsLoader.refreshSilently()
+        timelineLoader.refreshSilently()
+    }
+
+    fun write(onSuccess: () -> Unit = {}, reloadThread: Boolean = true, block: suspend () -> Unit) {
         if (writing) return
         writing = true
         entry.scope.launch {
@@ -394,7 +448,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                 entry.guarded(block)
                 ownIssueWrite[0] = com.mobilegh.data.RepoChanges.version(owner, name, com.mobilegh.data.RepoWrite.ISSUES)
                 onSuccess()
-                reload()
+                if (reloadThread) reload()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -462,7 +516,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
         }
     }
 
-    val transferable = !isPull && t != null && t.issue.number == number && t.issue.pullRequest == null &&
+    val transferable = !effectiveIsPull && t != null && t.issue.number == number && t.issue.pullRequest == null &&
         t.issue.state == "open" && !t.issue.nodeId.isNullOrBlank() && access.triage
     if (transfer && transferable) {
         var target by rememberSaveable { mutableStateOf("") }
@@ -536,6 +590,16 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
             ctx.toast(trf("已创建分支 {0}", it))
         }
     }
+    if (changingBase && t?.pull != null) {
+        val current = t.pull.base.ref
+        BranchPicker(owner, name, current, onDismiss = { changingBase = false }) { target ->
+            changingBase = false
+            if (target != current) write {
+                GitHub.updatePull(owner, name, number, base = target)
+                ctx.toast(tr("基准分支已更新"))
+            }
+        }
+    }
     if (deletingIssue && canDeleteIssue) {
         GhDialog(tr("删除 Issue"), { if (!writing) deletingIssue = false }, danger = true, confirm = tr("删除"),
             confirmEnabled = !writing, onConfirm = {
@@ -575,7 +639,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                         enabled = !writing && !sending) { transfer = true })
                     if (access.triage) add(MenuAction(if (isLocked) tr("解锁对话") else tr("锁定对话"),
                         icon = if (isLocked) R.drawable.oc_unlock else R.drawable.oc_lock, enabled = !writing) { lockTarget = !isLocked })
-                    if (isPull) {
+                    if (effectiveIsPull) {
                         val pr = t.pull
                         val isMerged = pr?.merged == true
                         val headMissing = pr != null && pr.head.repo == null
@@ -606,6 +670,22 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                             if (access.editMeta) add(MenuAction(tr("请求审查…")) { metaKind = "reviewers" })
                             if (access.editMeta && (repo.data?.owner?.type == "Organization" || pr.requestedTeams.isNotEmpty())) {
                                 add(MenuAction(trf("团队审查 ({0})", pr.requestedTeams.size), enabled = !writing) { pickingTeam = true })
+                            }
+                            if (access.editTitle) add(MenuAction(tr("更改基准分支"), enabled = !writing) { changingBase = true })
+                            if (access.author && pr.head.repo != null) add(MenuAction(
+                                if (pr.maintainerCanModify == true) tr("禁止维护者编辑") else tr("允许维护者编辑"), enabled = !writing,
+                            ) {
+                                write { GitHub.updatePull(owner, name, number, maintainerCanModify = pr.maintainerCanModify != true) }
+                            })
+                            if (access.write && mergeQueue.data?.enabled == true && pr.nodeId.isNotBlank()) {
+                                val queued = mergeQueue.data?.entries?.any { it.pullRequest?.number == number } == true
+                                add(MenuAction(if (queued) tr("移出合并队列") else tr("加入合并队列"), enabled = !writing) {
+                                    write {
+                                        if (queued) MergeQueues.dequeuePullRequest(pr.nodeId) else MergeQueues.enqueuePullRequest(pr.nodeId)
+                                        mergeQueue.refresh()
+                                        ctx.toast(if (queued) tr("已移出合并队列") else tr("已加入合并队列"))
+                                    }
+                                })
                             }
                             if (!pr.draft && access.toggleDraft) add(MenuAction(tr("转为草稿")) { setDraft(true) })
                             if (access.changeState) {
@@ -673,7 +753,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                         com.mobilegh.data.SavedItems.toggle(
                             com.mobilegh.data.SavedItem(
                                 id = savedId,
-                                kind = if (isPull) com.mobilegh.data.SavedKind.PullRequest else com.mobilegh.data.SavedKind.Issue,
+                                kind = if (effectiveIsPull) com.mobilegh.data.SavedKind.PullRequest else com.mobilegh.data.SavedKind.Issue,
                                 owner = owner,
                                 name = name,
                                 number = number,
@@ -692,7 +772,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                 CommentComposerBar(
                     comment, { comment = it }, previewComment, { previewComment = it },
                     "$owner/$name", sending, draft,
-                    onAttach = if (!isPull || access.write || access.triage || access.author) ({ attachLauncher.pick() }) else null,
+                    onAttach = if (!effectiveIsPull || access.write || access.triage || access.author) ({ attachLauncher.pick() }) else null,
                     onSend = {
                         if (comment.text.isBlank() || sending) return@CommentComposerBar
                         sending = true
@@ -702,13 +782,13 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                         // 而服务器可能已经写入，用户再发一次就会重复。草稿只在服务器确认后清除。
                         Drafts.scope.launch {
                             try {
-                                GitHub.addComment(owner, name, number, submitted.body.trim())
+                                val added = entry.guarded { GitHub.addComment(owner, name, number, submitted.body.trim()) }
                                 withContext(Dispatchers.Main.immediate) {
                                     draft.submitted(submitted)
                                     if (comment.text == submitted.body) comment = TextFieldValue()
                                     previewComment = false
                                     ctx.toast(tr("评论已发布"))
-                                    reload()
+                                    applyComment(added.id, added, 1)
                                 }
                             } catch (e: CancellationException) {
                                 throw e
@@ -728,26 +808,23 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
             issueLoader, Modifier.padding(pad).fillMaxSize(), { reload(fromPull = true) },
             alsoRefreshing = pullLoader.refreshing || commentsLoader.refreshing,
             refreshError = issueLoader.error ?: pullLoader.error ?: commentsLoader.error,
-        ) { loadedIssue ->
-            val th = IssueThread(
-                issue = loadedIssue,
-                pull = pullLoader.data,
-                comments = commentsLoader.items.toList(),
-                reviews = reviewsLoader.data.orEmpty(),
-                checks = checksLoader.data,
-            )
-            // 第一页与后台追加的后续页合并；按 id 去重（读取期间有评论被删除时，后一页会重复出现前一页的最后一条）
-            val comments = remember(th.comments) { th.comments.distinctBy { it.id } }
-            val moderation = rememberModeration(comments.mapNotNull { it.nodeId }, access.triage, commentsLoader.successVersion)
-            // 评论与审查按时间排好；只在两者变化时重新排序，不在每次重组时都排一遍
-            val timelineEntries = remember(comments, th.reviews) {
-                (comments.map { it.createdAt to it as Any } + th.reviews.filter { it.state != "PENDING" }.map { it.submittedAt to it as Any })
-                    .sortedBy { it.first ?: "" }
+        ) {
+            val th = t ?: return@LoadBox
+            val ids = remember(commentsLoader.contentVersion, comments.size) { comments.mapNotNull { it.nodeId } }
+            val moderation = rememberModeration(ids, access.triage, commentsLoader.windowVersion)
+            val reviewers = remember(th.pull, reviewsLoader, reviewsLoader.contentVersion) {
+                th.pull?.let { reviewerStates(it, reviews) }
             }
-            // 在后台线程预先解析正文，滑动时评论直接取解析结果，不在主线程上解析 HTML
-            LaunchedEffect(comments) {
-                HtmlParser.prewarm(listOfNotNull(th.issue.bodyHtml ?: th.pull?.bodyHtml) + comments.mapNotNull { it.bodyHtml }, "https://github.com/$owner/$name/")
+            var timelineEntries by retain("thread:merged") {
+                mutableStateOf(emptyList<IssueTimelineEntry>(), androidx.compose.runtime.referentialEqualityPolicy())
             }
+            LaunchedEffect(commentsLoader.contentVersion, reviewsLoader, reviewsLoader.contentVersion, timelineLoader.contentVersion) {
+                timelineEntries = withContext(Dispatchers.Default) { mergeIssueTimeline(comments, reviews, events) }
+            }
+            val baseUrl = "https://github.com/$owner/$name/"
+            val description = th.issue.bodyHtml ?: th.pull?.bodyHtml
+            LaunchedEffect(description) { description?.let { HtmlParser.prewarm(listOf(it), baseUrl) } }
+            PrewarmComments(comments, commentsLoader.windowVersion, baseUrl)
             // 评论深链的偏移和列表渲染共用同一份卡片状态。
             val currentNodeId = th.issue.nodeId.orEmpty()
             val h = hierarchy.data
@@ -755,25 +832,35 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
             val blockers = blockedBy.data
             val dependents = blocking.data
             val cards = IssueCardVisibility(h, rel, blockers, dependents, access.triage)
-            val anchorIndex = commentId?.let { id ->
+            val anchorIndex = (postedId ?: commentId?.takeUnless { located })?.let { id ->
                 val before = threadTimelineOffset(
-                    isPull = isPull,
+                    isPull = effectiveIsPull,
                     hasHierarchy = cards.showHierarchy,
                     hasRelated = cards.showRelated,
                     hasDependencies = cards.showDependencies,
                     hasClosingIssues = !closing.data.isNullOrEmpty(),
                     hasDevelopment = showDevelopment,
                 )
-                val timeline = (comments.map { it.createdAt to it as Any } + th.reviews.filter { it.state != "PENDING" }.map { it.submittedAt to it as Any })
-                    .sortedBy { it.first ?: "" }
-                timeline.indexOfFirst { val e = it.second; (e as? Comment)?.id == id || (e as? Review)?.id == id }.takeIf { it >= 0 }?.let { before + it }
+                timelineEntries.indexOfFirst { e ->
+                    when (e) {
+                        is IssueTimelineEntry.Comment -> e.value.id == id
+                        is IssueTimelineEntry.Review -> e.value.id == id
+                        is IssueTimelineEntry.Event -> false
+                    }
+                }.takeIf { it >= 0 }?.let { before + it }
             }
-            LaunchedEffect(anchorIndex) { anchorIndex?.let { listState.animateScrollToItem(it) } }
+            LaunchedEffect(anchorIndex) {
+                anchorIndex?.let {
+                    listState.scrollToItem(it)
+                    postedId = null
+                    located = true
+                }
+            }
             ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState) {
-                item {
+                item(key = "title", contentType = "title") {
                     ThreadHeader(
                         owner, name, th,
-                        editable = (!isPull || th.pull != null) && access.editTitle,
+                        editable = (!effectiveIsPull || th.pull != null) && access.editTitle,
                         canUpdateBranch = th.pull?.let { it.state == "open" && !it.merged && it.head.repo != null && (access.merge || access.author) } == true,
                         onEditTitle = { editTitle = th.issue.title },
                         onReady = { setDraft(false) },
@@ -786,22 +873,31 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                         },
                     )
                 }
-                val copilot = if (!isPull && th.issue.state == "open" && access.write) CopilotAction(copilotBusy) { copilotConfirm = true } else null
-                item {
+                val copilot = if (!effectiveIsPull && th.issue.state == "open" && access.write) CopilotAction(copilotBusy) { copilotConfirm = true } else null
+                item(key = "meta", contentType = "meta") {
                     MetaBlock(
                         th.issue,
-                        reviewers = th.pull?.let { reviewerStates(it, th.reviews) },
+                        reviewers = reviewers,
+                        moreReviews = if (effectiveIsPull && (!reviewsLoader.end || reviewsLoader.error != null)) ({
+                            ThreadNextPage(reviewsLoader, tr("加载更多审查"))
+                        }) else null,
                         copilot = copilot,
                         issueType = issueType.data,
-                        showIssueType = !isPull,
-                        issueTypeLoading = !isPull && issueType.loading,
-                        issueTypeError = if (isPull) null else issueType.error,
+                        showIssueType = !effectiveIsPull,
+                        issueTypeLoading = !effectiveIsPull && issueType.loading,
+                        issueTypeError = if (effectiveIsPull) null else issueType.error,
                         onIssueTypeRetry = { issueType.load(true) },
+                        onRerequestReview = if (effectiveIsPull && access.triage) { login ->
+                            write {
+                                GitHub.requestReviewers(owner, name, number, listOf(login))
+                                ctx.toast(tr("已重新请求审查"))
+                            }
+                        } else null,
                         onEdit = if (access.editMeta) ({ metaKind = it }) else null,
                     )
                 }
                 // 层级与相关议题分别加载，任何增强接口失败都不遮挡 Issue 正文
-                if (!isPull && cards.showHierarchy && h != null) {
+                if (!effectiveIsPull && cards.showHierarchy && h != null) {
                     item(key = "hierarchy") {
                         IssueHierarchyCard(
                             owner, name, number, currentNodeId, h,
@@ -813,7 +909,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                         )
                     }
                 }
-                if (!isPull && cards.showRelated && rel != null) {
+                if (!effectiveIsPull && cards.showRelated && rel != null) {
                     item(key = "related") {
                         RelatedCard(
                             owner = owner, name = name, number = number, issues = rel,
@@ -823,7 +919,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                         )
                     }
                 }
-                if (!isPull && cards.showDependencies) {
+                if (!effectiveIsPull && cards.showDependencies) {
                     item(key = "dependencies") {
                         IssueDependenciesCard(
                             owner = owner,
@@ -850,7 +946,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                 }
                 // PR 只读展示合并后将关闭的 Issue；没有写操作，也不与 Issue 的相关议题混用
                 val closingIssues = closing.data
-                if (isPull && !closingIssues.isNullOrEmpty()) {
+                if (effectiveIsPull && !closingIssues.isNullOrEmpty()) {
                     item(key = "closing-issues") { ClosingIssuesCard(closingIssues) }
                 }
                 item { Spacer(Modifier.height(8.dp)) }
@@ -862,10 +958,20 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                     previewComment = false
                     ctx.toast(tr("已引用到评论框"))
                 }
-                item(key = "body") {
+                item(key = "body", contentType = "body") {
                     val body = th.issue.body ?: th.pull?.body
                     TimelineCard(
                         th.issue.user, th.issue.createdAt, assoc(th.issue.authorAssociation), th.issue.bodyHtml ?: th.pull?.bodyHtml, base,
+                        onTasklistToggle = if (access.editTitle && body != null) { index ->
+                            if (!writing) {
+                                toggleTasklistCheckbox(body, index)?.let { updated ->
+                                    write {
+                                        if (effectiveIsPull) GitHub.updatePull(owner, name, number, body = updated)
+                                        else GitHub.editIssue(owner, name, number, th.issue.title, updated)
+                                    }
+                                }
+                            }
+                        } else null,
                         menu = buildList {
                             add(MenuAction(tr("引用回复")) { quote(th.issue.user?.login, body) })
                             th.issue.nodeId?.takeIf { th.issue.updatedAt != null && th.issue.updatedAt != th.issue.createdAt }
@@ -880,84 +986,64 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                 }
                 val entries = timelineEntries
                 items(entries.size, key = { i ->
-                    when (val e = entries[i].second) {
-                        is Comment -> "c${e.id}"
-                        is Review -> "r${e.id}"
-                        else -> "x$i"
+                    when (val e = entries[i]) {
+                        is IssueTimelineEntry.Comment -> "c${e.value.id}"
+                        is IssueTimelineEntry.Review -> "r${e.value.id}"
+                        is IssueTimelineEntry.Event -> if (e.value.id != 0L) "e${e.value.id}" else "event:${e.ordinal}"
                     }
-                }) { idx ->
-                    when (val e = entries[idx].second) {
-                        is Comment -> TimelineCard(
-                            e.user, e.createdAt, assoc(e.authorAssociation), e.bodyHtml, base,
-                            commentId = e.nodeId, visibility = e.nodeId?.let(moderation.comments::get),
+                }, contentType = { entries[it].javaClass }) { idx ->
+                    when (val e = entries[idx]) {
+                        is IssueTimelineEntry.Comment -> TimelineCard(
+                            e.value.user, e.value.createdAt, assoc(e.value.authorAssociation), e.value.bodyHtml, base,
+                            commentId = e.value.nodeId, visibility = e.value.nodeId?.let(moderation.comments::get),
                             menu = buildList {
-                                moderation.action(e.nodeId)?.let { add(it) }
-                                add(MenuAction(tr("引用回复")) { quote(e.user?.login, e.body) })
-                                if (e.user?.login == me) {
-                                    add(MenuAction(tr("编辑")) { editing = e.id to e.body.orEmpty() })
-                                    add(MenuAction(tr("删除"), danger = true) { deleting = e.id })
+                                moderation.action(e.value.nodeId)?.let { add(it) }
+                                add(MenuAction(tr("引用回复")) { quote(e.value.user?.login, e.value.body) })
+                                if (e.value.user?.login == me) {
+                                    add(MenuAction(tr("编辑")) { editing = e.value.id to e.value.body.orEmpty() })
+                                    add(MenuAction(tr("删除"), danger = true) { deleting = e.value.id })
                                 }
-                                e.nodeId?.takeIf { e.updatedAt != null && e.updatedAt != e.createdAt }
+                                e.value.nodeId?.takeIf { e.value.updatedAt != null && e.value.updatedAt != e.value.createdAt }
                                     ?.let { id -> add(MenuAction(tr("编辑记录")) { revisionsOf = id to tr("评论编辑记录") }) }
-                                add(MenuAction(tr("复制链接")) { ctx.copy(e.htmlUrl) })
+                                add(MenuAction(tr("复制链接")) { ctx.copy(e.value.htmlUrl) })
                             },
                         ) {
-                            ReactionBar(e.reactions) { GitHub.toggleReaction(owner, name, number, e.id, it) }
+                            ReactionBar(e.value.reactions) { GitHub.toggleReaction(owner, name, number, e.value.id, it) }
                         }
-                        is Review -> {
-                            val (label, color) = when (e.state) {
+                        is IssueTimelineEntry.Review -> {
+                            val (label, color) = when (e.value.state) {
                                 "APPROVED" -> tr("批准了这些更改") to g.success
                                 "CHANGES_REQUESTED" -> tr("请求修改") to g.danger
                                 "DISMISSED" -> tr("的审查已被驳回") to g.fgMuted
                                 else -> tr("审查了代码") to g.fgMuted
                             }
-                            val menu = if (ReviewApi.canDismiss(e, access.write, th.pull?.state == "open")) {
-                                listOf(MenuAction(tr("驳回审查"), danger = true, enabled = !writing) { dismissingReview = e })
+                            val menu = if (ReviewApi.canDismiss(e.value, access.write, th.pull?.state == "open")) {
+                                listOf(MenuAction(tr("驳回审查"), danger = true, enabled = !writing) { dismissingReview = e.value })
                             } else emptyList()
-                            if (!e.bodyHtml.isNullOrBlank()) TimelineCard(e.user, e.submittedAt, label, e.bodyHtml, base, menu = menu)
+                            if (!e.value.bodyHtml.isNullOrBlank()) TimelineCard(e.value.user, e.value.submittedAt, label, e.value.bodyHtml, base, menu = menu)
                             else Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                val icon = when (e.state) {
+                                val icon = when (e.value.state) {
                                     "APPROVED" -> R.drawable.oc_check_circle
                                     "CHANGES_REQUESTED" -> R.drawable.oc_file_diff
                                     else -> R.drawable.oc_eye
                                 }
                                 Oc(icon, color, 16.dp)
                                 Spacer(Modifier.width(8.dp))
-                                val reviewerLogin = e.user?.login
-                                Avatar(e.user?.avatarUrl, 20.dp, if (reviewerLogin != null) Modifier.clickable { nav.push(Screen.Profile(reviewerLogin)) } else Modifier)
+                                val reviewerLogin = e.value.user?.login
+                                Avatar(e.value.user?.avatarUrl, 20.dp, if (reviewerLogin != null) Modifier.clickable { nav.push(Screen.Profile(reviewerLogin)) } else Modifier)
                                 Spacer(Modifier.width(6.dp))
-                                Text("${e.user?.login ?: ""} $label  ${relTime(e.submittedAt)}", Modifier.weight(1f), fontSize = 13.sp, color = g.fgMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text("${e.value.user?.login ?: ""} $label  ${relTime(e.value.submittedAt)}", Modifier.weight(1f), fontSize = 13.sp, color = g.fgMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 if (menu.isNotEmpty()) MoreMenu(menu)
                             }
                         }
+                        is IssueTimelineEntry.Event -> TimelineEventRow(e.value, owner, name)
                     }
                 }
-                if (th.comments.isEmpty() && (commentsLoader.loading || commentsLoader.error != null)) {
-                    item(key = "comments-loading") {
-                        val commentErr = commentsLoader.error
-                        if (commentErr != null) {
-                            InlineError(commentErr, Modifier.padding(horizontal = 16.dp)) { commentsLoader.refresh() }
-                        } else {
-                            Loading(Modifier.fillMaxWidth().height(56.dp))
-                        }
-                    }
-                }
-                // 后续页还在读取：底部显示加载圈；读取失败时点按重试
-                val moreFailed = commentsLoader.error != null
-                if (th.comments.isNotEmpty() && (commentsLoader.loading || moreFailed)) {
-                    item(key = "more-comments") {
-                        Box(
-                            Modifier.fillMaxWidth()
-                                .then(if (moreFailed) Modifier.clickable { commentsLoader.retry() } else Modifier)
-                                .padding(vertical = 20.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (moreFailed) {
-                                Text(tr("更多评论加载失败，点按重试"), fontSize = 13.sp, color = g.fgMuted)
-                            } else {
-                                Loading(Modifier.fillMaxWidth().height(40.dp))
-                            }
-                        }
+                item(key = "conversation-pages", contentType = "pages") {
+                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        ThreadNextPage(commentsLoader, tr("加载更多评论"))
+                        if (effectiveIsPull) ThreadNextPage(reviewsLoader, tr("加载更多审查"))
+                        ThreadNextPage(timelineLoader, tr("加载更多时间线事件"))
                     }
                 }
                 item { Spacer(Modifier.height(24.dp)) }
@@ -976,14 +1062,14 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
     editing?.let { (cid, text) ->
         key(cid) {
             EditDialog(
-                if (cid == null) trf("编辑{0}", if (isPull) " Pull Request" else " Issue") else tr("编辑评论"),
+                if (cid == null) trf("编辑{0}", if (effectiveIsPull) " Pull Request" else " Issue") else tr("编辑评论"),
                 if (cid == null) t?.issue?.title else null, text, "$owner/$name",
                 onDismiss = { editing = null }, busy = writing,
             ) { newTitle, newBody ->
-                write(onSuccess = { editing = null }) {
+                write(onSuccess = { editing = null }, reloadThread = cid == null) {
                     // 只编辑正文时新标题为空，必须沿用原标题，否则会把标题清空
                     if (cid == null) GitHub.editIssue(owner, name, number, newTitle.ifBlank { t?.issue?.title.orEmpty() }, newBody)
-                    else GitHub.editComment(owner, name, cid, newBody)
+                    else applyComment(cid, GitHub.editComment(owner, name, cid, newBody), 0)
                     ctx.toast(tr("已保存"))
                 }
             }
@@ -999,6 +1085,8 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                 val title = value.trim()
                 write(onSuccess = { editTitle = null }) {
                     Api.exec("PATCH", "/repos/$owner/$name/issues/$number", buildJsonObject { put("title", title) })
+                    IssueLocalChanges.recordTitle(owner, name, number, title)
+                    RepoWrite.changed(owner, name, RepoWrite.ISSUES)
                     ctx.toast(tr("标题已更新"))
                 }
             },
@@ -1035,7 +1123,11 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
     }
     deleting?.let { cid ->
         GhDialog(tr("删除评论"), { if (!writing) deleting = null }, confirm = if (writing) tr("删除中…") else tr("删除"), danger = true, confirmEnabled = !writing, onConfirm = {
-            write(onSuccess = { deleting = null }) { GitHub.deleteComment(owner, name, cid); ctx.toast(tr("已删除")) }
+            write(onSuccess = { deleting = null }, reloadThread = false) {
+                GitHub.deleteComment(owner, name, cid)
+                applyComment(cid, null, -1)
+                ctx.toast(tr("已删除"))
+            }
         }) { Text(tr("删除后无法恢复。"), color = g.fg) }
     }
     t?.issue?.nodeId?.let { currentNodeId ->
@@ -1340,7 +1432,7 @@ private fun ThreadHeader(
     val nav = LocalNav.current
     val i = th.issue
     val pr = th.pull
-    val st = issueState(i.state, i.stateReason, pr != null, pr?.merged == true || i.pullRequest?.mergedAt != null, pr?.draft ?: i.draft)
+    val st = issueState(i.state, i.stateReason, pr != null || i.pullRequest != null, pr?.merged == true || i.pullRequest?.mergedAt != null, pr?.draft ?: i.draft)
     Column(Modifier.fillMaxWidth().padding(16.dp)) {
         Text(
             "$owner/$name", fontSize = 13.sp, color = g.fgMuted,
@@ -1348,7 +1440,9 @@ private fun ThreadHeader(
         )
         Spacer(Modifier.height(4.dp))
         Row(verticalAlignment = Alignment.Top) {
-            MdText(i.title, Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            SelectionContainer(Modifier.weight(1f).clipToBounds()) {
+                MdText(i.title, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, linkLongPress = false)
+            }
             if (editable) OcButton(R.drawable.oc_pencil, onEditTitle, description = tr("编辑标题和正文"))
         }
         Spacer(Modifier.height(10.dp))
@@ -1491,10 +1585,10 @@ private fun MergeDialog(pr: Pull, base: com.mobilegh.data.Repo?, busy: Boolean, 
 }
 
 /** 审查者及其最新状态：已请求但未审查的为 null */
-private fun reviewerStates(pr: Pull, reviews: List<Review>): List<Pair<User, String?>> {
+internal fun reviewerStates(pr: Pull, reviews: List<Review>): List<Pair<User, String?>> {
     val latest = LinkedHashMap<String, Pair<User, String?>>()
-    reviews.filter { it.state != "PENDING" && it.user != null && it.user.login != pr.user?.login }
-        .sortedBy { it.submittedAt ?: "" }
+    // The reviews endpoint returns chronological pages.
+    reviews.asSequence().filter { it.state != "PENDING" && it.user != null && it.user.login != pr.user?.login }
         .forEach { r ->
             // 「仅评论」不覆盖之前的批准/请求修改，与 GitHub 侧栏一致
             val prev = latest[r.user!!.login]?.second
@@ -1782,5 +1876,34 @@ private fun DependencyRows(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun <T> Pager<T>.threadSnapshot(): List<T> =
+    remember(this, contentVersion, items.size) { items.toList() }
+
+@Composable
+internal fun ThreadNextPage(pager: Pager<*>, label: String) {
+    when {
+        pager.error != null -> InlineError("$label · ${pager.error}", Modifier.padding(16.dp)) { pager.retry() }
+        pager.loading -> Loading(Modifier.fillMaxWidth().height(48.dp))
+        pager.canLoadMore -> Box(Modifier.padding(vertical = 8.dp)) {
+            SectionActionChip(label) { pager.loadMore() }
+        }
+    }
+}
+
+internal fun Comment.withDisplayBody(): Comment =
+    if (!bodyHtml.isNullOrBlank() || body.isNullOrBlank()) this
+    else copy(bodyHtml = "<p>" + com.mobilegh.ui.components.escapeHtml(body).replace("\n", "<br>") + "</p>")
+
+@Composable
+internal fun PrewarmComments(rows: List<Comment>, version: Int, baseUrl: String) {
+    val warmed = remember(version) { intArrayOf(0) }
+    LaunchedEffect(version, rows.size) {
+        val window = commentWarmupWindow(rows, warmed[0])
+        warmed[0] = rows.size
+        HtmlParser.prewarm(window, baseUrl)
     }
 }

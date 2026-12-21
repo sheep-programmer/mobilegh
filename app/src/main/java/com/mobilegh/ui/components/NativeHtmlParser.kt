@@ -13,7 +13,7 @@ import java.net.URI
 internal sealed interface HtmlBlock {
     data class Heading(val level: Int, val anchors: List<String>, val inlines: List<Inline>) : HtmlBlock
     data class Paragraph(val inlines: List<Inline>) : HtmlBlock
-    data class ListBlock(val ordered: Boolean, val start: Int, val items: List<List<HtmlBlock>>) : HtmlBlock
+    data class ListBlock(val ordered: Boolean, val start: Int, val items: List<List<HtmlBlock>>, val taskItems: List<Boolean> = emptyList()) : HtmlBlock
     data class Code(val language: String?, val text: String) : HtmlBlock
     data class Quote(val blocks: List<HtmlBlock>) : HtmlBlock
     data class Table(val aligns: List<TableAlign>, val header: List<List<Inline>>, val rows: List<List<List<Inline>>>) : HtmlBlock
@@ -24,6 +24,7 @@ internal sealed interface HtmlBlock {
     /** YouTube 视频（链接封面或 iframe）：显示封面，点播放键后在应用内播放。thumb 为封面地址，没有时用 YouTube 标准封面 */
     data class YouTube(val id: String, val thumb: String?, val title: String) : HtmlBlock
     data class Details(val open: Boolean, val summary: List<Inline>, val blocks: List<HtmlBlock>) : HtmlBlock
+    data class Alert(val kind: String, val title: String, val children: List<HtmlBlock>) : HtmlBlock
     /** 必须在浏览器里运行脚本才能显示的片段（Mermaid 等图表、数学公式）：只有这一块交给 WebView */
     data class Web(val html: String, val baseUrl: String) : HtmlBlock
     /** 居中 / 靠右的容器：`<div align="center">`、`<center>`、`style="text-align:center"`，里面的文字和图片都按它对齐 */
@@ -35,7 +36,8 @@ internal enum class BlockAlign { Center, End }
 
 /** 行内内容：带样式的文字、行内图片（徽章等）、换行。 */
 internal sealed interface Inline {
-    data class Text(val text: String, val style: InlineStyle = InlineStyle()) : Inline
+    data class Text(val text: String, val style: InlineStyle = InlineStyle(), val taskIndex: Int? = null, val taskChecked: Boolean = false) : Inline
+    data class TaskCheckbox(val index: Int, val checked: Boolean) : Inline
     data class Image(val src: String, val alt: String, val width: Int?, val height: Int?, val link: String?, val badge: Boolean = false, val viewSrc: String? = null, val darkSrc: String? = null, val fullWidth: Boolean = false) : Inline
     data object Break : Inline
 }
@@ -46,6 +48,7 @@ internal data class InlineStyle(
     val strike: Boolean = false,
     val code: Boolean = false,
     val sub: Boolean = false,
+    val superScript: Boolean = false,
     val link: String? = null,
 )
 
@@ -76,31 +79,42 @@ internal object HtmlParser {
     }
 
     /** 解析结果缓存：同一段 HTML 只解析一次。列表滑动时直接取结果，不在主线程上重复解析。 */
-    private val cache = object : LinkedHashMap<String, ParsedHtml>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ParsedHtml>?) = size > CACHE_ENTRIES
-    }
+    // Keep exact keys (different HTML strings can have identical lengths and hash codes).
+    // A character budget also bounds retained long comments and large README documents.
+    private data class CacheKey(val html: String, val base: String)
+    private val cache = LinkedHashMap<CacheKey, ParsedHtml>(64, 0.75f, true)
     private const val CACHE_ENTRIES = 600
+    private const val MAX_CHARS = 2 * 1024 * 1024
+    private var cachedChars = 0
+    private val parseLocks = Array(32) { Any() }
 
-    private fun cacheKey(html: String, baseUrl: String) = "${html.length}:${html.hashCode()}:$baseUrl"
-
-    /** 仅查询内存解析缓存，不阻塞、不触发解析。 */
     fun cached(html: String, baseUrl: String): ParsedHtml? =
-        synchronized(cache) { cache[cacheKey(html, baseUrl)] }
+        synchronized(cache) { cache[CacheKey(html, baseUrl)] }
 
-    /** 有缓存直接返回，没有则解析并缓存。可在任意线程调用。 */
     fun parseCached(html: String, baseUrl: String): ParsedHtml {
-        val key = cacheKey(html, baseUrl)
+        val key = CacheKey(html, baseUrl)
         synchronized(cache) { cache[key] }?.let { return it }
-        // 解析在界面组合时调用：内容异常（嵌套过深、结构畸形）若直接抛出，会让整个 Issue / Release 页面崩溃。
-        // 失败时退回纯文本显示，并把原因写入诊断日志。
-        val parsed = try {
-            parse(html, baseUrl)
-        } catch (e: Throwable) {
-            AppLog.error("render", trf("HTML 解析失败，已退回纯文本：{0}", e.javaClass.simpleName), e)
-            plainFallback(html)
+        // Prewarming and an on-screen request may ask for the same document concurrently.
+        // Never hold the lookup lock during Jsoup work.
+        return synchronized(parseLocks[key.hashCode() and 31]) {
+            synchronized(cache) { cache[key] }?.let { return it }
+            val parsed = try {
+                parse(html, baseUrl)
+            } catch (e: Throwable) {
+                AppLog.error("render", trf("HTML 解析失败，已退回纯文本：{0}", e.javaClass.simpleName), e)
+                plainFallback(html)
+            }
+            if (html.length <= MAX_CHARS) synchronized(cache) {
+                cache[key] = parsed
+                cachedChars += html.length
+                val iterator = cache.keys.iterator()
+                while (cache.size > CACHE_ENTRIES || cachedChars > MAX_CHARS) {
+                    cachedChars -= iterator.next().html.length
+                    iterator.remove()
+                }
+            }
+            parsed
         }
-        synchronized(cache) { cache[key] = parsed }
-        return parsed
     }
 
     /** 解析失败时的兜底：只保留文字，不做任何结构解析，长度也有上限 */
@@ -108,7 +122,7 @@ internal object HtmlParser {
         val text = runCatching { Jsoup.parse(html).text() }
             .getOrElse { html.replace(Regex("<[^>]*>"), " ") }
             .take(20_000)
-        return ParsedHtml(if (text.isBlank()) emptyList() else listOf(HtmlBlock.Paragraph(listOf(Inline.Text(text)))))
+        return ParsedHtml(if (text.isBlank()) emptyList() else listOf(HtmlBlock.Paragraph(listOf(Inline.Text(limitCombiningMarks(text))))))
     }
 
     /** 预解析只用一个后台线程：滑动时不和界面线程抢 CPU */
@@ -150,10 +164,9 @@ internal object HtmlParser {
     }
 
     /** 预先解析：文档/评论加载完成后在后台逐条解析好，并静默预下载前排图片，滑到时秒开 */
-    suspend fun prewarm(htmls: List<String>, baseUrl: String) = kotlinx.coroutines.withContext(prewarmDispatcher) {
+    suspend fun prewarm(htmls: List<String>, baseUrl: String, imageBudget: Int = 8) = kotlinx.coroutines.withContext(prewarmDispatcher) {
         val prefetched = HashSet<String>()
-        val imageBudget = 8
-        for (html in htmls) {
+        for (html in htmls.take(24)) {
             kotlinx.coroutines.yield()
             if (html.isNotBlank()) {
                 val parsed = parseCached(html, baseUrl)
@@ -168,6 +181,7 @@ internal object HtmlParser {
 
     /** 相对地址按页面地址解析；页内锚点原样保留，交给渲染层跳转。 */
     private class Ctx(val baseUrl: String) {
+        var taskIndex: Int = 0
         fun url(raw: String): String = safeResolve(baseUrl, raw)
         fun imageUrl(raw: String): String {
             val path = raw.trim()
@@ -239,11 +253,14 @@ internal object HtmlParser {
         }
         for (child in parent.childNodes()) {
             when (child) {
-                is TextNode -> run += Inline.Text(collapse(child.wholeText))
+                is TextNode -> run += Inline.Text(collapse(limitCombiningMarks(child.wholeText)))
                 is Element -> {
                     val tag = child.normalName()
+                    val skipByClass = skip.any { selector ->
+                        selector.contains("markdown-alert-title", ignoreCase = true) && child.classNames().any { it.contains("markdown-alert-title", ignoreCase = true) }
+                    }
                     when {
-                        tag in SKIP || tag in skip -> Unit
+                        tag in SKIP || tag in skip || skipByClass -> Unit
                         tag in INLINE && child.selectFirst(WEB_ONLY) == null -> inlineElement(child, InlineStyle(), ctx, run)
                         webWhole(child) -> {
                             flush()
@@ -326,8 +343,10 @@ internal object HtmlParser {
                 out += HtmlBlock.Code(lang, pre.wholeText().trimEnd('\n'))
             }
             tag == "ul" || tag == "ol" -> {
-                val items = el.children().filter { it.normalName() == "li" }.map { blocks(it, ctx, emptySet()) }
-                out += HtmlBlock.ListBlock(tag == "ol", el.attr("start").toIntOrNull() ?: 1, items)
+                val elements = el.children().filter { it.normalName() == "li" }
+                val items = elements.map { blocks(it, ctx, emptySet()) }
+                val taskItems = elements.map(::isTaskListItem)
+                out += HtmlBlock.ListBlock(tag == "ol", el.attr("start").toIntOrNull() ?: 1, items, taskItems)
             }
             tag == "blockquote" -> out += HtmlBlock.Quote(blocks(el, ctx, emptySet()))
             tag == "table" -> out += table(el, ctx)
@@ -335,6 +354,13 @@ internal object HtmlParser {
                 val summary = el.children().firstOrNull { it.normalName() == "summary" }
                 val title = summary?.let { trimInlines(collect(it, InlineStyle(), ctx)) }.orEmpty()
                 out += HtmlBlock.Details(el.hasAttr("open"), title, blocks(el, ctx, setOf("summary")))
+            }
+            tag == "div" && el.classNames().any { it.startsWith("markdown-alert-") } -> {
+                val kind = el.classNames().first { it.startsWith("markdown-alert-") }.removePrefix("markdown-alert-")
+                val title = el.selectFirst("[class*=markdown-alert-title]")?.text().orEmpty().ifBlank {
+                    kind.replaceFirstChar { it.uppercase() }
+                }
+                out += HtmlBlock.Alert(kind, title, blocks(el, ctx, setOf("[class*=markdown-alert-title]")))
             }
             // GitHub 把标题包在 <div class="markdown-heading"><h2>…</h2><a class="anchor">…</a></div> 里，
             // 只渲染里面的标题，不把锚点链接（svg 图标）当成内容
@@ -353,6 +379,9 @@ internal object HtmlParser {
             else -> out += blocks(el, ctx, emptySet())
         }
     }
+
+    internal fun isTaskListItem(el: Element): Boolean =
+        el.classNames().any { it.equals("task-list-item", true) } || el.selectFirst("input[type=checkbox]") != null
 
     private fun flow(inl: List<Inline>): List<HtmlBlock> {
         val images = inl.filterIsInstance<Inline.Image>()
@@ -436,7 +465,7 @@ internal object HtmlParser {
     private fun inlineChildren(el: Element, style: InlineStyle, ctx: Ctx, out: MutableList<Inline>) {
         for (child in el.childNodes()) {
             when (child) {
-                is TextNode -> out += Inline.Text(if (style.code) child.wholeText else collapse(child.wholeText), style)
+                is TextNode -> out += Inline.Text(if (style.code) limitCombiningMarks(child.wholeText) else collapse(limitCombiningMarks(child.wholeText)), style)
                 is Element -> inlineElement(child, style, ctx, out)
             }
         }
@@ -518,8 +547,10 @@ internal object HtmlParser {
             "del", "s", "strike" -> inlineChildren(el, style.copy(strike = true), ctx, out)
             "code", "tt", "kbd", "samp" -> inlineChildren(el, style.copy(code = true), ctx, out)
             "sub" -> inlineChildren(el, style.copy(sub = true), ctx, out)
+            "sup" -> inlineChildren(el, style.copy(superScript = true), ctx, out)
             "input" -> if (el.attr("type").equals("checkbox", ignoreCase = true)) {
-                out += Inline.Text(if (el.hasAttr("checked")) "☑ " else "☐ ", style)
+                val checked = el.hasAttr("checked")
+                out += Inline.Text(if (checked) "☑ " else "☐ ", style, taskIndex = ctx.taskIndex++, taskChecked = checked)
             }
             "g-emoji" -> out += Inline.Text(el.text(), style)
             else -> {

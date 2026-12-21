@@ -55,6 +55,7 @@ import com.mobilegh.data.ApiException
 import com.mobilegh.data.BodySegment
 import com.mobilegh.data.Checks
 import com.mobilegh.data.CheckRun
+import com.mobilegh.data.CheckAnnotation
 import com.mobilegh.data.CommitFile
 import com.mobilegh.data.repoGroup
 import com.mobilegh.data.RepoWrite
@@ -68,8 +69,14 @@ import com.mobilegh.data.GitHub
 import com.mobilegh.data.FileReviewState
 import com.mobilegh.data.ReviewPosition
 import com.mobilegh.data.ReviewProgressApi
+import com.mobilegh.data.Pull
+import com.mobilegh.nav.Pager
+import com.mobilegh.nav.PagerPage
+import com.mobilegh.nav.rememberBrowsePager
 import com.mobilegh.data.ReviewComment
 import com.mobilegh.data.Suggestion
+import com.mobilegh.data.filterDiffWhitespace
+import com.mobilegh.data.groupCheckRunAnnotations
 import com.mobilegh.data.Session
 import com.mobilegh.data.DraftValue
 import com.mobilegh.data.ThreadAccess
@@ -116,6 +123,7 @@ import com.mobilegh.ui.components.MdText
 import com.mobilegh.ui.theme.CodeStyle
 import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 
@@ -160,9 +168,20 @@ private class FileThreads(
     val comments: Int get() = level.sumOf { it.size } + byLine.values.sumOf { l -> l.sumOf { it.size } } + outdated.sumOf { it.size }
 }
 
+internal const val PULL_FILE_LIMIT = 3000
+private const val FILE_PAGE_SIZE = 50
+
+internal fun morePullFiles(page: Int, received: Int, total: Int) =
+    received == FILE_PAGE_SIZE && page * FILE_PAGE_SIZE < minOf(PULL_FILE_LIMIT, total)
+
 @kotlinx.serialization.Serializable
-private data class PullFileSnapshot(val head: String, val base: String, val raw: List<CommitFile>) {
+private data class PullFileSnapshot(val revision: Pull, val raw: List<CommitFile>) {
     val files by lazy { raw.map(::ParsedFile) }
+}
+
+private class FilePages {
+    var first: PullFileSnapshot? = null
+    var pager: Pager<ParsedFile>? = null
 }
 
 private fun lineKeys(d: DiffLine): List<String> = when (d.kind) {
@@ -174,7 +193,7 @@ private fun lineKeys(d: DiffLine): List<String> = when (d.kind) {
 
 /** 把讨论串挂到 diff 行上；行不在当前 diff 中（已过时或超出 hunk）的放到文件末尾 */
 private fun anchorThreads(threads: List<ReviewThread>, pf: ParsedFile): FileThreads {
-    val scope = threads.filter { it.path == pf.file.filename }
+    val scope = threads
     if (scope.isEmpty()) return FileThreads(emptyList(), emptyMap(), emptyList())
     val visible = pf.lines.flatMap(::lineKeys).toHashSet()
     val level = ArrayList<ReviewThread>()
@@ -419,6 +438,7 @@ private fun CommentComposer(
     val initialText = target.edit?.body.orEmpty()
     var body by remember { mutableStateOf(TextFieldValue(if (isEdit) initialText else draft.initial.body)) }
     var sending by remember { mutableStateOf(false) }
+    var directComment by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf(false) }
     val line = target.line
     val canSuggest = target.replyTo == null && line != null && target.side != "LEFT" && !target.preview.isNullOrEmpty()
@@ -444,9 +464,14 @@ private fun CommentComposer(
                 else -> {
                     val sha = commitId
                     if (sha.isNullOrBlank()) throw ApiException(400, tr("PR 信息尚未加载完成，请稍后重试"))
-                    // 新的行内评论先进入当前用户的待提交审查，提交审查后才对所有人可见
-                    GitHub.addPendingReviewComment(owner, name, number, text, sha, target.path, line, target.side,
-                        target.startLine, target.startLine?.let { target.side })
+                    if (directComment) {
+                        GitHub.addSinglePullComment(owner, name, number, sha, target.path, text, line, target.side,
+                            target.startLine, target.startLine?.let { target.side })
+                    } else {
+                        // 新的行内评论先进入当前用户的待提交审查，提交审查后才对所有人可见
+                        GitHub.addPendingReviewComment(owner, name, number, text, sha, target.path, line, target.side,
+                            target.startLine, target.startLine?.let { target.side })
+                    }
                 }
             }
             // 服务器确认后才清除草稿
@@ -470,12 +495,18 @@ private fun CommentComposer(
             else -> trf("评论第 {0} 行", line)
         },
         { requestDismiss() },
-        confirm = if (sending) tr("发送中…") else tr("发表评论"),
+        confirm = if (sending) tr("发送中…") else if (directComment) tr("直接评论") else tr("加入审查"),
         confirmEnabled = body.text.isNotBlank() && !sending,
         onConfirm = { submit() },
     ) {
         Column(Modifier.heightIn(max = 480.dp).verticalScrollWithBar()) {
             Text(target.path, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = g.fgMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (!isEdit && target.replyTo == null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SectionActionChip(if (!directComment) tr("加入审查") else tr("加入审查")) { directComment = false }
+                    SectionActionChip(if (directComment) tr("直接评论") else tr("直接评论")) { directComment = true }
+                }
+            }
             if (!isEdit && target.replyTo == null && line != null && target.startLine == null && body.text.isBlank()) {
                 SectionActionChip(tr("选择多行"), onClick = onRange)
             }
@@ -541,34 +572,46 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
     val entry = LocalEntry.current
     val ctx = rememberCtx()
     val group = repoGroup(owner, name, RepoWrite.ISSUES)
-    val files = rememberBrowseLoader("files", group, "pull-files:$number") { force ->
-        val revision = GitHub.pull(owner, name, number, force = true)
-        val all = ArrayList<CommitFile>()
-        var page = 1
-        while (page <= 20) {
-            val l = GitHub.pullFiles(owner, name, number, page, force)
-            all.addAll(l)
-            if (l.size < 50) break
-            page++
-        }
+    suspend fun readFiles(revision: Pull, page: Int, force: Boolean): List<CommitFile> {
+        val part = GitHub.pullFiles(owner, name, number, page, force)
         val latest = GitHub.pull(owner, name, number, force = true)
         if (latest.head.sha != revision.head.sha || latest.base.sha != revision.base.sha) {
             throw ApiException(409, tr("PR 已更新，请刷新文件变更"))
         }
-        PullFileSnapshot(revision.head.sha, revision.base.sha, all)
+        return part
     }
-    val pr = rememberBrowseLoader("pr", group, "pull:$number:true") { GitHub.pull(owner, name, number, it) }
+    val files = rememberBrowseLoader("files", group, "pull-files-v2:$number") {
+        val revision = GitHub.pull(owner, name, number, force = true)
+        PullFileSnapshot(revision, readFiles(revision, 1, true))
+    }
+    val first = files.data
+    val pr = first?.revision
+    val stored = retain("file-pages") { FilePages() }
+    val pages = remember(first) {
+        if (first != null && stored.first !== first) {
+            stored.first = first
+            stored.pager = Pager(entry.scope, FILE_PAGE_SIZE, fetchPage = { page, _ ->
+                val part = readFiles(first.revision, page, true)
+                PagerPage(part.map(::ParsedFile), hasMore = morePullFiles(page, part.size, first.revision.changedFiles))
+            }).apply {
+                restoreFrom(first.files, 1, !morePullFiles(1, first.raw.size, first.revision.changedFiles))
+            }
+        }
+        stored.pager.takeIf { first != null }
+    }
+    val loadedFiles = remember(pages, pages?.successVersion) { pages?.items?.distinctBy { it.file.filename } }
     val repo = rememberRepoInfo(owner, name)
     val readOnly = repo.data?.archived == true || repo.data?.disabled == true || Session.token == null || Session.authExpired
-    val access = ThreadAccess.of(repo.data?.permissions, readOnly, pr.data?.user?.login, Session.login)
-    val comments = rememberBrowseLoader("review-comments", group, "review-comments:$number") {
-        runCatching { GitHub.reviewComments(owner, name, number, it) }.getOrElse { e ->
-            if (e is ApiException && e.code == 404) emptyList() else throw e
-        }
-    }
-    // 当前用户的待提交审查（读取失败时不显示提示行）
-    val pending = rememberLoader("pending-review") { GitHub.pendingReview(owner, name, number) }
-    val review = rememberLoader("review-progress") { ReviewProgressApi.read(owner, name, number, entry.generation) }
+    val access = ThreadAccess.of(repo.data?.permissions, readOnly, pr?.user?.login, Session.login)
+    val comments = rememberBrowsePager("review-comments", group, GitHub.COMMENT_PAGE_SIZE, "review-comments-v2:$number",
+        cacheFirstPageOnly = true) { page, force -> GitHub.reviewComments(owner, name, number, page, force) }
+    val states = rememberBrowsePager("review-thread-states", group, cacheKey = "thread-states:$number",
+        cacheFirstPageOnly = true, fetchAfter = { cursor, force ->
+            val (values, next) = GitHub.reviewThreads(owner, name, number, cursor, force)
+            PagerPage(values, hasMore = next != null, metadata = com.mobilegh.nav.PageMetadata(nextCursor = next))
+        })
+    val pending = rememberLoader("pending-review") { GitHub.pendingReviewSummary(owner, name, number) }
+    val review = rememberLoader("review-progress") { ReviewProgressApi.read(owner, name, number, entry.generation, pageLimit = 1) }
     val collapsed = retain("collapsed") { mutableStateMapOf<String, Boolean>() }
     val expandedThreads = retain("thread-expanded") { mutableStateMapOf<Long, Boolean>() }
     var target by remember { mutableStateOf<CommentTarget?>(null) }
@@ -579,6 +622,7 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
     var deleting by remember { mutableStateOf<ReviewComment?>(null) }
     var discardingPending by remember { mutableStateOf(false) }
     var unresolvedOnly by rememberSaveable { mutableStateOf(false) }
+    var ignoreWhitespace by rememberSaveable { mutableStateOf(false) }
     var selectedCommitSha by rememberSaveable { mutableStateOf<String?>(null) }
     val prCommits = rememberBrowseLoader("pr-commits", group, "pr-commits:$number") { GitHub.pullCommits(owner, name, number, it) }
     val selectedCommit = selectedCommitSha?.let { sha ->
@@ -591,23 +635,73 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
     var batchRunning by remember { mutableStateOf(false) }
     var batchStopRequested by remember { mutableStateOf(false) }
     var batchOutcomes by remember { mutableStateOf<Map<String, PullReviewResolveOutcome>>(emptyMap()) }
-    val headSha = files.data?.head
-    val cloud = review.data?.takeIf { snapshot -> files.data?.let { snapshot.matches(it.head, it.base) } == true }
+    val headSha = pr?.head?.sha
+    val checkRuns = rememberBrowseLoader("pr-check-runs:$headSha", group, "check-runs:$headSha") { force ->
+        headSha?.takeIf { it.isNotBlank() }?.let { GitHub.checkRuns(owner, name, it, force) }.orEmpty()
+    }
+    val annotationLoader = rememberBrowseLoader("pr-check-annotations:$headSha", group, "check-annotations:$headSha") {
+        val runs = checkRuns.data.orEmpty().filter { it.output?.annotationsCount ?: 0 > 0 }.take(8)
+        kotlinx.coroutines.coroutineScope {
+            runs.map { run ->
+                async { runCatching { GitHub.checkRunAnnotations(owner, name, run.id, force = true) }.getOrDefault(emptyList()) }
+            }.flatMap { it.await() }
+        }
+    }
+    LaunchedEffect(checkRuns.data) { if (checkRuns.data != null) annotationLoader.load(true) }
+    val cloud = review.data?.takeIf { pr != null && it.matches(pr.head.sha, pr.base.sha) }
+    var pagingProgress by remember { mutableStateOf(false) }
+    LaunchedEffect(cloud, loadedFiles?.size, review.loading) {
+        if (cloud?.nextCursor == null || cloud.states.size >= (loadedFiles?.size ?: 0) || review.loading) return@LaunchedEffect
+        pagingProgress = true
+        try {
+            val next = ReviewProgressApi.read(owner, name, number, entry.generation, previous = cloud, pageLimit = 1)
+            if (review.data === cloud && next.states.size > cloud.states.size) review.accept(next)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            review.error = error.message ?: tr("无法刷新 GitHub 已阅进度")
+        } finally {
+            pagingProgress = false
+        }
+    }
     val local = remember(Session.viewedRevision, Session.login) { Session.viewedFiles(owner, name, number) }
-    val viewed = remember(cloud, files.data, local) { cloud?.viewedFiles(files.data?.files.orEmpty().map(ParsedFile::file)) ?: local }
-    val threads = remember(comments.data) { groupReviewThreads(comments.data.orEmpty()) }
-    val moderation = rememberModeration(comments.data.orEmpty().mapNotNull { it.nodeId }, access.triage, comments.successVersion)
-    val head = pr.data?.head
+    val viewed = remember(cloud, loadedFiles, local) {
+        if (cloud == null) local else {
+            val loaded = loadedFiles.orEmpty().map(ParsedFile::file)
+            val synced = cloud.viewedFiles(loaded)
+            if (cloud.nextCursor == null && loaded.size >= (pr?.changedFiles ?: 0)) synced
+            else local.filterKeys { it !in cloud.states } + synced
+        }
+    }
+    var threads by remember { mutableStateOf<List<ReviewThread>>(emptyList()) }
+    LaunchedEffect(comments.contentVersion, states.contentVersion) {
+        val rows = comments.items.toList()
+        val metadata = states.items.toList()
+        threads = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val byId = metadata.associateBy { it.comment }
+            groupReviewThreads(rows.distinctBy { it.id }.map { c ->
+                byId[c.id]?.let { c.copy(resolved = it.resolved, isOutdated = it.outdated, threadId = it.id) } ?: c
+            })
+        }
+    }
+    val moderation = rememberModeration(remember(comments.contentVersion) { comments.items.mapNotNull { it.nodeId } },
+        access.triage, comments.windowVersion)
+    val head = pr?.head
     val headRepo = head?.repo
     val fork = headRepo?.takeUnless { it.owner.login.equals(owner, true) && it.name.equals(name, true) }
     val writableHead = if (fork == null) repo else rememberBrowseLoader("head:${fork.fullName}", repoGroup(fork.owner.login, fork.name)) {
         GitHub.repo(fork.owner.login, fork.name, it)
     }
     val canApply = !readOnly && selectedCommitSha == null &&
-        pr.data?.state == "open" && pr.data?.merged == false && headRepo != null && head.ref.isNotBlank() &&
+        pr?.state == "open" && !pr.merged && headRepo != null && head.ref.isNotBlank() &&
         head.sha == headSha && writableHead.data?.let { it.permissions?.push == true && !it.archived && !it.disabled } == true
     LaunchedEffect(headSha, selectedCommitSha, filter) { rangeStart = null }
     val discussionSummary = remember(threads) { PullReviewDiscussions(threads) }
+    val annotationGroups = remember(annotationLoader.data) {
+        groupCheckRunAnnotations(annotationLoader.data.orEmpty()).entries.groupBy { it.key.path }
+            .mapValues { (_, items) -> items.associate { it.key.line to it.value } }
+    }
+    val threadsByPath = remember(threads) { threads.groupBy { it.path } }
     val batchTargets = remember(threads, access) { pullReviewResolveTargets(threads, access) }
     val listState = rememberLazyListState()
     var restored by rememberSaveable { mutableStateOf(false) }
@@ -615,14 +709,19 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
 
     fun refreshReview(fromPull: Boolean = false) {
         files.refresh(fromPull)
-        pr.load(true)
         review.load(true)
     }
 
     fun refreshChanges(fromPull: Boolean = false) {
         if (updating) return
         refreshReview(fromPull)
-        comments.refresh(fromPull)
+        if (fromPull) {
+            comments.pullRefresh()
+            states.pullRefresh()
+        } else {
+            comments.refresh()
+            states.refresh()
+        }
         prCommits.refresh()
         selectedCommit?.refresh()
         pending.refreshSilently()
@@ -632,9 +731,15 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
         if (cloud != null && Session.generation == entry.generation) Session.setViewedFiles(owner, name, number, viewed)
     }
 
-    val displayedFiles = if (selectedCommit != null) remember(selectedCommit.data) {
+    val rawDisplayedFiles = if (selectedCommit != null) remember(selectedCommit.data) {
         selectedCommit.data?.let { it.files.orEmpty().map(::ParsedFile) }
-    } else files.data?.files
+    } else loadedFiles
+    val displayedFiles = remember(rawDisplayedFiles, ignoreWhitespace) {
+        if (!ignoreWhitespace) rawDisplayedFiles else rawDisplayedFiles?.map { pf ->
+            val patch = pf.file.patch ?: return@map pf
+            ParsedFile(pf.file.copy(patch = filterDiffWhitespace(patch)))
+        }
+    }
     val filesByPath = remember(displayedFiles) { displayedFiles.orEmpty().associateBy { it.file.filename } }
     val unresolvedFiles = remember(displayedFiles, discussionSummary, unresolvedOnly, filter) {
         displayedFiles.orEmpty().filter {
@@ -661,7 +766,7 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
             val rows = if (row == null) 0 else if (Session.diffSplit) splitRows(parsed.lines).size else parsed.lines.size
             if (row != null && row in 0 until rows) {
                 collapsed[position.path] = false
-                val level = if (anchorThreads(threads, parsed).level.isNotEmpty()) 1 else 0
+                val level = if (anchorThreads(threadsByPath[parsed.file.filename].orEmpty(), parsed).level.isNotEmpty()) 1 else 0
                 listState.requestScrollToItem(index + 2 + level + row, position.offset.coerceAtLeast(0))
             } else listState.requestScrollToItem(index + 1, if (position.row == null) position.offset.coerceAtLeast(0) else 0)
         }
@@ -717,7 +822,10 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
         Session.setViewedFiles(owner, name, number, map)
     }
 
-    fun reloadComments() = comments.load(true)
+    fun reloadComments() {
+        comments.refresh()
+        states.refresh()
+    }
 
     fun focusUnresolved(path: String) {
         filter = ""
@@ -745,7 +853,15 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
 
     Page(tr("文件变更"), subtitle = "$owner/$name #$number", translationInMenu = true, actions = {
         OcButton(R.drawable.oc_search, { filtering = !filtering; if (!filtering) filter = "" }, description = tr("筛选变更文件"))
-        TranslationMoreMenu(listOf(MenuAction(tr("刷新文件与已阅进度")) { refreshChanges() }))
+        TranslationMoreMenu(buildList {
+            add(MenuAction(tr("刷新文件与已阅进度")) { refreshChanges() })
+            if (displayedFiles.orEmpty().any { it.file.sha != null && viewed[it.file.filename] == it.file.sha }) {
+                add(MenuAction(tr("折叠已阅")) {
+                    displayedFiles.orEmpty().filter { it.file.sha != null && viewed[it.file.filename] == it.file.sha }
+                        .forEach { collapsed[it.file.filename] = true }
+                })
+            }
+        })
     }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             if (filtering) CompactSearchField(filter, { filter = it }, tr("筛选变更文件"), Modifier.padding(10.dp),
@@ -763,21 +879,31 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
             ) { snapshot ->
                 val list = displayedFiles ?: snapshot.files
                 // 文件内容变了（sha 不同）就不再算已查看
-                val current = list.mapNotNull { pf -> pf.file.sha?.let { pf.file.filename to it } }.toMap()
+                val current = remember(list) { list.mapNotNull { pf -> pf.file.sha?.let { pf.file.filename to it } }.toMap() }
                 val stale = cloud?.states?.containsValue(FileReviewState.DISMISSED) ?: current.any { (path, sha) -> viewed[path] != null && viewed[path] != sha }
-                val count = current.count { (path, sha) -> viewed[path] == sha }
+                val count = remember(current, viewed) { current.count { (path, sha) -> viewed[path] == sha } }
+                val total = if (selectedCommit == null) snapshot.revision.changedFiles else list.size
+                val additions = remember(list) { list.sumOf { it.file.additions } }
+                val deletions = remember(list) { list.sumOf { it.file.deletions } }
                 ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState) {
-                    item {
+                    item(key = "files-summary", contentType = "summary") {
                         Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                            if (total > PULL_FILE_LIMIT) Text(
+                                trf("此 PR 共变更 {0} 个文件，GitHub API 最多返回前 {1} 个文件。", total, PULL_FILE_LIMIT),
+                                fontSize = 13.sp, color = g.attention,
+                            )
+                            if (total > list.size) Text(trf("已加载 {0}/{1} 个文件", list.size, total), fontSize = 12.sp, color = g.fgMuted)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(trf("{0} 个文件  ", list.size), fontSize = 14.sp, color = g.fg, fontWeight = FontWeight.SemiBold)
-                                Text("+${list.sumOf { it.file.additions }} ", fontSize = 14.sp, color = g.success, fontWeight = FontWeight.SemiBold)
-                                Text("−${list.sumOf { it.file.deletions }}", fontSize = 14.sp, color = g.danger, fontWeight = FontWeight.SemiBold)
+                                Text("+$additions ", fontSize = 14.sp, color = g.success, fontWeight = FontWeight.SemiBold)
+                                Text("−$deletions", fontSize = 14.sp, color = g.danger, fontWeight = FontWeight.SemiBold)
                                 Spacer(Modifier.weight(1f))
                                 SectionActionChip(tr("全部折叠")) { list.forEach { collapsed[it.file.filename] = true } }
                             }
                             Spacer(Modifier.height(8.dp))
                             DiffModeToggle()
+                            Spacer(Modifier.height(6.dp))
+                            SectionActionChip(if (ignoreWhitespace) tr("显示空白改动") else tr("忽略空白")) { ignoreWhitespace = !ignoreWhitespace }
                             val commitList = prCommits.data.orEmpty()
                             if (commitList.size > 1) {
                                 Spacer(Modifier.height(8.dp))
@@ -834,7 +960,7 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                                     trackColor = g.neutralMuted,
                                 )
                             }
-                            if (comments.data?.isNotEmpty() == true) {
+                            if (comments.items.isNotEmpty()) {
                                 Spacer(Modifier.height(6.dp))
                                 Text(trf("共 {0} 个讨论，点按代码行可发表评论", threads.size), fontSize = 12.sp, color = g.fgMuted)
                             } else {
@@ -889,10 +1015,8 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                                 )
                                 cloud == null -> InlineError(tr("PR 已更新，请刷新文件变更"), retry = ::refreshReview)
                             }
-                            if (comments.error != null) {
-                                Spacer(Modifier.height(4.dp))
-                                InlineError(trf("行内评论加载失败：{0}", comments.error)) { reloadComments() }
-                            }
+                            ThreadNextPage(comments, tr("加载更多行内评论"))
+                            ThreadNextPage(states, tr("加载更多审查讨论状态"))
                             pending.data?.let { p ->
                                 Spacer(Modifier.height(6.dp))
                                 PendingReviewLine(p.commentCount) { discardingPending = true }
@@ -913,8 +1037,9 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                     unresolvedFiles.forEach { pf ->
                         pullFileDiff(
                             owner, name, pf, collapsed, viewed, ::setViewed,
-                            anchorThreads(threads, pf), expandedThreads,
-                            viewedEnabled = !updating && !review.loading && !files.loading && (cloud?.states?.containsKey(pf.file.filename) == true || (review.error != null && review.data == null)),
+                            anchorThreads(threadsByPath[pf.file.filename].orEmpty(), pf), expandedThreads,
+                            annotations = annotationGroups[pf.file.filename].orEmpty(),
+                            viewedEnabled = !updating && !review.loading && !pagingProgress && !files.loading && (cloud?.states?.containsKey(pf.file.filename) == true || (review.error != null && review.data == null)),
                             selection = rangeStart ?: target,
                             moderation = moderation,
                             onLineClick = { d, left ->
@@ -941,7 +1066,7 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                             onCopyPath = { ctx.copy(pf.file.filename) },
                             onFileComment = { target = CommentTarget(pf.file.filename, null) },
                             onOpen = {
-                                val head = pr.data?.head
+                                val head = pr?.head
                                 nav.push(Screen.FileView(head?.repo?.owner?.login ?: owner, head?.repo?.name ?: name, pf.file.filename, head?.sha))
                             },
                             onReply = { t -> target = CommentTarget(t.path, t.line, t.side, replyTo = t.root) },
@@ -960,6 +1085,17 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                                 }
                             } else null,
                         )
+                    }
+                    if (selectedCommit == null && pages != null && !pages.end) {
+                        item(key = "files-more", contentType = "pages") {
+                            Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                                when {
+                                    pages.error != null -> InlineError(pages.error.orEmpty()) { pages.retry() }
+                                    pages.loading -> Loading(Modifier.fillMaxWidth().height(48.dp))
+                                    else -> SectionActionChip(tr("加载更多文件")) { pages.loadMore() }
+                                }
+                            }
+                        }
                     }
                     item { Spacer(Modifier.height(32.dp)) }
                 }
@@ -1102,6 +1238,7 @@ private fun LazyListScope.pullFileDiff(
     onToggleThread: (ReviewThread) -> Unit,
     onResolve: ((ReviewThread, Boolean) -> Unit)?,
     viewedEnabled: Boolean,
+    annotations: Map<Int, List<CheckAnnotation>> = emptyMap(),
 ) {
     val f = pf.file
     val path = f.filename
@@ -1122,7 +1259,7 @@ private fun LazyListScope.pullFileDiff(
             moderation,
         )
     }
-    item(key = "h:$path") {
+    item(key = "h:$path", contentType = "file-header") {
         FileDiffHeader(
             f, isCollapsed, { collapsed[path] = !isCollapsed }, onOpen,
             viewed = isViewed,
@@ -1138,7 +1275,7 @@ private fun LazyListScope.pullFileDiff(
     }
     if (isCollapsed) return
     if (pf.lines.isEmpty()) {
-        item(key = "e:$path") {
+        item(key = "e:$path", contentType = "empty-diff") {
             val g = Gh.c
             Text(
                 if (f.status == "renamed") tr("文件已重命名（无内容变化）") else tr("二进制文件或变更过大，无法显示 diff"),
@@ -1152,7 +1289,7 @@ private fun LazyListScope.pullFileDiff(
         if (Session.diffSplit) {
             val rows = splitRows(pf.lines)
             val scroll = SplitScroll.of("pr:$path")
-            itemsIndexed(rows, key = { i, _ -> "$path:$i" }) { _, r ->
+            itemsIndexed(rows, contentType = { _, _ -> "split-diff" }, key = { i, _ -> "$path:$i" }) { _, r ->
                 Column {
                     SplitDiffRow(r, Gh.c, path, scroll,
                         selectedLeft = selection?.includes(path, "LEFT", r.left?.oldNo) == true,
@@ -1162,14 +1299,16 @@ private fun LazyListScope.pullFileDiff(
                     listOfNotNull(r.left, r.right).distinct().forEach { d ->
                         lineKeys(d).forEach { k -> threads.byLine[k]?.forEach { thread(it) } }
                     }
+                    r.right?.newNo?.let { annotations[it] }?.forEach { CheckAnnotationBanner(it) }
                 }
             }
-        } else itemsIndexed(pf.lines, key = { i, _ -> "$path:$i" }) { _, d ->
+        } else itemsIndexed(pf.lines, contentType = { _, _ -> "diff" }, key = { i, _ -> "$path:$i" }) { _, d ->
             Column {
                 val left = d.kind == '-' || (d.kind == ' ' && selection?.side == "LEFT")
                 val selected = selection?.includes(path, if (left) "LEFT" else "RIGHT", if (left) d.oldNo else d.newNo) == true
                 DiffRow(d, Gh.c, path, selected = selected, onLineClick = { onLineClick(d, left) })
                 lineKeys(d).forEach { k -> threads.byLine[k]?.forEach { thread(it) } }
+                d.newNo?.let { annotations[it] }?.forEach { CheckAnnotationBanner(it) }
             }
         }
     }
@@ -1181,6 +1320,20 @@ private fun LazyListScope.pullFileDiff(
             )
             threads.outdated.forEach { thread(it) }
         }
+    }
+}
+
+@Composable
+private fun CheckAnnotationBanner(annotation: CheckAnnotation) {
+    val g = Gh.c
+    val color = when (annotation.annotationLevel.lowercase()) {
+        "failure" -> g.danger
+        "warning" -> g.attention
+        else -> g.accent
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 40.dp, vertical = 2.dp).background(color.copy(alpha = 0.10f), RoundedCornerShape(4.dp)).padding(6.dp)) {
+        Text(annotation.title?.takeIf { it.isNotBlank() } ?: tr("检查提示"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = color)
+        Text(annotation.message, fontSize = 12.sp, color = g.fg)
     }
 }
 
@@ -1258,13 +1411,13 @@ fun PullChecksScreen(owner: String, name: String, number: Int?, sha: String) {
             } else {
                 if (c.runs.isNotEmpty()) {
                     item { Text(tr("检查"), Modifier.padding(start = 16.dp, top = 16.dp, bottom = 6.dp), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = g.fg) }
-                    items(c.runs, key = { "r${it.id}" }) { r ->
+                    items(c.runs, contentType = { "run" }, key = { "r${it.id}" }) { r ->
                         CheckRunRow(owner, name, revision, r) { openCheck(ctx, nav, r.htmlUrl ?: r.detailsUrl) }
                     }
                 }
                 if (c.statuses.isNotEmpty()) {
                     item { Text(tr("状态"), Modifier.padding(start = 16.dp, top = 20.dp, bottom = 6.dp), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = g.fg) }
-                    items(c.statuses, key = { "s${it.id}" }) { s ->
+                    items(c.statuses, contentType = { "status" }, key = { "s${it.id}" }) { s ->
                         Row(
                             Modifier.fillMaxWidth().clickable { openCheck(ctx, nav, s.targetUrl) }.padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,

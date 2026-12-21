@@ -40,6 +40,8 @@ data class User(
     val roleName: String? = null,
     val contributions: Int? = null,
     val description: String? = null,
+    val pronouns: String? = null,
+    val socialAccounts: List<SocialAccount> = emptyList(),
 )
 
 @Serializable
@@ -225,6 +227,7 @@ data class Pull(
     val mergedBy: User? = null,
     val requestedReviewers: List<User> = emptyList(),
     val requestedTeams: List<ReviewTeam> = emptyList(),
+    val maintainerCanModify: Boolean? = null,
     val authorAssociation: String? = null,
 )
 

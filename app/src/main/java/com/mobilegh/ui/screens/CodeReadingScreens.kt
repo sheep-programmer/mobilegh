@@ -7,7 +7,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
-import androidx.compose.foundation.text.selection.SelectionContainer
+import com.mobilegh.ui.components.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -384,28 +384,36 @@ fun BlameScreen(owner: String, name: String, path: String, ref: String?) {
                             if (lineInput.isBlank()) tr("该文件没有可用的行归因") else tr("行号不在该文件中"),
                             modifier = Modifier.fillMaxWidth().weight(1f),
                         )
-                    } else SelectionContainer(Modifier.fillMaxWidth().weight(1f)) {
-                        ScrollbarLazyColumn(Modifier.fillMaxSize()) {
-                            ranges.forEach { range ->
-                                item(key = "commit:${range.start}") {
-                                    Row(Modifier.fillMaxWidth().clickable { nav.push(Screen.CommitDetail(owner, name, range.commit)) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Avatar(range.avatar, 28.dp)
-                                        Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                                            Text(trf("{0}  第 {1}–{2} 行", range.author, range.start, range.end), color = Gh.c.fg, fontSize = 13.sp)
-                                            Text(range.message, color = Gh.c.accent, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                            Text("${range.commit.take(7)}  ${relTime(range.date)}", color = Gh.c.fgMuted, fontSize = 11.sp)
-                                        }
+                    } else ScrollbarLazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                        ranges.forEach { range ->
+                            item(key = "commit:${range.start}") {
+                                Row(Modifier.fillMaxWidth().clickable { nav.push(Screen.CommitDetail(owner, name, range.commit)) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Avatar(range.avatar, 28.dp)
+                                    Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                        Text(trf("{0}  第 {1}–{2} 行", range.author, range.start, range.end), color = Gh.c.fg, fontSize = 13.sp)
+                                        Text(range.message, color = Gh.c.accent, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text("${range.commit.take(7)}  ${relTime(range.date)}", color = Gh.c.fgMuted, fontSize = 11.sp)
                                     }
-                                    HDivider()
                                 }
-                                val count = (minOf(range.end, data.lines.size) - range.start + 1).coerceAtLeast(0)
-                                items(count, key = { "line:${range.start + it}" }) { offset ->
-                                    val number = range.start + offset
-                                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
-                                        DisableSelection {
-                                            Text("$number", Modifier.width(48.dp), color = Gh.c.fgMuted, style = CodeStyle)
+                                HDivider()
+                            }
+                            val count = (minOf(range.end, data.lines.size) - range.start + 1).coerceAtLeast(0)
+                            val chunkCount = codeSelectionChunkCount(count)
+                            items(chunkCount, key = { chunkIdx -> "lines:${range.start}:$chunkIdx" }) { chunkIdx ->
+                                val chunkRange = codeSelectionChunkRange(chunkIdx, count)
+                                key(chunkRange) {
+                                    SelectionContainer {
+                                        Column(Modifier.fillMaxWidth()) {
+                                            for (offset in chunkRange) {
+                                                val number = range.start + offset
+                                                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
+                                                    DisableSelection {
+                                                        Text("$number", Modifier.width(48.dp), color = Gh.c.fgMuted, style = CodeStyle)
+                                                    }
+                                                    Text(data.lines[number - 1], Modifier.weight(1f), color = Gh.c.fg, style = CodeStyle)
+                                                }
+                                            }
                                         }
-                                        Text(data.lines[number - 1], Modifier.weight(1f), color = Gh.c.fg, style = CodeStyle)
                                     }
                                 }
                             }

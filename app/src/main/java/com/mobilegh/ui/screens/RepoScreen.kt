@@ -71,9 +71,13 @@ import com.mobilegh.data.browseKey
 import com.mobilegh.data.repoGroup
 import com.mobilegh.data.ProjectOwnerKind
 import com.mobilegh.data.GitHub
+import com.mobilegh.data.MergeQueues
 import com.mobilegh.data.ReadmeBody
 import com.mobilegh.data.HomePrefs
 import com.mobilegh.data.Net
+import com.mobilegh.data.canReadPackages
+import com.mobilegh.data.canReadProjects
+import com.mobilegh.data.canUseCodespaces
 import com.mobilegh.data.SubscriptionSettings
 import com.mobilegh.data.Repo
 import com.mobilegh.data.repoZipDownloadUrl
@@ -249,10 +253,16 @@ internal fun rememberRepoInfo(owner: String, name: String, verifyCached: Boolean
 
 internal fun repoSlot(owner: String, name: String) = BrowseCache.slot<Repo>(repoGroup(owner, name, RepoWrite.REPOS), "repo")
 
-internal class RepoShortcutVisibility(repo: Repo, signedIn: Boolean, discussionInfo: Pair<Boolean, Int>?) {
+internal class RepoShortcutVisibility(
+    repo: Repo,
+    signedIn: Boolean,
+    discussionInfo: Pair<Boolean, Int>?,
+    grantedScopes: Set<String>? = null,
+) {
     val issues = repo.hasIssues
     val discussions = signedIn && (repo.hasDiscussions || discussionInfo?.first == true || (discussionInfo?.second ?: 0) > 0)
-    val projects = repo.hasProjects && signedIn
+    val projects = repo.hasProjects && signedIn && canReadProjects(grantedScopes)
+    val packages = signedIn && repo.permissions?.pull == true && canReadPackages(grantedScopes)
     val wiki = repo.hasWiki
     val securityAlerts = signedIn && (repo.securityAndAnalysis != null ||
         repo.permissions?.let { it.admin || it.maintain || it.push } != false)
@@ -264,12 +274,11 @@ fun RepoScreen(owner: String, name: String) {
     val entry = LocalEntry.current
     val ctx = rememberCtx()
     val g = Gh.c
-    val revisiting = remember(entry) { repoSlot(owner, name)?.mayHaveSnapshot() == true }
     val repo = rememberRepoInfo(owner, name, verifyCached = true)
     val group = repoGroup(owner, name)
     val ref = retain("ref") { RepoRefSelection() }
     val requestedRef = ref.value
-    val readme = rememberReadmeLoader(owner, name, requestedRef, verifyCached = revisiting || requestedRef != null)
+    val readme = rememberReadmeLoader(owner, name, requestedRef)
     var requestedImageRefresh by remember(readme) { mutableIntStateOf(0) }
     val refreshedImages = remember(readme, readme.successVersion) {
         if (requestedImageRefresh > 0 && readme.successVersion >= requestedImageRefresh) ReadmeImageRefresh() else null
@@ -289,6 +298,7 @@ fun RepoScreen(owner: String, name: String) {
             detailsReady.complete(Unit)
         }
     }
+    val mergeQueue = rememberBrowseLoader("merge-queue", group, "merge-queue") { detailsReady.await(); MergeQueues.load(owner, name) }
     val langs = rememberBrowseLoader("langs", group) { detailsReady.await(); GitHub.languages(owner, name, it) }
     val openPulls = rememberBrowseLoader("open-pulls", repoGroup(owner, name, RepoWrite.ISSUES), verifyCached = true) {
         detailsReady.await(); GitHub.openPullCount(owner, name, it)
@@ -363,16 +373,20 @@ fun RepoScreen(owner: String, name: String) {
 
     val settingsScreen = Screen.RepoSettings(owner, name)
     fun openSettings() = nav.push(settingsScreen)
-    val visited = retain("repo-visited") { booleanArrayOf(false) }
+    val visited = retain("repo-visited") { longArrayOf(0L) }
     val top = nav.top
     LaunchedEffect(entry, top) {
         if (top !== entry || entry.generation != Session.generation) return@LaunchedEffect
-        if (visited[0]) {
+        // Quick navigation back from a file should not refetch the repository, README
+        // and pull counts. Explicit refresh and write notifications bypass this interval.
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (visited[0] == 0L) visited[0] = now
+        else if (now - visited[0] >= BrowseCache.FRESH_MS) {
+            visited[0] = now
             if (canRefreshRepo()) repo.refresh()
             if (!readme.loading && !readme.silentRefreshing) readme.refresh()
             if (!openPulls.loading && !openPulls.silentRefreshing) openPulls.refresh()
         }
-        visited[0] = true
     }
     // Refresh the retained default README when metadata reports a new default branch.
     val defaultBranch = repo.data?.defaultBranch
@@ -458,7 +472,7 @@ fun RepoScreen(owner: String, name: String) {
                 add(MenuAction(tr("刷新")) { refreshPage() })
                 addLinkActions(ctx, "https://github.com/$owner/$name")
                 add(MenuAction(tr("克隆地址…")) { showClone = true })
-                add(MenuAction("Codespaces", icon = R.drawable.oc_code_square) {
+                if (canUseCodespaces(Session.grantedScopes)) add(MenuAction("Codespaces", icon = R.drawable.oc_code_square) {
                     nav.push(Screen.Codespaces(owner, name, if (ref.isTag) null else branch))
                 })
                 // 和网页上 Code → Download ZIP 一样：把当前分支/标签的源码打包下来，不用 clone
@@ -662,18 +676,23 @@ fun RepoScreen(owner: String, name: String) {
                     HomeShortcuts(buildList {
                         // GitHub's repository count includes PRs. Reuse both results already loaded on this page.
                         val issueCount = openPulls.data?.let { (r.openIssuesCount - it).coerceAtLeast(0) }
-                        val visible = RepoShortcutVisibility(r, Session.token != null, discussionInfo.data)
+                        val visible = RepoShortcutVisibility(r, Session.token != null, discussionInfo.data, Session.grantedScopes)
                         if (visible.issues) add(HomeShortcut(
                             R.drawable.oc_issue_opened, "Issues", g.success, { nav.push(Screen.Issues(owner, name, false)) },
                             id = "Issues", count = issueCount,
                         ))
                         add(HomeShortcut(R.drawable.oc_git_pull_request, "Pull Requests", g.accent, { nav.push(Screen.Issues(owner, name, true)) }, id = "Pulls", count = openPulls.data))
+                        if (mergeQueue.data?.enabled == true) add(HomeShortcut(
+                            R.drawable.oc_git_merge, tr("合并队列"), g.accent, { nav.push(Screen.MergeQueue(owner, name)) }, id = "MergeQueue",
+                            count = mergeQueue.data?.entries?.size?.takeIf { it > 0 },
+                        ))
                         if (visible.discussions) add(HomeShortcut(
                             R.drawable.oc_comment_discussion, tr("讨论"), g.done, { nav.push(Screen.Discussions(owner, name)) },
                             count = discussionInfo.data?.second?.takeIf { it > 0 },
                         ))
                         add(HomeShortcut(R.drawable.oc_play, "Actions", g.fgMuted, { nav.push(Screen.Actions(owner, name)) }))
                         if (visible.projects) add(HomeShortcut(R.drawable.oc_table, tr("项目"), g.success, { nav.push(Screen.Projects(ProjectOwnerKind.Repo, owner, name)) }))
+                        if (visible.packages) add(HomeShortcut(R.drawable.oc_package, tr("软件包"), g.accent, { nav.push(Screen.Packages(ProjectOwnerKind.Repo, owner, name)) }))
                         if (visible.wiki) add(HomeShortcut(R.drawable.oc_book, "Wiki", g.sponsors, { nav.push(Screen.Wiki(owner, name)) }))
                         add(HomeShortcut(R.drawable.oc_tag, "Releases", g.success, { nav.push(Screen.Releases(owner, name)) }, count = releaseCount.data?.takeIf { it > 0 }))
                         add(HomeShortcut(R.drawable.oc_people, tr("贡献者"), g.severe, { nav.push(Screen.Contributors(owner, name)) }, count = contributorCount.data?.takeIf { it > 0 }))
@@ -1412,7 +1431,7 @@ internal fun rememberTagRefs(owner: String, name: String) =
 /**
  * 分支 / 标签选择：底部弹层，顶部分段切换，中间是紧凑搜索框和带分隔线的列表。
  * 当前选中的一项高亮并打勾，右侧显示提交的短 SHA，方便区分同名的分支和标签。
- * 列表会把当前标签页的分页全部读完，搜索才能覆盖所有分支 / 标签。
+ * 只有输入搜索词才分批读取剩余分页，浏览时仅加载当前标签页。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1433,14 +1452,20 @@ private fun RepoRefPicker(
     val g = Gh.c
     var tab by rememberSaveable { mutableStateOf(if (currentIsTag == true) 1 else 0) }
     var q by rememberSaveable { mutableStateOf("") }
-    val branches = rememberBranchRefs(owner, name)
-    val tags = rememberTagRefs(owner, name)
-    val pager = if (tab == 0) branches else tags
-    // 过滤只作用于已加载的条目，所以当前标签页要读完全部分页；出错后不自动重试，由按钮触发
-    LaunchedEffect(tab, pager.canLoadMore, pager.error) {
-        if (pager.canLoadMore && pager.error == null) pager.loadAll()
+    val pager = if (tab == 0) rememberBranchRefs(owner, name) else rememberTagRefs(owner, name)
+    val searching = q.isNotBlank()
+    androidx.compose.runtime.DisposableEffect(pager, searching) {
+        onDispose { pager.cancelLoadAll() }
     }
-    val list = pager.items.filter { refMatches(it.first, q) }
+    LaunchedEffect(pager, searching) {
+        if (!searching) return@LaunchedEffect
+        kotlinx.coroutines.delay(300)
+        snapshotFlow { !pager.loading && !pager.silentRefreshing }.first { it }
+        if (pager.canLoadMore && pager.error == null) pager.loadChunked()
+    }
+    val list = remember(pager, pager.contentVersion, q) {
+        pager.items.filter { refMatches(it.first, q) }.distinctBy { it.first }
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = g.canvas,
@@ -1464,7 +1489,7 @@ private fun RepoRefPicker(
                     Modifier.fillMaxWidth().heightIn(max = 380.dp).clip(RoundedCornerShape(12.dp))
                         .background(g.canvasSubtle, RoundedCornerShape(12.dp)).border(1.dp, g.borderMuted.copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
                 ) {
-                    itemsIndexed(list, key = { _, (branch, _) -> branch }) { i, (branch, sha) ->
+                    itemsIndexed(list, key = { _, (branch, _) -> branch }, contentType = { _, _ -> "ref" }) { i, (branch, sha) ->
                         val selected = branch == current && (currentIsTag == null || currentIsTag == (tab == 1))
                         Row(
                             Modifier.fillMaxWidth().clickable { onPick(branch, tab == 1) }.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -1486,11 +1511,9 @@ private fun RepoRefPicker(
                         }
                         if (i < list.lastIndex) HDivider()
                     }
-                    // 还有剩余页在读取时，底部给出进度；出错时给出重试
-                    if (!pager.end && pager.error == null) item {
-                        Text(trf("已加载 {0} 个，继续读取…", pager.items.size), Modifier.fillMaxWidth().padding(12.dp), color = g.fgMuted, fontSize = 12.sp, textAlign = TextAlign.Center)
+                    if (!pager.end || pager.error != null) item(contentType = "paging") {
+                        ThreadNextPage(pager, tr("加载更多"))
                     }
-                    pager.error?.let { e -> item { InlineError(e) { pager.retry() } } }
                 }
                 pager.error != null -> InlineError(pager.error!!) { pager.retry() }
                 pager.end -> Text(

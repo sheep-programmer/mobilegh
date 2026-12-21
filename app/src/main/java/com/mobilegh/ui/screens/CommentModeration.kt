@@ -11,6 +11,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -51,17 +53,26 @@ internal class CommentModeration {
 internal fun rememberModeration(ids: List<String>, allowed: Boolean, refresh: Any?): CommentModeration {
     val entry = LocalEntry.current
     val ctx = rememberCtx()
-    val model = remember(entry, allowed) { CommentModeration().apply { mayModerate = allowed } }
-    LaunchedEffect(model, ids, refresh) {
-        if (ids.isEmpty() || Session.token == null) return@LaunchedEffect
-        val version = model.revision
-        try {
-            val result = GitHub.commentVisibility(ids)
-            if (version == model.revision) model.comments.putAll(result)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // A missing GraphQL scope must not block the REST timeline.
+    val model = remember(entry) { CommentModeration() }
+    model.mayModerate = allowed
+    val latestIds by rememberUpdatedState(ids)
+    LaunchedEffect(model, refresh) {
+        if (Session.token == null) return@LaunchedEffect
+        val requested = HashSet<String>()
+        // Let in-flight batches finish while another page arrives. A refresh starts a new window.
+        snapshotFlow { latestIds }.collect { current ->
+            val added = current.filter(requested::add)
+            if (added.isEmpty()) return@collect
+            val version = model.revision
+            try {
+                val result = GitHub.commentVisibility(added)
+                if (version == model.revision) model.comments.putAll(result)
+                else result.forEach { (id, value) -> if (id !in model.comments) model.comments[id] = value }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // A missing GraphQL scope must not block the REST timeline.
+            }
         }
     }
     model.selected?.let { id ->

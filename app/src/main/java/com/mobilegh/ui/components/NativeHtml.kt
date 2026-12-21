@@ -43,9 +43,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -124,6 +125,7 @@ fun HtmlView(
     linkedImagesOpenLink: Boolean = false,
     allowTranslation: Boolean = true,
     readingPositionKey: String? = null,
+    onTasklistToggle: ((Int) -> Unit)? = null,
 ) {
     // 返回时正文必须在首帧参与布局，否则加载占位会把保留的滚动偏移截短。
     val retained = readingPositionKey?.let { key ->
@@ -149,7 +151,7 @@ fun HtmlView(
     }
     DocumentTranslationContent(parsedValue, allowTranslation) { header, translate ->
         NativeHtml(parsedValue.blocks, modifier, onAnchor, anchorRequest, baseUrl, header,
-            linkedImagesOpenLink = linkedImagesOpenLink, translate = translate)
+            linkedImagesOpenLink = linkedImagesOpenLink, onTasklistToggle = onTasklistToggle, translate = translate)
     }
 }
 
@@ -226,6 +228,7 @@ internal fun <T : Any> findHtmlAnchor(anchors: Map<String, T>, anchor: String): 
 private val LocalHtmlScroll = staticCompositionLocalOf<HtmlScroll?> { null }
 private val LocalBaseUrl = staticCompositionLocalOf<String?> { null }
 private val LocalLinkedImagesOpenLink = staticCompositionLocalOf { false }
+private val LocalTasklistToggle = staticCompositionLocalOf<((Int) -> Unit)?> { null }
 private val LocalHtmlAnchorNavigation = staticCompositionLocalOf<((String) -> Boolean)?> { null }
 
 @Composable
@@ -239,6 +242,7 @@ internal fun NativeHtml(
     anchorNavigation: ((String) -> Boolean)? = null,
     imageRefresh: ReadmeImageRefresh? = null,
     linkedImagesOpenLink: Boolean = false,
+    onTasklistToggle: ((Int) -> Unit)? = null,
     chunked: Boolean = false,
     translate: @Composable (HtmlBlock, @Composable (HtmlBlock) -> Unit) -> Unit,
 ) {
@@ -258,8 +262,9 @@ internal fun NativeHtml(
         LocalHtmlAnchorNavigation provides anchorNavigation,
         LocalReadmeImageRefresh provides imageRefresh,
         LocalLinkedImagesOpenLink provides linkedImagesOpenLink,
+        LocalTasklistToggle provides onTasklistToggle,
     ) {
-        SelectionContainer {
+        SelectionContainer(Modifier.clipToBounds()) {
             Column(
                 // Each chunk includes the gap after its last block, not another full set of padding.
                 modifier.fillMaxWidth()
@@ -293,6 +298,7 @@ private fun RenderBlock(block: HtmlBlock, muted: Boolean) {
         is HtmlBlock.Video -> VideoTile(block.src)
         is HtmlBlock.YouTube -> YouTubeTile(block)
         is HtmlBlock.Details -> DetailsBlock(block)
+        is HtmlBlock.Alert -> AlertBlock(block)
         is HtmlBlock.Web -> WebHtmlView(block.html, Modifier.fillMaxWidth(), block.baseUrl)
         is HtmlBlock.Aligned -> Column(
             Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -303,6 +309,35 @@ private fun RenderBlock(block: HtmlBlock, muted: Boolean) {
             }
         }
         HtmlBlock.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(g.border))
+    }
+}
+
+@Composable
+private fun AlertBlock(block: HtmlBlock.Alert) {
+    val g = Gh.c
+    val color = when (block.kind.lowercase()) {
+        "tip" -> g.success
+        "important" -> g.done
+        "warning" -> g.attention
+        "caution" -> g.danger
+        else -> g.accent
+    }
+    val icon = when (block.kind.lowercase()) {
+        "tip" -> R.drawable.oc_light_bulb
+        "important" -> R.drawable.oc_alert
+        "warning" -> R.drawable.oc_alert
+        "caution" -> R.drawable.oc_stop
+        else -> R.drawable.oc_info
+    }
+    Row(Modifier.fillMaxWidth().background(color.copy(alpha = if (g.dark) 0.16f else 0.08f), RoundedCornerShape(8.dp)).padding(10.dp), verticalAlignment = Alignment.Top) {
+        Box(Modifier.width(3.dp).heightIn(min = 26.dp).background(color, RoundedCornerShape(2.dp)))
+        Column(Modifier.padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Oc(icon, color, 16.dp)
+                Text(block.title, color = color, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            }
+            block.children.forEach { RenderBlock(it, false) }
+        }
     }
 }
 
@@ -348,9 +383,10 @@ private fun ListView(block: HtmlBlock.ListBlock, muted: Boolean) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         block.items.forEachIndexed { i, item ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                val taskItem = !block.ordered && block.taskItems.getOrNull(i) == true
                 Text(
-                    if (block.ordered) "${block.start + i}." else "•",
-                    Modifier.width(22.dp).padding(top = 1.dp),
+                    if (taskItem) "" else if (block.ordered) "${block.start + i}." else "•",
+                    Modifier.width(if (taskItem) 0.dp else 22.dp).padding(top = 1.dp),
                     color = if (muted) g.fgMuted else g.fg,
                     fontSize = 15.sp,
                     lineHeight = 22.sp,
@@ -1025,7 +1061,7 @@ internal data class LinkSpan(val url: String, val start: Int, val end: Int, val 
 internal fun imageLinkOnTap(link: String?, linkedImagesOpenLink: Boolean, badge: Boolean): String? =
     link?.takeIf { it.isNotBlank() && (linkedImagesOpenLink || badge) }
 
-private fun buildInlineText(inlines: List<Inline>, accent: Color, codeBg: Color): BuiltText {
+private fun buildInlineText(inlines: List<Inline>, accent: Color, codeBg: Color, onTasklistToggle: ((Int) -> Unit)?): BuiltText {
     val content = HashMap<String, InlineTextContent>()
     val links = mutableListOf<LinkSpan>()
     // 连续的带链接文字合并成一段：一个链接里的多段文字（粗体、代码等）算作同一个范围
@@ -1034,6 +1070,21 @@ private fun buildInlineText(inlines: List<Inline>, accent: Color, codeBg: Color)
         inlines.forEachIndexed { index, item ->
             when (item) {
                 is Inline.Text -> {
+                    if (item.taskIndex != null) {
+                        val id = "task${item.taskIndex}"
+                        content[id] = InlineTextContent(Placeholder(20.sp, 20.sp, PlaceholderVerticalAlign.TextCenter)) { _ ->
+                            Row(
+                                Modifier.size(20.dp).then(if (onTasklistToggle != null) Modifier.clickable { onTasklistToggle(item.taskIndex) } else Modifier),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Text(if (item.taskChecked) "☑" else "☐", color = accent, fontSize = 18.sp)
+                            }
+                        }
+                        appendInlineContent(id, "task ${item.taskIndex}")
+                        append(" ")
+                        return@forEachIndexed
+                    }
                     val s = item.style
                     val link = s.link
                     if (link != null) pushStringAnnotation(MD_LINK_TAG, link)
@@ -1045,8 +1096,8 @@ private fun buildInlineText(inlines: List<Inline>, accent: Color, codeBg: Color)
                             fontFamily = if (s.code) FontFamily.Monospace else null,
                             background = if (s.code) codeBg else Color.Unspecified,
                             color = if (link != null) accent else Color.Unspecified,
-                            fontSize = if (s.sub) 11.sp else TextUnit.Unspecified,
-                            baselineShift = if (s.sub) BaselineShift.Subscript else null,
+                            fontSize = if (s.sub || s.superScript) 11.sp else TextUnit.Unspecified,
+                            baselineShift = when { s.sub -> BaselineShift.Subscript; s.superScript -> BaselineShift.Superscript; else -> null },
                         ),
                     )
                     val start = length
@@ -1086,6 +1137,20 @@ private fun buildInlineText(inlines: List<Inline>, accent: Color, codeBg: Color)
                         open = null
                     }
                 }
+                is Inline.TaskCheckbox -> {
+                    val id = "task${item.index}"
+                    content[id] = InlineTextContent(Placeholder(20.sp, 20.sp, PlaceholderVerticalAlign.TextCenter)) { _ ->
+                        Row(
+                            Modifier.size(20.dp).then(if (onTasklistToggle != null) Modifier.clickable { onTasklistToggle(item.index) } else Modifier),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Text(if (item.checked) "☑" else "☐", color = accent, fontSize = 18.sp)
+                        }
+                    }
+                    appendInlineContent(id, "task ${item.index}")
+                    append(" ")
+                }
                 Inline.Break -> append("\n")
             }
         }
@@ -1110,10 +1175,11 @@ private fun HtmlText(
 ) {
     val g = Gh.c
     val linkedImagesOpenLink = LocalLinkedImagesOpenLink.current
+    val onTasklistToggle = LocalTasklistToggle.current
     val onLink by rememberUpdatedState(htmlLinkOpener())
     val blockAlign = LocalBlockAlign.current
     val built = remember(inlines, g.dark) {
-        buildInlineText(inlines, g.accent, if (g.dark) Color(0x33656C76) else Color(0x1F818B98))
+        buildInlineText(inlines, g.accent, if (g.dark) Color(0x33656C76) else Color(0x1F818B98), onTasklistToggle)
     }
     val text = built.text
     val layoutRef = remember { AtomicReference<TextLayoutResult?>(null) }

@@ -223,8 +223,13 @@ internal enum class AlertCategory(val path: String, val reasons: List<String>) {
 object RepoGovernance {
     private fun r(o: String, n: String) = "/repos/$o/$n"
 
-    private suspend inline fun <reified Alert> alerts(path: String, force: Boolean): List<Alert> {
-        val request = "$path/alerts?state=open&per_page=$GOVERNANCE_PAGE"
+    private suspend inline fun <reified Alert> alerts(path: String, force: Boolean, page: Int = 1, state: String = "open", severity: String? = null): List<Alert> {
+        val query = buildString {
+            append("state=").append(Api.q(state.ifBlank { "open" }))
+            severity?.takeIf { it.isNotBlank() }?.let { append("&severity=").append(Api.q(it)) }
+            append("&per_page=").append(GOVERNANCE_PAGE).append("&page=").append(page.coerceAtLeast(1))
+        }
+        val request = "$path/alerts?$query"
         val response = Api.call("GET", request, force = force).checkAlertResponse()
         return Api.decodeJson(request, response.body)
     }
@@ -237,14 +242,14 @@ object RepoGovernance {
         Api.invalidate("${r(owner, name)}/${category.path}/alerts")
     }
 
-    suspend fun dependabotAlerts(owner: String, name: String, force: Boolean) =
-        alerts<DependabotAlert>("${r(owner, name)}/dependabot", force)
+    suspend fun dependabotAlerts(owner: String, name: String, force: Boolean, page: Int = 1, state: String = "open", severity: String? = null) =
+        alerts<DependabotAlert>("${r(owner, name)}/dependabot", force, page, state, severity)
 
-    suspend fun codeScanningAlerts(owner: String, name: String, force: Boolean) =
-        alerts<CodeScanningAlert>("${r(owner, name)}/code-scanning", force)
+    suspend fun codeScanningAlerts(owner: String, name: String, force: Boolean, page: Int = 1, state: String = "open", severity: String? = null) =
+        alerts<CodeScanningAlert>("${r(owner, name)}/code-scanning", force, page, state, severity)
 
-    suspend fun secretScanningAlerts(owner: String, name: String, force: Boolean) =
-        alerts<SecretAlert>("${r(owner, name)}/secret-scanning", force)
+    suspend fun secretScanningAlerts(owner: String, name: String, force: Boolean, page: Int = 1, state: String = "open", severity: String? = null) =
+        alerts<SecretAlert>("${r(owner, name)}/secret-scanning", force, page, state, severity)
 
     suspend fun branchProtection(owner: String, name: String, branch: String, force: Boolean): BranchProtection? {
         val path = protectionPath(owner, name, branch)

@@ -91,6 +91,23 @@ class WorkflowImprovementsTest {
         assertFalse(progress.matches("new-head", "base"))
     }
 
+    @Test fun partialReviewProgressResumesOnlyWhenMoreFilesAreNeeded() = runBlocking {
+        val cursors = mutableListOf<Any?>()
+        suspend fun page(previous: ReviewProgress?) =
+            ReviewProgressApi.read("test", "fixture", 27, previous = previous, pageLimit = 1) { _, vars ->
+                cursors += vars["cursor"]
+                if (vars["cursor"] == null) reviewPage("head", "a.kt", "VIEWED", "page2")
+                else reviewPage("head", "b.kt", "UNVIEWED", "page3")
+            }
+        val first = page(null)
+        assertEquals(listOf(null), cursors)
+        assertEquals("page2", first.nextCursor)
+        val second = page(first)
+        assertEquals(listOf(null, "page2"), cursors)
+        assertEquals("page3", second.nextCursor)
+        assertEquals(setOf("a.kt", "b.kt"), second.states.keys)
+    }
+
     @Test fun reviewReadRejectsChangedRevisionsAndRepeatingCursors() = runBlocking {
         for (changedHead in listOf(false, true)) {
             val result = runCatching {

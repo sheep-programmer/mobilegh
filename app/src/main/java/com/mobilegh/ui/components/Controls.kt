@@ -1284,7 +1284,9 @@ fun GhDialog(
         // 弹窗与浅色页面底色接近时容易看不出边界，明确描边
         modifier = Modifier.dialogFrame(),
         title = { Text(title, fontWeight = FontWeight.SemiBold, fontSize = 18.sp) },
-        text = { content() },
+        text = {
+            SelectionMenuWindow { menu -> Box(menu, propagateMinConstraints = true) { content() } }
+        },
         // 与网页版弹窗一致：确认是绿色主按钮，危险操作是红色描边按钮，取消是白底描边的默认按钮。
         // 之前用的是蓝色文字按钮，和页面里的按钮风格对不上。
         confirmButton = {

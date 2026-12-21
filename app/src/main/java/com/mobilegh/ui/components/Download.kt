@@ -611,14 +611,14 @@ fun FileInfoDialog(info: FileInfo, onDismiss: () -> Unit) {
         },
         text = {
             Column(Modifier.heightIn(max = bodyHeight).verticalScrollWithBar()) {
-                androidx.compose.foundation.text.selection.SelectionContainer {
+                SelectionContainer {
                     Text(info.name, color = g.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, lineHeight = 21.sp)
                 }
                 Spacer(Modifier.height(14.dp))
                 info.details.filter { it.second.isNotBlank() }.forEach { (k, v) ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                         Text(k, color = g.fgMuted, fontSize = 13.sp, modifier = Modifier.width(76.dp))
-                        androidx.compose.foundation.text.selection.SelectionContainer(Modifier.weight(1f)) {
+                        SelectionContainer(Modifier.weight(1f)) {
                             Text(v, color = g.fg, fontSize = 13.sp, lineHeight = 19.sp)
                         }
                     }

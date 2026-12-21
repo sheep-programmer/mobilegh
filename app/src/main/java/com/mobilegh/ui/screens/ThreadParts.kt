@@ -1,6 +1,8 @@
 package com.mobilegh.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.lazy.items
+import com.mobilegh.ui.components.ScrollbarLazyColumn
 import com.mobilegh.ui.components.verticalScrollWithBar
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -56,6 +58,9 @@ import com.mobilegh.data.Issue
 import com.mobilegh.data.Pull
 import com.mobilegh.data.Reactions
 import com.mobilegh.data.User
+import com.mobilegh.data.IssueTimelineEvent
+import com.mobilegh.data.crossReference
+import com.mobilegh.data.summary
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
 import com.mobilegh.ui.components.Avatar
@@ -233,12 +238,13 @@ internal fun TimelineCard(
     emptyText: String = tr("没有提供描述。"),
     commentId: String? = null,
     visibility: com.mobilegh.data.CommentVisibility? = null,
+    onTasklistToggle: ((Int) -> Unit)? = null,
     footer: (@Composable () -> Unit)? = null,
 ) {
     val g = Gh.c
     val nav = LocalNav.current
     val shape = RoundedCornerShape(8.dp)
-    Column(modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().border(1.dp, borderColor, shape)) {
+    Column(modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(shape).border(1.dp, borderColor, shape)) {
         Row(
             Modifier.fillMaxWidth().background(g.canvasSubtle, RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)),
             verticalAlignment = Alignment.CenterVertically,
@@ -270,10 +276,39 @@ internal fun TimelineCard(
             if (html.isNullOrBlank()) {
                 Text(emptyText, Modifier.padding(12.dp), fontSize = 13.sp, color = g.fgMuted)
             } else {
-                HtmlView(html, Modifier.padding(horizontal = 4.dp, vertical = 2.dp), baseUrl = baseUrl)
+                HtmlView(html, Modifier.padding(horizontal = 4.dp, vertical = 2.dp), baseUrl = baseUrl, onTasklistToggle = onTasklistToggle)
             }
             if (footer != null) Box(Modifier.padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 12.dp)) { footer() }
         }
+    }
+}
+
+@Composable
+internal fun TimelineEventRow(event: IssueTimelineEvent, owner: String, name: String) {
+    val g = Gh.c
+    val nav = LocalNav.current
+    val reference = event.crossReference()
+    val clickable = event.event.equals("committed", true) || event.event.equals("referenced", true) || reference != null
+    Row(
+        Modifier.fillMaxWidth().then(if (clickable) Modifier.clickable {
+            when {
+                event.commitId?.isNotBlank() == true && (event.event.equals("committed", true) || event.event.equals("referenced", true)) ->
+                    nav.push(Screen.CommitDetail(owner, name, event.commitId))
+                reference != null -> {
+                    val parts = reference.repo.split('/', limit = 2)
+                    if (parts.size == 2) nav.push(Screen.IssueDetail(parts[0], parts[1], reference.number, reference.isPull))
+                }
+            }
+        } else Modifier).padding(horizontal = 20.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Oc(R.drawable.oc_history, g.fgMuted, 16.dp)
+        Spacer(Modifier.width(8.dp))
+        Text(event.actor?.login ?: "ghost", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
+        Spacer(Modifier.width(5.dp))
+        Text(event.summary(), Modifier.weight(1f), fontSize = 13.sp, color = g.fgMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.width(6.dp))
+        Text(relTime(event.createdAt), fontSize = 12.sp, color = g.fgMuted)
     }
 }
 
@@ -292,6 +327,8 @@ fun MetaBlock(
     issueTypeLoading: Boolean = false,
     issueTypeError: String? = null,
     onIssueTypeRetry: () -> Unit = {},
+    onRerequestReview: ((String) -> Unit)? = null,
+    moreReviews: (@Composable () -> Unit)? = null,
     onEdit: ((String) -> Unit)?,
 ) = MetaRows(
     labels = issue.labels.map { it.name to it.color },
@@ -304,6 +341,8 @@ fun MetaBlock(
     issueTypeLoading = issueTypeLoading,
     issueTypeError = issueTypeError,
     onIssueTypeRetry = onIssueTypeRetry,
+    onRerequestReview = onRerequestReview,
+    moreReviews = moreReviews,
     onEdit = onEdit,
 )
 
@@ -321,12 +360,14 @@ fun MetaRows(
     issueTypeLoading: Boolean = false,
     issueTypeError: String? = null,
     onIssueTypeRetry: () -> Unit = {},
+    onRerequestReview: ((String) -> Unit)? = null,
+    moreReviews: (@Composable () -> Unit)? = null,
     /** null 表示只读（没有 triage 权限），不显示铅笔也不可点 */
     onEdit: ((String) -> Unit)?,
 ) {
     val g = Gh.c
     Column(
-        Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().border(1.dp, g.border, RoundedCornerShape(8.dp)),
+        Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp)).border(1.dp, g.border, RoundedCornerShape(8.dp)),
     ) {
         @Composable
         fun row(icon: Int, title: String, kind: String, content: @Composable () -> Unit) {
@@ -340,27 +381,9 @@ fun MetaRows(
         }
         if (reviewers != null) {
             row(R.drawable.oc_code_review, tr("审查者"), "reviewers") {
-                if (reviewers.isEmpty()) Text(tr("无"), fontSize = 13.sp, color = g.fgMuted)
-                else Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    reviewers.forEach { (u, state) ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Avatar(u.avatarUrl, 18.dp)
-                            Spacer(Modifier.width(6.dp))
-                            Text(u.login, Modifier.weight(1f, false), fontSize = 13.sp, color = g.fg, maxLines = 1)
-                            Spacer(Modifier.width(6.dp))
-                            val (icon, color, label) = when (state) {
-                                "APPROVED" -> Triple(R.drawable.oc_check, g.success, tr("已批准"))
-                                "CHANGES_REQUESTED" -> Triple(R.drawable.oc_file_diff, g.danger, tr("请求修改"))
-                                "COMMENTED" -> Triple(R.drawable.oc_comment, g.fgMuted, tr("已评论"))
-                                "DISMISSED" -> Triple(R.drawable.oc_circle_slash, g.fgMuted, tr("已驳回"))
-                                else -> Triple(R.drawable.oc_dot_fill, g.attention, tr("等待审查"))
-                            }
-                            Oc(icon, color, 12.dp)
-                            Spacer(Modifier.width(3.dp))
-                            Text(label, fontSize = 12.sp, color = color, maxLines = 1)
-                        }
-                    }
-                }
+                if (reviewers.isNotEmpty()) ReviewerList(reviewers, onRerequestReview, moreReviews)
+                else if (moreReviews != null) moreReviews()
+                else Text(tr("无"), fontSize = 13.sp, color = g.fgMuted)
             }
             HDivider()
         }
@@ -827,4 +850,97 @@ internal fun appendQuotedReply(current: String, login: String?, text: String?): 
     val heading = login?.let { trf("@{0} 写道：\n\n", it) }.orEmpty()
     val prefix = if (current.isEmpty()) "" else current + if (current.endsWith("\n\n")) "" else "\n\n"
     return "$prefix$heading$quote\n\n"
+}
+
+internal typealias Reviewer = Pair<User, String?>
+
+internal class ReviewerListState(val sorted: List<Reviewer>) {
+    val preview = sorted.take(3)
+    val total = sorted.size
+    val remaining = total - preview.size
+}
+
+internal fun reviewerListState(reviewers: List<Reviewer>) = ReviewerListState(
+    reviewers.sortedBy { (_, state) ->
+        when (state) {
+            "CHANGES_REQUESTED" -> 0
+            "APPROVED" -> 1
+            null -> 2
+            "COMMENTED" -> 3
+            else -> 4
+        }
+    },
+)
+
+private fun reviewLabel(state: String?) = when (state) {
+    "CHANGES_REQUESTED" -> tr("请求修改")
+    "APPROVED" -> tr("已批准")
+    "COMMENTED" -> tr("已评论")
+    "DISMISSED" -> tr("已驳回")
+    else -> tr("等待审查")
+}
+
+internal fun filterReviewers(reviewers: List<Reviewer>, input: String): List<Reviewer> {
+    val term = input.trim()
+    if (term.isEmpty()) return reviewers
+    return reviewers.filter { (user, state) ->
+        user.login.contains(term, true) || reviewLabel(state).contains(term, true) || state?.contains(term, true) == true
+    }
+}
+
+@Composable
+private fun ReviewerList(reviewers: List<Reviewer>, rerequest: ((String) -> Unit)?, more: (@Composable () -> Unit)?) {
+    val g = Gh.c
+    val nav = LocalNav.current
+    val model = remember(reviewers) { reviewerListState(reviewers) }
+    var expanded by remember { mutableStateOf(false) }
+    val profile: (User) -> Unit = { expanded = false; nav.push(Screen.Profile(it.login)) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(if (more == null) trf("共 {0} 位", model.total) else trf("已加载 {0} 位", model.total), fontSize = 12.sp, color = g.fgMuted)
+        model.preview.forEach { ReviewerRow(it, profile, rerequest) }
+        if (model.remaining > 0) Text(
+            if (more == null) trf("查看全部 {0} 位（另有 {1} 位）", model.total, model.remaining)
+            else trf("查看 {0} 位（另有 {1} 位）", model.total, model.remaining),
+            Modifier.clickable { expanded = true }.padding(vertical = 6.dp), fontSize = 13.sp, color = g.accent,
+        )
+        more?.invoke()
+    }
+    if (expanded) GhDialog(trf("审查者（{0}）", model.total), { expanded = false }) {
+        var input by remember { mutableStateOf("") }
+        val matches = remember(model, input) { filterReviewers(model.sorted, input) }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            GhField(input, { input = it }, tr("搜索用户名或审查状态"))
+            more?.invoke()
+            if (matches.isEmpty()) Text(tr("无匹配结果"), color = g.fgMuted)
+            else ScrollbarLazyColumn(Modifier.heightIn(max = 360.dp)) {
+                items(matches, key = { it.first.login }, contentType = { "reviewer" }) { reviewer ->
+                    ReviewerRow(reviewer, profile, rerequest)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReviewerRow(reviewer: Reviewer, profile: (User) -> Unit, rerequest: ((String) -> Unit)?) {
+    val (user, state) = reviewer
+    val g = Gh.c
+    val (icon, color) = when (state) {
+        "APPROVED" -> R.drawable.oc_check to g.success
+        "CHANGES_REQUESTED" -> R.drawable.oc_file_diff to g.danger
+        "COMMENTED" -> R.drawable.oc_comment to g.fgMuted
+        "DISMISSED" -> R.drawable.oc_circle_slash to g.fgMuted
+        else -> R.drawable.oc_dot_fill to g.attention
+    }
+    Row(Modifier.fillMaxWidth().clickable { profile(user) }.padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+        Avatar(user.avatarUrl, 18.dp)
+        Spacer(Modifier.width(6.dp))
+        Text(user.login, Modifier.weight(1f), fontSize = 13.sp, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Oc(icon, color, 12.dp)
+        Spacer(Modifier.width(3.dp))
+        Text(reviewLabel(state), fontSize = 12.sp, color = color, maxLines = 1)
+        if (rerequest != null && (state == "APPROVED" || state == "CHANGES_REQUESTED" || state == "COMMENTED")) {
+            OcButton(R.drawable.oc_sync, { rerequest(user.login) }, tint = g.fgMuted, description = tr("重新请求审查"))
+        }
+    }
 }

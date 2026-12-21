@@ -466,6 +466,17 @@ fun DiscussionDetailScreen(
             BrowseCache.slot<List<DiscussionPage<DiscussionComment>>>(group, "comments:$number"), refreshSeed = refreshed)
         if (refreshed) upvotes.keys.toList().filterNot { upvoting[it] == true }.forEach { upvotes.remove(it) }
     }
+    val warmed = remember(comments, thread.successVersion) { intArrayOf(0) }
+    LaunchedEffect(comments.items.size, thread.successVersion) {
+        val rows = comments.items
+        val start = warmed[0].coerceAtMost(rows.size)
+        warmed[0] = rows.size
+        // Resolve relative URLs with the same base as TimelineCard.
+        for (index in start until minOf(rows.size, start + 20)) {
+            val row = rows[index]
+            if (!row.isMinimized) com.mobilegh.ui.components.HtmlParser.prewarm(listOf(row.bodyHtml), row.url, imageBudget = 0)
+        }
+    }
     LaunchedEffect(expanded, comments.items) {
         val comment = comments.items.firstOrNull { it.id == expanded } ?: return@LaunchedEffect
         replies.restart({ cursor -> Discussions.replies(comment.id, cursor) }, comment.replies,
@@ -590,7 +601,10 @@ fun DiscussionDetailScreen(
             ScrollbarLazyColumn(Modifier.fillMaxSize()) {
                 item(key = "header") {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(discussion.title, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
+                        com.mobilegh.ui.components.SelectionContainer {
+                            Text(remember(discussion.title) { com.mobilegh.ui.components.limitCombiningMarks(discussion.title) },
+                                fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
+                        }
                         DiscussionStats(discussion, detail = true)
                     }
                 }
@@ -632,10 +646,10 @@ fun DiscussionDetailScreen(
                     SectionTitle(trf("评论 {0}", comments.totalCount.takeIf { it > 0 } ?: discussion.commentCount))
                 }
                 comments.items.forEach { comment ->
-                    item(key = comment.id) { Comment(comment, topLevel = true) }
+                    item(key = comment.id, contentType = "comment") { Comment(comment, topLevel = true) }
                     val full = expanded == comment.id && repliesFor == comment.id
                     val shown = if (full) replies.items else comment.replies?.items.orEmpty()
-                    items(shown, key = { "reply:${comment.id}:${it.id}" }) { reply ->
+                    items(shown, contentType = { "reply" }, key = { "reply:${comment.id}:${it.id}" }) { reply ->
                         Comment(reply, topLevel = false, modifier = Modifier.padding(start = 24.dp))
                     }
                     val more = if (full) replies.hasMore else comment.replies?.hasNextPage ?: (comment.replyCount > 0)

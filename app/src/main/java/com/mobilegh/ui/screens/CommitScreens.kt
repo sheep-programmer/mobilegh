@@ -12,14 +12,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.text.selection.SelectionContainer
+import com.mobilegh.ui.components.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -29,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,6 +46,7 @@ import com.mobilegh.R
 import com.mobilegh.data.Commit
 import com.mobilegh.data.CommitFile
 import com.mobilegh.data.GitHub
+import com.mobilegh.data.ImageFetch
 import com.mobilegh.data.RepoWrite
 import com.mobilegh.nav.OnRepoChanged
 import com.mobilegh.nav.PagerPage
@@ -77,6 +82,9 @@ import com.mobilegh.ui.components.parsePatch
 import com.mobilegh.ui.components.relTime
 import com.mobilegh.ui.components.rememberCtx
 import com.mobilegh.ui.components.share
+import com.mobilegh.ui.components.GhDialog
+import com.mobilegh.ui.components.toast
+import com.mobilegh.ui.components.verticalScrollWithBar
 import com.mobilegh.ui.components.MdText
 import com.mobilegh.ui.theme.Gh
 import com.mobilegh.ui.theme.GhColors
@@ -121,6 +129,8 @@ fun CommitsScreen(owner: String, name: String, ref: String?, path: String?, auth
     val chips = filter.chips()
     val filtered = path != null || chips.isNotEmpty()
     val commits = pager.items.toList()
+    val avatarUrls = remember(commits) { commits.mapNotNull { it.author?.avatarUrl?.takeIf(String::isNotBlank) }.distinct() }
+    LaunchedEffect(avatarUrls) { ImageFetch.prefetchAvatars(avatarUrls) }
     val branch = currentRef ?: if (filtered) null else branchNames[commits.firstOrNull()?.sha]?.singleOrNull()
     val graph = remember(commits, pager.end, filtered) { CommitGraph(commits, !filtered && !pager.end) }
     fun refreshRefs() {
@@ -265,6 +275,9 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
     val nav = LocalNav.current
     val g = Gh.c
     val data = rememberBrowseLoader("commit", repoGroup(owner, name), "commit:$sha") { GitHub.commit(owner, name, sha, it) }
+    val relatedPulls = rememberBrowseLoader("commit-pulls:$sha", repoGroup(owner, name)) { GitHub.commitPulls(owner, name, sha, it) }
+    val relatedBranches = rememberBrowseLoader("commit-branches:$sha", repoGroup(owner, name)) { GitHub.commitBranches(owner, name, sha, it) }
+    var patchText by remember { mutableStateOf<String?>(null) }
     OnRepoChanged(owner, name) { data.refreshSilently() }
     val collapsed = retain("collapsed") { mutableStateMapOf<String, Boolean>() }
     var pathFilter by rememberSaveable { mutableStateOf("") }
@@ -287,6 +300,9 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
                     })
                 }
                 add(MenuAction(tr("检查")) { nav.push(Screen.PullChecks(owner, name, null, sha)) })
+                add(MenuAction(tr("查看原始补丁 (.patch)")) {
+                    kotlinx.coroutines.MainScope().launch { runCatching { GitHub.commitPatch(owner, name, sha) }.onSuccess { patchText = it }.onFailure { ctx.toast(it.message ?: tr("加载补丁失败")) } }
+                })
                 data.data?.parents?.firstOrNull()?.let { parent ->
                     add(MenuAction(tr("与父提交比较")) { nav.push(Screen.Compare(owner, name, parent.sha, sha)) })
                 }
@@ -351,6 +367,18 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
                                 Text("−${s.deletions}", fontSize = 13.sp, color = g.danger, fontWeight = FontWeight.SemiBold)
                             }
                         }
+                        relatedPulls.data.orEmpty().takeIf { it.isNotEmpty() }?.let { pulls ->
+                            Text(tr("关联 Pull Request"), fontWeight = FontWeight.SemiBold, color = g.fg, modifier = Modifier.padding(top = 12.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
+                                pulls.forEach { pull -> Pill("#${pull.number} ${pull.title.take(24)}", g.accent, Modifier.clickable { nav.push(Screen.IssueDetail(owner, name, pull.number, true)) }) }
+                            }
+                        }
+                        relatedBranches.data.orEmpty().takeIf { it.isNotEmpty() }?.let { branches ->
+                            Text(tr("包含此提交的分支"), fontWeight = FontWeight.SemiBold, color = g.fg, modifier = Modifier.padding(top = 10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
+                                branches.forEach { branch -> Pill(branch.name, g.fgMuted) }
+                            }
+                        }
                     }
                     HDivider()
                 }
@@ -376,6 +404,19 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
             }
         }
     }
+    patchText?.let { patch ->
+        GhDialog(tr("原始补丁 (.patch)"), { patchText = null }, confirm = tr("复制"), onConfirm = { ctx.copy(patch); patchText = null }) {
+            SelectionContainer {
+                Text(
+                    patch,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    color = g.fg,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScrollWithBar(rememberScrollState()).horizontalScroll(rememberScrollState()),
+                )
+            }
+        }
+    }
 }
 
 /** 文件级 diff 列表（可折叠），提交详情和 PR 文件共用 */
@@ -389,12 +430,12 @@ fun LazyListScope.fileDiffs(
         val f = pf.file
         // 手机端默认只展示文件清单，避免打开提交时被大量裸 diff 淹没；点文件标题再展开代码块。
         val isCollapsed = collapsed[f.filename] ?: true
-        item(key = "h:${f.filename}") {
+        item(key = "h:${f.filename}", contentType = "file-header") {
             FileDiffHeader(f, isCollapsed, { collapsed[f.filename] = !isCollapsed }, { onOpen(f) })
         }
         if (!isCollapsed) {
             if (pf.lines.isEmpty()) {
-                item(key = "e:${f.filename}") {
+                item(key = "e:${f.filename}", contentType = "empty-diff") {
                     Text(
                         if (f.status == "renamed") tr("文件已重命名（无内容变化）") else tr("二进制文件或变更过大，无法显示 diff"),
                         Modifier.padding(16.dp), fontSize = 13.sp, color = g.fgMuted,

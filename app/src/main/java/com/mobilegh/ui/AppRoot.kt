@@ -75,6 +75,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.mobilegh.R
 import com.mobilegh.data.AppLock
 import com.mobilegh.data.GitHub
+import com.mobilegh.data.ImageFetch
 import com.mobilegh.data.Session
 import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
@@ -137,6 +138,9 @@ fun AppRoot(nav: Navigator) = key(Session.login) {
             isAppearanceLightNavigationBars = !dark
         }
     }
+    LaunchedEffect(Session.avatar, generation) {
+        Session.avatar?.let { ImageFetch.prefetchAvatars(listOf(it), maxCount = 1) }
+    }
     // 锁定时整体移出内容（连同其中的弹窗），可保存的界面状态由 holder 保留，解锁后原样恢复。
     // 两步验证弹窗也在内容内：锁定期间不弹出，请求保留在 MobileApprovalMonitor 中，解锁后再显示。
     val holder = rememberSaveableStateHolder()
@@ -145,32 +149,35 @@ fun AppRoot(nav: Navigator) = key(Session.login) {
             if (AppLock.locked && Session.token != null) {
                 AppLockScreen()
             } else {
-                holder.SaveableStateProvider("app") {
-                    Box(Modifier.fillMaxSize()) {
-                        if (Session.token == null) {
-                            CompositionLocalProvider(LocalEntry provides nav.root) {
-                                Column(Modifier.fillMaxSize()) {
-                                    Box(Modifier.weight(1f)) { LoginScreen() }
-                                    ConnectivityBanner(Modifier.navigationBarsPadding())
+                com.mobilegh.ui.components.SelectionTranslationHost {
+                    holder.SaveableStateProvider("app") {
+                        Box(Modifier.fillMaxSize()) {
+                            if (Session.token == null) {
+                                CompositionLocalProvider(LocalEntry provides nav.root) {
+                                    Column(Modifier.fillMaxSize()) {
+                                        Box(Modifier.weight(1f)) { LoginScreen() }
+                                        ConnectivityBanner(Modifier.navigationBarsPadding())
+                                    }
                                 }
+                            } else {
+                                MainNavigation(nav)
                             }
-                        } else {
-                            MainNavigation(nav)
+                            BoxWithConstraints(Modifier.fillMaxSize()) {
+                                DownloadOverlayLayout(
+                                    bottomBarVisible = Session.token != null && nav.stack.isEmpty() && maxWidth < 840.dp,
+                                ) { DownloadHost() }
+                            }
+                            com.mobilegh.ui.components.ApkArchiveDialogHost()
+                            com.mobilegh.ui.components.ImageViewerHost()
+                            com.mobilegh.ui.components.VideoViewerHost()
+                            com.mobilegh.ui.components.MobileApprovalHost()
+                            com.mobilegh.ui.components.NotificationPermissionHost()
+                            // 启动检查发现新版本时自动弹出更新提示
+                            if (Session.token != null) UpdatePromptHost()
+                            LinkMenuHost()
+                            ExternalLinkDialogHost()
+                            GitHubWebLoginHost()
                         }
-                        BoxWithConstraints(Modifier.fillMaxSize()) {
-                            DownloadOverlayLayout(
-                                bottomBarVisible = Session.token != null && nav.stack.isEmpty() && maxWidth < 840.dp,
-                            ) { DownloadHost() }
-                        }
-                        com.mobilegh.ui.components.ApkArchiveDialogHost()
-                        com.mobilegh.ui.components.ImageViewerHost()
-                        com.mobilegh.ui.components.VideoViewerHost()
-                        com.mobilegh.ui.components.MobileApprovalHost()
-                        com.mobilegh.ui.components.NotificationPermissionHost()                        // 启动检查发现新版本时自动弹出更新提示
-                        if (Session.token != null) UpdatePromptHost()
-                        LinkMenuHost()
-                        ExternalLinkDialogHost()
-                        GitHubWebLoginHost()
                     }
                 }
             }
@@ -501,6 +508,10 @@ private fun ScreenHost(s: Screen) {
         is Screen.Community -> CommunityScreen(s.owner, s.name)
         is Screen.Deployments -> DeploymentsScreen(s.owner, s.name)
         is Screen.SecurityAlerts -> SecurityAlertsScreen(s.owner, s.name)
+        is Screen.SecurityAdvisories -> SecurityAdvisoriesScreen(s.owner, s.name)
+        is Screen.RepoWebhooks -> RepoWebhooksScreen(s.owner, s.name)
+        is Screen.RepoDeployKeys -> RepoDeployKeysScreen(s.owner, s.name)
+        is Screen.RepoAutolinks -> RepoAutolinksScreen(s.owner, s.name)
         is Screen.MergeQueue -> MergeQueueScreen(s.owner, s.name)
         is Screen.BranchRules -> BranchRulesScreen(s.owner, s.name, s.ruleId)
         is Screen.Contributors -> ContributorsScreen(s.owner, s.name)
@@ -508,6 +519,7 @@ private fun ScreenHost(s: Screen) {
         is Screen.DiscussionDetail -> DiscussionDetailScreen(s.owner, s.name, s.number)
         is Screen.RepoSettings -> RepoSettingsScreen(s.owner, s.name)
         is Screen.Projects -> ProjectsScreen(s.kind, s.login, s.name, s.number, s.view)
+        is Screen.Packages -> PackagesScreen(s.ownerKind, s.login, s.repo)
         is Screen.ProjectDetail -> ProjectDetailScreen(s.id, s.title)
         is Screen.Collaborators -> CollaboratorsScreen(s.owner, s.name)
         is Screen.Profile -> ProfileScreen(s.login)
@@ -531,6 +543,9 @@ private fun ScreenHost(s: Screen) {
         is Screen.Achievements -> AchievementsScreen(s.login)
         Screen.DeveloperKeys -> DeveloperKeysScreen()
         Screen.Settings -> SettingsScreen()
+        Screen.AccountEmails -> AccountEmailsScreen()
+        Screen.BlockedUsers -> BlockedUsersScreen()
+        Screen.InstalledApps -> InstalledAppsScreen()
         Screen.Logs -> LogsScreen()
         Screen.Drafts -> DraftsScreen()
         Screen.AddFavorites -> AddFavoritesScreen()

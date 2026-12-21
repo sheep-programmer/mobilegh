@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.data.ContributionPoint
+import com.mobilegh.data.activeWeeklyRange
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import com.mobilegh.ui.components.LabeledBars
@@ -62,7 +63,11 @@ internal fun WeeklyContributionGraph(
     hasEarlier: Boolean = false,
     onLoadEarlier: (() -> Unit)? = null,
 ) {
-    val visible = remember(points) { points.takeLast(52) }
+    val visible = remember(points) {
+        val range = activeWeeklyRange(points.map { (it.commits ?: 0L).coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt() })
+        val active = if (range.isEmpty()) points else points.subList(range.first, range.last + 1)
+        active.takeLast(52)
+    }
     val formatter = remember(Locale.getDefault()) { NumberFormat.getIntegerInstance() }
     fun countText(point: ContributionPoint) = point.commits?.let { trf("{0} 次提交", formatter.format(it)) } ?: tr("数据缺失")
     if (visible.isEmpty()) {

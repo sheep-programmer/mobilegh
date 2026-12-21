@@ -52,7 +52,23 @@ fun DeveloperKeysScreen() {
     val ctx = rememberCtx()
     val entry = com.mobilegh.nav.LocalEntry.current
     var selected by rememberSaveable { mutableIntStateOf(0) }
-    val category = KeyCategory.entries[selected]
+    val categories = remember(Session.grantedScopes) {
+        KeyCategory.entries.filter {
+            when (it) {
+                KeyCategory.Authentication -> canReadSshAuthKeys(Session.grantedScopes)
+                KeyCategory.Signing -> canReadSshSigningKeys(Session.grantedScopes)
+                KeyCategory.Gpg -> canReadGpgKeys(Session.grantedScopes)
+            }
+        }
+    }
+    if (categories.isEmpty()) {
+        Page(tr("SSH 与 GPG 密钥")) { pad ->
+            Text(tr("当前授权没有读取开发者密钥所需的权限。"), Modifier.padding(pad).padding(16.dp), color = g.fgMuted)
+        }
+        return
+    }
+    val selectedIndex = selected.coerceIn(0, categories.lastIndex)
+    val category = categories[selectedIndex]
     val loader = rememberLoader("developer-keys:$category") { GitHub.developerKeys(category) }
     var adding by remember(category) { mutableStateOf(false) }
     var removing by remember(category) { mutableStateOf<DeveloperKey?>(null) }
@@ -63,7 +79,7 @@ fun DeveloperKeysScreen() {
             description = tr("添加公钥"))
     }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            Chips(KeyCategory.entries.map { it.title() }, selected) { selected = it }
+            Chips(categories.map { it.title() }, selectedIndex) { selected = it }
             HDivider()
             LoadBox(loader, Modifier.weight(1f).fillMaxWidth()) { result ->
                 Column(Modifier.fillMaxSize().verticalScrollWithBar().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

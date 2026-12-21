@@ -23,11 +23,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import com.mobilegh.R
 import androidx.compose.ui.Alignment
@@ -54,6 +56,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.ui.theme.Gh
 import com.mobilegh.ui.theme.langColor
+import com.mobilegh.data.CodeFrequencyWeek
+import com.mobilegh.data.PunchCardSummary
 import com.mobilegh.i18n.I18n
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
@@ -61,6 +65,7 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import java.text.NumberFormat
 import java.util.Locale
+import kotlin.math.abs
 
 @Composable
 fun LangDot(name: String?, hex: String? = null, size: Dp = 10.dp) {
@@ -216,7 +221,7 @@ internal fun LabeledBars(values: List<Long?>, height: Dp, color: Color, selected
     val labels = remember(values, measurer, Locale.getDefault()) {
         val style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium)
         val formatter = NumberFormat.getIntegerInstance()
-        values.map { value -> value?.let { measurer.measure(formatter.format(it), style) } }
+        values.map { value -> value?.takeIf { values.size <= 16 && it > 0 }?.let { measurer.measure(formatter.format(it), style) } }
     }
     val labelHeight = with(LocalDensity.current) { labels.maxOf { it?.size?.height ?: 0 }.toDp() }
     val widths = remember(labels) { labels.map { it?.size?.width ?: 0 } }
@@ -259,6 +264,85 @@ internal fun LabeledBars(values: List<Long?>, height: Dp, color: Color, selected
             }
             drawText(label, color = if (active) palette.accent else palette.fg, topLeft = Offset(position.left, bottom - label.size.height))
         }
+    }
+}
+
+@Composable
+fun CodeFrequencyChart(weeks: List<CodeFrequencyWeek>, modifier: Modifier = Modifier) {
+    val palette = Gh.c
+    val measurer = rememberTextMeasurer()
+    var selected by remember(weeks) { mutableIntStateOf(-1) }
+    val labels = remember(weeks) { weeks.map { java.time.Instant.ofEpochSecond(it.timestamp).atZone(java.time.ZoneOffset.UTC).toLocalDate().toString().takeLast(5) } }
+    Canvas(
+        modifier.fillMaxWidth().height(188.dp).testTag("code-frequency-chart")
+            .chartSelect(weeks.size, selected = { selected }) { selected = it },
+    ) {
+        if (weeks.isEmpty()) return@Canvas
+        val top = ChartBubbleSpace.toPx()
+        val bottom = 22.dp.toPx()
+        val baseline = top + (size.height - top - bottom) / 2f
+        val half = (size.height - top - bottom) / 2f - 4.dp.toPx()
+        val max = weeks.maxOf { maxOf(it.additions, abs(it.deletions)).coerceAtLeast(1) }
+        val slot = size.width / weeks.size
+        val barWidth = minOf(slot * 0.64f, 22.dp.toPx())
+        drawLine(palette.border, Offset(0f, baseline), Offset(size.width, baseline), 1.dp.toPx())
+        weeks.forEachIndexed { index, week ->
+            val x = (index + .5f) * slot
+            val addHeight = half * week.additions.coerceAtLeast(0) / max
+            val delHeight = half * abs(week.deletions) / max
+            if (index == selected) drawRoundRect(palette.accentSubtle, Offset(index * slot, top), Size(slot, size.height - top - bottom), CornerRadius(4.dp.toPx()))
+            drawRoundRect(palette.success, Offset(x - barWidth / 2, baseline - addHeight), Size(barWidth, addHeight), CornerRadius(2.dp.toPx()))
+            drawRoundRect(palette.danger, Offset(x - barWidth / 2, baseline), Size(barWidth, delHeight), CornerRadius(2.dp.toPx()))
+        }
+        labels.forEachIndexed { index, label ->
+            if (index % (weeks.size / 5).coerceAtLeast(1) == 0) drawText(measurer, label, Offset((index + .5f) * slot - 12.dp.toPx(), size.height - 14.dp.toPx()), TextStyle(fontSize = 9.sp, color = palette.fgMuted))
+        }
+        if (selected in weeks.indices) {
+            val week = weeks[selected]
+            drawValueBubble(measurer, listOf(labels[selected], "+${week.additions}", "-${abs(week.deletions)}"), (selected + .5f) * slot, baseline - half, palette.canvas, palette.fg, palette.border)
+        } else {
+            drawText(measurer, tr("点按或拖动查看每周新增与删除行数"), Offset(4.dp.toPx(), 4.dp.toPx()), TextStyle(fontSize = 10.sp, color = palette.fgMuted))
+        }
+    }
+}
+
+@Composable
+fun PunchCardChart(summary: PunchCardSummary, modifier: Modifier = Modifier) {
+    val palette = Gh.c
+    val measurer = rememberTextMeasurer()
+    var selected by remember(summary) { mutableStateOf<Pair<Int, Int>?>(null) }
+    val cells = remember(summary) { summary.cells.associateBy { it.day to it.hour } }
+    val peak = remember(summary) { summary.cells.maxByOrNull { it.commits } }
+    val days = listOf(tr("日"), tr("一"), tr("二"), tr("三"), tr("四"), tr("五"), tr("六"))
+    Column(modifier.fillMaxWidth().padding(14.dp)) {
+        Canvas(
+            Modifier.fillMaxWidth().height(150.dp).pointerInput(summary) {
+                detectTapGestures { point ->
+                    val cellW = size.width / 24f
+                    val cellH = size.height / 7f
+                    selected = (point.y / cellH).toInt().coerceIn(0, 6) to (point.x / cellW).toInt().coerceIn(0, 23)
+                }
+            },
+        ) {
+            val cellW = size.width / 24f
+            val cellH = size.height / 7f
+            val max = summary.cells.maxOfOrNull { it.commits }?.coerceAtLeast(1) ?: 1
+            repeat(7) { day ->
+                repeat(24) { hour ->
+                    val count = cells[day to hour]?.commits ?: 0
+                    val alpha = if (count == 0) .08f else .2f + .8f * count / max
+                    drawCircle(palette.success.copy(alpha = alpha), minOf(cellW, cellH) * (.18f + .22f * count / max), Offset((hour + .5f) * cellW, (day + .5f) * cellH))
+                }
+            }
+            selected?.let { (day, hour) ->
+                val count = cells[day to hour]?.commits ?: 0
+                drawValueBubble(measurer, listOf("${days[day]} ${hour.toString().padStart(2, '0')}:00", trf("{0} 次提交", count)), (hour + .5f) * cellW, (day + .5f) * cellH, palette.canvas, palette.fg, palette.border)
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            listOf("0", "6", "12", "18", "23").forEach { Text(it, fontSize = 10.sp, color = palette.fgMuted) }
+        }
+        peak?.takeIf { it.commits > 0 }?.let { Text(trf("最活跃：周{0} {1}:00 · {2} 次", days[it.day], it.hour.toString().padStart(2, '0'), it.commits), fontSize = 12.sp, color = palette.fgMuted, modifier = Modifier.padding(top = 6.dp)) }
     }
 }
 

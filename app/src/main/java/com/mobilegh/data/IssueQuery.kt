@@ -52,7 +52,7 @@ enum class Involvement(private val labelZh: String, private val qualifierZh: Str
     val qualifier: String get() = tr(qualifierZh)
 }
 
-enum class FilterKind(private val labelZh: String) { Author("作者"), Assignee("指派人"), Label("标签"), Milestone("里程碑"), IssueType("类型"), Review("评审"), Draft("草稿"), Text("搜索");
+enum class FilterKind(private val labelZh: String) { Author("作者"), Assignee("指派人"), Label("标签"), Milestone("里程碑"), IssueType("类型"), Review("评审"), Draft("草稿"), Language("语言"), Text("搜索");
     val label: String get() = tr(labelZh) }
 
 /** 一个可单独移除的已生效筛选条件 */
@@ -77,13 +77,26 @@ data class IssueQuery(
     val draft: Boolean? = null,
     val text: String = "",
     val involves: Involvement? = null,
+    val language: String? = null,
 ) {
+    fun exactNumber(): Int? {
+        val digits = text.trim().removePrefix("#")
+        if (digits.isEmpty() || digits.any { it !in '0'..'9' }) return null
+        return digits.toIntOrNull()?.takeIf { it > 0 }
+    }
+
+    val contentLanguage get() = language?.takeIf { pulls && repo != null }
+
     /** 除状态、排序与「与我相关」外，是否还有其他筛选 */
-    val hasFilters: Boolean get() = activeFilters().isNotEmpty()
+    private val hasSearchFilters: Boolean
+        get() = author != null || assignee != null || labels.isNotEmpty() || milestone != null ||
+            text.isNotBlank() || (if (pulls) review != null || draft != null else !issueType.isNullOrBlank())
+
+    val hasFilters: Boolean get() = hasSearchFilters || (pulls && !language.isNullOrBlank())
 
     /** 是否必须使用 Search API（列表接口无法表达的条件） */
     val needsSearch: Boolean
-        get() = hasFilters || involves != null || repo == null || sort == IssueSort.Relevance || (pulls && sort == IssueSort.Comments)
+        get() = hasSearchFilters || involves != null || repo == null || sort == IssueSort.Relevance || (pulls && sort == IssueSort.Comments)
 
     /** 生成 /search/issues 的 q 参数 */
     fun searchQuery(): String = buildList {
@@ -97,6 +110,9 @@ data class IssueQuery(
         milestone?.let { add("milestone:${quoted(it)}") }
         if (!pulls) issueType?.let { add("type:${quoted(it)}") }
         if (pulls) {
+            if (repo == null) language?.let(::programmingLanguage)?.let {
+                add("language:" + if (' ' in it) quoted(it) else it)
+            }
             review?.let { add(it.qualifier) }
             draft?.let { add("draft:$it") }
         }
@@ -112,6 +128,10 @@ data class IssueQuery(
         milestone?.let { add(ActiveFilter(FilterKind.Milestone, it, trf("里程碑：{0}", it))) }
         if (!pulls) issueType?.trim()?.takeIf { it.isNotEmpty() }?.let { add(ActiveFilter(FilterKind.IssueType, it, trf("类型：{0}", it))) }
         if (pulls) {
+            language?.let {
+                val label = if (repo == null) it else contentLanguageName(it)
+                add(ActiveFilter(FilterKind.Language, it, trf("语言：{0}", label)))
+            }
             review?.let { add(ActiveFilter(FilterKind.Review, it.name, trf("评审：{0}", it.label))) }
             draft?.let { add(ActiveFilter(FilterKind.Draft, it.toString(), if (it) tr("仅草稿") else tr("排除草稿"))) }
         }
@@ -126,6 +146,7 @@ data class IssueQuery(
         FilterKind.IssueType -> copy(issueType = null)
         FilterKind.Review -> copy(review = null)
         FilterKind.Draft -> copy(draft = null)
+        FilterKind.Language -> copy(language = null)
         FilterKind.Text -> copy(text = "")
     }
 
@@ -142,6 +163,11 @@ data class IssueQuery(
         issueType = issueType?.trim()?.takeIf { !pulls && it.isNotEmpty() },
         review = if (pulls) review else null,
         draft = if (pulls) draft else null,
+        language = when {
+            !pulls -> null
+            repo == null -> language?.let(::programmingLanguage)
+            else -> language?.trim()?.takeIf { it in CONTENT_LANGUAGES }
+        },
         text = text.trim().take(MAX_TEXT),
         involves = involves?.takeIf { pulls || !it.pullsOnly },
     )
@@ -169,4 +195,54 @@ data class IssueQuery(
         /** 标签、里程碑一律加引号；搜索语法不支持转义，直接去掉值里的引号 */
         fun quoted(s: String): String = "\"" + s.replace("\"", "").trim() + "\""
     }
+}
+
+private fun programmingLanguage(input: String): String? = input.trim().takeIf { name ->
+    name.length in 1..64 && name.all { it.isLetterOrDigit() || it in " .+#-_" }
+}
+
+internal val CONTENT_LANGUAGES = listOf("zh", "en", "ja", "ko", "ru", "other")
+
+internal fun contentLanguageName(lang: String): String = when (lang) {
+    "zh" -> tr("中文")
+    "en" -> "English"
+    "ja" -> tr("日本語")
+    "ko" -> tr("한국어")
+    "ru" -> tr("俄文")
+    else -> tr("其他")
+}
+
+/** Sample the title and the start of the body. Kana and Hangul disambiguate shared Han characters.
+ * Latin and Cyrillic are script heuristics, not a natural language classifier. */
+internal fun matchesContentLanguage(title: String, body: String?, lang: String?): Boolean {
+    if (lang.isNullOrBlank()) return true
+    var han = 0
+    var kana = 0
+    var hangul = 0
+    var cyrillic = 0
+    var latin = 0
+    var other = 0
+    fun count(text: String, limit: Int, weight: Int) {
+        for (i in 0 until minOf(text.length, limit)) {
+            when (val c = text[i].code) {
+                in 65..90, in 97..122 -> latin += weight
+                in 0x3041..0x30ff, in 0xff66..0xff9d -> kana += weight
+                in 0xac00..0xd7af, in 0x1100..0x11ff, in 0x3130..0x318f -> hangul += weight
+                in 0x3400..0x9fff, in 0xf900..0xfaff -> han += weight
+                in 0x400..0x52f -> cyrillic += weight
+                else -> if (c > 127 && Character.isLetter(c)) other += weight
+            }
+        }
+    }
+    count(title, 256, 4)
+    count(body.orEmpty(), 512, 1)
+    val detected = when {
+        kana > 0 && kana >= hangul -> "ja"
+        hangul > 0 -> "ko"
+        han > 0 && han >= cyrillic && han >= other -> "zh"
+        cyrillic > 0 && cyrillic >= other -> "ru"
+        latin > other -> "en"
+        else -> "other"
+    }
+    return detected == lang
 }

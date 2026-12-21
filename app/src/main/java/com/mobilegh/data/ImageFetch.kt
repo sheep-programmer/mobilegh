@@ -38,6 +38,7 @@ object ImageFetch {
     /** 放宽到 24 MiB，兼容 GitHub README 里较大的演示 GIF 与高分截图 */
     private const val MAX_BYTES = 24 * 1024 * 1024
     private const val CACHE_TTL_MS = 10 * 60 * 1000L
+    private const val AVATAR_CACHE_TTL_MS = 60 * 60 * 1000L
 
     /** 失败后短时间内不重试，避免 WebView 重排或列表回滚时对同一张图反复跑完整条节点链 */
     private const val FAIL_TTL_MS = 10 * 1000L
@@ -49,7 +50,7 @@ object ImageFetch {
     private const val RACE_WINDOW = 4
     private const val MAX_NODE_MEMO = 1024
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(6))
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(10))
 
     @Volatile
     private var explicitDiskDir: File? = null
@@ -117,7 +118,12 @@ object ImageFetch {
             return null
         }
         if (Thread.currentThread().isInterrupted) return null
-        if (result == null) file.delete() else file.setLastModified(System.currentTimeMillis())
+        if (result == null) {
+            file.delete()
+        } else {
+            val now = System.currentTimeMillis()
+            if (now - file.lastModified() > 60 * 60 * 1000L) file.setLastModified(now)
+        }
         return result
     }
 
@@ -202,6 +208,22 @@ object ImageFetch {
         http.newBuilder().readTimeout(10, TimeUnit.SECONDS).callTimeout(12, TimeUnit.SECONDS).build()
     }
 
+    private val avatarHttp by lazy {
+        http.newBuilder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(6, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val avatarMirrorHttp by lazy {
+        mirrorHttp.newBuilder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(6, TimeUnit.SECONDS)
+            .build()
+    }
+
     private val cache = object : LruCache<String, Result>(24 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Result) = value.bytes.size.coerceAtLeast(1)
     }
@@ -283,13 +305,27 @@ object ImageFetch {
     /** 仓库内的图片链接（github.com/o/r/blob|raw/ref/path）统一转成 raw 地址，便于走加速节点 */
     fun normalize(url: String): String = ImageContent.normalize(url)
 
+    private fun avatarUrl(url: String, px: Int = 128): String? {
+        val parsed = ImageContent.parseUrl(url) ?: return null
+        if (parsed.first != "avatars.githubusercontent.com") return null
+        val query = parsed.third.orEmpty().split('&').filter { part ->
+            val key = part.substringBefore('=').trim().lowercase()
+            part.isNotEmpty() && key != "s" && key != "size"
+        }.toMutableList()
+        query += "s=${if (px <= 128) 128 else 256}"
+        val fragment = url.substringAfter('#', "").takeIf { '#' in url }
+        val base = url.substringBefore('?').substringBefore('#')
+        return base + "?" + query.joinToString("&") + (fragment?.let { "#$it" } ?: "")
+    }
+
     fun cacheKey(url: String): String = accountKey(normalize(url), Session.generation, Session.login)
 
     fun cached(url: String): Result? = cached(version(url))
 
     private fun memory(version: Version): Result? {
         val result = version.flight?.result ?: cache.get(version.key) ?: return null
-        if (SystemClock.elapsedRealtime() - result.fetchedAt <= CACHE_TTL_MS) return result
+        val ttl = if (Net.imageClass(version.entry.target) == "avatar") AVATAR_CACHE_TTL_MS else CACHE_TTL_MS
+        if (SystemClock.elapsedRealtime() - result.fetchedAt <= ttl) return result
         cache.remove(version.key)
         return null
     }
@@ -520,6 +556,34 @@ object ImageFetch {
         }
     }
 
+    /** Prefetch a bounded, deduplicated set of avatar URLs in canonical 128px form. */
+    fun prefetchAvatars(urls: Iterable<String>, maxCount: Int = 24) {
+        if (maxCount <= 0) return
+        val generation = Session.generation
+        val account = Session.login
+        val targets = canonicalAvatarPrefetchUrls(urls, maxCount)
+        targets.forEach { target ->
+            scope.launch {
+                if (!sessionMatches(generation, account)) return@launch
+                runCatching {
+                    val version = version(target, generation, account)
+                    if (cached(version) == null) fetch(version, force = false, background = true)
+                }
+            }
+        }
+    }
+
+    internal fun canonicalAvatarPrefetchUrls(urls: Iterable<String>, maxCount: Int = 24): List<String> {
+        if (maxCount <= 0) return emptyList()
+        val targets = LinkedHashSet<String>()
+        for (raw in urls) {
+            val target = avatarUrl(raw) ?: continue
+            targets += target
+            if (targets.size >= maxCount) break
+        }
+        return targets.toList()
+    }
+
     /**
      * 图片请求的短重试策略。
      *
@@ -594,7 +658,9 @@ object ImageFetch {
                     candidate
                 }
                 val call = try {
-                    val client = when {
+                    val client = if (Net.imageClass(target) == "avatar") {
+                        if (isOfficialCandidate(node)) avatarHttp else avatarMirrorHttp
+                    } else when {
                         !isOfficialCandidate(node) -> mirrorHttp
                         candidates.size == 1 -> directHttp
                         else -> http
@@ -625,13 +691,18 @@ object ImageFetch {
         settle = settle@{ node, outcome ->
             synchronized(calls) { if (stopped || route.isCompleted || winner.get() != null) return@settle }
             outcomes[node] = outcome
+            if (Net.imageClass(target) == "avatar" && node == Net.DIRECT.id && outcome.result == null) {
+                Net.markAvatarDirectFailed(mirrorGeneration)
+            }
             if (outcome.result != null) {
                 if (winner.compareAndSet(null, node to outcome)) {
                     done.countDown()
                 }
                 return@settle
             }
-            if (outcome.skipNode && outcome.quarantineNode && node != Net.DIRECT.id) {
+            if (shouldQuarantineImageNodeForTarget(target, node, outcome.code)) {
+                Net.markImageFail(target, node, mirrorGeneration)
+            } else if (outcome.skipNode && outcome.quarantineNode && node != Net.DIRECT.id) {
                 // 临时 408/429/5xx 或连接中断只影响本次请求，不能把节点冷却两分钟。
                 Net.markImageFail(target, node, mirrorGeneration)
             } else if (outcome.skipNode && node != Net.DIRECT.id && node != Net.GITHUB_API_ID) {
@@ -719,3 +790,7 @@ internal fun shouldQuarantineImageNode(code: Int?, transportFailure: Boolean, in
     if (invalidBody) return true
     return code == 401 || code == 403 || code == 451
 }
+
+/** Avatar mirrors returning known-invalid 400/404 responses are disabled for the image class. */
+internal fun shouldQuarantineImageNodeForTarget(target: String, node: String, code: Int?): Boolean =
+    Net.imageClass(target) == "avatar" && node != Net.DIRECT.id && node != Net.GITHUB_API_ID && code in setOf(400, 404)

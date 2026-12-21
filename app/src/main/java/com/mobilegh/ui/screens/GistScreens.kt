@@ -1,6 +1,8 @@
 package com.mobilegh.ui.screens
 
 import androidx.compose.foundation.background
+import com.mobilegh.ui.components.codeSelectionChunkCount
+import com.mobilegh.ui.components.codeSelectionChunkRange
 import com.mobilegh.ui.components.verticalScrollWithBar
 import com.mobilegh.ui.components.ScrollbarLazyColumn
 import androidx.compose.foundation.clickable
@@ -22,7 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.DisableSelection
-import androidx.compose.foundation.text.selection.SelectionContainer
+import com.mobilegh.ui.components.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -30,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -94,6 +97,7 @@ import com.mobilegh.ui.components.SectionTitle
 import com.mobilegh.ui.components.Segmented
 import com.mobilegh.ui.components.copy
 import com.mobilegh.ui.components.escapeHtml
+import com.mobilegh.ui.components.HtmlView
 import com.mobilegh.ui.components.fmtDateTime
 import com.mobilegh.ui.components.highlightLines
 import com.mobilegh.ui.components.addLinkActions
@@ -116,8 +120,13 @@ fun GistsScreen(login: String?) {
     val own = login == null || login.equals(Session.login, ignoreCase = true)
     var tab by rememberSaveable { mutableIntStateOf(0) }
     // 自己的列表走 /gists，才能包含私密 Gist
-    val mine = rememberBrowsePager("gists:$login", "gists", cacheKey = "list:$login:$own") { p, f -> GitHub.gists(if (own) null else login, p, f) }
-    val starred = rememberBrowsePager("gists:starred", "gists") { p, f -> GitHub.starredGists(p, f) }
+    val active = when {
+        own && tab == 1 -> rememberBrowsePager("gists:starred", "gists") { p, f -> GitHub.starredGists(p, f) }
+        own && tab == 2 -> rememberBrowsePager("gists:public", "gists") { p, f -> GitHub.publicGists(p, f) }
+        else -> rememberBrowsePager("gists:$login", "gists", cacheKey = "list:$login:$own") { p, f ->
+            GitHub.gists(if (own) null else login, p, f)
+        }
+    }
     Page(
         "Gists", subtitle = login ?: Session.login,
         actions = {
@@ -126,15 +135,16 @@ fun GistsScreen(login: String?) {
     ) { pad ->
         Column(Modifier.padding(pad)) {
             if (own) {
-                Segmented(listOf(tr("我的"), tr("已加星标")), tab, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) { tab = it }
+                Segmented(listOf(tr("我的"), tr("已加星标"), tr("公开")), tab, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) { tab = it }
             }
             val showStarred = own && tab == 1
+            val showPublic = own && tab == 2
             PagedList(
-                if (showStarred) starred else mine,
-                empty = if (showStarred) tr("还没有加星标的 Gist") else tr("没有 Gist"),
+                active, itemKey = { it.id },
+                empty = when { showStarred -> tr("还没有加星标的 Gist"); showPublic -> tr("没有公开 Gist"); else -> tr("没有 Gist") },
                 emptyIcon = if (showStarred) R.drawable.oc_star else R.drawable.oc_code_square,
-                emptyAction = if (!showStarred && own && Session.token != null) tr("新建 Gist") else tr("刷新"),
-                onEmptyAction = if (!showStarred && own && Session.token != null) ({ nav.push(Screen.GistEditor()) }) else null,
+                emptyAction = if (!showStarred && !showPublic && own && Session.token != null) tr("新建 Gist") else tr("刷新"),
+                onEmptyAction = if (!showStarred && !showPublic && own && Session.token != null) ({ nav.push(Screen.GistEditor()) }) else null,
             ) { gist ->
                 GistRow(gist) { nav.push(Screen.GistDetail(gist.id)) }
             }
@@ -191,12 +201,24 @@ fun GistDetailScreen(id: String) {
     }
     val signedIn = Session.token != null
     val starState = rememberBrowseLoader("gist:star", "gists", "star:$id") { if (Session.token == null) false else GitHub.isGistStarred(id) }
-    val comments = rememberBrowseLoader("gist:comments", "gists", "comments:$id") { f ->
-        // 正常情况下 full+json 已带 body_html；缺失时用 /markdown 补渲染，失败则按纯文本显示
-        GitHub.gistComments(id, f).map { c ->
-            if (!c.bodyHtml.isNullOrBlank() || c.body.isNullOrBlank()) c
-            else c.copy(bodyHtml = runCatching { GitHub.renderMarkdown(c.body, null) }.getOrElse { "<p>${escapeHtml(c.body).replace("\n", "<br>")}</p>" })
+    val writes = retain("gist:comment-writes") { com.mobilegh.data.CommentWrites() }
+    val comments = rememberBrowsePager("gist:comments", "gists", GitHub.COMMENT_PAGE_SIZE, "comments-v2:$id",
+        cacheFirstPageOnly = true, fetchPage = { page, force ->
+            val raw = GitHub.gistComments(id, force, page)
+            com.mobilegh.nav.PagerPage(writes.merge(raw.map { it.withDisplayBody() }, page == 1),
+                hasMore = raw.size >= GitHub.COMMENT_PAGE_SIZE)
+        })
+    val rows = remember(comments.contentVersion) { comments.items.distinctBy { it.id } }
+    PrewarmComments(rows, comments.windowVersion, "https://gist.github.com/")
+    fun applyComment(commentId: Long, value: Comment?, added: Boolean = false) {
+        writes.record(commentId, value?.withDisplayBody(), added)
+        comments.update { existing ->
+            val next = writes.merge(existing, true)
+            existing.clear()
+            existing.addAll(next)
         }
+        if (comments.committedPages <= 1 || value == null) comments.refresh()
+        gist.refreshSilently()
     }
     var starred by remember { mutableStateOf<Boolean?>(null) }
     var starBusy by remember { mutableStateOf(false) }
@@ -204,6 +226,9 @@ fun GistDetailScreen(id: String) {
     var confirmDelete by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Comment?>(null) }
     var deleting by remember { mutableStateOf<Comment?>(null) }
+    var previewFile by rememberSaveable { mutableStateOf<String?>(null) }
+    var showHistory by remember { mutableStateOf(false) }
+    var showForks by remember { mutableStateOf(false) }
 
     val draft = rememberDraft("gist-comment:$id")
     var comment by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(draft.initial.body)) }
@@ -254,7 +279,9 @@ fun GistDetailScreen(id: String) {
                         })
                     }
                 }
-                add(MenuAction(tr("刷新")) { gist.refresh(); starState.load(true); comments.load(true) })
+                add(MenuAction(tr("刷新")) { gist.refresh(); starState.load(true); comments.refresh() })
+                add(MenuAction(tr("修订历史")) { showHistory = true })
+                add(MenuAction(tr("Forks")) { showForks = true })
                 addLinkActions(ctx, url)
                 if (mine) add(MenuAction(tr("删除 Gist"), danger = true) { confirmDelete = true })
             })
@@ -272,56 +299,67 @@ fun GistDetailScreen(id: String) {
                         previewComment = false
                         sending = false
                         ctx.toast(tr("评论已发布"))
-                        comments.load(true)
+                        applyComment(it.id, it, true)
                         nav.refreshGistLists()
                     }) { GitHub.addGistComment(id, submitted.body.trim()) }
                 })
             }
         },
     ) { pad ->
-        LoadBox(gist, Modifier.padding(pad).fillMaxSize()) { (d, files) ->
-            SelectionContainer {
+        LoadBox(gist, Modifier.padding(pad).fillMaxSize(), { gist.refresh(true); comments.pullRefresh(); starState.refreshSilently() }) { (d, files) ->
             ScrollbarLazyColumn(Modifier.fillMaxSize()) {
                 item {
-                    Column(Modifier.padding(16.dp)) {
-                        if (!d.description.isNullOrBlank()) Text(d.description, fontSize = 16.sp, color = g.fg)
-                        MetadataRow(Modifier.padding(top = 4.dp)) {
-                            Text(trf("创建于 {0}", fmtDateTime(d.createdAt)))
-                            Text(if (d.public) tr("公开") else tr("私密"))
-                            Text(trf("{0} 个文件", d.files.size))
+                    SelectionContainer {
+                        Column(Modifier.padding(16.dp)) {
+                            if (!d.description.isNullOrBlank()) Text(d.description, fontSize = 16.sp, color = g.fg)
+                            MetadataRow(Modifier.padding(top = 4.dp)) {
+                                Text(trf("创建于 {0}", fmtDateTime(d.createdAt)))
+                                Text(if (d.public) tr("公开") else tr("私密"))
+                                Text(trf("{0} 个文件", d.files.size))
+                            }
                         }
                     }
                 }
                 files.forEach { (fname, lines) ->
-                    item(key = "h:$fname") {
+                    item(key = "h:$fname", contentType = "file-header") {
                         HDivider()
                         Row(Modifier.fillMaxWidth().background(g.canvasSubtle).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Oc(R.drawable.oc_file_code, g.fgMuted)
                             Spacer(Modifier.width(8.dp))
                             Text(fname, fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = g.fg, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            if (fname.substringAfterLast('.', "").equals("md", true)) OcButton(R.drawable.oc_book, { previewFile = previewFile.takeUnless { it == fname } }, g.fgMuted, description = tr("Markdown 预览"))
                             OcButton(R.drawable.oc_copy, { ctx.copy(d.files[fname]?.content.orEmpty()) }, g.fgMuted)
                         }
                         HDivider()
                     }
-                    itemsIndexed(lines, key = { i, _ -> "$fname:$i" }) { i, line -> GistLine(i, line) }
+                    if (previewFile == fname) item(key = "preview:$fname") {
+                        val html = remember(fname, d.files[fname]?.content) { d.files[fname]?.content?.let { "<p>${escapeHtml(it).replace("\n", "<br>")}</p>" } }
+                        html?.let { HtmlView(it, baseUrl = "https://gist.github.com/$id") }
+                    }
+                    val chunkCount = codeSelectionChunkCount(lines.size)
+                    items(chunkCount, contentType = { "code-chunk" }, key = { chunkIdx -> "$fname:chunk:$chunkIdx" }) { chunkIdx ->
+                        val chunkRange = codeSelectionChunkRange(chunkIdx, lines.size)
+                        key(chunkRange) {
+                            SelectionContainer {
+                                Column(Modifier.fillMaxWidth()) {
+                                    for (i in chunkRange) GistLine(i, lines[i])
+                                }
+                            }
+                        }
+                    }
                 }
                 item(key = "comments:title") {
                     HDivider()
-                    SectionTitle(trf("评论 {0}", comments.data?.size ?: d.comments))
+                    SectionTitle(trf("评论 {0}", if (comments.end) rows.size else maxOf(rows.size, d.comments)))
                 }
-                val list = comments.data
                 when {
-                    list == null && comments.error != null -> item(key = "comments:error") {
-                        InlineError(comments.error!!, Modifier.padding(horizontal = 16.dp)) { comments.load(true) }
-                    }
-                    list == null -> item(key = "comments:loading") { Loading(Modifier.fillMaxWidth().height(64.dp)) }
-                    list.isEmpty() -> item(key = "comments:empty") {
+                    rows.isEmpty() && comments.end -> item(key = "comments:empty") {
                         Text(
                             if (signedIn) tr("还没有评论，在下方发表第一条评论") else tr("还没有评论"),
                             Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 13.sp, color = g.fgMuted,
                         )
                     }
-                    else -> items(list, key = { "c${it.id}" }) { c ->
+                    else -> items(rows, key = { "c${it.id}" }, contentType = { "comment" }) { c ->
                         val own = me != null && c.user?.login.equals(me, ignoreCase = true)
                         TimelineCard(
                             c.user, c.createdAt, if (c.user?.login != null && c.user.login == d.owner?.login) tr("作者") else null,
@@ -336,8 +374,8 @@ fun GistDetailScreen(id: String) {
                         )
                     }
                 }
+                item(key = "comments:more") { ThreadNextPage(comments, tr("加载更多评论")) }
                 item { Spacer(Modifier.height(32.dp)) }
-            }
             }
         }
     }
@@ -345,13 +383,13 @@ fun GistDetailScreen(id: String) {
     editing?.let { c ->
         EditDialog(tr("编辑评论"), null, c.body.orEmpty(), null, onDismiss = { editing = null }) { _, body ->
             editing = null
-            entry.write({ ctx.toast(it) }, { ctx.toast(tr("已保存")); comments.load(true) }) { GitHub.editGistComment(id, c.id, body) }
+            entry.write({ ctx.toast(it) }, { ctx.toast(tr("已保存")); applyComment(c.id, it) }) { GitHub.editGistComment(id, c.id, body) }
         }
     }
     deleting?.let { c ->
         GhDialog(tr("删除评论"), { deleting = null }, confirm = tr("删除"), danger = true, onConfirm = {
             deleting = null
-            entry.write({ ctx.toast(it) }, { ctx.toast(tr("已删除")); comments.load(true); nav.refreshGistLists() }) { GitHub.deleteGistComment(id, c.id) }
+            entry.write({ ctx.toast(it) }, { ctx.toast(tr("已删除")); applyComment(c.id, null); nav.refreshGistLists() }) { GitHub.deleteGistComment(id, c.id) }
         }) { Text(tr("删除后无法恢复。"), color = g.fg) }
     }
     if (confirmDelete) {
@@ -368,6 +406,17 @@ fun GistDetailScreen(id: String) {
                 }) { GitHub.deleteGist(id) }
             },
         ) { Text(tr("将永久删除这个 Gist 及其全部文件、评论和修订历史，无法恢复。"), color = g.fg) }
+    }
+    if (showHistory) GhDialog(tr("修订历史"), { showHistory = false }) {
+        val history = rememberBrowseLoader("gist-history:$id", "gists") { GitHub.gistCommits(id, it) }
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            history.data.orEmpty().forEach { commit -> Text(commit.toString(), color = g.fg, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.padding(vertical = 6.dp)) }
+            if (history.loading) Loading()
+        }
+    }
+    if (showForks) GhDialog(tr("Forks"), { showForks = false }) {
+        val forks = rememberBrowseLoader("gist-forks:$id", "gists") { GitHub.gistForks(id, it) }
+        Column(Modifier.verticalScroll(rememberScrollState())) { forks.data.orEmpty().forEach { fork -> Text(fork.owner?.login.orEmpty(), color = g.accent, modifier = Modifier.padding(vertical = 7.dp).clickable { showForks = false; nav.push(Screen.GistDetail(fork.id)) }) } }
     }
 }
 

@@ -26,6 +26,7 @@ import kotlinx.serialization.json.put
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trc
 import com.mobilegh.i18n.trf
+import java.io.ByteArrayOutputStream
 
 internal enum class ForkSort(val restQuery: String?) {
     Newest("newest"), Oldest("oldest"), Stars("stargazers"), Watchers("watchers"), Name(null),
@@ -155,7 +156,7 @@ object GitHub {
                 // 组织成员仓库由下面的组织接口负责，避免筛选后出现空列表。
                 if (affiliation == "owner") append("&visibility=$visibility")
                 append("&sort=$sort")
-                if (!direction.isNullOrBlank()) append("&direction=$direction")
+                append("&direction=${direction ?: if (sort == "full_name") "asc" else "desc"}")
                 append("&per_page=$PER&page=$page")
             },
             force,
@@ -350,6 +351,45 @@ object GitHub {
         val mirror = Net.freshRawUrl(o, n, ref ?: "HEAD", encoded) ?: return Api.text(url, Api.RAW)
         val allowHtml = path.endsWith(".html") || path.endsWith(".htm")
         return readSource({ Net.readPublicRawMirror(mirror, allowHtml) }, { Api.text(url, Api.RAW) })
+    }
+
+    /**
+     * Reads a repository file without decoding it as text. The contents endpoint
+     * accepts the same raw media type for public and private repositories, and
+     * [Api.streamJson] keeps the response body streaming until the byte limit is
+     * reached. This is used by PDF, archive and media previews so a malformed or
+     * unexpectedly large file cannot exhaust the app process.
+     */
+    suspend fun fileRawBytes(
+        o: String,
+        n: String,
+        path: String,
+        ref: String?,
+        maxBytes: Int = 32 * 1024 * 1024,
+    ): ByteArray {
+        require(maxBytes > 0) { "maxBytes must be positive" }
+        val url = "${r(o, n)}/contents/${Api.encodePath(path)}" + (ref?.let { "?ref=${Api.q(it)}" } ?: "")
+        return Api.streamJson(url, headers = mapOf("Accept" to Api.RAW)) { input ->
+            val out = ByteArrayOutputStream(minOf(maxBytes, 64 * 1024))
+            val buffer = ByteArray(64 * 1024)
+            var total = 0L
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw ApiException(-413, trf("文件超过 {0} MiB，无法在应用内预览", (maxBytes / (1024 * 1024)).coerceAtLeast(1)))
+                }
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray()
+        } ?: throw ApiException(204, tr("文件没有内容"))
+    }
+
+    /** Reads only the small prefix needed to identify a Git LFS pointer. */
+    suspend fun fileRawPrefix(o: String, n: String, path: String, ref: String?, force: Boolean = false, bytes: Int = 1024): String {
+        val url = "${r(o, n)}/contents/${Api.encodePath(path)}" + (ref?.let { "?ref=${Api.q(it)}" } ?: "")
+        return Api.ensureOk(Api.call("GET", url, accept = Api.RAW, force = force, headers = mapOf("Range" to "bytes=0-${bytes.coerceAtLeast(1) - 1}"))).body
     }
 
     internal suspend fun readSource(mirror: suspend () -> String?, official: suspend () -> String): String {
@@ -587,6 +627,9 @@ object GitHub {
             (if (path.isEmpty()) "" else "&path=${Api.q(path)}"), force).firstOrNull()
 
     suspend fun commit(o: String, n: String, sha: String, force: Boolean = false) = Api.get<Commit>("${r(o, n)}/commits/$sha", force)
+    suspend fun commitPulls(o: String, n: String, sha: String, force: Boolean = false) = Api.get<List<Issue>>("${r(o, n)}/commits/$sha/pulls", force)
+    suspend fun commitBranches(o: String, n: String, sha: String, force: Boolean = false) = Api.get<List<Branch>>("${r(o, n)}/commits/$sha/branches-where-head", force)
+    suspend fun commitPatch(o: String, n: String, sha: String): String = Api.ensureOk(Api.call("GET", "${r(o, n)}/commits/$sha", accept = "application/vnd.github.patch", force = true)).body
 
     // ---------------- Issue / PR ----------------
     /**
@@ -595,6 +638,14 @@ object GitHub {
      */
     suspend fun issues(o: String, n: String, state: String, page: Int, force: Boolean, sort: String = "created", direction: String = "desc") =
         Api.get<List<Issue>>("${r(o, n)}/issues?state=$state&sort=$sort&direction=$direction&per_page=$PER&page=$page", force)
+
+    suspend fun revertPullRequest(pullRequestId: String): String {
+        val result = Api.graphql("""mutation RevertPullRequest(${'$'}input: RevertPullRequestInput!) { revertPullRequest(input: ${'$'}input) { revertPullRequest { id url number } } }""", mapOf("input" to buildJsonObject { put("pullRequestId", pullRequestId) }))
+        return (result["revertPullRequest"] as? JsonObject)?.get("revertPullRequest")?.let { it as? JsonObject }?.get("url")?.jsonPrimitive?.contentOrNull
+            ?: throw ApiException(502, tr("GitHub 未返回回滚 PR"))
+    }
+    suspend fun deleteBranchRef(o: String, n: String, branch: String) = Api.exec("DELETE", "${r(o, n)}/git/refs/heads/${Api.encodePath(branch)}")
+    suspend fun restoreBranchRef(o: String, n: String, branch: String, sha: String) = Api.send<JsonObject>("POST", "${r(o, n)}/git/refs", buildJsonObject { put("ref", "refs/heads/$branch"); put("sha", sha) })
 
     /**
      * 开放中的 PR 数量。GitHub 的 open_issues_count 把 PR 也算在内，真正的 Issue 数要减掉它。
@@ -636,13 +687,15 @@ object GitHub {
         Api.get<List<Pull>>("${r(o, n)}/pulls?state=$state&sort=$sort&direction=$direction&per_page=$PER&page=$page", force)
             .also { PullRequestStatuses.loadPage(o, n, it) }
     suspend fun issue(o: String, n: String, num: Int, force: Boolean) = Api.get<Issue>("${r(o, n)}/issues/$num", force, Api.FULL)
-    /** 评论每页 100 条，最多连续读取的页数：超长讨论不会无限拉取，但也不再丢掉第 100 条之后的评论 */
-    const val MAX_COMMENT_PAGES = 10
     const val COMMENT_PAGE_SIZE = 100
 
-    /** 一页评论（按时间先后）。详情页先显示第一页，后续页在后台逐页追加。 */
+    /** 按时间先后读取一页评论。 */
     suspend fun issueCommentsPage(o: String, n: String, num: Int, page: Int, force: Boolean): List<Comment> =
         Api.get<List<Comment>>("${r(o, n)}/issues/$num/comments?per_page=$COMMENT_PAGE_SIZE&page=$page", force, Api.FULL)
+
+    /** Timeline events are an optional enhancement. Callers can load pages independently of the issue body. */
+    suspend fun issueTimeline(o: String, n: String, num: Int, page: Int = 1, force: Boolean = false): List<IssueTimelineEvent> =
+        Api.get<List<IssueTimelineEvent>>("${r(o, n)}/issues/$num/timeline?per_page=100&page=$page", force)
 
     suspend fun pull(o: String, n: String, num: Int, force: Boolean) = Api.get<Pull>("${r(o, n)}/pulls/$num", force, Api.FULL)
 
@@ -670,12 +723,11 @@ object GitHub {
             Api.get<List<Commit>>("${r(o, n)}/pulls/$num/commits?per_page=100&page=$page", force)
         }.distinctBy { it.sha }
 
-    suspend fun pullReviews(o: String, n: String, num: Int, force: Boolean) =
-        collectPages(100, MAX_COMMENT_PAGES) { page ->
-            Api.get<List<Review>>("${r(o, n)}/pulls/$num/reviews?per_page=100&page=$page", force, Api.FULL)
-        }.distinctBy { it.id }
+    suspend fun pullReviews(o: String, n: String, num: Int, force: Boolean, page: Int = 1) =
+        Api.get<List<Review>>("${r(o, n)}/pulls/$num/reviews?per_page=100&page=$page", force, Api.FULL)
+
     suspend fun addComment(o: String, n: String, num: Int, body: String) =
-        Api.send<Comment>("POST", "${r(o, n)}/issues/$num/comments", buildJsonObject { put("body", body) })
+        Api.send<Comment>("POST", "${r(o, n)}/issues/$num/comments", buildJsonObject { put("body", body) }, headers = mapOf("Accept" to Api.FULL))
             .also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
     suspend fun setIssueState(o: String, n: String, num: Int, open: Boolean, reason: String? = null) =
         Api.send<Issue>("PATCH", "${r(o, n)}/issues/$num", buildJsonObject {
@@ -770,6 +822,15 @@ object GitHub {
         )
     }
 
+    /** Publishes one inline comment immediately, without creating a pending review. */
+    suspend fun addSinglePullComment(
+        o: String, n: String, num: Int, commitId: String, path: String, body: String,
+        line: Int?, side: String = "RIGHT", startLine: Int? = null, startSide: String? = null,
+    ): ReviewComment = Api.send<ReviewComment>(
+        "POST", "${r(o, n)}/pulls/$num/comments",
+        ReviewApi.commentBody(body, commitId, path, line, side, startLine, startSide),
+    ).also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
+
     /** 放弃当前用户的待提交审查，连同其中未发布的行内评论一并删除；没有待提交审查时不做任何事 */
     suspend fun discardPendingReview(o: String, n: String, num: Int) {
         val review = findPendingReview(o, n, num, currentLogin()) ?: return
@@ -777,19 +838,11 @@ object GitHub {
     }
 
     // ---------------- PR 审查意见（行内评论） ----------------
-    suspend fun reviewComments(o: String, n: String, num: Int, force: Boolean): List<ReviewComment> {
-        val all = collectPages(COMMENT_PAGE_SIZE, MAX_COMMENT_PAGES) { page ->
-            Api.get<List<ReviewComment>>("${r(o, n)}/pulls/$num/comments?per_page=$COMMENT_PAGE_SIZE&page=$page", force, Api.FULL)
-        }
-        // 「已解决」与精确的「已过时」状态只有 GraphQL 提供；拿不到时退回 REST 的行号判断
-        val threads = try { reviewThreads(o, n, num) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
-            AppLog.warn("network", trf("审查会话状态读取失败：{0}", e.message))
-            emptyMap()
-        }
-        return all.map { c -> threads[c.id]?.let { t -> c.copy(resolved = t.resolved, isOutdated = t.outdated, threadId = t.id) } ?: c }
-    }
+    suspend fun reviewComments(o: String, n: String, num: Int, page: Int, force: Boolean): List<ReviewComment> =
+        Api.get("${r(o, n)}/pulls/$num/comments?per_page=$COMMENT_PAGE_SIZE&page=$page", force, Api.FULL)
 
-    private class ThreadState(val id: String, val resolved: Boolean, val outdated: Boolean)
+    @kotlinx.serialization.Serializable
+    internal data class ThreadState(val comment: Long, val id: String, val resolved: Boolean, val outdated: Boolean)
 
     private const val THREADS_Q = """
         query(${'$'}owner: String!, ${'$'}name: String!, ${'$'}number: Int!, ${'$'}cursor: String) {
@@ -803,22 +856,39 @@ object GitHub {
           }
         }"""
 
-    /** 评论 databaseId → 所属会话的状态 */
-    private suspend fun reviewThreads(o: String, n: String, num: Int): Map<Long, ThreadState> {
-        val map = HashMap<Long, ThreadState>()
-        var cursor: String? = null
-        repeat(5) {
-            val conn = Api.graphql(THREADS_Q, mapOf("owner" to o, "name" to n, "number" to num, "cursor" to cursor))
-                .obj("repository").obj("pullRequest").obj("reviewThreads") ?: return map
-            conn.arr("nodes")?.objects()?.forEach { t ->
-                val st = ThreadState(t.str("id").orEmpty(), t.str("isResolved") == "true", t.str("isOutdated") == "true")
-                t.obj("comments").arr("nodes")?.objects()?.forEach { c -> c.str("databaseId")?.toLongOrNull()?.let { map[it] = st } }
+    /** Cursor pagination is independent of the REST comments page size. */
+    internal suspend fun reviewThreads(o: String, n: String, num: Int, cursor: String?, force: Boolean): Pair<List<ThreadState>, String?> {
+        val conn = Api.graphql(THREADS_Q, mapOf("owner" to o, "name" to n, "number" to num, "cursor" to cursor), force)
+            .obj("repository").obj("pullRequest").obj("reviewThreads") ?: return emptyList<ThreadState>() to null
+        val states = buildList {
+            conn.arr("nodes")?.objects()?.forEach { thread ->
+                val threadId = thread.str("id") ?: return@forEach
+                val resolved = thread.str("isResolved") == "true"
+                val outdated = thread.str("isOutdated") == "true"
+                thread.obj("comments").arr("nodes")?.objects()?.forEach { comment ->
+                    comment.str("databaseId")?.toLongOrNull()?.let { add(ThreadState(it, threadId, resolved, outdated)) }
+                }
             }
-            val page = conn.obj("pageInfo")
-            if (page.str("hasNextPage") != "true") return map
-            cursor = page.str("endCursor") ?: return map
         }
-        return map
+        val page = conn.obj("pageInfo")
+        val next = page.str("endCursor")?.takeIf { it != cursor && page.str("hasNextPage") == "true" }
+        return states to next
+    }
+
+    /** The files screen only needs the viewer's draft count. Keep write-side REST checks independent. */
+    internal suspend fun pendingReviewSummary(o: String, n: String, num: Int): PendingReview? {
+        val query = """query(${'$'}owner: String!, ${'$'}name: String!, ${'$'}num: Int!) {
+            repository(owner: ${'$'}owner, name: ${'$'}name) {
+                pullRequest(number: ${'$'}num) {
+                    reviews(first: 10, states: [PENDING]) { nodes { databaseId author { login } comments { totalCount } } }
+                }
+            }
+        }"""
+        val review = Api.graphql(query, mapOf("owner" to o, "name" to n, "num" to num), force = true)
+            .obj("repository").obj("pullRequest").obj("reviews").arr("nodes")?.objects()
+            ?.firstOrNull { it.obj("author").str("login")?.equals(Session.login, true) == true } ?: return null
+        val id = review.str("databaseId")?.toLongOrNull() ?: return null
+        return PendingReview(id, review.obj("comments").str("totalCount")?.toIntOrNull() ?: 0)
     }
 
     suspend fun replyReviewComment(o: String, n: String, num: Int, commentId: Long, body: String) =
@@ -979,7 +1049,7 @@ object GitHub {
 
     // ---------------- 评论 / 表情 / 元数据 ----------------
     suspend fun editComment(o: String, n: String, commentId: Long, body: String) =
-        Api.send<Comment>("PATCH", "${r(o, n)}/issues/comments/$commentId", buildJsonObject { put("body", body) })
+        Api.send<Comment>("PATCH", "${r(o, n)}/issues/comments/$commentId", buildJsonObject { put("body", body) }, headers = mapOf("Accept" to Api.FULL))
             .also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
     suspend fun deleteComment(o: String, n: String, commentId: Long) =
         Api.exec("DELETE", "${r(o, n)}/issues/comments/$commentId").also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
@@ -989,6 +1059,17 @@ object GitHub {
                 IssueLocalChanges.recordTitle(o, n, num, title)
                 RepoWrite.changed(o, n, RepoWrite.ISSUES)
             }
+
+    /** Updates PR metadata supported by the REST endpoint, such as base branch and maintainer edits. */
+    suspend fun updatePull(
+        o: String, n: String, num: Int, base: String? = null, maintainerCanModify: Boolean? = null,
+        title: String? = null, body: String? = null,
+    ): Pull = Api.send<Pull>("PATCH", "${r(o, n)}/pulls/$num", buildJsonObject {
+        base?.takeIf { it.isNotBlank() }?.let { put("base", it) }
+        maintainerCanModify?.let { put("maintainer_can_modify", it) }
+        title?.let { put("title", it) }
+        body?.let { put("body", it) }
+    }).also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
 
     internal suspend fun commentVisibility(ids: List<String>): Map<String, CommentVisibility> {
         val result = mutableMapOf<String, CommentVisibility>()
@@ -1000,6 +1081,7 @@ object GitHub {
                 CommentVisibility.parse(node as? JsonObject ?: continue)?.let { result[id] = it }
             }
         }
+
         return result
     }
 
@@ -1240,6 +1322,17 @@ object GitHub {
         Api.exec("POST", "${r(o, n)}/actions/runs/$runId/cancel")
         RepoWrite.changed(o, n, RepoWrite.ACTIONS)
     }
+    suspend fun forceCancelRun(o: String, n: String, runId: Long) = Api.exec("POST", "${r(o, n)}/actions/runs/$runId/force-cancel")
+    suspend fun approveRun(o: String, n: String, runId: Long) = Api.exec("POST", "${r(o, n)}/actions/runs/$runId/approve")
+    suspend fun runTiming(o: String, n: String, runId: Long, force: Boolean = false) = Api.get<JsonObject>("${r(o, n)}/actions/runs/$runId/timing", force)
+    suspend fun deleteArtifact(o: String, n: String, artifactId: Long) = Api.exec("DELETE", "${r(o, n)}/actions/artifacts/$artifactId")
+    suspend fun autolinks(o: String, n: String, force: Boolean = false) = Api.get<List<JsonObject>>("${r(o, n)}/autolinks", force)
+    suspend fun createAutolink(o: String, n: String, payload: JsonObject) = Api.send<JsonObject>("POST", "${r(o, n)}/autolinks", payload)
+    suspend fun deleteAutolink(o: String, n: String, id: Long) = Api.exec("DELETE", "${r(o, n)}/autolinks/$id")
+    suspend fun buildPages(o: String, n: String) = Api.send<JsonObject>("POST", "${r(o, n)}/pages/builds", buildJsonObject {})
+    suspend fun configurePages(o: String, n: String, payload: JsonObject) = Api.send<PagesSite>("POST", "${r(o, n)}/pages", payload)
+    suspend fun updatePages(o: String, n: String, payload: JsonObject) = Api.send<PagesSite>("PUT", "${r(o, n)}/pages", payload)
+    suspend fun disablePages(o: String, n: String) = Api.exec("DELETE", "${r(o, n)}/pages")
     suspend fun deployments(owner: String, name: String, force: Boolean) =
         Api.get<List<Deployment>>("${r(owner, name)}/deployments?per_page=20", force)
 
@@ -1627,8 +1720,11 @@ object GitHub {
 
     // ---------------- Gist ----------------
     suspend fun gists(login: String?, page: Int, force: Boolean) = Api.get<List<Gist>>((if (login == null) "/gists" else "/users/$login/gists") + "?per_page=$PER&page=$page", force)
+    suspend fun publicGists(page: Int, force: Boolean) = Api.get<List<Gist>>("/gists/public?per_page=$PER&page=$page", force)
     suspend fun starredGists(page: Int, force: Boolean) = Api.get<List<Gist>>("/gists/starred?per_page=$PER&page=$page", force)
     suspend fun gist(id: String, force: Boolean) = Api.get<Gist>("/gists/$id", force)
+    suspend fun gistCommits(id: String, force: Boolean) = Api.get<List<JsonObject>>("/gists/$id/commits?per_page=$PER", force)
+    suspend fun gistForks(id: String, force: Boolean) = Api.get<List<Gist>>("/gists/$id/forks?per_page=$PER", force)
 
     /** 新建 / 编辑 Gist；请求体由 [gistCreatePayload] / [gistPatchPayload] 构造 */
     suspend fun createGist(payload: JsonObject) = Api.send<Gist>("POST", "/gists", payload).also { RepoWrite.invalidateGists() }
@@ -1646,17 +1742,14 @@ object GitHub {
 
     suspend fun forkGist(id: String) = Api.send<Gist>("POST", "/gists/$id/forks").also { RepoWrite.invalidateGists() }
 
-    /** full+json 带回 body_html；个别情况下缺失时由调用方用 /markdown 补渲染 */
-    suspend fun gistComments(id: String, force: Boolean): List<Comment> =
-        collectPages(COMMENT_PAGE_SIZE, MAX_COMMENT_PAGES) { page ->
-            Api.get<List<Comment>>("/gists/$id/comments?per_page=$COMMENT_PAGE_SIZE&page=$page", force && page == 1, Api.FULL)
-        }
+    suspend fun gistComments(id: String, force: Boolean, page: Int = 1): List<Comment> =
+        Api.get("/gists/$id/comments?per_page=$COMMENT_PAGE_SIZE&page=$page", force, Api.FULL)
 
     suspend fun addGistComment(id: String, body: String) =
-        Api.send<Comment>("POST", "/gists/$id/comments", buildJsonObject { put("body", body) }).also { RepoWrite.invalidateGists() }
+        Api.send<Comment>("POST", "/gists/$id/comments", buildJsonObject { put("body", body) }, headers = mapOf("Accept" to Api.FULL)).also { RepoWrite.invalidateGists() }
 
     suspend fun editGistComment(id: String, commentId: Long, body: String) =
-        Api.send<Comment>("PATCH", "/gists/$id/comments/$commentId", buildJsonObject { put("body", body) }).also { RepoWrite.invalidateGists() }
+        Api.send<Comment>("PATCH", "/gists/$id/comments/$commentId", buildJsonObject { put("body", body) }, headers = mapOf("Accept" to Api.FULL)).also { RepoWrite.invalidateGists() }
 
     suspend fun deleteGistComment(id: String, commentId: Long) {
         Api.exec("DELETE", "/gists/$id/comments/$commentId")

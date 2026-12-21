@@ -460,10 +460,12 @@ object Net {
     private val imageOk = Collections.synchronizedMap(HashMap<String, String>())
     private val imageFailedByClass = Collections.synchronizedMap(HashMap<String, MutableMap<String, Long>>())
     private val imageTransientFailures = Collections.synchronizedMap(HashMap<String, MutableMap<String, Long>>())
+    @Volatile private var avatarDirectFailedAt = 0L
 
     /** 失败只是暂时降级：网络抖动后过一会儿仍会重新尝试，避免一个瞬时超时永久废掉一个节点 */
     private const val IMAGE_FAIL_TTL_MS = 2 * 60 * 1000L
     private const val IMAGE_TRANSIENT_FAIL_TTL_MS = 15 * 1000L
+    private const val AVATAR_DIRECT_FAIL_TTL_MS = 60_000L
 
     fun imageClass(url: String): String {
         val host = ImageContent.parseUrl(url)?.first ?: return "other"
@@ -482,6 +484,12 @@ object Net {
         val cls = imageClass(url)
         imageOk[cls] = id
         imageFailedByClass[cls]?.remove(id)
+        if (cls == "avatar" && id == DIRECT.id) avatarDirectFailedAt = 0L
+    }
+
+    @Synchronized
+    fun markAvatarDirectFailed(generation: Long = mirrorGeneration) {
+        if (generation == mirrorGeneration) avatarDirectFailedAt = System.currentTimeMillis()
     }
 
     @Synchronized
@@ -581,9 +589,23 @@ object Net {
         val cls = imageClass(url)
         val failed = synchronized(this) { currentFailures(cls) + currentTransientFailures(cls) }
         val okId = synchronized(this) { imageOk[cls] }
-        if (cls == "avatar" && (okId == null || okId == DIRECT.id)) return listOf(DIRECT.id to url)
         val list = imageCandidates(url, raw, failed, okId)
-        return if (cls == "avatar") list.filter { it.first == DIRECT.id || it.first == okId } else list
+        if (cls != "avatar") return list
+        if (okId == DIRECT.id) return listOf(DIRECT.id to url)
+        if (okId != null) {
+            val mirror = list.firstOrNull { it.first == okId }
+            return listOfNotNull(mirror, DIRECT.id to url).distinctBy { it.second }
+        }
+        val directFailed = avatarDirectFailedAt > 0L &&
+            System.currentTimeMillis() - avatarDirectFailedAt <= AVATAR_DIRECT_FAIL_TTL_MS
+        val mirrors = list.filter { (id, _) ->
+            id != DIRECT.id && id != GITHUB_API_ID && byId(id)?.type == NodeType.Prefix
+        }
+        return if (!directFailed) {
+            listOf(DIRECT.id to url) + mirrors.take(1)
+        } else {
+            mirrors.take(4) + (DIRECT.id to url)
+        }
     }
 
     private fun imageCandidates(
@@ -644,6 +666,7 @@ object Net {
             imageOk.clear()
             imageFailedByClass.clear()
             imageTransientFailures.clear()
+            avatarDirectFailedAt = 0L
             downloadOkId = null
             downloadFailed.clear()
             speeds.clear()

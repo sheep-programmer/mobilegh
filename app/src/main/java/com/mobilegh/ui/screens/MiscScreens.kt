@@ -84,6 +84,10 @@ import com.mobilegh.data.SettingsBackupCodec
 import com.mobilegh.data.SettingsBackupPayload
 import com.mobilegh.data.Totp
 import com.mobilegh.data.Update
+import com.mobilegh.data.canManageBlocks
+import com.mobilegh.data.canReadAnyDeveloperKeys
+import com.mobilegh.data.canReadEmails
+import com.mobilegh.data.canReadInstalledApps
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -227,8 +231,16 @@ fun SettingsScreen() {
                 SettingsPage.Home -> SettingsHome(open = { page = it }, onLogout = { confirmOut = true })
                 SettingsPage.Appearance -> AppearanceSettings()
                 SettingsPage.Security -> {
-                    if (Session.token != null && !Session.authExpired) MenuGroup {
-                        MenuRow(R.drawable.oc_key, tr("SSH 与 GPG 密钥"), g.accent) { nav.push(Screen.DeveloperKeys) }
+                    val developerKeysVisible = canReadAnyDeveloperKeys(Session.grantedScopes)
+                    val emailsVisible = canReadEmails(Session.grantedScopes)
+                    val blocksVisible = canManageBlocks(Session.grantedScopes)
+                    val installedAppsVisible = canReadInstalledApps(Session.token, Session.grantedScopes)
+                    if (Session.token != null && !Session.authExpired &&
+                        (developerKeysVisible || emailsVisible || blocksVisible || installedAppsVisible)) MenuGroup {
+                        if (developerKeysVisible) MenuRow(R.drawable.oc_key, tr("SSH 与 GPG 密钥"), g.accent) { nav.push(Screen.DeveloperKeys) }
+                        if (emailsVisible) MenuRow(R.drawable.oc_mail, tr("账号邮箱"), g.accent) { nav.push(Screen.AccountEmails) }
+                        if (blocksVisible) MenuRow(R.drawable.oc_person, tr("屏蔽的用户"), g.danger) { nav.push(Screen.BlockedUsers) }
+                        if (installedAppsVisible) MenuRow(R.drawable.oc_apps, tr("已安装的 GitHub Apps"), g.done) { nav.push(Screen.InstalledApps) }
                     }
                     LoginLifetimeSection()
                     AppLockSection()
@@ -387,10 +399,10 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
     val g = Gh.c
     val nav = LocalNav.current
 
-    // 顶部多账号列表与维护卡片：支持查看状态、点击叉号弹窗补全、快速切换、新增与移除账号
+    // 只有当前账号能根据实际 API 响应判断授权是否过期。
     val curLogin = Session.login
     val accountList = Session.accounts.toList()
-    var promptMissingAuth by remember { mutableStateOf<String?>(null) } // "web" | "oauth"
+    var promptWebLogin by remember { mutableStateOf(false) }
     var confirmRemoveLogin by remember { mutableStateOf<String?>(null) }
     if (accountList.isNotEmpty()) {
         val viewer = rememberLoader("settings_viewer") { GitHub.viewer(false) }.data
@@ -425,7 +437,6 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
                 }
                 accountList.forEach { acc ->
                     val isCurrent = acc.login == curLogin
-                    val accHasOAuth = acc.refreshTk.isNotBlank() || acc.clientId.isNotBlank()
                     HDivider()
                     Row(
                         Modifier
@@ -445,7 +456,7 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
                             ) {
                                 val displayName = if (isCurrent) viewer?.name?.takeIf { it.isNotBlank() && !it.equals(acc.login, true) } else null
                                 Text(
-                                    if (displayName != null) "$displayName (@${acc.login})" else acc.login,
+                                    if (displayName != null) "$displayName (@${acc.login})" else "@${acc.login}",
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 14.sp,
                                     color = g.fg,
@@ -457,25 +468,9 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
                                     Pill(tr("当前"), g.accent)
                                 }
                             }
-                            Spacer(Modifier.height(3.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                if (isCurrent) {
-                                    AccountAuthStatus(tr("网页"), hasWebSession) {
-                                        if (!hasWebSession) promptMissingAuth = "web"
-                                    }
-                                    AccountAuthStatus("OAuth", accHasOAuth) {
-                                        if (!accHasOAuth) promptMissingAuth = "oauth"
-                                    }
-                                } else {
-                                    val otherWebSession = remember(acc.login, Session.generation, GitHubWebLogin.sessionRevision, Session.webSessionRevision) {
-                                        Session.hasSavedWebSession(acc.login)
-                                    }
-                                    AccountAuthStatus(tr("网页"), otherWebSession)
-                                    AccountAuthStatus("OAuth", accHasOAuth)
-                                }
+                            if (showExpiredAuthorization(isCurrent, Session.authExpired)) {
+                                Text(tr("授权已过期"), Modifier.clickable { nav.push(Screen.Reauthorize) }.padding(vertical = 4.dp),
+                                    fontSize = 13.sp, color = g.danger)
                             }
                         }
                         MoreMenu(
@@ -484,7 +479,7 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
                                     add(MenuAction(tr("查看个人主页"), icon = R.drawable.oc_person) { nav.push(Screen.Me) })
                                     add(MenuAction(tr("重新登录 / 补全授权"), icon = R.drawable.oc_mark_github) { nav.push(Screen.Reauthorize) })
                                     if (!hasWebSession) {
-                                        add(MenuAction(tr("连接网页会话"), icon = R.drawable.oc_globe) { promptMissingAuth = "web" })
+                                        add(MenuAction(tr("连接网页会话"), icon = R.drawable.oc_globe) { promptWebLogin = true })
                                     }
                                     add(MenuAction(tr("退出此账号"), danger = true, icon = R.drawable.oc_sign_out) {
                                         confirmRemoveLogin = acc.login
@@ -533,32 +528,18 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
             )
         }
     }
-    when (promptMissingAuth) {
-        "web" -> GhDialog(
+    if (promptWebLogin) {
+        GhDialog(
             title = tr("连接 GitHub 网页会话"),
-            onDismiss = { promptMissingAuth = null },
+            onDismiss = { promptWebLogin = false },
             confirm = tr("去登录"),
             onConfirm = {
-                promptMissingAuth = null
+                promptWebLogin = false
                 GitHubWebLogin.request(tr("登录 GitHub 网页会话"), "https://github.com/login")
             },
         ) {
             Text(
-                tr("创建与编辑组织、上传图片附件及读取部分网页功能需要 GitHub 网页会话。是否打开应用内登录补全？"),
-                color = g.fg, fontSize = 14.sp, lineHeight = 20.sp,
-            )
-        }
-        "oauth" -> GhDialog(
-            title = tr("补全 GitHub OAuth 授权"),
-            onDismiss = { promptMissingAuth = null },
-            confirm = tr("去授权"),
-            onConfirm = {
-                promptMissingAuth = null
-                nav.push(Screen.Reauthorize)
-            },
-        ) {
-            Text(
-                tr("当前账号通过 Token 登录，未开启 OAuth 自动刷新、设备数字审批及网页同步登录。是否前往重新授权补全？"),
+                tr("创建组织等部分操作需要网页会话。要登录 GitHub 网页吗？"),
                 color = g.fg, fontSize = 14.sp, lineHeight = 20.sp,
             )
         }
@@ -601,26 +582,7 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
     GhButton(tr("退出当前账号"), Modifier.padding(horizontal = 16.dp).fillMaxWidth(), danger = true, icon = R.drawable.oc_sign_out, onClick = onLogout)
 }
 
-@Composable
-private fun AccountAuthStatus(label: String, available: Boolean, onClick: (() -> Unit)? = null) {
-    val g = Gh.c
-    val color = if (available) g.success else g.danger
-    val shape = RoundedCornerShape(50)
-    Row(
-        Modifier
-            .pressScale(enabled = !available && onClick != null, pressedScale = 0.97f)
-            .clip(shape)
-            .background(color.copy(alpha = if (g.dark) 0.14f else 0.07f))
-            .border(1.dp, color.copy(alpha = 0.24f), shape)
-            .then(if (!available && onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 8.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Oc(if (available) R.drawable.oc_check_circle else R.drawable.oc_x_circle, color, 13.dp)
-        Spacer(Modifier.width(4.dp))
-        Text(label, fontSize = 11.sp, color = g.fgMuted, fontWeight = FontWeight.Medium)
-    }
-}
+internal fun showExpiredAuthorization(isCurrent: Boolean, authExpired: Boolean) = isCurrent && authExpired
 
 @Composable
 private fun themeName() = listOf(tr("跟随系统"), tr("浅色"), tr("深色"))[Session.themeMode.coerceIn(0, 2)]

@@ -57,6 +57,7 @@ import com.mobilegh.data.OrganizationCreator
 import com.mobilegh.data.Repo
 import com.mobilegh.data.Session
 import com.mobilegh.data.WebSessionMissing
+import com.mobilegh.data.canManageEnterprise
 import com.mobilegh.nav.friendly
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -190,7 +191,7 @@ fun ReposTab() {
     val affiliation = filters[filter].second.takeUnless { filter == 3 }
     val apiVisibility = vis[visibility].first
     val key = "repos:${Session.login.orEmpty()}:$filter:$apiSort:$apiDirection:$visibility"
-    val pager = rememberCachedRepoPager(key) { page, force ->
+    val pager = rememberCachedRepoPager(key, cacheFirstPageOnly = true) { page, force ->
         if (affiliation == null) emptyList() else GitHub.myRepos(affiliation, apiSort, apiVisibility, page, force, apiDirection)
     }
     // 新建、编辑、删除或 Fork 仓库后回到列表时自动静默刷新
@@ -198,25 +199,18 @@ fun ReposTab() {
         if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
     }
     val state = rememberLazyListState()
-    LaunchedEffect(pager, nav.reselect) {
-        if (filter == 3 || nav.tab != Tab.Repos || nav.top !== nav.root) return@LaunchedEffect
-        if (!pager.loadedOnce) {
-            snapshotFlow { pager.loadedOnce }.first { it }
-            if (pager.successVersion != 0 || pager.error != null) return@LaunchedEffect
-        }
-        if (pager.committedPages > 0) pager.refreshSilently() else pager.retry()
+    // loadCached already verifies stale data. A fresh tab entry needs no forced window refresh.
+    if (filter != 3) com.mobilegh.nav.OnTabReselect(Tab.Repos) {
+        state.animateScrollToItem(0)
+        if (pager.error != null) pager.retry() else if (!pager.loading && !pager.silentRefreshing) pager.pullRefresh()
     }
-    if (filter != 3) com.mobilegh.nav.OnTabReselect(Tab.Repos) { state.animateScrollToItem(0) }
-    // 离开页面或切到组织视图时停掉全量加载；个人/公开/私有/Fork 列表初次加载即边获取边分块展示，输入搜索词时不打断已有加载
-    DisposableEffect(pager) { onDispose { pager.cancelLoadAll() } }
-    LaunchedEffect(pager, filter, pager.refreshing) {
-        if (pager.refreshing) return@LaunchedEffect
-        if (filter != 3) {
-            snapshotFlow { !pager.loading && !pager.silentRefreshing }.first { it }
-            if (!pager.end && pager.error == null) pager.loadChunked(REPO_FILTER_LOAD_LIMIT)
-        } else {
-            pager.cancelLoadAll()
-        }
+    val scan = filter != 3 && (keyword.isNotEmpty() || localSort != null)
+    DisposableEffect(pager, scan) { onDispose { pager.cancelLoadAll() } }
+    LaunchedEffect(pager, scan, pager.refreshing) {
+        if (!scan || pager.refreshing) return@LaunchedEffect
+        kotlinx.coroutines.delay(350)
+        snapshotFlow { !pager.loading && !pager.silentRefreshing }.first { it }
+        if (!pager.end && pager.error == null) pager.loadChunked(REPO_FILTER_LOAD_LIMIT)
     }
     var sheet by rememberSaveable { mutableStateOf(false) }
     // 非默认的排序、顺序、可见性、Fork、组织都以可撤销标签展示，一眼能看出当前列表被什么收窄
@@ -281,7 +275,7 @@ fun ReposTab() {
                     }
                 }
             } else {
-                if (query.isNotBlank()) RepoFilterStatus(pager)
+                if (scan) RepoFilterStatus(pager)
                 // 关键词筛选时关闭自动翻页：达到上限后只能通过底部“加载更多”继续，不会无限读取
                 PagedList(pager, Modifier.weight(1f), state = state, empty = tr("没有匹配的仓库"), emptyIcon = R.drawable.oc_repo,
                     emptyAction = if (query.isNotBlank() || hideForks || visibility != 0 || filter != 0) tr("清除筛选") else tr("新建仓库"),
@@ -289,7 +283,7 @@ fun ReposTab() {
                         if (query.isNotBlank() || hideForks || visibility != 0 || filter != 0) {
                             query = ""; hideForks = false; visibility = 0; filter = 0
                         } else nav.push(Screen.CreateRepo)
-                    }, autoLoad = query.isBlank(),
+                    }, autoLoad = !scan && !hideForks && (visibility == 0 || affiliation == "owner"),
                     itemSort = localSort,
                     itemKey = { it.id }, itemFilter = {
                     (visibility == 0 || (visibility == 2) == it.isPrivate) && (!hideForks || !it.fork) &&
@@ -703,7 +697,7 @@ fun OrgsScreen() {
                     Spacer(Modifier.height(8.dp))
                     GhButton(tr("待处理组织邀请"), Modifier.padding(horizontal = 16.dp).fillMaxWidth(), icon = R.drawable.oc_mail) { nav.push(Screen.Invitations) }
                     Spacer(Modifier.height(8.dp))
-                    GhButton(tr("企业策略"), Modifier.padding(horizontal = 16.dp).fillMaxWidth(), icon = R.drawable.oc_shield_lock) { nav.push(Screen.EnterprisePolicies()) }
+                    if (canManageEnterprise(Session.grantedScopes)) GhButton(tr("企业策略"), Modifier.padding(horizontal = 16.dp).fillMaxWidth(), icon = R.drawable.oc_shield_lock) { nav.push(Screen.EnterprisePolicies()) }
                 }
             }
         }

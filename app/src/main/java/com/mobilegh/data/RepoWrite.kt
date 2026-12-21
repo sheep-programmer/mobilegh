@@ -79,7 +79,7 @@ object RepoWrite {
         if (kind == ISSUES || kind == CODE || kind == DISCUSSIONS) BrowseCache.expire(group, repo, kind)
         else BrowseCache.expire(group, repo)
         val path = "/repos/$owner/$name"
-        if (kind == ISSUES) Api.invalidate(path, "/search/issues") else Api.invalidate(path)
+        if (kind == ISSUES) Api.invalidateAfterWrite(path, "/search/issues") else Api.invalidate(path)
         bumpChanges {
             RepoChanges.bump(owner, name, kind)
             RepoChanges.bump(ANY, ANY, kind)
@@ -169,6 +169,8 @@ object IssueLocalChanges {
         val stateReason: String? = null,
         val merged: Boolean = false,
         val title: String? = null,
+        val comments: Int? = null,
+        val created: Issue? = null,
         val atMs: Long = System.currentTimeMillis(),
     )
 
@@ -176,23 +178,48 @@ object IssueLocalChanges {
     private val patches = mutableStateMapOf<String, Patch>()
 
     private fun key(owner: String, name: String, number: Int): String =
-        "${owner.lowercase()}/${name.lowercase()}#$number"
+        "${Session.generation}:${owner.lowercase()}/${name.lowercase()}#$number"
+
+    private fun rememberPatch(key: String, patch: Patch) {
+        patches.entries.removeAll { patch.atMs - it.value.atMs > TTL_MS }
+        if (key !in patches && patches.size >= 128) {
+            patches.minByOrNull { it.value.atMs }?.let { patches.remove(it.key) }
+        }
+        patches[key] = patch
+    }
 
     fun recordState(owner: String, name: String, number: Int, open: Boolean, reason: String? = null, merged: Boolean = false) {
         val k = key(owner, name, number)
-        val prev = patches[k]
-        patches[k] = Patch(
+        val prev = patchFor(owner, name, number)
+        rememberPatch(k, (prev ?: Patch()).copy(
             state = if (open) "open" else "closed",
             stateReason = reason,
             merged = merged,
-            title = prev?.title,
-        )
+            atMs = System.currentTimeMillis(),
+        ))
+    }
+
+    fun recordComments(owner: String, name: String, number: Int, count: Int) {
+        val k = key(owner, name, number)
+        rememberPatch(k, (patchFor(owner, name, number) ?: Patch()).copy(
+            comments = count.coerceAtLeast(0), atMs = System.currentTimeMillis(),
+        ))
+    }
+
+    fun recordCreated(owner: String, name: String, issue: Issue) {
+        rememberPatch(key(owner, name, issue.number), Patch(created = issue.copy(body = null, bodyHtml = null)))
+    }
+
+    fun recentIssues(owner: String, name: String, now: Long = System.currentTimeMillis()): List<Issue> {
+        val prefix = key(owner, name, 0).dropLast(1)
+        return patches.entries.asSequence().filter { (k, patch) -> k.startsWith(prefix) && now - patch.atMs <= TTL_MS }
+            .mapNotNull { it.value.created }.sortedByDescending { it.number }.toList()
     }
 
     fun recordTitle(owner: String, name: String, number: Int, title: String) {
         val k = key(owner, name, number)
-        val prev = patches[k]
-        patches[k] = (prev ?: Patch()).copy(title = title, atMs = System.currentTimeMillis())
+        val prev = patchFor(owner, name, number)
+        rememberPatch(k, (prev ?: Patch()).copy(title = title, atMs = System.currentTimeMillis()))
     }
 
     fun patchFor(owner: String, name: String, number: Int, nowMs: Long = System.currentTimeMillis()): Patch? {
@@ -212,6 +239,7 @@ object IssueLocalChanges {
             state = p.state ?: issue.state,
             stateReason = if (p.state != null) p.stateReason else issue.stateReason,
             title = p.title ?: issue.title,
+            comments = p.comments ?: issue.comments,
             pullRequest = nextPr,
         )
     }
@@ -221,6 +249,7 @@ object IssueLocalChanges {
         return pr.copy(
             state = p.state ?: pr.state,
             title = p.title ?: pr.title,
+            comments = p.comments ?: pr.comments,
             mergedAt = if (p.merged && pr.mergedAt == null) java.time.Instant.now().toString() else pr.mergedAt,
         )
     }

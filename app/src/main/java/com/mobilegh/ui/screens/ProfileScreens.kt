@@ -36,6 +36,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -67,6 +68,7 @@ import com.mobilegh.ui.components.readmeZoomViewport
 import com.mobilegh.ui.components.rememberReadmeZoom
 import com.mobilegh.ui.components.ImageViewer
 import com.mobilegh.data.GitHub
+import com.mobilegh.data.AccountExtras
 import com.mobilegh.data.PinnedRepo
 import com.mobilegh.data.ProjectOwnerKind
 import com.mobilegh.data.Session
@@ -74,6 +76,9 @@ import com.mobilegh.data.StargazerPage
 import com.mobilegh.data.User
 import com.mobilegh.data.UserStatus
 import com.mobilegh.data.UserStatusApi
+import com.mobilegh.data.canManageBlocks
+import com.mobilegh.data.canReadPackages
+import com.mobilegh.data.canReadProjects
 import com.mobilegh.data.RepoWrite
 import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.OnRepoChanged
@@ -310,6 +315,7 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
     val userStatus = rememberBrowseLoader("status:$login", RepoWrite.SOCIAL) { UserStatusApi.getStatus(login, isViewer = isSelf) }
     var showStatusDialog by remember { mutableStateOf(false) }
     val following = if (isSelf) null else rememberBrowseLoader("following:$login", RepoWrite.SOCIAL) { GitHub.isFollowing(login) }
+    val blockedState = if (isSelf) null else rememberBrowseLoader("blocked:$login", RepoWrite.SOCIAL) { AccountExtras.isBlocked(login) }
     val followBusy = retain("following-busy:$login") { mutableStateOf(false) }
     fun refreshProfile(fromPull: Boolean = false) {
         user.refresh(fromPull)
@@ -340,6 +346,15 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
             TranslationMoreMenu(
                 buildList {
                     add(MenuAction(tr("刷新")) { refreshProfile() })
+                    if (canReadPackages(Session.grantedScopes)) add(MenuAction(tr("软件包"), icon = R.drawable.oc_package) { nav.push(Screen.Packages(ProjectOwnerKind.User, login)) })
+                    if (canManageBlocks(Session.grantedScopes) && !isSelf && blockedState?.data != null) add(MenuAction(if (blockedState.data == true) tr("取消屏蔽") else tr("屏蔽此用户"), danger = blockedState.data == true) {
+                        entry.act({ ctx.toast(it) }) {
+                            val willBlock = blockedState.data != true
+                            if (willBlock) AccountExtras.block(login) else AccountExtras.unblock(login)
+                            blockedState.accept(willBlock)
+                            ctx.toast(if (willBlock) tr("已屏蔽用户") else tr("已取消屏蔽"))
+                        }
+                    })
                     addLinkActions(ctx, "https://github.com/$login")
                 },
             )
@@ -416,7 +431,7 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
                                 MenuRow(R.drawable.oc_code_square, "Gists", g.sponsors, count = u.publicGists) {
                                     nav.push(Screen.Gists(login))
                                 }
-                                MenuRow(R.drawable.oc_table, tr("项目"), g.success) {
+                                if (canReadProjects(Session.grantedScopes)) MenuRow(R.drawable.oc_table, tr("项目"), g.success) {
                                     nav.push(Screen.Projects(ProjectOwnerKind.User, login))
                                 }
                             }
@@ -547,6 +562,10 @@ private fun ProfileHeader(
             }
             u.email?.takeIf { it.isNotBlank() }?.let { IconText(R.drawable.oc_mail, it, g.accent, Modifier.clickable { ctx.copy(it) }, maxLines = wrap) }
             u.twitterUsername?.takeIf { it.isNotBlank() }?.let { IconText(R.drawable.oc_mention, it) }
+            u.pronouns?.takeIf { it.isNotBlank() }?.let { IconText(R.drawable.oc_person, it) }
+            u.socialAccounts.forEach { social ->
+                if (social.url.isNotBlank()) IconText(R.drawable.oc_link, social.provider.ifBlank { social.url }, g.accent, Modifier.clickable { openHtmlLink(ctx, nav, social.url, social.provider) })
+            }
         }
         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             val cell = Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
@@ -820,9 +839,13 @@ fun OrgScreen(login: String) {
     val g = Gh.c
     val nav = LocalNav.current
     val ctx = rememberCtx()
+    val scope = rememberCoroutineScope()
+    var showInvitations by remember { mutableStateOf(false) }
     val org = rememberBrowseLoader("org:$login", RepoWrite.REPOS) { GitHub.org(login, it) }
     val membership = rememberLoader("org-membership:$login") { GitHub.orgMembership(login) }
     val isAdmin = membership.data?.let { it.role.equals("admin", true) && it.state.equals("active", true) } == true
+    val publicMember = if (Session.login != null) rememberLoader("org-public-member:$login") { AccountExtras.isPublicMember(login, Session.login!!) } else null
+    val invitations = if (isAdmin) rememberLoader("org-invitations:$login") { AccountExtras.orgInvitations(login, it) } else null
     var sort by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
     val sorts = listOf("pushed" to tr("最近推送"), "updated" to tr("最近更新"), "full_name" to tr("名称"), "created" to tr("创建时间"))
     val apiSort = sorts[sort].first
@@ -837,9 +860,15 @@ fun OrgScreen(login: String) {
         actions = {
             MoreMenu(buildList {
                 if (isAdmin) add(MenuAction(tr("编辑组织信息")) { nav.push(Screen.EditOrg(login)) })
+                if (isAdmin) add(MenuAction(tr("组织邀请"), icon = R.drawable.oc_mail) { showInvitations = true })
+                if (publicMember?.data != null && Session.login != null) add(MenuAction(if (publicMember.data == true) tr("隐藏组织成员身份") else tr("公开组织成员身份")) {
+                    val makePublic = publicMember.data != true
+                    scope.launch { runCatching { if (makePublic) AccountExtras.publicizeMembership(login, Session.login!!) else AccountExtras.concealMembership(login, Session.login!!) }.onSuccess { publicMember.accept(makePublic) }.onFailure { ctx.toast(it.message ?: tr("操作失败")) } }
+                })
                 add(MenuAction(tr("团队"), icon = R.drawable.oc_people) { nav.push(Screen.OrgTeams(login)) })
                 add(MenuAction(tr("成员")) { nav.push(Screen.Users(UserKind.Members, login)) })
-                add(MenuAction(tr("项目")) { nav.push(Screen.Projects(ProjectOwnerKind.Org, login)) })
+                if (canReadProjects(Session.grantedScopes)) add(MenuAction(tr("项目")) { nav.push(Screen.Projects(ProjectOwnerKind.Org, login)) })
+                if (canReadPackages(Session.grantedScopes)) add(MenuAction(tr("软件包"), icon = R.drawable.oc_package) { nav.push(Screen.Packages(ProjectOwnerKind.Org, login)) })
                 addLinkActions(ctx, "https://github.com/orgs/$login")
             })
         },
@@ -885,7 +914,7 @@ fun OrgScreen(login: String) {
                 }
                 MenuGroup(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
                     MenuRow(R.drawable.oc_people, tr("团队"), g.accent) { nav.push(Screen.OrgTeams(login)) }
-                    MenuRow(R.drawable.oc_table, tr("项目"), g.success) { nav.push(Screen.Projects(ProjectOwnerKind.Org, login)) }
+                    if (canReadProjects(Session.grantedScopes)) MenuRow(R.drawable.oc_table, tr("项目"), g.success) { nav.push(Screen.Projects(ProjectOwnerKind.Org, login)) }
                 }
                 HDivider()
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -895,6 +924,19 @@ fun OrgScreen(login: String) {
                 HDivider()
             }
         }) { RepoItem(it, showOwner = false) }
+    }
+    if (showInvitations && isAdmin) GhDialog(tr("组织邀请"), { showInvitations = false }) {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            invitations?.data.orEmpty().forEach { invitation ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(invitation.login ?: invitation.email.orEmpty(), Modifier.weight(1f), color = g.fg)
+                    com.mobilegh.ui.components.OcButton(R.drawable.oc_x, {
+                        scope.launch { runCatching { AccountExtras.deleteOrgInvitation(login, invitation.id) }.onSuccess { invitations?.load(true) }.onFailure { ctx.toast(it.message ?: tr("操作失败")) } }
+                    }, description = tr("删除邀请"))
+                }
+            }
+            if (invitations?.data.orEmpty().isEmpty()) Text(tr("暂无待处理邀请"), color = g.fgMuted)
+        }
     }
 }
 

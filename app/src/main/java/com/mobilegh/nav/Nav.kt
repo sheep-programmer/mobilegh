@@ -97,6 +97,10 @@ sealed interface Screen {
     @Serializable data class Community(val owner: String, val name: String) : Screen
     @Serializable data class Deployments(val owner: String, val name: String) : Screen
     @Serializable data class SecurityAlerts(val owner: String, val name: String) : Screen
+    @Serializable data class SecurityAdvisories(val owner: String, val name: String) : Screen
+    @Serializable data class RepoWebhooks(val owner: String, val name: String) : Screen
+    @Serializable data class RepoDeployKeys(val owner: String, val name: String) : Screen
+    @Serializable data class RepoAutolinks(val owner: String, val name: String) : Screen
     /** 合并队列（网页 /owner/repo/queue） */
     @Serializable data class MergeQueue(val owner: String, val name: String) : Screen
     @Serializable data class BranchRules(val owner: String, val name: String, val ruleId: Long? = null) : Screen
@@ -106,6 +110,7 @@ sealed interface Screen {
     @Serializable data class RepoSettings(val owner: String, val name: String) : Screen
     /** 用户/组织/仓库的 Projects 列表；kind 为 Repo 时 login 是仓库 owner，name 是仓库名 */
     @Serializable data class Projects(val kind: ProjectOwnerKind, val login: String, val name: String = "", val number: Int? = null, val view: Int? = null) : Screen
+    @Serializable data class Packages(val ownerKind: ProjectOwnerKind, val login: String, val repo: String = "") : Screen
     @Serializable data class ProjectDetail(val id: String, val title: String) : Screen
     @Serializable data class Collaborators(val owner: String, val name: String) : Screen
     @Serializable data class Profile(val login: String) : Screen
@@ -139,6 +144,9 @@ sealed interface Screen {
     @Serializable data class Achievements(val login: String) : Screen
     @Serializable data object DeveloperKeys : Screen
     @Serializable data object Settings : Screen
+    @Serializable data object AccountEmails : Screen
+    @Serializable data object BlockedUsers : Screen
+    @Serializable data object InstalledApps : Screen
     @Serializable data object Logs : Screen
     /** 未发送的草稿列表 */
     @Serializable data object Drafts : Screen
@@ -173,7 +181,7 @@ sealed interface Screen {
     @Serializable data object CuratedLists : Screen
 }
 
-@Serializable enum class ActionsSettingsSection { General, Secrets, Variables, Runners, Caches }
+@Serializable enum class ActionsSettingsSection { General, Secrets, Variables, Runners, Caches, Environments }
 @Serializable enum class UserKind { Followers, Following, Stargazers, Watchers, Contributors, Members }
 @Serializable enum class RepoKind { User, Starred, Org, Forks }
 
@@ -376,6 +384,10 @@ internal fun repoHomeOf(screen: Screen): Screen.Repo? = when (screen) {
     is Screen.Community -> Screen.Repo(screen.owner, screen.name)
     is Screen.Deployments -> Screen.Repo(screen.owner, screen.name)
     is Screen.SecurityAlerts -> Screen.Repo(screen.owner, screen.name)
+    is Screen.SecurityAdvisories -> Screen.Repo(screen.owner, screen.name)
+    is Screen.RepoWebhooks -> Screen.Repo(screen.owner, screen.name)
+    is Screen.RepoDeployKeys -> Screen.Repo(screen.owner, screen.name)
+    is Screen.RepoAutolinks -> Screen.Repo(screen.owner, screen.name)
     is Screen.MergeQueue -> Screen.Repo(screen.owner, screen.name)
     is Screen.BranchRules -> Screen.Repo(screen.owner, screen.name)
     is Screen.Contributors -> Screen.Repo(screen.owner, screen.name)
@@ -385,6 +397,7 @@ internal fun repoHomeOf(screen: Screen): Screen.Repo? = when (screen) {
     is Screen.Codespaces -> if (screen.owner != null && screen.name != null) Screen.Repo(screen.owner, screen.name) else null
     is Screen.Collaborators -> Screen.Repo(screen.owner, screen.name)
     is Screen.Projects -> if (screen.kind == ProjectOwnerKind.Repo) Screen.Repo(screen.login, screen.name) else null
+    is Screen.Packages -> if (screen.ownerKind == ProjectOwnerKind.Repo && screen.repo.isNotBlank()) Screen.Repo(screen.login, screen.repo) else null
     is Screen.Users -> when (screen.kind) {
         UserKind.Stargazers, UserKind.Watchers, UserKind.Contributors ->
             if (screen.b.isNotEmpty()) Screen.Repo(screen.a, screen.b) else null

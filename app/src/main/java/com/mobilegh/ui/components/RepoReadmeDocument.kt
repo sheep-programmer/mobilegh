@@ -65,13 +65,14 @@ internal fun rememberRepoReadme(
             val result = withContext(Dispatchers.Default) {
                 val baseUrl = resolveBaseUrl(html)
                 val parsed = HtmlParser.parseCached(html, baseUrl)
-                val doc = RepoReadmeDocument(html, ref, baseUrl, parsed)
-                val headBlocks = doc.chunks.firstOrNull() ?: parsed.blocks
-                HtmlParser.extractImageUrls(headBlocks, limit = 16).forEach(com.mobilegh.data.ImageFetch::prefetch)
-                doc
+                RepoReadmeDocument(html, ref, baseUrl, parsed)
             }
             retained.value = result
             rendered = result
+            withContext(Dispatchers.Default) {
+                val headBlocks = result.chunks.firstOrNull() ?: result.parsed.blocks
+                HtmlParser.extractImageUrls(headBlocks, limit = 8).forEach(com.mobilegh.data.ImageFetch::prefetch)
+            }
         } else {
             retained.value = rendered
         }

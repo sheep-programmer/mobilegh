@@ -9,7 +9,7 @@ import kotlinx.serialization.json.put
 
 internal enum class FileReviewState { VIEWED, UNVIEWED, DISMISSED }
 
-internal data class ReviewProgress(val id: String, val head: String, val base: String, val states: Map<String, FileReviewState>) {
+internal data class ReviewProgress(val id: String, val head: String, val base: String, val states: Map<String, FileReviewState>, val nextCursor: String? = null) {
     fun matches(head: String, base: String) = this.head == head && this.base == base
     fun viewedFiles(files: List<CommitFile>) = files.mapNotNull { file ->
         file.sha?.takeIf { states[file.filename] == FileReviewState.VIEWED }?.let { file.filename to it }
@@ -26,12 +26,15 @@ internal object ReviewProgressApi {
 
     suspend fun read(
         owner: String, name: String, number: Int, generation: Int = Session.generation,
+        previous: ReviewProgress? = null, pageLimit: Int = Int.MAX_VALUE,
         send: suspend (String, Map<String, Any?>) -> JsonObject = ::request,
     ): ReviewProgress {
-        var cursor: String? = null
-        var initial: ReviewProgress? = null
-        val states = linkedMapOf<String, FileReviewState>()
+        var cursor = previous?.nextCursor
+        var initial = previous?.copy(states = emptyMap(), nextCursor = null)
+        val states = LinkedHashMap(previous?.states.orEmpty())
         val seenCursors = mutableSetOf<String>()
+        cursor?.let(seenCursors::add)
+        var pages = 0
         do {
             requireSession(generation)
             val pull = send(
@@ -63,9 +66,10 @@ internal object ReviewProgressApi {
                 "false" -> null
                 else -> unavailable()
             }
-        } while (cursor != null)
+            pages++
+        } while (cursor != null && pages < pageLimit)
         requireSession(generation)
-        return initial.copy(states = states)
+        return initial.copy(states = states, nextCursor = cursor)
     }
 
     suspend fun setViewed(

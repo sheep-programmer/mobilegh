@@ -68,6 +68,13 @@ import com.mobilegh.data.IssueQuery
 import com.mobilegh.data.IssueSort
 import com.mobilegh.data.IssueStateFilter
 import com.mobilegh.data.ReviewFilter
+import com.mobilegh.data.CONTENT_LANGUAGES
+import com.mobilegh.data.contentLanguageName
+import com.mobilegh.data.matchesContentLanguage
+import com.mobilegh.data.SEARCH_LANGUAGES
+import com.mobilegh.nav.PagerPage
+import com.mobilegh.nav.searchHasNextPage
+import com.mobilegh.ui.components.InlineError
 import com.mobilegh.data.SAVED_SEARCH_ICONS
 import com.mobilegh.data.Session
 import com.mobilegh.nav.LocalEntry
@@ -93,6 +100,7 @@ import com.mobilegh.ui.components.PagedList
 import com.mobilegh.ui.components.PullItem
 import com.mobilegh.ui.components.Segmented
 import com.mobilegh.ui.components.SectionActionChip
+import com.mobilegh.ui.components.groupItem
 import com.mobilegh.ui.components.rememberTick
 import com.mobilegh.ui.components.menuScrollbar
 import com.mobilegh.ui.theme.Gh
@@ -141,6 +149,7 @@ fun IssueFilterBar(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Str
     val g = Gh.c
     var input by rememberSaveable { mutableStateOf(query.text) }
     var dialog by remember { mutableStateOf<FilterDialog?>(null) }
+    var customLanguage by remember { mutableStateOf(false) }
     val noun = if (query.pulls) "Pull Request" else "Issue"
     val latest by rememberUpdatedState(query)
     val change by rememberUpdatedState(onChange)
@@ -220,6 +229,20 @@ fun IssueFilterBar(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Str
                 ) { dialog = FilterDialog.IssueType }
             }
             if (query.pulls) {
+                val local = query.repo != null
+                val languages = if (local) CONTENT_LANGUAGES else SEARCH_LANGUAGES
+                fun label(value: String) = if (local) contentLanguageName(value) else value
+                val custom = !local && query.language != null && query.language !in languages
+                FilterMenuChip(
+                    label = query.language?.let { trf("语言：{0}", label(it)) } ?: tr("语言"),
+                    description = if (local) tr("内容语言") else tr("编程语言"),
+                    selected = query.language != null,
+                    selectedIndex = if (custom) languages.size + 1 else languages.indexOf(query.language) + 1,
+                    options = listOf(tr("不限")) + languages.map(::label) + if (local) emptyList() else listOf(tr("自定义语言…")),
+                ) { index ->
+                    if (index > languages.size) customLanguage = true
+                    else onChange(query.copy(language = languages.getOrNull(index - 1)))
+                }
                 val reviews = listOf<ReviewFilter?>(null) + ReviewFilter.entries
                 FilterMenuChip(
                     label = query.review?.label ?: tr("评审状态"),
@@ -241,6 +264,15 @@ fun IssueFilterBar(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: Str
         }
         ActiveFilters(query, onChange)
         HDivider()
+    }
+
+    if (customLanguage) {
+        var language by remember { mutableStateOf(query.language.orEmpty()) }
+        val next = query.copy(language = language).normalized()
+        GhDialog(tr("编程语言"), { customLanguage = false }, confirmEnabled = next.language != null, onConfirm = {
+            customLanguage = false
+            onChange(next)
+        }) { GhField(language, { language = it }, tr("语言")) }
     }
 
     if (owner != null && name != null) when (dialog) {
@@ -395,11 +427,12 @@ private fun ActiveFilters(query: IssueQuery, onChange: (IssueQuery) -> Unit) {
 @Composable
 internal fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: String?, name: String?, batch: IssueBatchSelection? = null) {
     val nav = LocalNav.current
-    val q = query.normalized()
+    val q = remember(query) { query.normalized() }
+    val queryKey = remember(q) { q.key() }
     val batchRepo = if (owner != null && name != null) "$owner/$name" else null
     val group = if (owner != null && name != null) repoGroup(owner, name, RepoWrite.ISSUES) else RepoWrite.ISSUES
     val noun = if (q.pulls) "Pull Request" else "Issue"
-    val filtered = q.hasFilters
+    val filtered = remember(q) { q.hasFilters }
     val empty = when {
         filtered -> trf("没有符合筛选条件的 {0}", noun)
         q.involves == Involvement.Created -> trf("没有你创建的 {0}", noun)
@@ -419,24 +452,53 @@ internal fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, own
         nav.push(Screen.IssueDetail(repo.substringBefore('/'), repo.substringAfter('/'), issue.number, issue.pullRequest != null))
     }
     val snackbar = retain("issue-results:snackbar") { SnackbarHostState() }
-    val listState = rememberLazyListState()
+    val listState = androidx.compose.runtime.key(queryKey) { rememberLazyListState() }
     Box(Modifier.fillMaxSize()) {
     when {
         q.needsSearch -> {
-            val pager = rememberBrowsePager("search:${q.key()}", group) { p, f -> GitHub.searchIssues(q.searchQuery(), p, q.sort.field, q.sort.order, f).items }
-            // 新建、关闭、评论等写入后列表自动静默刷新，不用手动下拉（跨仓库的列表监听任意仓库的变化）
-            OnRepoChanged(owner ?: RepoWrite.ANY, name ?: RepoWrite.ANY, RepoWrite.ISSUES) {
-                if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
+            // Independent loaders keep a direct hit available even if Search is throttled or not indexed yet.
+            val number = q.exactNumber()
+            val direct = if (owner != null && name != null && number != null) {
+                rememberBrowseLoader("exact:$number", group, "issue:$number") { force -> GitHub.issue(owner, name, number, force) }
+            } else null
+            val exact = direct?.data?.let { IssueLocalChanges.apply(it, owner, name) }
+            LaunchedEffect(exact?.id) {
+                if (exact != null) listState.requestScrollToItem(0)
             }
+            val pager = rememberBrowsePager("search:$queryKey", group, fetchPage = { page, force ->
+                val result = GitHub.searchIssues(q.searchQuery(), page, q.sort.field, q.sort.order, force)
+                val hits = if (q.contentLanguage == null) result.items else result.items.filter {
+                    matchesContentLanguage(it.title, it.body, q.contentLanguage)
+                }
+                PagerPage(hits, hasMore = searchHasNextPage(page, GitHub.PER, result.totalCount))
+            })
+            TopUpLanguageResults(pager, q.contentLanguage)
+            ObserveIssueWrites(owner, name, queryKey, pager) { direct?.refreshSilently() }
             val close = rememberListCloser(pager, snackbar, key = { it.id }, message = { trf("已关闭 #{0}", it.number) }) { issue ->
                 closeFromAnywhere(issue, owner, name)
             }
             PagedList(
                 pager, state = listState, empty = empty, emptyIcon = emptyIcon, emptyAction = emptyAction, onEmptyAction = clear,
-                itemFilter = { issueMatchesStateFilter(IssueLocalChanges.apply(it, owner, name).state, q.state) &&
+                autoLoad = q.contentLanguage == null,
+                onRefresh = { direct?.refresh() },
+                hasHeaderResults = exact != null || direct?.loading == true,
+                itemFilter = { it.id != exact?.id && issueMatchesStateFilter(IssueLocalChanges.apply(it, owner, name).state, q.state) &&
                     (batch == null || BatchTarget.fromSearch(it, batchRepo, q.pulls) != null) },
                 itemKey = { it.id },
                 header = {
+                    if (exact != null) item(key = "exact", contentType = "exact") {
+                        Text(tr("精确匹配"), Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 6.dp), color = Gh.c.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        val target = BatchTarget.fromSearch(exact, batchRepo, q.pulls)
+                        Column(Modifier.groupItem(first = true, last = true, Gh.c.border, Gh.c.canvas)) {
+                            if (batch != null && target != null) IssueBatchRow(batch, target, exact.title)
+                            else IssueItem(exact) { openIssue(exact) }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    } else if (direct?.loading == true) item(key = "exact-loading") {
+                        com.mobilegh.ui.components.Loading(Modifier.fillMaxWidth().height(48.dp))
+                    } else if (direct?.error != null && direct.httpErrorCode != 404) item(key = "exact-error") {
+                        InlineError(direct.error.orEmpty(), Modifier.padding(16.dp)) { direct.refresh() }
+                    }
                     if (batch != null) item(key = "batch") {
                         BatchSelectLoaded(batch, q.state, pager.items.asSequence().mapNotNull {
                             BatchTarget.fromSearch(IssueLocalChanges.apply(it, owner, name), batchRepo, q.pulls)
@@ -455,16 +517,19 @@ internal fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, own
         owner == null || name == null -> {}
         q.pulls -> {
             val sort = if (q.sort == IssueSort.Updated) "updated" else "created"
-            val pager = rememberBrowsePager("pulls:${q.key()}", group) { p, f -> GitHub.pulls(owner, name, q.state.api, p, f, sort, q.sort.order ?: "desc") }
-            // 新建、关闭、评论等写入后列表自动静默刷新，不用手动下拉（跨仓库的列表监听任意仓库的变化）
-            OnRepoChanged(owner, name, RepoWrite.ISSUES) {
-                if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
-            }
+            val pager = rememberBrowsePager("pulls:$queryKey", group, fetchPage = { page, force ->
+                val raw = GitHub.pulls(owner, name, q.state.api, page, force, sort, q.sort.order ?: "desc")
+                val hits = if (q.contentLanguage == null) raw else raw.filter { matchesContentLanguage(it.title, it.body, q.contentLanguage) }
+                PagerPage(hits, hasMore = raw.size >= GitHub.PER)
+            })
+            TopUpLanguageResults(pager, q.contentLanguage)
+            ObserveIssueWrites(owner, name, queryKey, pager)
             val close = rememberListCloser(pager, snackbar, key = { it.id }, message = { trf("已关闭 #{0}", it.number) }) { pr ->
                 GitHub.setPullState(owner, name, pr.number, false)
             }
             PagedList(
                 pager, state = listState, empty = empty, emptyIcon = emptyIcon, emptyAction = emptyAction, onEmptyAction = clear,
+                autoLoad = q.contentLanguage == null,
                 itemFilter = { issueMatchesStateFilter(IssueLocalChanges.apply(it, owner, name).state, q.state) },
                 itemKey = { it.id },
                 header = {
@@ -485,20 +550,24 @@ internal fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, own
             }
         }
         else -> {
-            val pager = rememberBrowsePager("issues:${q.key()}", group) { p, f -> GitHub.issues(owner, name, q.state.api, p, f, q.sort.field ?: "created", q.sort.order ?: "desc") }
-            // 新建、关闭、评论等写入后列表自动静默刷新，不用手动下拉（跨仓库的列表监听任意仓库的变化）
-            OnRepoChanged(owner, name, RepoWrite.ISSUES) {
-                if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
-            }
+            val pager = rememberBrowsePager("issues:$queryKey", group) { p, f -> GitHub.issues(owner, name, q.state.api, p, f, q.sort.field ?: "created", q.sort.order ?: "desc") }
+            ObserveIssueWrites(owner, name, queryKey, pager)
             val close = rememberListCloser(pager, snackbar, key = { it.id }, message = { trf("已关闭 #{0}", it.number) }) { issue ->
                 GitHub.setIssueState(owner, name, issue.number, false)
             }
             // 与网页版一致：仓库置顶的 Issue（最多 3 个）显示在列表最上面；读取失败时不显示
             val pinned = rememberBrowseLoader("pinned-issues", group) { GitHub.pinnedIssues(owner, name) }
             OnRepoChanged(owner, name, RepoWrite.ISSUES) { pinned.refreshSilently() }
+            val recent = if (q.sort == IssueSort.Newest || q.sort == IssueSort.Updated) {
+                IssueLocalChanges.recentIssues(owner, name).filterNot { issue -> pager.items.any { it.id == issue.id } }
+            } else emptyList()
+            LaunchedEffect(recent.firstOrNull()?.id) {
+                if (recent.isNotEmpty()) listState.requestScrollToItem(0)
+            }
             val pins = pinned.data.orEmpty().takeIf { !q.hasFilters && q.state != IssueStateFilter.Closed }.orEmpty()
             PagedList(
                 pager, state = listState, empty = empty, emptyIcon = emptyIcon, emptyAction = emptyAction, onEmptyAction = clear,
+                leadingItems = recent,
                 itemFilter = { it.pullRequest == null && issueMatchesStateFilter(IssueLocalChanges.apply(it, owner, name).state, q.state) },
                 itemKey = { it.id },
                 header = {
@@ -520,6 +589,32 @@ internal fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, own
         }
     }
     SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp))
+    }
+}
+
+@Composable
+private fun ObserveIssueWrites(owner: String?, name: String?, queryKey: String, pager: Pager<*>, refreshExtra: () -> Unit = {}) {
+    val entry = LocalEntry.current
+    val nav = LocalNav.current
+    androidx.compose.runtime.key(queryKey) {
+        OnRepoChanged(owner ?: RepoWrite.ANY, name ?: RepoWrite.ANY, RepoWrite.ISSUES, canRefresh = {
+            nav.top === entry && !pager.loading && !pager.silentRefreshing
+        }) {
+            refreshExtra()
+            if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
+        }
+    }
+}
+
+/** Stop after two extra pages even if the filter has no hits. Further reads require a tap. */
+@Composable
+private fun TopUpLanguageResults(pager: Pager<*>, language: String?) {
+    if (language == null) return
+    LaunchedEffect(pager, pager.successVersion, pager.loadedOnce, pager.silentRefreshing) {
+        if (pager.loadedOnce && pager.committedPages in 1..2 && pager.items.size < 10 && pager.error == null) {
+            delay(300)
+            if (pager.canLoadMore && pager.error == null) pager.loadMore()
+        }
     }
 }
 

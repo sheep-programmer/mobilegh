@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -57,6 +58,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.data.GitHub
+import com.mobilegh.data.GitLfs
+import com.mobilegh.data.LfsDownloadAction
+import com.mobilegh.data.LfsPointer
 import com.mobilegh.data.Branch
 import com.mobilegh.data.Repo
 import com.mobilegh.data.canRenameBranch
@@ -123,6 +127,9 @@ import com.mobilegh.ui.screens.rememberEntryScrollState
 import com.mobilegh.ui.components.share
 import com.mobilegh.ui.components.syntaxColors
 import com.mobilegh.ui.components.MdText
+import com.mobilegh.ui.screens.RichFileFormat
+import com.mobilegh.ui.screens.RichFilePreview
+import com.mobilegh.ui.screens.classifyFileFormat
 import com.mobilegh.ui.theme.Gh
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trc
@@ -130,8 +137,13 @@ import com.mobilegh.i18n.trf
 
 internal val IMAGE_EXT = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif")
 private val MARKDOWN_EXT = setOf("md", "markdown", "mdown", "mkd")
-private val MD_EXT = MARKDOWN_EXT + setOf("rst", "adoc", "asciidoc", "org", "textile")
-private val BINARY_EXT = setOf("zip", "jar", "apk", "aab", "so", "dll", "exe", "bin", "pdf", "gz", "tgz", "xz", "7z", "rar", "woff", "woff2", "ttf", "otf", "mp3", "mp4", "mov", "class", "dex", "keystore", "jks", "psd", "o", "a", "dylib")
+private val MD_EXT = MARKDOWN_EXT + setOf("rst", "adoc", "asciidoc", "org", "textile", "mdx", "mediawiki", "rdoc", "pod", "creole")
+private val PDF_EXT = setOf("pdf")
+private val VIDEO_EXT = setOf("mp4", "webm", "mov", "m4v", "mkv")
+private val AUDIO_EXT = setOf("mp3", "wav", "m4a", "ogg", "flac", "aac")
+private val ARCHIVE_EXT = setOf("zip", "jar", "apk", "aab")
+private val RICH_EXT = PDF_EXT + VIDEO_EXT + AUDIO_EXT + ARCHIVE_EXT + setOf("geojson", "topojson", "stl", "mmd", "mermaid", "html", "htm", "json", "jsonc", "diff", "patch")
+private val BINARY_EXT = setOf("so", "dll", "exe", "bin", "gz", "tgz", "xz", "7z", "rar", "woff", "woff2", "ttf", "otf", "class", "dex", "keystore", "jks", "psd", "o", "a", "dylib")
 
 internal fun ext(path: String) = path.substringAfterLast('/').substringAfterLast('.', "").lowercase()
 
@@ -482,7 +494,12 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
 private sealed interface FileBody {
     data class Code(val text: String, val lines: List<AnnotatedString>) : FileBody
     data class Html(val html: String, val raw: String) : FileBody
-    data object Image : FileBody
+    data class Image(val pointer: LfsPointer? = null) : FileBody
+    data class Lfs(val pointer: LfsPointer, val source: String, val image: Boolean = false) : FileBody
+    data class Table(val text: String, val rows: List<List<String>>, val delimiter: Char) : FileBody
+    data class Notebook(val text: String, val cells: List<NotebookCell>) : FileBody
+    data class Svg(val text: String) : FileBody
+    data class Rich(val text: String, val format: RichFileFormat) : FileBody
     data object Binary : FileBody
 }
 
@@ -499,6 +516,11 @@ internal fun refMatches(name: String, query: String): Boolean {
 /** 某一行的永久链接（用于长按行号复制），锚点格式与 GitHub 网页一致。 */
 internal fun blobPermalink(owner: String, name: String, ref: String?, path: String, line: Int): String =
     "https://github.com/$owner/$name/blob/${ref ?: "HEAD"}/${com.mobilegh.data.Api.encodePath(path)}#L$line"
+
+internal fun immutableBlobPermalink(owner: String, name: String, sha: String, path: String, lines: IntRange? = null): String {
+    val anchor = lines?.let { "#L${it.first}" + if (it.last != it.first) "-L${it.last}" else "" }.orEmpty()
+    return "https://github.com/$owner/$name/blob/$sha/${com.mobilegh.data.Api.encodePath(path)}$anchor"
+}
 
 @Composable
 fun FileViewScreen(owner: String, name: String, path: String, ref: String?, lines: IntRange? = null) {
@@ -522,7 +544,12 @@ private fun FileViewContent(owner: String, name: String, path: String, ref: Stri
     val group = repoGroup(owner, name)
     val body = retain("file:$positionKey:${g.dark}") { entry ->
         fun render(text: String): FileBody = when {
+            e == "csv" -> FileBody.Table(text, parseCsv(text), ',')
+            e == "tsv" -> FileBody.Table(text, parseTsv(text), '\t')
+            e == "ipynb" -> FileBody.Notebook(text, parseNotebook(text))
+            e == "svg" -> FileBody.Svg(text)
             e in MD_EXT -> FileBody.Html(text, "")
+            e in RICH_EXT -> FileBody.Rich(text, classifyFileFormat(path))
             text.take(8000).contains('\u0000') -> FileBody.Binary
             else -> FileBody.Code(text, highlightLines(text, path, sc))
         }
@@ -530,22 +557,30 @@ private fun FileViewContent(owner: String, name: String, path: String, ref: Stri
             val text = when (file) {
                 is FileBody.Code -> file.text
                 is FileBody.Html -> file.html
+                is FileBody.Lfs -> file.source
+                is FileBody.Rich -> file.text
                 else -> "\u0000"
             }
             Api.plain.encodeToString(text)
         }, { render(Api.plain.decodeFromString<String>(it)) })
-        val slot = if (e in IMAGE_EXT || e in BINARY_EXT) null
+        val slot = if (e in IMAGE_EXT || e in BINARY_EXT || e in RICH_EXT || e in setOf("csv", "tsv", "ipynb", "svg")) null
             else BrowseCache.slot(group, browseKey("file", ref, path, g.dark), codec)
         Loader(entry.scope) { force ->
             when {
-                e in IMAGE_EXT -> FileBody.Image
-                e in BINARY_EXT -> FileBody.Binary
-                e in MD_EXT -> render(GitHub.fileHtml(owner, name, path, ref, force))
-                else -> render(GitHub.fileRaw(owner, name, path, ref, force))
+                e in IMAGE_EXT -> FileBody.Image(GitLfs.parsePointer(GitHub.fileRawPrefix(owner, name, path, ref, force)))
+                e in (PDF_EXT + VIDEO_EXT + AUDIO_EXT + ARCHIVE_EXT + setOf("stl")) ->
+                    FileBody.Rich("", classifyFileFormat(path))
+                else -> {
+                    val text = if (e in MD_EXT) GitHub.fileHtml(owner, name, path, ref, force)
+                    else GitHub.fileRaw(owner, name, path, ref, force)
+                    val pointer = GitLfs.parsePointer(text)
+                    if (pointer != null) FileBody.Lfs(pointer, text, image = false) else if (e in BINARY_EXT) FileBody.Binary else render(text)
+                }
             }
         }.cached(slot).also { it.load() }
     }
     var mdSource by rememberSaveable { mutableStateOf(false) }
+    var richRaw by rememberSaveable { mutableStateOf(false) }
     // 当前高亮并滚动到的行：来自链接里的 #L 锚点，或「跳到行」；每次定位都是新对象
     var focus by remember(lines) { mutableStateOf(lines?.let { LineFocus(it) }) }
     var jumpOpen by remember { mutableStateOf(false) }
@@ -582,6 +617,7 @@ private fun FileViewContent(owner: String, name: String, path: String, ref: Stri
     if (deleting) DeleteFileDialog(owner, name, path, ref) { deleting = false }
     val fileName = path.substringAfterLast('/')
     val downloadRef = ref ?: repo.data?.defaultBranch ?: "HEAD"
+    val richRawUrl = "https://raw.githubusercontent.com/$owner/$name/$downloadRef/${com.mobilegh.data.Api.encodePath(path)}"
     val downloadPrivate = repo.data?.isPrivate != false || repo.data?.visibility == "internal" ||
         (repo.successVersion == 0 && Net.visibilityPending(owner, name))
     // 可见性未知时不能猜成公开，否则私有文件地址会被送给公共镜像且不带凭据。
@@ -598,6 +634,10 @@ private fun FileViewContent(owner: String, name: String, path: String, ref: Stri
         actions = {
             val b = body.data
             val editable = canPush && ((b is FileBody.Code && b.text.length <= RepoWrite.MAX_EDIT_BYTES) || b is FileBody.Html)
+
+            if (b is FileBody.Table || b is FileBody.Notebook || b is FileBody.Svg || b is FileBody.Rich) {
+                OcButton(if (richRaw) R.drawable.oc_book else R.drawable.oc_code, { richRaw = !richRaw }, tint = if (richRaw) g.accent else g.fg, description = if (richRaw) tr("查看预览") else tr("查看源码"))
+            }
 
             // 1. 搜索按钮（代码与 Markdown 源码/渲染均支持全文检索）
             if (b is FileBody.Code || b is FileBody.Html) {
@@ -812,7 +852,26 @@ private fun FileViewContent(owner: String, name: String, path: String, ref: Stri
                         }
                     }
                 }
-                FileBody.Image -> ZoomImage(rawUrl, Modifier.fillMaxSize())
+                is FileBody.Image -> {
+                    if (b.pointer == null) ZoomImage(rawUrl, Modifier.fillMaxSize())
+                    else LfsImagePreview(owner, name, b.pointer, rawUrl, Modifier.fillMaxSize())
+                }
+                is FileBody.Lfs -> LfsPointerCard(owner, name, fileName, b.pointer, b.source, downloadReady, Modifier.fillMaxSize())
+                is FileBody.Svg -> if (richRaw) CodeView(highlightLines(b.text, path, sc), Session.codeWrap, showLineNumbers = false) else ZoomImage(rawUrl, Modifier.fillMaxSize())
+                is FileBody.Table -> if (richRaw) CodeView(highlightLines(b.text, path, sc), Session.codeWrap, showLineNumbers = false) else TablePreview(b.rows)
+                is FileBody.Notebook -> if (richRaw) CodeView(highlightLines(b.text, path, sc), Session.codeWrap, showLineNumbers = false) else NotebookPreview(b.cells)
+                is FileBody.Rich -> if (richRaw) CodeView(highlightLines(b.text, path, sc), Session.codeWrap, showLineNumbers = false)
+                else RichFilePreview(
+                    format = b.format,
+                    source = b.text,
+                    modifier = Modifier.fillMaxSize(),
+                    rawUrl = richRawUrl,
+                    isPrivate = downloadPrivate,
+                    onDownload = {
+                        ctx.downloadFile(repoFileDownloadUrl(owner, name, downloadRef, path, downloadPrivate), fileName, downloadPrivate)
+                    },
+                    loadBytes = { maxBytes -> GitHub.fileRawBytes(owner, name, path, downloadRef, maxBytes) },
+                )
                 FileBody.Binary -> Column(Modifier.fillMaxSize().verticalScrollWithBar()) {
                     EmptyState(tr("二进制文件，无法预览"), R.drawable.oc_file)
                     GhButton(
@@ -836,6 +895,50 @@ private fun FileViewContent(owner: String, name: String, path: String, ref: Stri
         CodeOutlineDialog(path = path, text = codeText, onDismiss = { outlineOpen = false }) { line ->
             focus = LineFocus(line..line)
             outlineOpen = false
+        }
+    }
+}
+
+@Composable
+private fun LfsImagePreview(owner: String, name: String, pointer: LfsPointer, fallback: String, modifier: Modifier) {
+    var action by remember(pointer) { mutableStateOf<LfsDownloadAction?>(null) }
+    LaunchedEffect(pointer) { action = runCatching { GitLfs.resolveDownload(owner, name, pointer) }.getOrNull() }
+    val href = action?.href
+    if (href == null) {
+        Loading(modifier)
+    } else {
+        // The signed URL is already scoped by GitHub. ImageFetch never receives
+        // the GitHub token, so object storage cannot learn the account token.
+        ZoomImage(href, modifier)
+    }
+}
+
+@Composable
+private fun LfsPointerCard(
+    owner: String,
+    name: String,
+    filename: String,
+    pointer: LfsPointer,
+    source: String,
+    downloadReady: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    var showPointer by rememberSaveable { mutableStateOf(false) }
+    var action by remember(pointer) { mutableStateOf<LfsDownloadAction?>(null) }
+    LaunchedEffect(pointer) { action = runCatching { GitLfs.resolveDownload(owner, name, pointer) }.getOrNull() }
+    val ctx = rememberCtx()
+    Column(modifier.verticalScrollWithBar().padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(tr("Git LFS 文件"), fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Gh.c.fg)
+        Text(filename, color = Gh.c.fgMuted)
+        Text(trf("大小：{0}", fmtSize(pointer.size)), color = Gh.c.fgMuted)
+        Text(trf("SHA-256：{0}", pointer.oid), color = Gh.c.fgMuted, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+        GhButton(if (showPointer) tr("隐藏指针原文") else tr("查看指针原文"), Modifier.fillMaxWidth()) { showPointer = !showPointer }
+        if (showPointer) Text(source, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Gh.c.fgMuted)
+        Text(tr("下载按钮会使用 GitHub 返回的 LFS 签名地址。"), color = Gh.c.fgMuted, fontSize = 12.sp)
+        // A pointer itself is safe to download even if the object resolution is
+        // unavailable. The real-object action is resolved on image preview.
+        GhButton(tr("下载原文件"), Modifier.fillMaxWidth(), enabled = downloadReady && action != null, icon = R.drawable.oc_download) {
+            action?.href?.let { ctx.downloadFile(it, filename, false) }
         }
     }
 }

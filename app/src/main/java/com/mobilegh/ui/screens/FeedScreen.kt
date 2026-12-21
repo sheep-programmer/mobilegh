@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.data.Event
 import com.mobilegh.data.GitHub
+import com.mobilegh.data.ImageFetch
 import com.mobilegh.data.Session
 import com.mobilegh.i18n.I18n
 import com.mobilegh.i18n.tr
@@ -169,6 +170,8 @@ internal fun FeedList(
 ) {
     val indexing = feed.items.toList() != index.source
     val rows = index[category]
+    val avatarUrls = remember(rows) { rows.mapNotNull { it.event.actor.avatarUrl.takeIf(String::isNotBlank) }.distinct() }
+    LaunchedEffect(avatarUrls) { ImageFetch.prefetchAvatars(avatarUrls) }
     val filtered = category != EventCat.All
     if (!filtered && rows.isNotEmpty() && !indexing) {
         LaunchedEffect(feed, state, index) {

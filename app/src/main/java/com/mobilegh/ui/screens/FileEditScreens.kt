@@ -50,6 +50,7 @@ import com.mobilegh.data.CodeReading
 import com.mobilegh.data.Content
 import com.mobilegh.data.DraftValue
 import com.mobilegh.data.GitHub
+import com.mobilegh.data.pullRequestTemplatePaths
 import com.mobilegh.data.Repo
 import com.mobilegh.data.RepoWrite
 import com.mobilegh.data.Session
@@ -500,11 +501,22 @@ fun NewPullScreen(owner: String, name: String, head: String, base: String, title
     val draft = rememberDraft("new-pull:${owner.lowercase()}/${name.lowercase()}:$head")
     var prTitle by rememberSaveable { mutableStateOf(draft.initial.title.ifBlank { title }) }
     var prBody by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(draft.initial.body.ifBlank { body })) }
+    var bodyTouched by rememberSaveable { mutableStateOf(draft.initial.body.isNotBlank() || body.isNotBlank()) }
     var into by rememberSaveable { mutableStateOf(base) }
     var asDraft by rememberSaveable { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(owner, name) {
+        if (!bodyTouched && prBody.text.isBlank()) {
+            for (candidate in pullRequestTemplatePaths) {
+                val template = runCatching { GitHub.fileRaw(owner, name, candidate, base, false) }.getOrNull()
+                    ?.takeIf { it.isNotBlank() } ?: continue
+                if (!bodyTouched && prBody.text.isBlank()) prBody = TextFieldValue(template)
+                break
+            }
+        }
+    }
     Page(tr("创建拉取请求"), subtitle = "$owner/$name") { pad ->
         // 底部栏已经垫到键盘上方：先扣掉 pad 再补剩余的键盘高度，避免重复留白
         Column(Modifier.padding(pad).consumeWindowInsets(pad).imePadding().verticalScrollWithBar().padding(vertical = 16.dp)) {
@@ -528,7 +540,7 @@ fun NewPullScreen(owner: String, name: String, head: String, base: String, title
             Spacer(Modifier.height(12.dp))
             GhField(prTitle, { prTitle = it }, tr("标题"))
             Spacer(Modifier.height(12.dp))
-            MarkdownEditor(prBody, { prBody = it }, placeholder = tr("描述（支持 Markdown）"), contextRepo = "$owner/$name", minLines = 6)
+            MarkdownEditor(prBody, { bodyTouched = true; prBody = it }, placeholder = tr("描述（支持 Markdown）"), contextRepo = "$owner/$name", minLines = 6)
             DraftBinding(draft, DraftValue(prTitle, prBody.text))
           }
             Spacer(Modifier.height(4.dp))

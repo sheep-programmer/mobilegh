@@ -38,6 +38,8 @@ import com.mobilegh.data.StarListAccount
 import com.mobilegh.data.UserLists
 import com.mobilegh.data.UserListsClient
 import com.mobilegh.data.UserStatusApi
+import com.mobilegh.data.canReadProjects
+import com.mobilegh.data.canUseCodespaces
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import com.mobilegh.nav.LocalNav
@@ -174,7 +176,7 @@ fun HomeScreen() {
                 state = state,
                 contentPadding = PaddingValues(bottom = 32.dp),
             ) {
-                item(key = "invitations") {
+                item(key = "invitations", contentType = "invitations") {
                     AnimatedContent(
                         targetState = invitationCount,
                         contentKey = { it != null },
@@ -183,7 +185,7 @@ fun HomeScreen() {
                         if (count != null) HomeInviteBanner(count) { nav.push(Screen.Invitations) }
                     }
                 }
-                item(key = "work") {
+                item(key = "work", contentType = "work") {
                     HomeSectionHeader(tr("我的工作")) {
                         SectionActionChip(tr("仓库订阅")) { nav.push(Screen.WatchedRepositories) }
                         SectionActionChip(tr("编辑"), tooltip = tr("自定义快捷入口")) {
@@ -192,7 +194,7 @@ fun HomeScreen() {
                     }
                     HomeWorkGrid(login, workLayout, invitationCount)
                 }
-                item(key = "favorites-header") {
+                item(key = "favorites-header", contentType = "favorites-header") {
                     HomeSectionHeader(tr("收藏夹")) {
                         SectionActionChip(tr("同步"), tooltip = tr("同步 GitHub 置顶仓库"), enabled = !syncingPinned) {
                             syncPinned(addIfEmpty = false)
@@ -208,7 +210,7 @@ fun HomeScreen() {
                         }
                     }
                 }
-                item(key = "favorites") {
+                item(key = "favorites", contentType = "favorites") {
                     if (layout.favorites.isEmpty()) {
                         EmptyHomeFavorites(
                             syncing = syncingPinned,
@@ -237,7 +239,7 @@ fun HomeScreen() {
                     }
                 }
 
-                item(key = "star-lists") {
+                item(key = "star-lists", contentType = "star-lists") {
                     HomeStarListsSection(
                         catalog = lists.data?.takeUnless { it.isEmpty() && lists.loading },
                         error = lists.error,
@@ -336,8 +338,10 @@ internal fun HomeWorkGrid(login: String, layout: HomeLayout, invitationCount: In
     )
     val shortcuts = arrangedShortcuts(layout, builtins) { nav.push(savedSearchScreen(it.query)) }
     val displayed = shortcuts.filterNot { shortcut ->
-        (shortcut.id == BuiltinShortcut.Favorites.id || shortcut.id == BuiltinShortcut.Lists.id) &&
-            layout.shortcuts?.any { it.id == shortcut.id && it.visible } != true
+        ((shortcut.id == BuiltinShortcut.Favorites.id || shortcut.id == BuiltinShortcut.Lists.id) &&
+            layout.shortcuts?.any { it.id == shortcut.id && it.visible } != true) ||
+            (shortcut.id == BuiltinShortcut.Projects.id && !canReadProjects(Session.grantedScopes)) ||
+            (shortcut.id == BuiltinShortcut.Codespaces.id && !canUseCodespaces(Session.grantedScopes))
     }
     if (displayed.isEmpty()) {
         Text(
@@ -534,7 +538,7 @@ private fun HomeNewIssueRepoPicker(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp).homeCard(),
                     state = key(trimmed) { rememberLazyListState() },
                 ) {
-                    itemsIndexed(shown, key = { _, repo -> "${repo.first}/${repo.second}" }) { index, (owner, name) ->
+                    itemsIndexed(shown, contentType = { _, _ -> "repo" }, key = { _, repo -> "${repo.first}/${repo.second}" }) { index, (owner, name) ->
                         if (index > 0) HDivider(Modifier.padding(start = 40.dp))
                         Row(
                             Modifier.fillMaxWidth()

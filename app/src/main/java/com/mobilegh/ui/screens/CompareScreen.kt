@@ -52,6 +52,7 @@ import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.Chips
 import com.mobilegh.ui.components.DiffModeToggle
 import com.mobilegh.ui.components.GhDialog
+import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.GhField
 import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.LoadBox
@@ -85,6 +86,7 @@ fun CompareScreen(owner: String, name: String, initialBase: String = "HEAD~1", i
     var base by rememberSaveable { mutableStateOf(initialBase) }
     var head by rememberSaveable { mutableStateOf(initialHead) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var threeDot by rememberSaveable { mutableStateOf(true) }
     // 0 不弹出；1 选基准；2 选目标；3 手动输入
     var dialog by rememberSaveable { mutableIntStateOf(0) }
     // 非 null 时弹出删除确认；只允许删除目标分支，且不能是默认分支
@@ -117,22 +119,31 @@ fun CompareScreen(owner: String, name: String, initialBase: String = "HEAD~1", i
                 onBase = { dialog = 1 }, onHead = { dialog = 2 },
                 onSwap = { val before = base; base = head; head = before },
             )
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.End) {
+                GhButton(if (threeDot) tr("三点比较 (…) ") else tr("两点比较 (..)"), onClick = { threeDot = !threeDot })
+            }
             LoadBox(compare, Modifier.fillMaxWidth().weight(1f)) { c ->
                 val rawFiles = remember(c) { c.files.distinctBy { it.filename } }
                 val files by produceState<List<ParsedFile>?>(null, rawFiles) {
                     value = withContext(Dispatchers.Default) { rawFiles.map { f -> ParsedFile(f) } }
                 }
-                if (tab == 0) {
+                Column(Modifier.fillMaxSize()) {
+                    if (c.aheadBy > 0 && r?.permissions?.push == true) {
+                        GhButton(tr("发起 Pull Request"), Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), primary = true) {
+                            nav.push(Screen.NewPull(owner, name, head, base))
+                        }
+                    }
+                    if (tab == 0) {
                     val commits = rememberBrowsePager(browseKey("compare-commits", base, head), repoGroup(owner, name), pageSize = 100) { page, force ->
                         if (page == 1 && !force) c.commits else Compare.load(owner, name, base, head, page, force).commits
                     }
                     PagedList(
-                        commits, itemKey = { it.sha }, empty = tr("两个版本之间没有提交"),
+                        commits, Modifier.weight(1f), itemKey = { it.sha }, empty = tr("两个版本之间没有提交"),
                         header = { item { CompareHeader(c, rawFiles.size, tab) { tab = it } } },
                     ) { CommitRow(owner, name, it) }
-                } else {
+                    } else {
                     val listState = rememberLazyListState()
-                    ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState) {
+                    ScrollbarLazyColumn(Modifier.fillMaxSize().weight(1f), state = listState) {
                         item { CompareHeader(c, rawFiles.size, tab) { tab = it } }
                         if (rawFiles.size >= 300) item { Text(tr("GitHub 比较接口最多返回 300 个文件，此列表可能不完整。"), Modifier.padding(16.dp), color = g.attention, fontSize = 12.sp) }
                         val parsed = files
@@ -143,6 +154,7 @@ fun CompareScreen(owner: String, name: String, initialBase: String = "HEAD~1", i
                             fileDiffs(parsed, collapsed, g) { f -> nav.push(Screen.FileView(owner, name, f.filename, head)) }
                         }
                         item { Spacer(Modifier.height(24.dp)) }
+                    }
                     }
                 }
             }

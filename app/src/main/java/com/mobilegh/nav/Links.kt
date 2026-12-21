@@ -303,6 +303,7 @@ object Links {
                     val view = if (segs.getOrNull(4) == "views") segs.getOrNull(5)?.toIntOrNull()?.takeIf { it > 0 } else null
                     Screen.Projects(if (org) ProjectOwnerKind.Org else ProjectOwnerKind.User, login, number = number, view = view)
                 }
+                "packages" -> Screen.Packages(if (org) ProjectOwnerKind.Org else ProjectOwnerKind.User, login)
                 else -> null
             }
         }
@@ -313,6 +314,7 @@ object Links {
             "repositories" -> Screen.Repos(RepoKind.User, segs[0])
             "stars" -> Screen.Repos(RepoKind.Starred, segs[0])
             "projects" -> Screen.Projects(ProjectOwnerKind.User, segs[0])
+            "packages" -> Screen.Packages(ProjectOwnerKind.User, segs[0])
             "achievements" -> Screen.Achievements(segs[0])
             else -> Screen.Profile(segs[0])
         }
@@ -373,7 +375,12 @@ object Links {
             "discussions" -> segs.getOrNull(3)?.toIntOrNull()?.let { Screen.DiscussionDetail(o, r, it) } ?: Screen.Discussions(o, r)
             "compare" -> segs.getOrNull(3)?.split("...", limit = 2)?.takeIf { it.size == 2 && it.all(String::isNotBlank) }?.let { Screen.Compare(o, r, it[0], it[1]) } ?: Screen.Compare(o, r)
             "wiki" -> wiki(o, r, segs.drop(3))
-            "security" -> if (segs.size == 3 || segs[3] in securityPages) Screen.SecurityAlerts(o, r) else null
+            "security" -> when {
+                segs.size == 3 || segs[3] in securityPages -> Screen.SecurityAlerts(o, r)
+                segs[3] == "advisories" -> Screen.SecurityAdvisories(o, r)
+                else -> null
+            }
+            "packages" -> if (segs.size == 3) Screen.Packages(ProjectOwnerKind.Repo, o, r) else null
             "settings" -> when (segs.drop(3).joinToString("/")) {
                 "" -> Screen.RepoSettings(o, r)
                 "access", "collaboration" -> Screen.Collaborators(o, r)
@@ -382,6 +389,8 @@ object Links {
                 "actions/runners" -> Screen.ActionsSettings(o, r, ActionsSettingsSection.Runners)
                 "secrets/actions" -> Screen.ActionsSettings(o, r, ActionsSettingsSection.Secrets)
                 "variables/actions" -> Screen.ActionsSettings(o, r, ActionsSettingsSection.Variables)
+                "hooks" -> Screen.RepoWebhooks(o, r)
+                "keys" -> Screen.RepoDeployKeys(o, r)
                 else -> null
             }
             // 合并队列页（/owner/repo/queue）：应用内列出队列中的 PR，不再落到仓库首页

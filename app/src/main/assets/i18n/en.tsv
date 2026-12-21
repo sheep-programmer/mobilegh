@@ -13,8 +13,8 @@
 Twitter 用户名格式无效	Invalid Twitter username
 账号已切换，请重新打开资料编辑	The account changed, please reopen profile editing
 账号已切换，当前页面不再显示旧账号的结果	The account changed, this page no longer shows results of the previous account
-GitHub 返回 401：	GitHub returned 401: 
-请求连接失败：	Request failed to connect: 
+GitHub 返回 401：	GitHub returned 401:
+请求连接失败：	Request failed to connect:
 网络连接失败，请稍后重试	Network connection failed, please try again later
 认证失败：Token 无效或已过期	Authentication failed: the token is invalid or expired
 API 调用次数已达上限，请稍后再试	API rate limit reached, please try again later
@@ -33,10 +33,10 @@ GraphQL 错误	GraphQL error
 5 分钟	5 minutes
 15 分钟	15 minutes
 MobileGH 启动	MobileGH started
-未捕获异常：	Uncaught exception: 
+未捕获异常：	Uncaught exception:
 MobileGH 日志导出	MobileGH log export
-生成时间：	Generated at: 
-日志数：	Log entries: 
+生成时间：	Generated at:
+日志数：	Log entries:
 跟随系统	Follow system
 请输入代理主机名或 IP，不要填写网址、路径或账号	Enter a proxy host name or IP, not a URL, path or account
 端口应为 1–65535	Port must be 1–65535
@@ -130,31 +130,31 @@ GitHub 未确认删除成功，请刷新后查看	GitHub did not confirm the del
 GitHub 返回的分页游标无效，请刷新重试	GitHub returned an invalid pagination cursor, refresh and try again
 GitHub 讨论数据不完整：{0}	GitHub discussion data is incomplete: {0}
 下载准备被中断，请重试	Download preparation was interrupted, please try again
-开始下载：	Download started: 
+开始下载：	Download started:
 已开始下载：{0}	Download started: {0}
 该任务正在下载中：{0}	Download in progress: {0}
-无法开始下载：	Cannot start the download: 
+无法开始下载：	Cannot start the download:
 无法开始下载	Cannot start the download
 请先登录 GitHub 后下载	Sign in to GitHub before downloading
 直连 GitHub	Direct GitHub
- 使用节点：	 using node: 
+ 使用节点：	 using node:
 （第 {0}/{1} 个候选）	 (candidate {0}/{1})
-；地址主机：	; host: 
+；地址主机：	; host:
 下载目录不可用	The download folder is unavailable
 MobileGH 下载	MobileGH downloads
- 节点 	 node 
+ 节点 	 node
  失败	 failed
-，改用 	, switching to 
+，改用 	, switching to
  重试	 retry
-节点 	Node 
- 不通，正在改用 	 is unreachable, switching to 
+节点 	Node
+ 不通，正在改用 	 is unreachable, switching to
  所有下载节点都失败了	 All download nodes failed
 GitHub 下载地址必须使用 HTTPS	GitHub download addresses must use HTTPS
 下载跳转缺少地址	The download redirect has no address
 下载跳转必须使用 HTTPS	Download redirects must use HTTPS
 GitHub 授权失效，请重新登录	GitHub authorization expired, please sign in again
 没有下载权限，或资源已经删除	No download permission, or the asset was deleted
-无法下载资源（HTTP 	Cannot download the asset (HTTP 
+无法下载资源（HTTP 	Cannot download the asset (HTTP
 下载地址跳转过多	Too many download redirects
 等待网络连接	Waiting for network
 等待 Wi-Fi 连接	Waiting for Wi-Fi
@@ -162,11 +162,11 @@ GitHub 授权失效，请重新登录	GitHub authorization expired, please sign 
 下载记录或文件已被移除，请重试	The download record or file was removed, please try again
 所有下载节点都不通，请检查网络后重试	All download nodes are unreachable, check the network and try again
 节点没有响应	The node did not respond
-打开文件：	Open file: 
+打开文件：	Open file:
 无可用 URI	No usable URI
 文件已被移动或删除，请重新下载	The file was moved or deleted, please download it again
-已请求系统打开：	Asked the system to open: 
-没有应用可以打开 	No app can open 
+已请求系统打开：	Asked the system to open:
+没有应用可以打开 	No app can open
 没有可以打开此文件的应用，文件已保存在「下载」文件夹	No app can open this file, it is saved in the Downloads folder
 请先在系统设置中允许本应用安装应用	Allow this app to install apps in system settings first
 请开启「允许安装未知应用」，然后回来再次点击更新	Turn on "Install unknown apps", then come back and tap update again
@@ -279,7 +279,7 @@ GitHub 说文件对象还不存在（上传可能没完成），请重新上传�
 创建分支 {0}	Creating branch {0}
 推送到 {0}	Pushing to {0}
 上传到 Git LFS：{0}	Uploading to Git LFS: {0}
-读取 {0} 失败：	Failed to read {0}: 
+读取 {0} 失败：	Failed to read {0}:
 无法读取该文件	Cannot read this file
 分支 {0} 没有建出来	Branch {0} was not created
 没有需要上传的文件	No files to upload
@@ -287,7 +287,7 @@ GitHub 说文件对象还不存在（上传可能没完成），请重新上传�
 首页最多收藏 {0} 个仓库	At most {0} repositories can be pinned to Home
 名称需为 1–{0} 个字符	The name must be 1–{0} characters
 最多保存 {0} 个搜索	At most {0} searches are kept
-图片加载失败：	Image failed to load: 
+图片加载失败：	Image failed to load:
 开放	Open
 已关闭	Closed
 全部	All
@@ -316,7 +316,7 @@ GitHub 说文件对象还不存在（上传可能没完成），请重新上传�
 评审：{0}	Review: {0}
 仅草稿	Drafts only
 排除草稿	Exclude drafts
-<!-- 可选：	<!-- Optional: 
+<!-- 可选：	<!-- Optional:
 GitHub 返回了空的验证请求	GitHub returned an empty verification request
 请输入浏览器显示的数字	Enter the number shown in the browser
 设备配置文件过大	The device profile is too large
@@ -429,7 +429,7 @@ GitHub 拒绝访问，请检查应用批准、Token 策略、权限或 API 配�
 请重新授权登录；如使用 Token 登录，请为 Token 勾选 project（或 read:project）权限。	Sign in again; if you use a token, tick the project (or read:project) permission for it.
 当前授权缺少 project 写入权限，无法修改项目。	The current grant lacks project write permission, so the project cannot be changed.
 请重新授权登录；如使用 Token 登录，请为 Token 勾选 project 权限。	Sign in again; if you use a token, tick the project permission for it.
-无权访问此项目：	No access to this project: 
+无权访问此项目：	No access to this project:
 未找到项目，或当前账号没有访问权限	Project not found, or the current account has no access
 未找到该账号，或当前账号没有访问权限	Account not found, or the current account has no access
 GitHub 未确认字段已修改；请刷新检查	GitHub did not confirm the field change; refresh to check
@@ -545,10 +545,10 @@ Pager 缺少数据源	Pager has no data source
 探索	Explore
 我的	Me
 认证推送连接已就绪	Authenticated push connection is ready
-认证推送已重连（此前失败 	Authenticated push reconnected (failed 
+认证推送已重连（此前失败 	Authenticated push reconnected (failed
  次）	 times before)
 收到认证推送 {0}	Received authenticated push {0}
-认证推送连接中断，正在重连（第 	Authenticated push connection lost, reconnecting (attempt 
+认证推送连接中断，正在重连（第 	Authenticated push connection lost, reconnecting (attempt
  次）；请求检测继续运行	 ); request checks keep running
 GitHub 授权已失效	GitHub authorization is no longer valid
 重新登录	Sign in again
@@ -631,7 +631,7 @@ MobileGH 已锁定	MobileGH is locked
 同时删除文件	Delete files too
 已清空 {0} 条记录，文件保留在「下载」文件夹	Cleared {0} records, files remain in the Downloads folder
 仅清空记录	Clear records only
-已下载 	Downloaded 
+已下载 	Downloaded
 等待文件大小…	Waiting for file size…
 准备中	Preparing
 连接中	Connecting
@@ -663,7 +663,7 @@ MobileGH 已锁定	MobileGH is locked
 点按方块查看当天贡献	Tap a square to see that day's contributions
 少	Less
 多	More
-HTML 高度异常：	Abnormal HTML height: 
+HTML 高度异常：	Abnormal HTML height:
 px，已限制	px, capped
 网页渲染进程退出：didCrash=	Web render process exited: didCrash=
 加载图片失败	Failed to load image
@@ -689,7 +689,7 @@ px，已限制	px, capped
 保存目录不可用	The save folder is unavailable
 文件已存在	The file already exists
 无法清理保存失败的文件	Cannot clean up the file that failed to save
-保存图片失败：	Saving the image failed: 
+保存图片失败：	Saving the image failed:
 分享目录不可用	The share folder is unavailable
 分享文件已存在	The shared file already exists
 分享图片	Share image
@@ -697,7 +697,7 @@ px，已限制	px, capped
 归档	Archived
 模板	Template
 Fork 自 {0}	Forked from {0}
-更新于 	Updated 
+更新于 	Updated
 {0} 开启于 {1}	{0} opened {1}
 发布	Release
 其他	Other
@@ -1031,7 +1031,7 @@ GitHub 返回了部分结果，请添加仓库、路径或语言条件缩小范�
 {0} 于 {1} 提交	{0} committed on {1}
 {0} 于 {1} 合入	Merged by {0} on {1}
 父提交  {0}	Parent commit  {0}
-{0} 个文件变更 	{0} files changed 
+{0} 个文件变更 	{0} files changed
 文件已重命名（无内容变化）	File renamed (no content change)
 二进制文件或变更过大，无法显示 diff	Binary file or the change is too large, diff cannot be shown
 新增	Added
@@ -1238,7 +1238,7 @@ GitHub 未返回贡献者数据	GitHub returned no contributor data
 修改尚未提交，草稿已保存在本机，下次编辑该文件时会自动恢复。	Changes are not committed. The draft is saved on this device and is restored automatically next time you edit this file.
 提交结果需确认，分支 {0} 已保留。请先查看该分支的文件和提交记录，再决定是否重试。\n{1}	The commit result needs confirmation, branch {0} is kept. Check that branch's files and commit history before deciding whether to retry.\n{1}
 分支 {0} 已存在，请换一个名称	Branch {0} already exists, use another name
-提交失败：	Commit failed: 
+提交失败：	Commit failed:
 提交新文件	Commit new file
 提交中…	Committing…
 提交信息	Commit message
@@ -1258,7 +1258,7 @@ GitHub 未返回贡献者数据	GitHub returned no contributor data
 删除并提交	Delete and commit
 已删除 {0}	Deleted {0}
 文件已被他人修改，请返回刷新后重试	The file was modified by someone else, go back, refresh and retry
-删除失败：	Delete failed: 
+删除失败：	Delete failed:
 仓库已归档，不能删除文件。	The repository is archived, files cannot be deleted.
 你没有该仓库的推送权限。GitHub 会要求先 Fork 再提交，本应用暂不支持。	You have no push permission for this repository. GitHub requires forking first and then committing; this app does not support that yet.
 当前查看的是标签或提交，请先切换到分支再删除。	You are viewing a tag or commit, switch to a branch before deleting.
@@ -1274,8 +1274,8 @@ GitHub 未返回贡献者数据	GitHub returned no contributor data
 {0} 与 {1} 之间没有差异，无法创建拉取请求	There is no difference between {0} and {1}, a pull request cannot be created
 {0} 已经有一个打开的拉取请求	{0} already has an open pull request
 没有读到可上传的文件	No files that can be uploaded were read
-读取所选文件失败：	Failed to read the selected files: 
-读取文件夹失败：	Failed to read the folder: 
+读取所选文件失败：	Failed to read the selected files:
+读取文件夹失败：	Failed to read the folder:
 {0} 个文件已提交到 {1}（{2}）	{0} files committed to {1} ({2})
 ；另有 {0} 个与仓库内容相同，没有重复写入	; {0} more are identical to the repository content and were not written again
 。仓库里没选中的文件都没有动。	. Files you did not select in the repository were not touched.
@@ -1393,7 +1393,7 @@ Fork 到我的 Gist	Fork to my gists
 不会出现在搜索和你的主页中，但拿到链接的人都能查看	Will not appear in search or on your profile, but anyone with the link can view it
 所有人都能看到，会出现在搜索和你的主页中	Everyone can see it, and it appears in search and on your profile
 这是{0} Gist，请在 GitHub 网页上修改可见性。	This gist is {0}. Change its visibility on GitHub.
-将删除：	Will delete: 
+将删除：	Will delete:
 添加文件	Add file
 保存修改	Save changes
 创建公开 Gist	Create public gist
@@ -1523,7 +1523,7 @@ Copilot 编程助手会根据此 Issue 的内容开始工作，完成后提交 P
 审查已提交	Review submitted
 编辑标题和正文	Edit title and body
 {0} 个提交：{1} → {2}	{0} commits: {1} → {2}
-{0} 个文件  	{0} files  
+{0} 个文件  	{0} files
 {0}/{1} 个文件已查看	{0}/{1} files viewed
 可以合并	Ready to merge
 存在冲突，需要解决后才能合并	There are conflicts that must be resolved before merging
@@ -1630,7 +1630,7 @@ OAuth：使用系统浏览器登录，支持 GitHub 提供的验证器、通行�
 清除日志	Clear logs
 清除	Clear
 会删除本机保存的所有 MobileGH 诊断日志，无法恢复。	All MobileGH diagnostic logs saved on this device will be deleted and cannot be recovered.
-线程：	Thread: 
+线程：	Thread:
 组织访问诊断	Organization access diagnostics
 请先在系统设置中设置锁屏密码或录入指纹、面容	Set a screen lock or enroll a fingerprint or face in system settings first
 开启应用锁	Turn on app lock
@@ -1949,10 +1949,10 @@ PR 信息尚未加载完成，请稍后重试	The PR information has not finishe
 {0} 通过  {1} 失败  {2} 进行中	{0} passed  {1} failed  {2} running
 检查	Checks
 这个提交没有检查结果。	This commit has no check results.
-耗时 	took 
+耗时 	took
 已耗时 {0}	Elapsed: {0}
-已运行 	running for 
-已等待 	waiting for 
+已运行 	running for
+已等待 	waiting for
 该项检查没有提供详情链接	This check has no details link
 还没有发布版本	No releases yet
 新建 Release	New release
@@ -2075,7 +2075,7 @@ Topics（逗号分隔）	Topics (comma separated)
 邀请协作者	Invite a collaborator
 发送邀请	Send invitation
 邀请已发送	Invitation sent
-权限：	Permission: 
+权限：	Permission:
 移除协作者	Remove collaborator
 确定将 {0} 从 {1}/{2} 移除吗？	Remove {0} from {1}/{2}?
 Fork 此仓库	Fork this repository
@@ -2227,7 +2227,7 @@ GitHub 返回的周统计不完整，已改用贡献者列表。	GitHub returned
 请填写：{0}	Please fill in: {0}
 需要填写数字：{0}	A number is required: {0}
 运行中…	Running…
-手动触发工作流：	Manually triggered workflow: 
+手动触发工作流：	Manually triggered workflow:
 已触发 {0}	Triggered {0}
 必填	Required
 可选值：{0}	Allowed values: {0}
@@ -2443,7 +2443,7 @@ GitHub 处理贡献者列表超时，请稍后重试	GitHub timed out building t
 该资源因法律原因无法下载	This resource cannot be downloaded for legal reasons
 服务器暂时不可用，请稍后重试	The server is temporarily unavailable. Try again later
 下载失败，请检查网络后重试	Download failed. Check your network and try again
-系统错误码 	System error code 
+系统错误码 	System error code
 下载速度过慢，系统仍在继续；可取消或更换节点	Download is very slow, but the system is still going. You can cancel or switch node
 连接 GitHub 没有响应，系统仍在重试；可取消后重新下载	GitHub is not responding, and the system is still retrying. You can cancel and download again
 节点无响应，系统仍在重试；可取消或更换节点	Node is not responding, and the system is still retrying. You can cancel or switch node
@@ -2685,7 +2685,7 @@ API 反向代理会收到你的 Token。请确认这是你自己部署的地址�
 暂停	Pause
 已暂停	Paused
 同时下载最多 {0} 个，前面的完成后自动开始	Up to {0} downloads run at once. Queued ones start when earlier ones finish.
-同时下载已满，已加入排队：	Download limit reached, queued: 
+同时下载已满，已加入排队：	Download limit reached, queued:
 标为已读失败：{0}	Failed to mark as read: {0}
 登录地址不能包含查询参数或 # 片段	The login address must not include a query or # fragment
 登录地址只填写域名，不能包含路径	Enter only the domain for the login address; it must not include a path
@@ -2800,7 +2800,7 @@ GitHub 仍在计算，请稍后重试	GitHub is still computing this. Try again 
 GitHub 仍在生成周统计，请稍后刷新	GitHub is still generating weekly statistics. Refresh later.
 图表	Diagram
 源码	Source
-图表无法渲染：	Could not render the diagram: 
+图表无法渲染：	Could not render the diagram:
 增大字号（当前 {0}）	Larger text (now {0})
 缩小字号（当前 {0}）	Smaller text (now {0})
 已从 {0} 移出	Removed from {0}
@@ -2932,7 +2932,7 @@ Issue 不能添加为自身的子 Issue	An issue cannot be added as its own sub-
 正在上传 {0}（{1}/{2}）	Uploading {0} ({1}/{2})
 附件已上传	Asset uploaded
 附件上传失败：{0}	Asset upload failed: {0}
-附件上传失败：	Asset upload failed: 
+附件上传失败：	Asset upload failed:
 单个附件不能超过 2 GB	A single asset cannot exceed 2 GB
 无法读取所选文件	Could not read the selected file
 无法读取文件大小	Could not read the file size
@@ -2957,7 +2957,7 @@ Issue 不能添加为自身的子 Issue	An issue cannot be added as its own sub-
 已同意，点此设置	Agreed, tap to set up
 已启用	Enabled
 系统仍可能先弹出选择框：选择 MobileGH 并勾选「始终」。在接下来打开的系统设置里，部分机型还需要点「添加链接」把 github.com 加进来。	The system may still show a chooser first: pick MobileGH and tick "Always". In the system settings that open next, some devices also need you to tap "Add link" to add github.com.
-视频请求失败：	Video request failed: 
+视频请求失败：	Video request failed:
 视频请求返回 {0}：{1}	Video request returned {0}: {1}
 视频流式转发 {0} range={1}	Video stream proxied {0} range={1}
 只支持图片和视频附件（GitHub 的限制）	Only image and video attachments are supported (a GitHub restriction)
@@ -3328,7 +3328,7 @@ GitHub 通知	GitHub notification
 其它	Other
 上次运行发生未捕获异常	Uncaught exception in previous run
 上次进程退出：{0}	Previous exit: {0}
-设备：	Device: 
+设备：	Device:
 HTML 解析失败，已退回纯文本：{0}	HTML parse failed, fell back to plain text: {0}
 Issue 已提交，请到列表查看	Issue submitted; check the list
 写入已生效，但响应解析失败：{0} {1}	Write succeeded, but response failed to parse: {0} {1}
@@ -4214,3 +4214,487 @@ SSH 与 GPG 密钥	SSH and GPG keys
 不计划修复	Won't fix
 仅用于测试	Used in tests
 可让作者一键采纳建议	The author can apply this suggestion in one click.
+Git LFS 文件	Git LFS file
+隐藏指针原文	Hide pointer source
+查看指针原文	View pointer source
+下载按钮会使用 GitHub 返回的 LFS 签名地址。	The download button uses the GitHub-signed LFS URL.
+下载原文件	Download original file
+移出合并队列	Remove from merge queue
+加入合并队列	Add to merge queue
+已移出合并队列	Removed from merge queue
+已加入合并队列	Added to merge queue
+已重新请求审查	Review requested again
+直接评论	Comment directly
+加入审查	Add to review
+显示空白改动	Show whitespace changes
+忽略空白	Ignore whitespace
+检查提示	Check annotation
+重新请求审查	Request review again
+Git LFS 服务端没有返回下载信息，请重试	Git LFS did not return download information. Try again.
+Git LFS 下载被拒绝：{0}	Git LFS download was rejected: {0}
+Git LFS 服务端没有返回下载地址，请重试	Git LFS did not return a download URL. Try again.
+Git LFS 返回的下载地址无效，请重试	Git LFS returned an invalid download URL. Try again.
+更改基准分支	Change base branch
+基准分支已更新	Base branch updated
+禁止维护者编辑	Disable maintainer edits
+允许维护者编辑	Allow maintainer edits
+软件包	Packages
+{0} 个版本	{0} versions
+复制安装命令	Copy install command
+已复制安装命令	Install command copied
+没有可查看的软件包	No packages available
+启用	Enabled
+所有事件	All events
+最近投递	Recent deliveries
+重新投递	Redeliver
+部署密钥	Deploy keys
+读写	Read/write
+没有部署密钥	No deploy keys
+等待 {0} 秒	Wait {0} seconds
+安全通告	Security advisories
+没有安全通告	No security advisories
+没有描述	No description
+安全与分析	Security and analysis
+Dependabot 警报	Dependabot alerts
+自动安全修复	Automated security fixes
+私密漏洞报告	Private vulnerability reporting
+代码频率	Code frequency
+提交时段热力图	Commit time heatmap
+参与者趋势	Contributor trend
+依赖清单	Dependency list
+暂无依赖数据	No dependency data
+环境 (Environments)	Environments
+没有配置环境	No environments configured
+新增行	Added lines
+删除行	Deleted lines
+维护者提交	Maintainer commits
+没有配置 Webhooks	No webhooks configured
+阻止自行审查	Prevent self-review
+订阅仓库	Subscribe repository
+所有活动	All activity
+参与的活动	Participating activity
+账号邮箱	Account email
+邮箱	Email
+主要邮箱	Primary email
+屏蔽的用户	Blocked users
+已安装的 GitHub Apps	Installed GitHub Apps
+没有已安装的应用	No installed apps
+没有公开 Gist	No public Gists
+已忽略	Dismissed
+已修复	Fixed
+全部严重性	All severities
+高	High
+中	Medium
+低	Low
+大胆合并 (YOLO)	大胆合并 (YOLO)
+火星 2020 贡献者	火星 2020 贡献者
+{0} 创建了获得大量 Star 的仓库。	{0} 创建了获得大量 Star 的仓库。
+{0} 在创建后 5 分钟内关闭了 Issue 或拉取请求。	{0} 在创建后 5 分钟内关闭了 Issue 或拉取请求。
+{0} 在已合并的拉取请求中参与了共同提交。	{0} 在已合并的拉取请求中参与了共同提交。
+{0} 在未经代码审查的情况下合并了拉取请求。	{0} 在未经代码审查的情况下合并了拉取请求。
+{0} 在讨论中提供了被采纳的回答。	{0} 在讨论中提供了被采纳的回答。
+{0} 在讨论中的回答被采纳。	{0} 在讨论中的回答被采纳。
+{0} 已赞助 {1} 位用户或组织。	{0} 已赞助 {1} 位用户或组织。
+{0} 赞助了开源贡献。	{0} 赞助了开源贡献。
+{0} 为 2020 GitHub 代码存档计划贡献了代码。	{0} 为 2020 GitHub 代码存档计划贡献了代码。
+{0} 为火星 2020 无人直升机任务用到的仓库贡献了代码。	{0} 为火星 2020 无人直升机任务用到的仓库贡献了代码。
+{0} 在 GitHub 上使用爱心表情做出了回应。	{0} 在 GitHub 上使用爱心表情做出了回应。
+{0} 向公开仓库合并了提交。	{0} 向公开仓库合并了提交。
+{0}% 已解锁	{0}% 已解锁
+解锁于 {0}	解锁于 {0}
+第 {0} 个被采纳的回答	第 {0} 个被采纳的回答
+第 {0} 次赞助	第 {0} 次赞助
+与未知用户共同创作	与未知用户共同创作
+与 {0} 共同创作	与 {0} 共同创作
+未经审查直接合并	未经审查直接合并
+在 {0} 内关闭	在 {0} 内关闭
+以上仓库及更多项目已被永久存档	以上仓库及更多项目已被永久存档
+不可访问的仓库	不可访问的仓库
+进入页面：	进入页面：
+无说明	无说明
+…（异常链超过 12 层，已截断）	…（异常链超过 12 层，已截断）
+…（其余线程已省略，共 {0} 个）	…（其余线程已省略，共 {0} 个）
+    … 另有 {0} 帧	    … 另有 {0} 帧
+{0}小时 {1}分 {2}秒	{0}小时 {1}分 {2}秒
+{0}分 {1}秒	{0}分 {1}秒
+{0}秒 ({1}ms)	{0}秒 ({1}ms)
+{0}秒前	{0}秒前
+{0}分钟前	{0}分钟前
+{0}小时前	{0}小时前
+{0}天前	{0}天前
+JVM 堆内存: 已用 {0}MB / 当前分配 {1}MB / 最大上限 {2}MB ({3}%)	JVM 堆内存: 已用 {0}MB / 当前分配 {1}MB / 最大上限 {2}MB ({3}%)
+原生堆内存: 已分配 {0}MB / 已保留 {1}MB	原生堆内存: 已分配 {0}MB / 已保留 {1}MB
+进程 RSS: {0}	进程 RSS: {0}
+进程虚拟内存: {0}	进程虚拟内存: {0}
+系统物理内存: 可用 {0}MB / 总计 {1}MB (lowMemory={2}, threshold={3}MB)	系统物理内存: 可用 {0}MB / 总计 {1}MB (lowMemory={2}, threshold={3}MB)
+本进程内存: PSS={0}MB, 私有脏页={1}MB	本进程内存: PSS={0}MB, 私有脏页={1}MB
+内部存储可用空间: {0}MB	内部存储可用空间: {0}MB
+无网络管理服务	无网络管理服务
+离线/未连接网络	离线/未连接网络
+已连接 (未知)	已连接 (未知)
+移动蜂窝网络	移动蜂窝网络
+以太网	以太网
+VPN 虚拟网络	VPN 虚拟网络
+已连接 (其它通道)	已连接 (其它通道)
+应用版本: v{0} (versionCode {1}) {2}	应用版本: v{0} (versionCode {1}) {2}
+包名: {0}	包名: {0}
+系统: Android {0} (API {1}), 安全补丁 {2}	系统: Android {0} (API {1}), 安全补丁 {2}
+机型: {0} {1} {2} (device={3}, product={4})	机型: {0} {1} {2} (device={3}, product={4})
+系统指纹: {0}	系统指纹: {0}
+构建标签: {0}	构建标签: {0}
+CPU 核心: {0}	CPU 核心: {0}
+调试器连接: {0}	调试器连接: {0}
+进程 PID: {0}, Java 线程数: {1}	进程 PID: {0}, Java 线程数: {1}
+虚拟内存峰值: {0}	虚拟内存峰值: {0}
+文件描述符: {0}	文件描述符: {0}
+ / 上限 {0}	 / 上限 {0}
+OOM 权重 (oom_score_adj): {0}	OOM 权重 (oom_score_adj): {0}
+SIGHUP 挂起	SIGHUP 挂起
+SIGINT 中断	SIGINT 中断
+SIGQUIT 退出	SIGQUIT 退出
+SIGILL 非法指令	SIGILL 非法指令
+SIGTRAP 陷阱	SIGTRAP 陷阱
+SIGABRT 中止	SIGABRT 中止
+SIGBUS 总线错误	SIGBUS 总线错误
+SIGFPE 浮点异常	SIGFPE 浮点异常
+SIGKILL 强制终止	SIGKILL 强制终止
+SIGSEGV 段错误/非法内存访问	SIGSEGV 段错误/非法内存访问
+SIGPIPE 管道破裂	SIGPIPE 管道破裂
+SIGTERM 终止请求	SIGTERM 终止请求
+SIGSYS 非法系统调用	SIGSYS 非法系统调用
+前台活跃	前台活跃
+前台服务	前台服务
+前台可见	前台可见
+可感知后台	可感知后台
+不能保存状态	不能保存状态
+后台服务	后台服务
+后台缓存	后台缓存
+已销毁	已销毁
+【异常崩溃诊断报告】	【异常崩溃诊断报告】
+发生时间: {0}	发生时间: {0}
+进程运行时间: {0}	进程运行时间: {0}
+崩溃发生线程: {0} (tid={1}, priority={2}, group={3})	崩溃发生线程: {0} (tid={1}, priority={2}, group={3})
+前台活跃 (Foreground)	前台活跃 (Foreground)
+处于后台 (Background)	处于后台 (Background)
+应用前台状态: {0} (TopActivity: {1})	应用前台状态: {0} (TopActivity: {1})
+未记录/启动阶段	未记录/启动阶段
+当前浏览页面: {0}	当前浏览页面: {0}
+网络状态: {0}	网络状态: {0}
+【设备与构建信息】	【设备与构建信息】
+【进程与内存状态快照】	【进程与内存状态快照】
+【根本原因 (Root Cause)】	【根本原因 (Root Cause)】
+根本异常类型: {0}	根本异常类型: {0}
+无详细说明	无详细说明
+根本异常说明: {0}	根本异常说明: {0}
+触发代码位置: {0}	触发代码位置: {0}
+应用关键栈帧:	应用关键栈帧:
+【异常链（由外到内）】	【异常链（由外到内）】
+【最近操作与事件轨迹 (Breadcrumbs)】	【最近操作与事件轨迹 (Breadcrumbs)】
+【完整异常堆栈 (Stack Trace)】	【完整异常堆栈 (Stack Trace)】
+【主线程当前堆栈 (Main Thread)】	【主线程当前堆栈 (Main Thread)】
+主线程堆栈为空（空闲或阻塞在原生层）	主线程堆栈为空（空闲或阻塞在原生层）
+【全部线程快照 (All Threads)】	【全部线程快照 (All Threads)】
+运行时间：	运行时间：
+【根因诊断】: {0}: {1}	【根因诊断】: {0}: {1}
+【代码位置】: {0}	【代码位置】: {0}
+【异常链】:	【异常链】:
+ [根因: {0}: {1}]	 [根因: {0}: {1}]
+应用崩溃：{0}	应用崩溃：{0}
+上次运行启动: {0}	上次运行启动: {0}
+上次最后心跳: {0} ({1})	上次最后心跳: {0} ({1})
+上次会话时长: {0}	上次会话时长: {0}
+未记录	未记录
+上次最后页面: {0}	上次最后页面: {0}
+上次版本: {0}	上次版本: {0}
+【上次运行最后操作轨迹】	【上次运行最后操作轨迹】
+【主线程卡顿诊断】	【主线程卡顿诊断】
+检测时间: {0}	检测时间: {0}
+阻塞时长: 至少 {0}ms（Android 的 ANR 阈值是 5000ms）	阻塞时长: 至少 {0}ms（Android 的 ANR 阈值是 5000ms）
+当前页面: {0}	当前页面: {0}
+前台 Activity: {0}	前台 Activity: {0}
+【主线程堆栈】	【主线程堆栈】
+堆栈为空（阻塞在原生层或等待锁）	堆栈为空（阻塞在原生层或等待锁）
+【内存快照】	【内存快照】
+【系统进程退出诊断 (ApplicationExitInfo)】	【系统进程退出诊断 (ApplicationExitInfo)】
+退出时间: {0}	退出时间: {0}
+退出原因: {0} (code {1})	退出原因: {0} (code {1})
+退出状态: {0}	退出状态: {0}
+应用活跃级别: {0} (importance={1})	应用活跃级别: {0} (importance={1})
+进程名: {0}	进程名: {0}
+内存占用快照: PSS={0}MB, RSS={1}MB	内存占用快照: PSS={0}MB, RSS={1}MB
+系统描述说明: {0}	系统描述说明: {0}
+设备: {0}	设备: {0}
+【上一次运行现场】	【上一次运行现场】
+启动时间: {0}	启动时间: {0}
+最后心跳: {0} ({1})	最后心跳: {0} ({1})
+会话时长: {0}	会话时长: {0}
+最后页面: {0}	最后页面: {0}
+版本: {0}	版本: {0}
+【系统 Trace / 故障诊断转储】	【系统 Trace / 故障诊断转储】
+分钟	分钟
+部署审批数据不完整	部署审批数据不完整
+来源	来源
+修改时间	修改时间
+GitHub 未返回回滚 PR	GitHub 未返回回滚 PR
+日志导出目录不可用	日志导出目录不可用
+{0} 必须是有效数字	{0} 必须是有效数字
+{0} 不支持编辑	{0} 不支持编辑
+GitHub 未确认项目已创建	GitHub 未确认项目已创建
+GitHub 未确认项目已更新	GitHub 未确认项目已更新
+GitHub 未确认项目已删除	GitHub 未确认项目已删除
+GitHub 未确认字段已创建	GitHub 未确认字段已创建
+GitHub 未确认字段已删除	GitHub 未确认字段已删除
+GitHub 未确认草稿已转换	GitHub 未确认草稿已转换
+需要先登录 GitHub 账号才能添加附件	需要先登录 GitHub 账号才能添加附件
+无法读取分享的图片	无法读取分享的图片
+分享的图片为空	分享的图片为空
+已处理对象	已处理对象
+快捷回复失败	快捷回复失败
+请打开应用重试	请打开应用重试
+快速回复…	快速回复…
+快速回复	快速回复
+正在加载 GitHub 页面…	正在加载 GitHub 页面…
+复制链接文字	复制链接文字
+已复制链接文字	已复制链接文字
+GitHub 授权登录	GitHub 授权登录
+暂无仓库简介	暂无仓库简介
+拉取请求	拉取请求
+添加邮箱	添加邮箱
+当前令牌缺少 user:email 权限，请重新授权后管理账号邮箱。	当前令牌缺少 user:email 权限，请重新授权后管理账号邮箱。
+暂无账号邮箱	暂无账号邮箱
+邮箱地址	邮箱地址
+删除邮箱	删除邮箱
+主要	主要
+设为私密	设为私密
+已屏蔽用户	已屏蔽用户
+当前账号没有管理屏蔽用户的权限。	当前账号没有管理屏蔽用户的权限。
+暂无已屏蔽用户	暂无已屏蔽用户
+取消屏蔽	取消屏蔽
+确定要取消屏蔽 {0} 吗？	确定要取消屏蔽 {0} 吗？
+已安装 GitHub 应用	已安装 GitHub 应用
+当前令牌没有读取 GitHub 应用安装的权限。	当前令牌没有读取 GitHub 应用安装的权限。
+暂无已安装应用	暂无已安装应用
+GitHub 应用	GitHub 应用
+仓库：{0}	仓库：{0}
+需要仓库管理员权限，且仓库不能处于归档状态。	需要仓库管理员权限，且仓库不能处于归档状态。
+机密	机密
+变量	变量
+运行器	运行器
+缓存	缓存
+通用	通用
+仅允许本地仓库中的 Actions	仅允许本地仓库中的 Actions
+仅允许选定的 Actions	仅允许选定的 Actions
+禁止访问私有仓库	禁止访问私有仓库
+允许组织内所有私有仓库访问	允许组织内所有私有仓库访问
+允许该用户的所有私有仓库访问	允许该用户的所有私有仓库访问
+读取权限（受限）	读取权限（受限）
+读取和写入权限（完全）	读取和写入权限（完全）
+机密 (Secrets)	机密 (Secrets)
+变量 (Variables)	变量 (Variables)
+运行器 (Runners)	运行器 (Runners)
+缓存 (Caches)	缓存 (Caches)
+删除产物	删除产物
+确定删除这个 Actions 产物吗？	确定删除这个 Actions 产物吗？
+强制取消运行	强制取消运行
+此 Fork Pull Request 运行需要批准	此 Fork Pull Request 运行需要批准
+批准运行	批准运行
+计费耗时：{0}	计费耗时：{0}
+一键同步 GitHub 置顶	一键同步 GitHub 置顶
+GitHub 置顶仓库	GitHub 置顶仓库
+一键全部导入	一键全部导入
+将全部置顶仓库加入收藏夹	将全部置顶仓库加入收藏夹
+GitHub 置顶	GitHub 置顶
+把常用仓库加入收藏，打开 App 就能一键进入。你可以直接同步 GitHub 官方置顶，也可以手动添加。	把常用仓库加入收藏，打开 App 就能一键进入。你可以直接同步 GitHub 官方置顶，也可以手动添加。
+添加更多收藏	添加更多收藏
+快捷跳转	快捷跳转
+输入 owner/repo、owner/repo#123 或快捷入口	输入 owner/repo、owner/repo#123 或快捷入口
+查看原始补丁 (.patch)	查看原始补丁 (.patch)
+加载补丁失败	加载补丁失败
+关联 Pull Request	关联 Pull Request
+包含此提交的分支	包含此提交的分支
+原始补丁 (.patch)	原始补丁 (.patch)
+三点比较 (…)	三点比较 (…)
+两点比较 (..)	两点比较 (..)
+发起 Pull Request	发起 Pull Request
+触发构建	触发构建
+停用 Pages	停用 Pages
+启用主分支	启用主分支
+查看预览	查看预览
+修订历史	修订历史
+Markdown 预览	Markdown 预览
+新建快捷键	新建快捷键
+我的工作（工作区）	我的工作（工作区）
+首页当前展示的块。拖动调整位置，点击 － 或拖出工作区即可移出。	首页当前展示的块。拖动调整位置，点击 － 或拖出工作区即可移出。
+工作区暂无入口，从下方「未添加功能」点击 ＋ 或拖入即可显示	工作区暂无入口，从下方「未添加功能」点击 ＋ 或拖入即可显示
+未添加功能	未添加功能
+点击 ＋ 或拖入上方工作区，即可在首页「我的工作」显示。	点击 ＋ 或拖入上方工作区，即可在首页「我的工作」显示。
+所有功能都已在工作区中	所有功能都已在工作区中
+定制 Issues、PR 或特定条件的快捷入口	定制 Issues、PR 或特定条件的快捷入口
+同步置顶	同步置顶
+可与 GitHub 官方置顶仓库自动同步，或在仓库页右上角菜单选择「加入收藏」。	可与 GitHub 官方置顶仓库自动同步，或在仓库页右上角菜单选择「加入收藏」。
+加入工作区	加入工作区
+已创建快捷键并添加到首页「我的工作」	已创建快捷键并添加到首页「我的工作」
+首页预览	首页预览
+快捷键名称	快捷键名称
+例如：待处理 Bug、我的 PR	例如：待处理 Bug、我的 PR
+指定仓库（可选）	指定仓库（可选）
+与我相关	与我相关
+关键词与筛选（可选）	关键词与筛选（可选）
+支持 label:bug 等高级搜索语法	支持 label:bug 等高级搜索语法
+保存并添加到工作区	保存并添加到工作区
+输入授权码	输入授权码
+在网页生成 Token	在网页生成 Token
+正在打开授权…	正在打开授权…
+正在等待 GitHub 授权…	正在等待 GitHub 授权…
+正在连接…	正在连接…
+网页授权	网页授权
+GitHub 已授权，正在连接账号…	GitHub 已授权，正在连接账号…
+等待 GitHub 授权…	等待 GitHub 授权…
+退出诊断	退出诊断
+复制诊断详情	复制诊断详情
+上传分享图片	上传分享图片
+请先登录 GitHub 账号后重试	请先登录 GitHub 账号后重试
+YAML 表单暂不能接收分享内容。请改用空白 Issue；分享文本和图片会保留。	YAML 表单暂不能接收分享内容。请改用空白 Issue；分享文本和图片会保留。
+原始文本	原始文本
+降噪规则	降噪规则
+已自动填入上次运行参数	已自动填入上次运行参数
+三点比较 (…) 	三点比较 (…)
+屏蔽此用户	屏蔽此用户
+已取消屏蔽	已取消屏蔽
+隐藏组织成员身份	隐藏组织成员身份
+公开组织成员身份	公开组织成员身份
+删除邀请	删除邀请
+暂无待处理邀请	暂无待处理邀请
+添加 Webhook	添加 Webhook
+回调 URL	回调 URL
+添加部署密钥	添加部署密钥
+请输入有效的 SSH 公钥	请输入有效的 SSH 公钥
+SSH 公钥	SSH 公钥
+强制推送了提交 {0}	Force-pushed commit {0}
+引用了 #{0} {1}	Cross-referenced #{0} {1}
+引用了其他议题	Cross-referenced another issue
+引用了提交 {0}	Referenced commit {0}
+将名称从 {0} 改为 {1}	Renamed from {0} to {1}
+添加了标签 {0}	Added label {0}
+移除了标签 {0}	Removed label {0}
+指派给 {0}	Assigned to {0}
+取消指派 {0}	Unassigned {0}
+添加了里程碑 {0}	Added milestone {0}
+移除了里程碑 {0}	Removed milestone {0}
+关闭了此议题	Closed this issue
+重新开启了此议题	Reopened this issue
+合并了此 PR	Merged this PR
+锁定了对话	Locked the conversation
+解锁了对话	Unlocked the conversation
+置顶了此议题	Pinned this issue
+取消置顶了此议题	Unpinned this issue
+转移了此议题	Transferred this issue
+将 PR 转为草稿	Converted the PR to draft
+将 PR 标记为可审查	Marked the PR ready for review
+请求了审查	Requested a review
+移除了审查请求	Removed the review request
+驳回了审查	Dismissed the review
+删除了源分支	Deleted the head branch
+恢复了源分支	Restored the head branch
+更新了时间线：{0}	Updated the timeline: {0}
+仓库管理	Repository management
+自动链接	Autolinks
+转移仓库	Transfer repository
+转移	Transfer
+转移请求已提交	Transfer request submitted
+转移后仓库将由新的所有者管理，请确认目标所有者。	The new owner will manage this repository after transfer. Confirm the target owner.
+新所有者	New owner
+新仓库名称（可选）	New repository name (optional)
+点按或拖动查看每周新增与删除行数	Tap or drag to inspect weekly additions and deletions
+最活跃：周{0} {1}:00 · {2} 次	Most active: {0} at {1}:00 · {2} commits
+当前授权没有读取开发者密钥所需的权限	This authorization cannot read developer keys
+当前授权没有读取开发者密钥所需的权限。	This authorization cannot read developer keys.
+折叠已阅	Collapse viewed files
+提交活跃度（最近活跃 · {0} 周）	Commit activity (recent active · {0} weeks)
+最近活跃	Recent activity
+近一年	Last year
+第 {0} 周	Week {0}
+PDF 文件支持下载后分页查看	PDF files can be viewed page by page after download
+视频文件支持下载后播放	Video files can be played after download
+音频文件支持下载后播放	Audio files can be played after download
+GeoJSON 可视化预览	GeoJSON visualization preview
+STL 模型预览	STL model preview
+Mermaid 图表预览	Mermaid diagram preview
+暂无预览	No preview available
+压缩包目录	Archive directory
+个文件	files
+添加自动链接	Add autolink
+没有配置自动链接	No autolinks configured
+前缀	Prefix
+URL 模板	URL template
+文件超过 {0} MiB，无法在应用内预览	File exceeds {0} MiB and cannot be previewed in the app
+文件没有内容	File is empty
+暂时无法加载 PDF 文件	PDF cannot be loaded right now
+PDF 文件无法预览	PDF cannot be previewed
+PDF 预览	PDF preview
+第 {0} / {1} 页	Page {0} / {1}
+展开全部	Expand all
+折叠全部	Collapse all
+搜索文件	Search files
+暂时无法加载压缩包	Archive cannot be loaded right now
+压缩包无法预览	Archive cannot be previewed
+正在加载预览…	Loading preview…
+视频文件无法播放	Video cannot be played
+音频文件无法播放	Audio cannot be played
+GeoJSON 无法渲染	GeoJSON cannot be rendered
+STL 模型无法渲染	STL model cannot be rendered
+Mermaid 图表无法渲染	Mermaid diagram cannot be rendered
+媒体文件无法加载	Media file cannot be loaded
+点击播放	Tap to play
+私有媒体需要下载后播放	Private media must be downloaded before playback
+媒体地址不可用	Media URL is unavailable
+语言：{0}	Language: {0}
+中文	Chinese
+日本語	Japanese
+한국어	Korean
+俄文	Russian
+翻译对照	Translation comparison
+复制译文	Copy translation
+译为中文	To Chinese
+译为英文	To English
+原文	Original
+译文	Translation
+正在翻译…	Translating…
+内容语言	Content language
+编程语言	Programming language
+自定义语言…	Custom language…
+精确匹配	Exact match
+加载更多审查	Load more reviews
+加载更多时间线事件	Load more timeline events
+授权已过期	Authorization expired
+此 PR 共变更 {0} 个文件，GitHub API 最多返回前 {1} 个文件。	This pull request changes {0} files. The GitHub API returns only the first {1}.
+已加载 {0}/{1} 个文件	Loaded {0} of {1} files
+加载更多文件	Load more files
+共 {0} 位	{0} total
+查看全部 {0} 位（另有 {1} 位）	Show all {0} ({1} more)
+审查者（{0}）	Reviewers ({0})
+搜索用户名或审查状态	Search by login or review status
+加载更多行内评论	Load more inline comments
+加载更多审查讨论状态	Load more review thread statuses
+创建组织等部分操作需要网页会话。要登录 GitHub 网页吗？	Some actions, such as creating an organization, need a web session. Sign in to GitHub on the web?
+已加载 {0} 位	{0} loaded
+查看 {0} 位（另有 {1} 位）	View {0} reviewers ({1} more)
+共 {0} 页	{0} pages
+折叠	Collapse
+对象 · {0} 键	Object · {0} keys
+数组 · {0} 项	Array · {0} items
+搜索键名或值	Search keys or values
+无法解析 JSON，显示原文	Unable to parse JSON. Showing the source.
+JSON 节点	JSON node
+复制 JSONPath	Copy JSONPath
+已复制 JSONPath	JSONPath copied
+复制值	Copy value
+已复制值	Value copied
+{0} 个文件 · {1} 个文件夹	{0} files · {1} folders
+解压后 {0}	{0} uncompressed
+压缩包为空	Empty archive
+仅支持预览不超过 128 KiB 的文本文件	Only text files up to 128 KiB can be previewed
+此文件不是可预览的 UTF-8 文本，或文件已损坏	This file contains invalid UTF-8, binary data or damaged content
+空文件	Empty file
+视频预览	Video preview
+音频预览	Audio preview

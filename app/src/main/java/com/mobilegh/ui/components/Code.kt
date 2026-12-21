@@ -35,11 +35,12 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.DisableSelection
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import kotlin.math.roundToInt
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
@@ -83,7 +84,7 @@ private val YAML_KW = setOf("true", "false", "null", "yes", "no", "on", "off")
 // 语言表只建一次：每行 diff 都会调用 langOf，不能每次重新分配扩展名集合
 private val DOCKER_KW = SH_KW + setOf("from", "run", "cmd", "copy", "add", "env", "workdir", "expose", "entrypoint", "arg", "label", "volume", "user")
 private val CSS_KW = setOf("important", "media", "import", "keyframes", "from", "to", "include", "mixin", "extend", "if", "else", "each")
-private val C_EXT = setOf("kt", "kts", "kotlin", "java", "js", "javascript", "mjs", "cjs", "jsx", "ts", "typescript", "tsx", "go", "golang", "rs", "rust", "c", "h", "cc", "cpp", "c++", "hpp", "cxx", "cs", "csharp", "swift", "m", "mm", "dart", "scala", "groovy", "gradle", "php", "zig", "v", "sol", "vue", "svelte", "proto", "glsl", "cu")
+private val C_EXT = setOf("kt", "kts", "kotlin", "java", "js", "javascript", "mjs", "cjs", "jsx", "ts", "typescript", "tsx", "go", "golang", "rs", "rust", "c", "h", "cc", "cpp", "c++", "hpp", "cxx", "cs", "csharp", "swift", "m", "mm", "dart", "scala", "groovy", "gradle", "php", "zig", "v", "sol", "vue", "svelte", "proto", "glsl", "cu", "ex", "exs", "hs", "graphql", "gql", "prisma", "astro")
 private val PY_EXT = setOf("py", "pyi", "pyw", "python")
 private val RB_EXT = setOf("rb", "rake", "gemspec", "ruby")
 private val SH_EXT = setOf("sh", "bash", "zsh", "fish", "ps1", "powershell", "bat", "cmd", "env", "conf", "ini", "cfg", "properties", "toml", "r", "pl", "perl", "nix", "tf", "hcl", "shell")
@@ -113,7 +114,7 @@ private fun langOf(file: String): Lang {
     val ext = if (name.contains('.')) name.substringAfterLast('.') else name
     return when {
         name == "dockerfile" || ext == "dockerfile" || ext == "docker" -> DOCKER_LANG
-        name == "makefile" || ext == "makefile" || ext == "mk" -> SH_LANG
+        name == "makefile" || name == "cmakelists.txt" || ext == "makefile" || ext == "mk" || ext == "cmake" -> SH_LANG
         ext in C_EXT -> C_LANG
         ext in PY_EXT -> PY_LANG
         ext in RB_EXT -> RB_LANG
@@ -437,6 +438,40 @@ internal fun codeLineNumberBg(g: GhColors): Color = if (g.dark) Color(0xFF1E2530
 internal fun codeLineNumberFg(g: GhColors): Color = if (g.dark) Color(0xFFA5B6C9) else Color(0xFF3A4756)
 
 /**
+ * 将代码行按固定大小分组放入独立的非懒加载 SelectionContainer，
+ * 避免外层 SelectionContainer 包裹 LazyColumn 在拖拽选区并回收离屏项时触发
+ * SelectionManager.getSelectionLayout -> NoSuchElementException (Cannot find value for key)。
+ */
+internal const val CODE_SELECTION_CHUNK_LINES = 40
+
+internal fun codeSelectionChunkCount(lineCount: Int, chunkSize: Int = CODE_SELECTION_CHUNK_LINES): Int {
+    require(chunkSize > 0)
+    return if (lineCount <= 0) 0 else (lineCount + chunkSize - 1) / chunkSize
+}
+
+internal fun codeSelectionChunkRange(
+    chunkIndex: Int,
+    lineCount: Int,
+    chunkSize: Int = CODE_SELECTION_CHUNK_LINES,
+): IntRange {
+    require(chunkSize > 0)
+    val start = (chunkIndex * chunkSize).coerceAtLeast(0)
+    val endExclusive = minOf(start + chunkSize, lineCount.coerceAtLeast(0))
+    return if (start >= endExclusive) IntRange.EMPTY else start until endExclusive
+}
+
+internal fun codeSelectionScrollTarget(
+    lineNumber: Int,
+    lineCount: Int,
+    chunkSize: Int = CODE_SELECTION_CHUNK_LINES,
+): Pair<Int, Int> {
+    require(chunkSize > 0)
+    if (lineCount <= 0) return 0 to 0
+    val idx = (lineNumber - 1).coerceIn(0, lineCount - 1)
+    return (idx / chunkSize) to (idx % chunkSize)
+}
+
+/**
  * 代码查看：行号 + 高亮 + 可选自动换行。
  * [focus] 非空时滚动到该范围的第一行，并把范围内的行染上底色；长按行号回调 [onLineLongPress]（参数为行号，从 1 开始）。
  */
@@ -472,12 +507,22 @@ fun CodeView(
     val gutterBorder = g.borderMuted.copy(alpha = 0.8f)
     val rowDivider = g.borderMuted.copy(alpha = 0.42f)
     val compactCodeStyle = remember { CodeStyle.copy(lineHeight = 16.5.sp) }
-    LaunchedEffect(focus) {
-        focus?.let { listState.animateScrollToItem((it.range.first - 1).coerceIn(0, (lines.size - 1).coerceAtLeast(0))) }
+    val estimatedRowHeightPx = remember(density) { with(density) { (16.5.sp.toPx() + 7.dp.toPx()).roundToInt() } }
+    val chunkCount = codeSelectionChunkCount(lines.size)
+    LaunchedEffect(focus, lines.size) {
+        focus?.let {
+            if (lines.isNotEmpty()) {
+                val (chunkIdx, offsetInChunk) = codeSelectionScrollTarget(it.range.first, lines.size)
+                listState.animateScrollToItem(chunkIdx, offsetInChunk * estimatedRowHeightPx)
+            }
+        }
     }
-    LaunchedEffect(activeMatch) {
+    LaunchedEffect(activeMatch, lines.size) {
         activeMatch?.let {
-            listState.animateScrollToItem((it.line - 1).coerceIn(0, (lines.size - 1).coerceAtLeast(0)))
+            if (lines.isNotEmpty()) {
+                val (chunkIdx, offsetInChunk) = codeSelectionScrollTarget(it.line, lines.size)
+                listState.animateScrollToItem(chunkIdx, offsetInChunk * estimatedRowHeightPx)
+            }
         }
     }
     // 滚动条挂在外层可视区域上：不换行时内容比屏幕宽，挂在列表上会画到屏幕外
@@ -489,113 +534,126 @@ fun CodeView(
             .lazyScrollbar(listState)
             .then(if (wrap) Modifier else Modifier.horizontalScroll(hs, flingBehavior = fling)),
     ) {
-        SelectionContainer {
-            LazyColumn(
-                state = listState,
-                flingBehavior = fling,
-                modifier = if (wrap) Modifier.fillMaxSize() else Modifier.width(contentW).fillMaxSize(),
-            ) {
-                itemsIndexed(lines) { idx, line ->
-                    val number = idx + 1
-                    val marked = target != null && number in target
-                    val long = line.length > LONG_LINE_CHARS
-                    val lineActiveRange = if (activeMatch?.line == number) activeMatch.start until activeMatch.end else null
-                    val displayLine = remember(line, searchQuery, lineActiveRange, g.dark) {
-                        if (searchQuery.isNullOrBlank()) line
-                        else highlightCodeLine(
-                            line = line,
-                            query = searchQuery,
-                            bg = if (g.dark) Color(0x66B58900) else Color(0x66FFE58F),
-                            activeRange = lineActiveRange,
-                            activeBg = g.accent,
-                            activeFg = Color.White,
-                        )
-                    }
-                    val isOdd = idx % 2 == 1
-                    val isLast = idx == lines.lastIndex
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Min)
-                            .background(
-                                when {
-                                    marked -> g.accent.copy(alpha = 0.15f)
-                                    isOdd -> codeAltBg
-                                    else -> Color.Transparent
-                                },
-                            )
-                            .drawBehind {
-                                if (!isLast) {
-                                    drawLine(
-                                        color = rowDivider,
-                                        start = Offset(0f, size.height - 0.5.dp.toPx()),
-                                        end = Offset(size.width, size.height - 0.5.dp.toPx()),
-                                        strokeWidth = 0.75.dp.toPx(),
-                                    )
-                                }
-                            },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (showLineNumbers) {
-                            val gutterMod = Modifier
-                                .width(gutter)
-                                .fillMaxHeight()
-                                .background(
-                                    when {
-                                        marked -> g.accent.copy(alpha = 0.18f)
-                                        isOdd -> gutterAltBg
-                                        else -> gutterBg
-                                    },
-                                )
-                                .drawBehind {
-                                    drawLine(
-                                        color = gutterBorder,
-                                        start = Offset(size.width - 0.5.dp.toPx(), 0f),
-                                        end = Offset(size.width - 0.5.dp.toPx(), size.height),
-                                        strokeWidth = 1.dp.toPx(),
-                                    )
-                                    if (!isLast) {
-                                        drawLine(
-                                            color = rowDivider,
-                                            start = Offset(0f, size.height - 0.5.dp.toPx()),
-                                            end = Offset(size.width, size.height - 0.5.dp.toPx()),
-                                            strokeWidth = 0.75.dp.toPx(),
+        LazyColumn(
+            state = listState,
+            flingBehavior = fling,
+            modifier = if (wrap) Modifier.fillMaxSize() else Modifier.width(contentW).fillMaxSize(),
+        ) {
+            items(
+                count = chunkCount,
+                key = { chunkIdx -> chunkIdx },
+            ) { chunkIdx ->
+                val chunkRange = codeSelectionChunkRange(chunkIdx, lines.size)
+                key(chunkRange) {
+                    SelectionContainer {
+                        Column(Modifier.fillMaxWidth()) {
+                            for (idx in chunkRange) {
+                                key(idx) {
+                                    val line = lines[idx]
+                                    val number = idx + 1
+                                    val marked = target != null && number in target
+                                    val long = line.length > LONG_LINE_CHARS
+                                    val lineActiveRange = if (activeMatch?.line == number) activeMatch.start until activeMatch.end else null
+                                    val displayLine = remember(line, searchQuery, lineActiveRange, g.dark) {
+                                        if (searchQuery.isNullOrBlank()) line
+                                        else highlightCodeLine(
+                                            line = line,
+                                            query = searchQuery,
+                                            bg = if (g.dark) Color(0x66B58900) else Color(0x66FFE58F),
+                                            activeRange = lineActiveRange,
+                                            activeBg = g.accent,
+                                            activeFg = Color.White,
                                         )
                                     }
-                                }
-                                .padding(horizontal = 6.dp, vertical = 3.dp)
-                            DisableSelection {
-                                Box(
-                                    if (onLineLongPress != null) {
-                                        gutterMod.combinedClickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                            onLongClickLabel = tr("复制带行号的链接"),
-                                            onClick = {},
-                                            onLongClick = { onLineLongPress(number) },
-                                        )
-                                    } else gutterMod,
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        number.toString(),
-                                        style = compactCodeStyle.copy(fontWeight = FontWeight.SemiBold),
-                                        color = if (marked) g.accent else gutterFg,
-                                        textAlign = TextAlign.Center,
-                                    )
-                                }
-                            }
-                        }
-                        Column(Modifier.padding(start = 10.dp, end = 12.dp, top = 3.5.dp, bottom = 3.5.dp)) {
-                            Text(if (long) displayLine.subSequence(0, LONG_LINE_CHARS) else displayLine, style = compactCodeStyle, color = g.fg, softWrap = wrap)
-                            if (long) DisableSelection {
-                                Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(trf("超长行（{0} 字符）", line.length), color = g.fgMuted, fontSize = 12.sp)
-                                    Spacer(Modifier.width(12.dp))
-                                    Text(
-                                        tr("查看完整行"), color = g.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.clickable { fullLine = line.text }.padding(vertical = 4.dp),
-                                    )
+                                    val isOdd = idx % 2 == 1
+                                    val isLast = idx == lines.lastIndex
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height(IntrinsicSize.Min)
+                                            .background(
+                                                when {
+                                                    marked -> g.accent.copy(alpha = 0.15f)
+                                                    isOdd -> codeAltBg
+                                                    else -> Color.Transparent
+                                                },
+                                            )
+                                            .drawBehind {
+                                                if (!isLast) {
+                                                    drawLine(
+                                                        color = rowDivider,
+                                                        start = Offset(0f, size.height - 0.5.dp.toPx()),
+                                                        end = Offset(size.width, size.height - 0.5.dp.toPx()),
+                                                        strokeWidth = 0.75.dp.toPx(),
+                                                    )
+                                                }
+                                            },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (showLineNumbers) {
+                                            val gutterMod = Modifier
+                                                .width(gutter)
+                                                .fillMaxHeight()
+                                                .background(
+                                                    when {
+                                                        marked -> g.accent.copy(alpha = 0.18f)
+                                                        isOdd -> gutterAltBg
+                                                        else -> gutterBg
+                                                    },
+                                                )
+                                                .drawBehind {
+                                                    drawLine(
+                                                        color = gutterBorder,
+                                                        start = Offset(size.width - 0.5.dp.toPx(), 0f),
+                                                        end = Offset(size.width - 0.5.dp.toPx(), size.height),
+                                                        strokeWidth = 1.dp.toPx(),
+                                                    )
+                                                    if (!isLast) {
+                                                        drawLine(
+                                                            color = rowDivider,
+                                                            start = Offset(0f, size.height - 0.5.dp.toPx()),
+                                                            end = Offset(size.width, size.height - 0.5.dp.toPx()),
+                                                            strokeWidth = 0.75.dp.toPx(),
+                                                        )
+                                                    }
+                                                }
+                                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                                            DisableSelection {
+                                                Box(
+                                                    if (onLineLongPress != null) {
+                                                        gutterMod.combinedClickable(
+                                                            interactionSource = remember { MutableInteractionSource() },
+                                                            indication = null,
+                                                            onLongClickLabel = tr("复制带行号的链接"),
+                                                            onClick = {},
+                                                            onLongClick = { onLineLongPress(number) },
+                                                        )
+                                                    } else gutterMod,
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        number.toString(),
+                                                        style = compactCodeStyle.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = if (marked) g.accent else gutterFg,
+                                                        textAlign = TextAlign.Center,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Column(Modifier.padding(start = 10.dp, end = 12.dp, top = 3.5.dp, bottom = 3.5.dp)) {
+                                            Text(if (long) displayLine.subSequence(0, LONG_LINE_CHARS) else displayLine, style = compactCodeStyle, color = g.fg, softWrap = wrap)
+                                            if (long) DisableSelection {
+                                                Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(trf("超长行（{0} 字符）", line.length), color = g.fgMuted, fontSize = 12.sp)
+                                                    Spacer(Modifier.width(12.dp))
+                                                    Text(
+                                                        tr("查看完整行"), color = g.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.clickable { fullLine = line.text }.padding(vertical = 4.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -636,9 +694,9 @@ fun LazyListScope.diffLines(key: String, lines: List<DiffLine>, g: GhColors) {
     if (Session.diffSplit) {
         val rows = splitRows(lines)
         val scroll = SplitScroll.of(key)
-        itemsIndexed(rows, key = { i, _ -> "$key:$i" }) { _, r -> SplitDiffRow(r, g, key, scroll) }
+        itemsIndexed(rows, contentType = { _, _ -> "split-diff" }, key = { i, _ -> "$key:$i" }) { _, r -> SplitDiffRow(r, g, key, scroll) }
     } else {
-        itemsIndexed(lines, key = { i, _ -> "$key:$i" }) { _, d -> DiffRow(d, g, key) }
+        itemsIndexed(lines, contentType = { _, _ -> "diff" }, key = { i, _ -> "$key:$i" }) { _, d -> DiffRow(d, g, key) }
     }
 }
 

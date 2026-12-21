@@ -85,17 +85,32 @@ import com.mobilegh.ui.theme.Gh
 /** 安全告警：依赖漏洞、代码扫描、密钥泄露三类开放告警。每类独立加载，一类没权限不影响其他类。 */
 @Composable
 fun SecurityAlertsScreen(owner: String, name: String) {
+    var alertState by rememberSaveable { mutableStateOf("open") }
+    var severity by rememberSaveable { mutableStateOf("") }
+    var alertPage by rememberSaveable { mutableStateOf(1) }
     val repo = rememberRepoInfo(owner, name).data
     val canManage = repo != null && !repo.archived && !repo.disabled &&
         repo.permissions?.let { it.admin || it.maintain || it.push } == true
-    val dependabot = rememberLoader("dependabot") { RepoGovernance.dependabotAlerts(owner, name, it) }
-    val code = rememberLoader("code-scanning") { RepoGovernance.codeScanningAlerts(owner, name, it) }
-    val secret = rememberLoader("secret-scanning") { RepoGovernance.secretScanningAlerts(owner, name, it) }
+    val dependabot = rememberLoader("dependabot:$alertState:$severity:$alertPage") { RepoGovernance.dependabotAlerts(owner, name, it, alertPage, alertState, severity.ifBlank { null }) }
+    val code = rememberLoader("code-scanning:$alertState:$severity:$alertPage") { RepoGovernance.codeScanningAlerts(owner, name, it, alertPage, alertState, severity.ifBlank { null }) }
+    val secret = rememberLoader("secret-scanning:$alertState:$severity:$alertPage") { RepoGovernance.secretScanningAlerts(owner, name, it, alertPage, alertState, severity.ifBlank { null }) }
     val all = listOf<Loader<*>>(dependabot, code, secret)
     val colors = Gh.c
     Page(tr("安全告警"), subtitle = "$owner/$name") { pad ->
         PullToRefreshBox(all.any { it.refreshing }, { all.forEach { it.refresh(fromPull = true) } }, Modifier.padding(pad)) {
             ScrollbarLazyColumn(Modifier.fillMaxSize(), state = rememberEntryLazyListState("security-alerts")) {
+                item(key = "security-filters") {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("open" to tr("开放"), "dismissed" to tr("已忽略"), "fixed" to tr("已修复"), "all" to tr("全部")).forEach { (value, label) ->
+                            GhButton(label, Modifier.weight(1f), enabled = alertState != value) { alertState = value; alertPage = 1 }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("" to tr("全部严重性"), "critical" to tr("严重"), "high" to tr("高"), "medium" to tr("中"), "low" to tr("低")).forEach { (value, label) ->
+                            GhButton(label, Modifier.weight(1f), enabled = severity != value) { severity = value; alertPage = 1 }
+                        }
+                    }
+                }
                 if (all.allPanelsHidden()) item { RepoPanelNote(tr("没有可查看的安全告警")) }
                 governanceList(
                     tr("依赖漏洞（Dependabot）"), R.drawable.oc_package, colors.accent, dependabot,
@@ -138,6 +153,11 @@ fun SecurityAlertsScreen(owner: String, name: String) {
                     )
                 }
                 item { Spacer(Modifier.height(24.dp)) }
+                if (dependabot.data.orEmpty().size >= GOVERNANCE_PAGE || code.data.orEmpty().size >= GOVERNANCE_PAGE || secret.data.orEmpty().size >= GOVERNANCE_PAGE) {
+                    item(key = "security-more") {
+                        GhButton(tr("加载更多"), Modifier.fillMaxWidth().padding(horizontal = 16.dp), onClick = { alertPage++ })
+                    }
+                }
             }
         }
     }

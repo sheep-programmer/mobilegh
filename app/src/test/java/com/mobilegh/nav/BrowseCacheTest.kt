@@ -351,6 +351,27 @@ class BrowseCacheTest {
         assertEquals(listOf("new", "one"), pager.items.toList())
     }
 
+    @Test fun firstPageCacheDoesNotReplayAnEntirePreviousSearch() = runBlocking {
+        val slot = BrowseStore(folder.root).slot(group, "repos", BrowseCodec(serializer<BrowsePages<String>>()))
+        slot.save(BrowsePages((1..9).map { "old-$it" }, 9, true, 9))
+        val calls = mutableListOf<Pair<Int, Boolean>>()
+        val pager = Pager(this, 1) { page, force ->
+            calls.add(page to force)
+            listOf("new-$page")
+        }
+        pager.loadCached(slot, verifyCached = true, cacheFirstPageOnly = true)
+        assertEquals(listOf("old-1"), pager.items.toList())
+        waitFor { !pager.silentRefreshing }
+        assertEquals(listOf(1 to true), calls)
+        pager.loadMore()
+        waitFor { !pager.loading }
+        assertEquals(listOf(1 to true, 2 to false), calls)
+        assertEquals(2, pager.committedPages)
+        assertEquals(listOf("new-1"), slot.peek()?.data?.items)
+        assertEquals(1, slot.peek()?.data?.pages)
+        assertFalse(slot.peek()!!.data.ended)
+    }
+
     @Test fun livePagesRevalidateEvenFreshSnapshotsWithoutClearingRows() = runBlocking {
         val slot = BrowseStore(folder.root).slot(group, "runs", BrowseCodec(serializer<BrowsePages<String>>()))
         slot.save(BrowsePages(listOf("queued"), 1, true, 1))

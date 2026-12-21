@@ -10,6 +10,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -64,7 +65,9 @@ class ApiException(
 class Resp(val code: Int, val body: String, val headers: Headers)
 
 internal class SharedApiReads(private val scope: CoroutineScope) {
-    private data class Key(val url: HttpUrl, val headers: Headers, val account: Int, val route: Long)
+    private data class Key(
+        val url: HttpUrl, val headers: Headers, val account: Int, val route: Long, val query: JsonElement?,
+    )
     private class Pending(val result: Deferred<Resp>, var readers: Int = 0)
     private val pending = mutableMapOf<Key, Pending>()
 
@@ -74,13 +77,19 @@ internal class SharedApiReads(private val scope: CoroutineScope) {
     }
 
     suspend fun read(request: Request, fetch: suspend () -> Resp): Resp {
-        if (request.method != "GET") return fetch()
-        if (request.cacheControl.noCache) {
-            forget { it == request.url }
-            return fetch()
+        val query = request.tag(Api.GraphqlQuery::class.java)?.body
+        if (request.method != "GET" && query == null) {
+            val response = fetch()
+            // A completed mutation is a barrier. Subsequent reads must not join pre-write requests.
+            if (response.code in 200..299) forget()
+            return response
         }
-        val key = Key(request.url, request.headers, Session.generation, Net.mirrorGeneration)
+        val key = Key(request.url, request.headers, Session.generation, Net.mirrorGeneration, query)
         val shared = synchronized(this) {
+            // Forced readers can join one another but never a previously cached read.
+            if (request.cacheControl.noCache) pending.keys.removeAll {
+                it.url == key.url && it.query == query && it.headers != key.headers && it.headers["Cache-Control"] == null
+            }
             val current = pending[key]?.takeUnless { it.result.isCompleted }
             val read = current ?: Pending(scope.async(start = CoroutineStart.LAZY) { fetch() }).also { pending[key] = it }
             read.readers++
@@ -95,6 +104,37 @@ internal class SharedApiReads(private val scope: CoroutineScope) {
                 shared.readers == 0
             }
             if (last) shared.result.cancel()
+        }
+    }
+}
+
+/** Keep matching GETs off the HTTP cache while its disk index is swept off the write path.
+ * Merge bursts of edits, repeating a fragment if a write arrives during its current sweep. */
+internal class PendingInvalidations(
+    private val scope: CoroutineScope,
+    private val remove: (Set<String>) -> Unit,
+) {
+    private val pending = mutableSetOf<String>()
+    private var active = emptySet<String>()
+
+    @Synchronized
+    fun matches(url: String): Boolean =
+        pending.any { url.contains(it, true) } || active.any { url.contains(it, true) }
+
+    @Synchronized
+    fun enqueue(vararg fragments: String) {
+        val start = pending.isEmpty() && active.isEmpty()
+        pending.addAll(fragments)
+        if (start) scope.launch {
+            while (true) {
+                val batch = synchronized(this@PendingInvalidations) {
+                    active = pending.toSet()
+                    pending.clear()
+                    active
+                }
+                if (batch.isEmpty()) break
+                remove(batch)
+            }
         }
     }
 }
@@ -143,7 +183,7 @@ object Api {
 
     private const val JSON_ACCEPT = "application/vnd.github+json"
     private object BoundAccount
-    private object GraphqlQuery
+    internal class GraphqlQuery(val body: JsonElement)
     private val queryStart = Regex("""^\s*(?:query\b|\{)""")
 
     /** GraphQL：camelCase */
@@ -247,7 +287,9 @@ object Api {
             .build()
     }
 
-    private val reads = SharedApiReads(CoroutineScope(SupervisorJob() + Dispatchers.IO))
+    private val networkScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val reads = SharedApiReads(networkScope)
+    private val invalidations = PendingInvalidations(networkScope, ::removeCachedUrls)
     private val firstRepositoryRead by lazy {
         http.newBuilder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(6, TimeUnit.SECONDS).build()
     }
@@ -257,8 +299,17 @@ object Api {
         cache.evictAll()
     }
 
+    internal fun invalidateAfterWrite(vararg fragments: String) {
+        invalidations.enqueue(*fragments)
+        reads.forget { url -> fragments.any { url.toString().contains(it, ignoreCase = true) } }
+    }
+
     internal suspend fun invalidate(vararg fragments: String) = withContext(Dispatchers.IO) {
         reads.forget { url -> fragments.any { url.toString().contains(it, ignoreCase = true) } }
+        removeCachedUrls(fragments.toSet())
+    }
+
+    private fun removeCachedUrls(fragments: Set<String>) {
         runCatching {
             val urls = cache.urls()
             while (urls.hasNext()) {
@@ -304,7 +355,9 @@ object Api {
         }
         headers.forEach { (name, value) -> builder.header(name, value) }
         accept?.let { builder.header("Accept", it) }
-        if (force) builder.cacheControl(CacheControl.Builder().noCache().build())
+        if (force || (method == "GET" && invalidations.matches(target.toString()))) {
+            builder.cacheControl(CacheControl.Builder().noCache().build())
+        }
         return builder.build()
     }
 
@@ -466,7 +519,7 @@ object Api {
         }
         val original = buildApiRequest(method, path, reqBody, accept, force, headers, callToken)
         val request = if (method == "POST" && path == "/graphql" && queryStart.containsMatchIn(body?.str("query").orEmpty())) {
-            original.newBuilder().tag(GraphqlQuery::class.java, GraphqlQuery).build()
+            original.newBuilder().tag(GraphqlQuery::class.java, GraphqlQuery(requireNotNull(body))).build()
         } else original
         return reads.read(request) { requestText(path, request) }
     }
@@ -478,7 +531,11 @@ object Api {
         return execute(path, request) { response ->
             val result = response.asText()
             if (result.code >= 400) {
-                AppLog.warn("network", trf("请求失败：{0} {1} → HTTP {2}", request.method, path.take(160), result.code), null, result.body.take(600))
+                val capabilityProbe = result.code == 404 && listOf(
+                    "/pages", "/dependency-graph/sbom", "/vulnerability-alerts", "/notifications/threads/",
+                ).any { path.contains(it) }
+                val message = trf("请求失败：{0} {1} → HTTP {2}", request.method, path.take(160), result.code)
+                if (capabilityProbe) AppLog.info("network", message) else AppLog.warn("network", message, null, result.body.take(600))
             }
             result
         }

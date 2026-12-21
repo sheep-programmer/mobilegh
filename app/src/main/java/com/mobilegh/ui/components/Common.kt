@@ -491,6 +491,8 @@ fun <T> PagedList(
     /** 已加载条目全部被 [itemFilter] 过滤掉时的提示 */
     filteredEmpty: String = tr("没有匹配的内容"),
     extraItems: List<T> = emptyList(),
+    hasHeaderResults: Boolean = false,
+    leadingItems: List<T> = emptyList(),
     /** 非空时按该键分组（保持首次出现的顺序），每组前插入 [groupHeader]，组内单独成框 */
     groupKey: ((T) -> Any)? = null,
     groupHeader: @Composable LazyItemScope.(List<T>) -> Unit = {},
@@ -505,9 +507,9 @@ fun <T> PagedList(
                 (li.visibleItemsInfo.lastOrNull()?.index ?: 0) >= li.totalItemsCount - 10
         }.collect { if (it) pager.loadMore() }
     }
-    val shown by remember(pager, extraItems, itemFilter, itemSort, itemReverse, itemKey) {
+    val shown by remember(pager, extraItems, leadingItems, itemFilter, itemSort, itemReverse, itemKey) {
         derivedStateOf {
-            val snapshot = pager.items.toList()
+            val snapshot = if (leadingItems.isEmpty()) pager.items.toList() else leadingItems + pager.items
             val combined = if (extraItems.isEmpty()) snapshot else snapshot + extraItems
             val filtered = if (itemFilter == null) combined else combined.filter(itemFilter)
             val ordered = if (itemSort == null) filtered else filtered.sortedWith(itemSort)
@@ -560,7 +562,7 @@ fun <T> PagedList(
                     !autoLoad && !pager.loading && !pager.end -> Box(
                         Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center,
                     ) { SectionActionChip(tr("加载更多")) { pager.loadMore() } }
-                    pager.end && visibleRows.isEmpty() -> EmptyState(
+                    pager.end && visibleRows.isEmpty() && !hasHeaderResults -> EmptyState(
                         if (pager.items.isEmpty()) empty else filteredEmpty, emptyIcon, fill, emptyAction,
                         onEmptyAction ?: refresh,
                     )

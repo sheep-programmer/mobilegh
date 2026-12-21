@@ -40,7 +40,7 @@ class LinksRoutingTest {
     @Test fun securityAndSettingsRootsOpenInTheApp() {
         assertEquals(Screen.SecurityAlerts("octocat", "Hello-World"), Links.route("$repo/security"))
         assertEquals(Screen.SecurityAlerts("octocat", "Hello-World"), Links.route("$repo/security/dependabot"))
-        assertNull(Links.route("$repo/security/advisories"))
+        assertEquals(Screen.SecurityAdvisories("octocat", "Hello-World"), Links.route("$repo/security/advisories"))
         assertEquals(Screen.RepoSettings("octocat", "Hello-World"), Links.route("$repo/settings"))
         assertEquals(Screen.Collaborators("octocat", "Hello-World"), Links.route("$repo/settings/collaboration"))
         assertNull(Links.route("$repo/settings/installations"))

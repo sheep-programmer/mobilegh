@@ -22,6 +22,7 @@ import okio.BufferedSink
 import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
+import java.util.Locale
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 
@@ -36,6 +37,14 @@ class LfsAction(val href: String, val headers: Map<String, String>)
 
 /** 批量接口里一个对象的结果：[upload] 为空表示服务端已经有了；[error] 非空表示被拒绝 */
 class LfsObject(val oid: String, val size: Long, val upload: LfsAction?, val verify: LfsAction?, val error: String?)
+
+/** A standard Git LFS pointer committed in place of the real file. */
+data class LfsPointer(val oid: String, val size: Long)
+
+/** The signed download action returned by the LFS batch endpoint. */
+data class LfsDownloadAction(val href: String, val headers: Map<String, String>, val oid: String = "", val size: Long = 0L) {
+    val header: Map<String, String> get() = headers
+}
 
 class LfsDigest(val oid: String, val size: Long)
 
@@ -64,6 +73,25 @@ object GitLfs {
     /** 指针文件内容，格式固定，末尾有换行 */
     fun pointer(oid: String, size: Long): ByteArray =
         "version $POINTER_VERSION\noid sha256:$oid\nsize $size\n".toByteArray(Charsets.UTF_8)
+
+    /**
+     * Parses the three mandatory lines of a Git LFS pointer.  A pointer is
+     * deliberately kept strict here so an ordinary text file containing a
+     * similar sentence is never sent to the object-storage URL by mistake.
+     */
+    fun parsePointer(text: String): LfsPointer? {
+        if (!text.startsWith("version $POINTER_VERSION")) return null
+        val fields = LinkedHashMap<String, String>()
+        text.split(Regex("\\r\\n|\\n|\\r")).forEach { line ->
+            val p = line.indexOf(' ')
+            if (p > 0) fields.putIfAbsent(line.substring(0, p), line.substring(p + 1))
+        }
+        if (fields["version"] != POINTER_VERSION) return null
+        val oid = fields["oid"]?.removePrefix("sha256:")?.takeIf { it.length == 64 && it.all { c -> c in "0123456789abcdefABCDEF" } }
+            ?: return null
+        val size = fields["size"]?.toLongOrNull()?.takeIf { it >= 0 } ?: return null
+        return LfsPointer(oid.lowercase(Locale.ROOT), size)
+    }
 
     internal fun batchUrl(owner: String, name: String) = "${GitPack.GIT_HOST}/$owner/$name.git/info/lfs/objects/batch"
 
@@ -128,6 +156,16 @@ object GitLfs {
         put("hash_algo", "sha256")
     }.toString()
 
+    internal fun downloadBatchBody(pointer: LfsPointer): String = buildJsonObject {
+        put("operation", "download")
+        put("transfers", JsonArray(listOf(JsonPrimitive("basic"))))
+        put("objects", JsonArray(listOf(buildJsonObject {
+            put("oid", pointer.oid)
+            put("size", pointer.size)
+        })))
+        put("hash_algo", "sha256")
+    }.toString()
+
     internal fun parseBatch(json: String): List<LfsObject> {
         val root = Api.json.parseToJsonElement(json).jsonObject
         return root["objects"]?.jsonArray.orEmpty().map { element ->
@@ -144,6 +182,46 @@ object GitLfs {
                 obj.str("oid").orEmpty(), obj["size"]?.jsonPrimitive?.longOrNull ?: 0L,
                 action("upload"), action("verify"), error,
             )
+        }
+    }
+
+    internal fun parseDownload(json: String, pointer: LfsPointer): LfsDownloadAction {
+        val root = Api.json.parseToJsonElement(json).jsonObject
+        val obj = root["objects"]?.jsonArray?.firstOrNull()?.jsonObject
+            ?: throw ApiException(502, tr("Git LFS 服务端没有返回下载信息，请重试"))
+        val error = (obj["error"] as? JsonObject)?.str("message")
+        if (error != null) throw ApiException(502, trf("Git LFS 下载被拒绝：{0}", error))
+        val action = (obj["actions"] as? JsonObject)?.get("download") as? JsonObject
+            ?: throw ApiException(502, tr("Git LFS 服务端没有返回下载地址，请重试"))
+        val href = action.str("href")?.takeIf { it.startsWith("https://", true) }
+            ?: throw ApiException(502, tr("Git LFS 返回的下载地址无效，请重试"))
+        val headers = (action["header"] as? JsonObject)?.mapValues { it.value.jsonPrimitive.content }.orEmpty()
+        return LfsDownloadAction(href, headers, pointer.oid, pointer.size)
+    }
+
+    /** Resolves a pointer through GitHub's batch API using the active account. */
+    suspend fun resolveDownload(owner: String, name: String, pointer: LfsPointer): LfsDownloadAction =
+        resolveDownload(Api.http, Session.token, owner, name, pointer)
+
+    /** Injectable variant used by file previews and JVM tests. */
+    internal suspend fun resolveDownload(
+        client: OkHttpClient,
+        token: String?,
+        owner: String,
+        name: String,
+        pointer: LfsPointer,
+    ): LfsDownloadAction = withContext(Dispatchers.IO) {
+        val builder = Request.Builder().url(batchUrl(owner, name))
+            .header("Accept", MEDIA)
+            .post(downloadBatchBody(pointer).toRequestBody(MEDIA_TYPE))
+        // github.com is intentionally the only host that receives the account
+        // token.  The signed href from the response receives only action.header.
+        token?.takeIf { it.isNotBlank() }?.let { builder.header("Authorization", GitPack.basicAuth(it)) }
+        val (code, body) = send(client, builder.build())
+        if (code !in 200..299) throw ApiException(code, batchFailure(code, body))
+        runCatching { parseDownload(body, pointer) }.getOrElse {
+            if (it is ApiException) throw it
+            throw ApiException(502, tr("Git LFS 服务端回包无法解析，请重试"))
         }
     }
 

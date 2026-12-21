@@ -85,6 +85,7 @@ fun ActionsSettingsScreen(
                         tr("变量"),
                         tr("运行器"),
                         tr("缓存"),
+                        tr("环境"),
                     )
                     val tabAliases = listOf(
                         listOf("General", "通用"),
@@ -92,6 +93,7 @@ fun ActionsSettingsScreen(
                         listOf("Variables", "Variable"),
                         listOf("Runners", "Runner"),
                         listOf("Caches", "Cache"),
+                        listOf("Environments", "Environment"),
                     )
                     GhTopTabBar(
                         tabs = tabTitles,
@@ -107,6 +109,7 @@ fun ActionsSettingsScreen(
                             ActionsSettingsSection.Variables -> VariablesSettings(owner, name)
                             ActionsSettingsSection.Runners -> RunnersSettings(owner, name)
                             ActionsSettingsSection.Caches -> CachesSettings(owner, name)
+                            ActionsSettingsSection.Environments -> EnvironmentsSettingsScreen(owner, name)
                         }
                     }
                 }
@@ -526,4 +529,5 @@ internal fun ActionsSettingsSection.title(): String = when (this) {
     ActionsSettingsSection.Variables -> tr("变量 (Variables)")
     ActionsSettingsSection.Runners -> tr("运行器 (Runners)")
     ActionsSettingsSection.Caches -> tr("缓存 (Caches)")
+    ActionsSettingsSection.Environments -> tr("环境 (Environments)")
 }

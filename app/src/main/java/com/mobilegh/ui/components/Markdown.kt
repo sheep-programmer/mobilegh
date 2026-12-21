@@ -176,7 +176,7 @@ fun MdText(
 ) {
     val g = Gh.c
     val annotated = remember(text, g, trailingInlineId) {
-        val base = mdInline(text, g)
+        val base = mdInline(limitCombiningMarks(text), g)
         if (trailingInlineId != null) {
             buildAnnotatedString {
                 append(base)

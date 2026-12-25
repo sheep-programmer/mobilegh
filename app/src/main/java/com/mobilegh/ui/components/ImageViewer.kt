@@ -166,14 +166,17 @@ private data class ImageLoadState(val image: ViewerImage? = null, val complete: 
 
 private data class ImageSaveRequest(val bytes: ByteArray, val mime: String?, val name: String)
 
-private val GIF_URL = Regex("\\.gif([?#]|$)", RegexOption.IGNORE_CASE)
+private val REMOTE_ANIM_URL = Regex("\\.(gif|webp)([?#]|$)", RegexOption.IGNORE_CASE)
 
 /**
- * 超过图片链路上限（16 MB）的 GIF：不再读进内存，改由 WebView 直接加载原地址（动画保留）。
+ * 超过图片链路上限（24 MB）的动图：不再读进内存，改由 WebView 直接加载原地址（动画保留）。
  * 字节为空表示「远程加载」，保存交给下载器按文件流式写盘，分享不可用。
  */
-private fun remoteGif(url: String): ViewerImage? =
-    if (GIF_URL.containsMatchIn(url)) ViewerImage(ImageFetch.Result(ByteArray(0), "image/gif"), "image/gif", null, remoteImgHtml(url)) else null
+private fun remoteGif(url: String): ViewerImage? {
+    val ext = REMOTE_ANIM_URL.find(url)?.groupValues?.getOrNull(1)?.lowercase() ?: return null
+    val mime = if (ext == "webp") "image/webp" else "image/gif"
+    return ViewerImage(ImageFetch.Result(ByteArray(0), mime), mime, null, remoteImgHtml(url))
+}
 
 private fun remoteImgHtml(url: String): String = """<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5"></head>""" +
     "<body style=\"margin:0;background:transparent;height:100vh;display:flex;align-items:center;justify-content:center\">" +
@@ -215,8 +218,18 @@ private fun ImageViewerContent(url: String, title: String) {
         busy = true
         scope.launch {
             try {
-                val where = withContext(Dispatchers.IO) { saveImage(ctx, request.bytes, request.mime, request.name) }
-                ctx.toast(where?.let { trf("已保存到 {0}", it) } ?: tr("保存失败"))
+                val exported = withContext(Dispatchers.Default) {
+                    AnimatedGifExporter.prepareForGallery(request.bytes, request.mime)
+                }
+                val finalName = if (exported.convertedToGif) saveName(url, title, exported.mime) else request.name
+                val where = withContext(Dispatchers.IO) { saveImage(ctx, exported.bytes, exported.mime, finalName) }
+                ctx.toast(
+                    when {
+                        where == null -> tr("保存失败")
+                        exported.convertedToGif -> trf("已转换为 GIF 动图并保存到 {0}", where)
+                        else -> trf("已保存到 {0}", where)
+                    },
+                )
             } finally {
                 busy = false
             }
@@ -332,7 +345,10 @@ private fun ImageViewerContent(url: String, title: String) {
                         busy = true
                         scope.launch {
                             try {
-                                shareImage(ctx, data.bytes, mime, saveName(url, title, mime))
+                                val exported = withContext(Dispatchers.Default) {
+                                    AnimatedGifExporter.prepareForGallery(data.bytes, mime)
+                                }
+                                shareImage(ctx, exported.bytes, exported.mime, saveName(url, title, exported.mime))
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
@@ -579,25 +595,35 @@ private fun saveName(url: String, title: String, mime: String?): String {
 
 /** 保存到系统相册（Pictures/MobileGH）；返回给用户看的保存位置，失败返回 null */
 private fun saveImage(ctx: Context, bytes: ByteArray, mime: String?, name: String): String? = try {
-    val type = mime ?: "image/png"
+    val type = ImageContent.mimeOf("", bytes) ?: mime ?: "image/png"
+    val expectedExt = ImageFetch.extOf(type)
+    val finalName = if (name.endsWith(".$expectedExt", ignoreCase = true)) name else "${name.substringBeforeLast('.')}.$expectedExt"
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         val svg = type == "image/svg+xml"
         val collection = if (svg) MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         else MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         val dir = (if (svg) Environment.DIRECTORY_DOWNLOADS else Environment.DIRECTORY_PICTURES) + "/MobileGH"
+        val nowMs = System.currentTimeMillis()
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, finalName)
             put(MediaStore.MediaColumns.MIME_TYPE, type)
             put(MediaStore.MediaColumns.RELATIVE_PATH, dir)
+            put(MediaStore.MediaColumns.DATE_ADDED, nowMs / 1000L)
+            put(MediaStore.MediaColumns.DATE_MODIFIED, nowMs / 1000L)
+            if (!svg) put(MediaStore.Images.Media.DATE_TAKEN, nowMs)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val resolver = ctx.contentResolver
         val uri = resolver.insert(collection, values) ?: error(tr("无法创建文件"))
         var published = false
         try {
-            resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: error(tr("无法写入文件"))
+            resolver.openOutputStream(uri)?.use {
+                it.write(bytes)
+                it.flush()
+            } ?: error(tr("无法写入文件"))
             values.clear()
             values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            values.put(MediaStore.MediaColumns.MIME_TYPE, type)
             check(resolver.update(uri, values, null, null) > 0) { tr("无法发布图片") }
             published = true
             dir
@@ -614,7 +640,7 @@ private fun saveImage(ctx: Context, bytes: ByteArray, mime: String?, name: Strin
             if (type == "image/svg+xml") Environment.DIRECTORY_DOWNLOADS else Environment.DIRECTORY_PICTURES,
         ), "MobileGH")
         check((dir.exists() || dir.mkdirs()) && dir.isDirectory) { tr("保存目录不可用") }
-        val f = File(dir, name)
+        val f = File(dir, finalName)
         check(f.createNewFile()) { tr("文件已存在") }
         var saved = false
         try {

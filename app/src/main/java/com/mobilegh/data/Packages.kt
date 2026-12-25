@@ -43,10 +43,14 @@ data class GitHubPackageVersion(
 fun GitHubPackageVersion.containerTags(): List<String> =
     metadata?.get("container")?.jsonObject?.get("tags")?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
 
-private fun packagePath(kind: ProjectOwnerKind, login: String, repo: String = ""): String = when (kind) {
-    ProjectOwnerKind.User -> if (Session.login.equals(login, true)) "/user/packages" else "/users/${Api.encodePath(login)}/packages"
-    ProjectOwnerKind.Org -> "/orgs/${Api.encodePath(login)}/packages"
-    ProjectOwnerKind.Repo -> "/users/${Api.encodePath(login)}/packages"
+internal fun packageOwnerSegment(kind: ProjectOwnerKind, login: String, isOrgOwner: Boolean = false): String = when (kind) {
+    ProjectOwnerKind.User -> if (Session.login.equals(login, true)) "user" else "users/${Api.encodeSegment(login)}"
+    ProjectOwnerKind.Org -> "orgs/${Api.encodeSegment(login)}"
+    ProjectOwnerKind.Repo -> when {
+        isOrgOwner -> "orgs/${Api.encodeSegment(login)}"
+        Session.login.equals(login, true) -> "user"
+        else -> "users/${Api.encodeSegment(login)}"
+    }
 }
 
 fun packageTypeName(type: String): String = type.trim().lowercase().let {
@@ -70,29 +74,41 @@ fun GitHubPackage.belongsToRepository(repo: String): Boolean = repository?.name.
     repository?.fullName?.substringAfterLast('/')?.equals(repo, true) == true
 
 object Packages {
-    suspend fun list(kind: ProjectOwnerKind, login: String, repo: String = "", type: String = "container", page: Int = 1, force: Boolean = false): List<GitHubPackage> {
-        val path = "${packagePath(kind, login, repo)}?package_type=${Api.q(packageTypeName(type))}&per_page=100&page=$page"
-        val rows = Api.get<List<GitHubPackage>>(path, force)
-        return if (kind == ProjectOwnerKind.Repo && repo.isNotBlank()) rows.filter { it.belongsToRepository(repo) } else rows
+    private suspend fun ownerSegment(kind: ProjectOwnerKind, login: String, repo: String = ""): String {
+        if (kind != ProjectOwnerKind.Repo) return packageOwnerSegment(kind, login)
+        val isOrg = if (repo.isNotBlank()) {
+            runCatching { GitHub.repo(login, repo).owner.type.equals("Organization", true) }.getOrDefault(false)
+        } else {
+            runCatching { GitHub.user(login).type.equals("Organization", true) }.getOrDefault(false)
+        }
+        return packageOwnerSegment(kind, login, isOrgOwner = isOrg)
     }
 
-    suspend fun versions(kind: ProjectOwnerKind, login: String, packageName: String, type: String = "container", page: Int = 1, force: Boolean = false): List<GitHubPackageVersion> {
-        val owner = when (kind) {
-            ProjectOwnerKind.User -> if (Session.login.equals(login, true)) "user" else "users/${Api.encodePath(login)}"
-            ProjectOwnerKind.Org -> "orgs/${Api.encodePath(login)}"
-            ProjectOwnerKind.Repo -> "users/${Api.encodePath(login)}"
+    suspend fun list(kind: ProjectOwnerKind, login: String, repo: String = "", type: String = "container", page: Int = 1, force: Boolean = false): List<GitHubPackage> {
+        val owner = ownerSegment(kind, login, repo)
+        val pkgType = Api.q(packageTypeName(type))
+        if (kind == ProjectOwnerKind.Repo && repo.isNotBlank()) {
+            val all = mutableListOf<GitHubPackage>()
+            for (p in page..(page + 4)) {
+                val batch = Api.get<List<GitHubPackage>>("/$owner/packages?package_type=$pkgType&per_page=100&page=$p", force)
+                all += batch.filter { it.belongsToRepository(repo) }
+                if (batch.size < 100) break
+            }
+            return all
         }
-        val path = "/$owner/packages/${Api.encodePath(packageTypeName(type))}/${Api.encodePath(packageName)}/versions?per_page=100&page=$page"
+        return Api.get("/$owner/packages?package_type=$pkgType&per_page=100&page=$page", force)
+    }
+
+    suspend fun versions(kind: ProjectOwnerKind, login: String, packageName: String, type: String = "container", page: Int = 1, force: Boolean = false, repo: String = ""): List<GitHubPackageVersion> {
+        val owner = ownerSegment(kind, login, repo)
+        val path = "/$owner/packages/${Api.encodeSegment(packageTypeName(type))}/${Api.encodeSegment(packageName)}/versions?per_page=100&page=$page"
         return Api.get(path, force)
     }
 
-    suspend fun deleteVersion(kind: ProjectOwnerKind, login: String, packageName: String, type: String, versionId: Long) {
+    suspend fun deleteVersion(kind: ProjectOwnerKind, login: String, packageName: String, type: String, versionId: Long, repo: String = "") {
         require(versionId > 0)
-        val owner = when (kind) {
-            ProjectOwnerKind.User -> if (Session.login.equals(login, true)) "user" else "users/${Api.encodePath(login)}"
-            ProjectOwnerKind.Org -> "orgs/${Api.encodePath(login)}"
-            ProjectOwnerKind.Repo -> "users/${Api.encodePath(login)}"
-        }
-        Api.exec("DELETE", "/$owner/packages/${Api.encodePath(packageTypeName(type))}/${Api.encodePath(packageName)}/versions/$versionId")
+        val owner = ownerSegment(kind, login, repo)
+        Api.exec("DELETE", "/$owner/packages/${Api.encodeSegment(packageTypeName(type))}/${Api.encodeSegment(packageName)}/versions/$versionId")
+        Api.invalidate("/$owner/packages")
     }
 }

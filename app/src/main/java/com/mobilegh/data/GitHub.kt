@@ -130,12 +130,12 @@ object GitHub {
         Api.invalidate(category.path)
     }
 
-    suspend fun user(login: String, force: Boolean = false) = Api.get<User>("/users/$login", force)
-    suspend fun followers(login: String, page: Int, force: Boolean) = Api.get<List<User>>("/users/$login/followers?per_page=$PER&page=$page", force)
-    suspend fun following(login: String, page: Int, force: Boolean) = Api.get<List<User>>("/users/$login/following?per_page=$PER&page=$page", force)
-    suspend fun isFollowing(login: String) = Api.exists("/user/following/$login")
+    suspend fun user(login: String, force: Boolean = false) = Api.get<User>("/users/${Api.encodeSegment(login)}", force)
+    suspend fun followers(login: String, page: Int, force: Boolean) = Api.get<List<User>>("/users/${Api.encodeSegment(login)}/followers?per_page=$PER&page=$page", force)
+    suspend fun following(login: String, page: Int, force: Boolean) = Api.get<List<User>>("/users/${Api.encodeSegment(login)}/following?per_page=$PER&page=$page", force)
+    suspend fun isFollowing(login: String) = Api.exists("/user/following/${Api.encodeSegment(login)}")
     suspend fun follow(login: String, on: Boolean) {
-        Api.exec(if (on) "PUT" else "DELETE", "/user/following/$login")
+        Api.exec(if (on) "PUT" else "DELETE", "/user/following/${Api.encodeSegment(login)}")
         RepoWrite.socialChanged(login)
     }
 
@@ -303,7 +303,7 @@ object GitHub {
     }
     suspend fun orgInvitations(force: Boolean) = Api.get<List<OrgMembership>>("/user/memberships/orgs?state=pending&per_page=100", force)
     suspend fun acceptOrg(org: String) {
-        Api.exec("PATCH", "/user/memberships/orgs/$org", buildJsonObject { put("state", "active") })
+        Api.exec("PATCH", "/user/memberships/orgs/${Api.encodeSegment(org)}", buildJsonObject { put("state", "active") })
         Api.invalidate("/user/memberships/orgs")
         RepoWrite.reposChanged()
         InvitationChanges.bump()
@@ -612,7 +612,10 @@ object GitHub {
 
     /** fork 之后补写描述（fork 接口本身不接受 description） */
     suspend fun setDescription(o: String, n: String, description: String) =
-        Api.send<Repo>("PATCH", r(o, n), buildJsonObject { put("description", JsonPrimitive(description)) })
+        Api.send<Repo>("PATCH", r(o, n), buildJsonObject { put("description", JsonPrimitive(description)) }).also {
+            RepoWrite.changed(o, n)
+            RepoWrite.reposChanged()
+        }
 
     // ---------------- 提交 ----------------
     suspend fun commits(o: String, n: String, sha: String?, path: String?, page: Int, force: Boolean,
@@ -644,8 +647,11 @@ object GitHub {
         return (result["revertPullRequest"] as? JsonObject)?.get("revertPullRequest")?.let { it as? JsonObject }?.get("url")?.jsonPrimitive?.contentOrNull
             ?: throw ApiException(502, tr("GitHub 未返回回滚 PR"))
     }
-    suspend fun deleteBranchRef(o: String, n: String, branch: String) = Api.exec("DELETE", "${r(o, n)}/git/refs/heads/${Api.encodePath(branch)}")
-    suspend fun restoreBranchRef(o: String, n: String, branch: String, sha: String) = Api.send<JsonObject>("POST", "${r(o, n)}/git/refs", buildJsonObject { put("ref", "refs/heads/$branch"); put("sha", sha) })
+    suspend fun deleteBranchRef(o: String, n: String, branch: String) =
+        Api.exec("DELETE", "${r(o, n)}/git/refs/heads/${Api.encodePath(branch)}").also { RepoWrite.changed(o, n, RepoWrite.CODE) }
+    suspend fun restoreBranchRef(o: String, n: String, branch: String, sha: String) =
+        Api.send<JsonObject>("POST", "${r(o, n)}/git/refs", buildJsonObject { put("ref", "refs/heads/$branch"); put("sha", sha) })
+            .also { RepoWrite.changed(o, n, RepoWrite.CODE) }
 
     /**
      * 开放中的 PR 数量。GitHub 的 open_issues_count 把 PR 也算在内，真正的 Issue 数要减掉它。
@@ -725,6 +731,65 @@ object GitHub {
 
     suspend fun pullReviews(o: String, n: String, num: Int, force: Boolean, page: Int = 1) =
         Api.get<List<Review>>("${r(o, n)}/pulls/$num/reviews?per_page=100&page=$page", force, Api.FULL)
+
+    private const val PULL_REVIEWERS_FIRST_Q = """
+        query(${'$'}o: String!, ${'$'}n: String!, ${'$'}num: Int!) {
+          repository(owner: ${'$'}o, name: ${'$'}n) {
+            pullRequest(number: ${'$'}num) {
+              author { login }
+              latestReviews(first: 50) {
+                totalCount
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  author { login avatarUrl }
+                  state
+                }
+              }
+              reviewRequests(first: 100) {
+                totalCount
+                nodes {
+                  requestedReviewer {
+                    ... on User { login avatarUrl }
+                  }
+                }
+              }
+            }
+          }
+        }"""
+
+    private const val PULL_REVIEWERS_NEXT_Q = """
+        query(${'$'}o: String!, ${'$'}n: String!, ${'$'}num: Int!, ${'$'}after: String!) {
+          repository(owner: ${'$'}o, name: ${'$'}n) {
+            pullRequest(number: ${'$'}num) {
+              author { login }
+              latestReviews(first: 50, after: ${'$'}after) {
+                totalCount
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  author { login avatarUrl }
+                  state
+                }
+              }
+            }
+          }
+        }"""
+
+    suspend fun pullReviewersPage(
+        o: String,
+        n: String,
+        num: Int,
+        after: String? = null,
+        force: Boolean = false,
+    ): PullReviewerPage {
+        val data = if (after == null) {
+            Api.graphql(PULL_REVIEWERS_FIRST_Q, mapOf("o" to o, "n" to n, "num" to num), force)
+        } else {
+            Api.graphql(PULL_REVIEWERS_NEXT_Q, mapOf("o" to o, "n" to n, "num" to num, "after" to after), force)
+        }
+        val pr = data.obj("repository").obj("pullRequest")
+            ?: return PullReviewerPage(emptyList(), 0, false, null)
+        return parsePullReviewerPage(pr, includeRequests = after == null)
+    }
 
     suspend fun addComment(o: String, n: String, num: Int, body: String) =
         Api.send<Comment>("POST", "${r(o, n)}/issues/$num/comments", buildJsonObject { put("body", body) }, headers = mapOf("Accept" to Api.FULL))
@@ -814,12 +879,33 @@ object GitHub {
         o: String, n: String, num: Int, body: String, commitId: String, path: String,
         line: Int?, side: String = "RIGHT", startLine: Int? = null, startSide: String? = null,
     ) {
-        val reviewId = findPendingReview(o, n, num, currentLogin())?.id
-            ?: Api.send<Review>("POST", "${r(o, n)}/pulls/$num/reviews", ReviewApi.createBody(commitId)).id
-        Api.send<ReviewComment>(
-            "POST", "${r(o, n)}/pulls/$num/reviews/$reviewId/comments",
-            ReviewApi.commentBody(body, commitId, path, line, side, startLine, startSide),
+        val review = findPendingReview(o, n, num, currentLogin())
+            ?: Api.send<Review>("POST", "${r(o, n)}/pulls/$num/reviews", ReviewApi.createBody(commitId))
+        val reviewNodeId = review.nodeId?.takeIf { it.isNotBlank() }
+            ?: throw ApiException(502, tr("无法获取待提交审查编号，请刷新后重试"))
+        val input = buildJsonObject {
+            put("pullRequestReviewId", reviewNodeId)
+            put("body", body)
+            put("path", path)
+            if (line != null) {
+                put("line", line)
+                put("side", side)
+                if (startLine != null && startLine != line) {
+                    put("startLine", startLine)
+                    put("startSide", startSide ?: side)
+                }
+            } else {
+                put("subjectType", "FILE")
+            }
+        }
+        Api.graphql(
+            """mutation AddPendingReviewComment(${'$'}input: AddPullRequestReviewThreadInput!) {
+                addPullRequestReviewThread(input: ${'$'}input) { thread { id } }
+            }""",
+            mapOf("input" to input),
+            force = true,
         )
+        RepoWrite.changed(o, n, RepoWrite.ISSUES)
     }
 
     /** Publishes one inline comment immediately, without creating a pending review. */
@@ -835,6 +921,7 @@ object GitHub {
     suspend fun discardPendingReview(o: String, n: String, num: Int) {
         val review = findPendingReview(o, n, num, currentLogin()) ?: return
         Api.exec("DELETE", "${r(o, n)}/pulls/$num/reviews/${review.id}")
+        RepoWrite.changed(o, n, RepoWrite.ISSUES)
     }
 
     // ---------------- PR 审查意见（行内评论） ----------------
@@ -1232,7 +1319,7 @@ object GitHub {
 
     /** 按标签名取指定版本（不受列表分页影响）；标签不存在或无权查看时返回 null */
     suspend fun releaseByTag(o: String, n: String, tag: String, force: Boolean = false): Release? = try {
-        Api.get<Release>("${r(o, n)}/releases/tags/${Api.q(tag)}", force, Api.FULL)
+        Api.get<Release>("${r(o, n)}/releases/tags/${Api.encodeSegment(tag)}", force, Api.FULL)
     } catch (e: ApiException) {
         if (e.code == 404) null else throw e
     }
@@ -1322,19 +1409,29 @@ object GitHub {
         Api.exec("POST", "${r(o, n)}/actions/runs/$runId/cancel")
         RepoWrite.changed(o, n, RepoWrite.ACTIONS)
     }
-    suspend fun forceCancelRun(o: String, n: String, runId: Long) = Api.exec("POST", "${r(o, n)}/actions/runs/$runId/force-cancel")
-    suspend fun approveRun(o: String, n: String, runId: Long) = Api.exec("POST", "${r(o, n)}/actions/runs/$runId/approve")
+    suspend fun forceCancelRun(o: String, n: String, runId: Long) =
+        Api.exec("POST", "${r(o, n)}/actions/runs/$runId/force-cancel").also { RepoWrite.changed(o, n, RepoWrite.ACTIONS) }
+    suspend fun approveRun(o: String, n: String, runId: Long) =
+        Api.exec("POST", "${r(o, n)}/actions/runs/$runId/approve").also { RepoWrite.changed(o, n, RepoWrite.ACTIONS) }
     suspend fun runTiming(o: String, n: String, runId: Long, force: Boolean = false) = Api.get<JsonObject>("${r(o, n)}/actions/runs/$runId/timing", force)
-    suspend fun deleteArtifact(o: String, n: String, artifactId: Long) = Api.exec("DELETE", "${r(o, n)}/actions/artifacts/$artifactId")
-    suspend fun autolinks(o: String, n: String, force: Boolean = false) = Api.get<List<JsonObject>>("${r(o, n)}/autolinks", force)
-    suspend fun createAutolink(o: String, n: String, payload: JsonObject) = Api.send<JsonObject>("POST", "${r(o, n)}/autolinks", payload)
-    suspend fun deleteAutolink(o: String, n: String, id: Long) = Api.exec("DELETE", "${r(o, n)}/autolinks/$id")
-    suspend fun buildPages(o: String, n: String) = Api.send<JsonObject>("POST", "${r(o, n)}/pages/builds", buildJsonObject {})
-    suspend fun configurePages(o: String, n: String, payload: JsonObject) = Api.send<PagesSite>("POST", "${r(o, n)}/pages", payload)
-    suspend fun updatePages(o: String, n: String, payload: JsonObject) = Api.send<PagesSite>("PUT", "${r(o, n)}/pages", payload)
-    suspend fun disablePages(o: String, n: String) = Api.exec("DELETE", "${r(o, n)}/pages")
-    suspend fun deployments(owner: String, name: String, force: Boolean) =
-        Api.get<List<Deployment>>("${r(owner, name)}/deployments?per_page=20", force)
+    suspend fun deleteArtifact(o: String, n: String, artifactId: Long) =
+        Api.exec("DELETE", "${r(o, n)}/actions/artifacts/$artifactId").also { RepoWrite.changed(o, n, RepoWrite.ACTIONS) }
+    suspend fun autolinks(o: String, n: String, force: Boolean = false, page: Int = 1) =
+        Api.get<List<JsonObject>>("${r(o, n)}/autolinks?per_page=100&page=$page", force)
+    suspend fun createAutolink(o: String, n: String, payload: JsonObject) =
+        Api.send<JsonObject>("POST", "${r(o, n)}/autolinks", payload).also { RepoWrite.changed(o, n) }
+    suspend fun deleteAutolink(o: String, n: String, id: Long) =
+        Api.exec("DELETE", "${r(o, n)}/autolinks/$id").also { RepoWrite.changed(o, n) }
+    suspend fun buildPages(o: String, n: String) =
+        Api.send<JsonObject>("POST", "${r(o, n)}/pages/builds", buildJsonObject {}).also { RepoWrite.changed(o, n) }
+    suspend fun configurePages(o: String, n: String, payload: JsonObject) =
+        Api.send<PagesSite>("POST", "${r(o, n)}/pages", payload).also { RepoWrite.changed(o, n) }
+    suspend fun updatePages(o: String, n: String, payload: JsonObject) =
+        Api.exec("PUT", "${r(o, n)}/pages", payload).also { RepoWrite.changed(o, n) }
+    suspend fun disablePages(o: String, n: String) =
+        Api.exec("DELETE", "${r(o, n)}/pages").also { RepoWrite.changed(o, n) }
+    suspend fun deployments(owner: String, name: String, force: Boolean, page: Int = 1) =
+        Api.get<List<Deployment>>("${r(owner, name)}/deployments?per_page=50&page=$page", force)
 
     suspend fun deploymentStatus(owner: String, name: String, id: Long, force: Boolean) =
         Api.get<List<DeploymentStatus>>("${r(owner, name)}/deployments/$id/statuses?per_page=1", force).firstOrNull()
@@ -1535,11 +1632,18 @@ object GitHub {
 
     // ---------------- 仓库管理 ----------------
     suspend fun collaborators(o: String, n: String, force: Boolean) = Api.get<List<User>>("${r(o, n)}/collaborators?per_page=100", force)
-    suspend fun addCollaborator(o: String, n: String, login: String, permission: String) =
-        Api.exec("PUT", "${r(o, n)}/collaborators/$login", buildJsonObject { put("permission", permission) })
-    suspend fun removeCollaborator(o: String, n: String, login: String) = Api.exec("DELETE", "${r(o, n)}/collaborators/$login")
-    suspend fun pendingInvites(o: String, n: String, force: Boolean) = Api.get<List<Invitation>>("${r(o, n)}/invitations", force)
-    suspend fun cancelInvite(o: String, n: String, id: Long) = Api.exec("DELETE", "${r(o, n)}/invitations/$id")
+    suspend fun addCollaborator(o: String, n: String, login: String, permission: String? = null) =
+        Api.exec(
+            "PUT",
+            "${r(o, n)}/collaborators/${Api.encodeSegment(login)}",
+            collaboratorInvitePayload(permission),
+        ).also { RepoWrite.changed(o, n) }
+    suspend fun removeCollaborator(o: String, n: String, login: String) =
+        Api.exec("DELETE", "${r(o, n)}/collaborators/${Api.encodeSegment(login)}").also { RepoWrite.changed(o, n) }
+    suspend fun pendingInvites(o: String, n: String, force: Boolean, page: Int = 1) =
+        Api.get<List<Invitation>>("${r(o, n)}/invitations?per_page=100&page=$page", force)
+    suspend fun cancelInvite(o: String, n: String, id: Long) =
+        Api.exec("DELETE", "${r(o, n)}/invitations/$id").also { RepoWrite.changed(o, n) }
     suspend fun updateRepo(o: String, n: String, patch: JsonObject, headers: Map<String, String> = emptyMap()) =
         Api.send<Repo>("PATCH", r(o, n), patch, headers = headers).also {
             RepoWrite.changed(o, n)
@@ -1723,8 +1827,8 @@ object GitHub {
     suspend fun publicGists(page: Int, force: Boolean) = Api.get<List<Gist>>("/gists/public?per_page=$PER&page=$page", force)
     suspend fun starredGists(page: Int, force: Boolean) = Api.get<List<Gist>>("/gists/starred?per_page=$PER&page=$page", force)
     suspend fun gist(id: String, force: Boolean) = Api.get<Gist>("/gists/$id", force)
-    suspend fun gistCommits(id: String, force: Boolean) = Api.get<List<JsonObject>>("/gists/$id/commits?per_page=$PER", force)
-    suspend fun gistForks(id: String, force: Boolean) = Api.get<List<Gist>>("/gists/$id/forks?per_page=$PER", force)
+    suspend fun gistCommits(id: String, force: Boolean, page: Int = 1) = Api.get<List<JsonObject>>("/gists/$id/commits?per_page=$PER&page=$page", force)
+    suspend fun gistForks(id: String, force: Boolean, page: Int = 1) = Api.get<List<Gist>>("/gists/$id/forks?per_page=$PER&page=$page", force)
 
     /** 新建 / 编辑 Gist；请求体由 [gistCreatePayload] / [gistPatchPayload] 构造 */
     suspend fun createGist(payload: JsonObject) = Api.send<Gist>("POST", "/gists", payload).also { RepoWrite.invalidateGists() }
@@ -1865,19 +1969,97 @@ object GitHub {
           repositoryOwner(login: ${'$'}login) {
             ... on ProfileOwner {
               pinnedItems(first: 6, types: [REPOSITORY]) {
-                nodes { ... on Repository { name owner { login } description stargazerCount forkCount isPrivate primaryLanguage { name color } } }
+                nodes { __typename ... on Repository { id name owner { login avatarUrl } description stargazerCount forkCount isPrivate primaryLanguage { name color } } }
               }
             }
           }
         }"""
 
-    suspend fun pinned(login: String): List<PinnedRepo> {
-        val nodes = Api.graphql(PINNED_Q, mapOf("login" to login)).obj("repositoryOwner").obj("pinnedItems").arr("nodes") ?: return emptyList()
-        return nodes.objects().map { Api.plain.decodeFromJsonElement<PinnedRepo>(it) }
+    /** 对齐官方 `UserOrganizationQuery` -> `ItemShowcaseFragment`：同时读取手动置顶与热门仓库兜底。 */
+    private const val PROFILE_SHOWCASE_Q = """
+        query(${'$'}login: String!) {
+          repositoryOwner(login: ${'$'}login) {
+            ... on ProfileOwner {
+              itemShowcase {
+                hasPinnedItems
+                items(first: 6) {
+                  nodes { __typename ... on Repository { id name owner { login avatarUrl } description stargazerCount forkCount isPrivate primaryLanguage { name color } } }
+                }
+              }
+            }
+          }
+        }"""
+
+    internal fun parseShowcase(data: JsonObject): ProfileShowcase {
+        val showcase = data.obj("repositoryOwner")?.obj("itemShowcase") ?: return ProfileShowcase()
+        val hasPinned = showcase.bool("hasPinnedItems") == true
+        val nodes = showcase.obj("items")?.arr("nodes") ?: return ProfileShowcase(hasPinnedItems = hasPinned)
+        val repos = nodes.objects().mapNotNull { node ->
+            val typename = node.str("__typename")
+            if (typename != null && typename != "Repository") return@mapNotNull null
+            if (node.str("name").isNullOrBlank()) return@mapNotNull null
+            runCatching { Api.plain.decodeFromJsonElement<PinnedRepo>(node) }.getOrNull()
+        }
+        return ProfileShowcase(hasPinnedItems = hasPinned, items = repos)
+    }
+
+    suspend fun profileShowcase(login: String, force: Boolean = false): ProfileShowcase =
+        parseShowcase(Api.graphql(PROFILE_SHOWCASE_Q, mapOf("login" to login), force = force))
+
+    suspend fun pinned(login: String, force: Boolean = false): List<PinnedRepo> {
+        val nodes = Api.graphql(PINNED_Q, mapOf("login" to login), force = force).obj("repositoryOwner").obj("pinnedItems").arr("nodes") ?: return emptyList()
+        return nodes.objects().mapNotNull { node ->
+            val typename = node.str("__typename")
+            if (typename != null && typename != "Repository") return@mapNotNull null
+            runCatching { Api.plain.decodeFromJsonElement<PinnedRepo>(node) }.getOrNull()
+        }
     }
 
     /** 与官方 App 不同，这里可以直接看到 Token 所拥有的全部 scope */
     suspend fun tokenScopes(): String? = Api.call("GET", "/user", force = true).headers["x-oauth-scopes"]
+}
+
+/** 个人仓库协作者仅支持默认写入权限，不可传 pull/triage/maintain/admin（GitHub 返回 422）；组织仓库支持精细权限。 */
+internal fun collaboratorInvitePayload(permission: String?): JsonObject? =
+    permission?.trim()?.takeIf { it.isNotEmpty() }?.let { buildJsonObject { put("permission", it) } }
+
+/** 解析 PR 审查者分页响应：首页先返回精确总人数（latestReviews + 未重复的 reviewRequests），后续页按游标增量追加。 */
+internal fun parsePullReviewerPage(pr: JsonObject, includeRequests: Boolean): PullReviewerPage {
+    val prAuthor = pr.obj("author")?.str("login")
+    val latestReviews = pr.obj("latestReviews")
+    val latestCount = latestReviews?.int("totalCount") ?: 0
+    val pageInfo = latestReviews?.obj("pageInfo")
+    val hasNext = pageInfo?.bool("hasNextPage") == true
+    val endCursor = pageInfo?.str("endCursor")?.takeIf { hasNext && it.isNotBlank() }
+    val byLogin = LinkedHashMap<String, PullReviewer>()
+    var excludedAuthorInReviews = false
+    latestReviews?.arr("nodes")?.objects().orEmpty().forEach { node ->
+        val state = node.str("state")?.takeIf { it.isNotBlank() } ?: return@forEach
+        if (state == "PENDING") return@forEach
+        val author = node.obj("author") ?: return@forEach
+        val login = author.str("login")?.takeIf { it.isNotBlank() } ?: return@forEach
+        if (prAuthor != null && login.equals(prAuthor, true)) {
+            excludedAuthorInReviews = true
+            return@forEach
+        }
+        byLogin[login.lowercase()] = PullReviewer(User(login = login, avatarUrl = author.str("avatarUrl").orEmpty()), state)
+    }
+    var unreviewedRequests = 0
+    if (includeRequests) {
+        val requests = pr.obj("reviewRequests")
+        requests?.arr("nodes")?.objects().orEmpty().forEach { node ->
+            val req = node.obj("requestedReviewer") ?: return@forEach
+            val login = req.str("login")?.takeIf { it.isNotBlank() } ?: return@forEach
+            if (prAuthor != null && login.equals(prAuthor, true)) return@forEach
+            val key = login.lowercase()
+            if (key !in byLogin) unreviewedRequests++
+            byLogin[key] = PullReviewer(User(login = login, avatarUrl = req.str("avatarUrl").orEmpty()), null)
+        }
+    }
+    val adjustedLatest = (latestCount - if (excludedAuthorInReviews) 1 else 0).coerceAtLeast(0)
+    val total = if (includeRequests && !hasNext) byLogin.size
+    else maxOf(adjustedLatest + unreviewedRequests, byLogin.size)
+    return PullReviewerPage(byLogin.values.toList(), total, hasNext, endCursor)
 }
 
 /** 列表接口的总数（per_page=1 时）：Link 头里 rel="last" 的页码就是总数；没有 Link 头时只可能是 0 或 1 条。纯函数，便于单测。 */

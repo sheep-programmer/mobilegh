@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -269,6 +271,7 @@ class ParsedFile private constructor(val file: CommitFile, private val parsed: L
     val lines: List<DiffLine> get() = parsed.value
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CommitDetailScreen(owner: String, name: String, sha: String) {
     val ctx = rememberCtx()
@@ -328,7 +331,7 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
                                 val rest = msg.substringAfter('\n', "").trim()
                                 if (rest.isNotEmpty()) {
                                     Spacer(Modifier.height(8.dp))
-                                    Text(rest, fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = g.fgMuted)
+                                    com.mobilegh.ui.components.TranslatableText(rest, fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = g.fgMuted)
                                 }
                             }
                         }
@@ -343,55 +346,201 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
                             )
                         }
                         c.commit.verification?.let { signature ->
-                            if (signature.verified) Pill(tr("已验证"), g.success)
+                            if (signature.verified) Pill(tr("已验证"), g.success, Modifier.padding(top = 6.dp))
                             else if (signature.reason != null && signature.reason != "unsigned") {
-                                Text(trf("签名未验证：{0}", signature.reason), fontSize = 12.sp, color = g.attention)
+                                Text(trf("签名未验证：{0}", signature.reason), fontSize = 12.sp, color = g.attention, modifier = Modifier.padding(top = 6.dp))
                             }
                         }
                         if (c.committer?.login != null && c.committer.login != c.author?.login) {
                             Text(trf("{0} 于 {1} 合入", c.committer.login, fmtDateTime(c.commit.committer?.date)), fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.padding(top = 4.dp))
                         }
-                        Spacer(Modifier.height(8.dp))
-                        Text("SHA  $sha", fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.clickable { ctx.copy(sha) })
-                        c.parents.forEach { p ->
-                            Text(
-                                trf("父提交  {0}", p.sha.take(7)), fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = g.accent,
-                                modifier = Modifier.padding(top = 2.dp).clickable { nav.push(Screen.CommitDetail(owner, name, p.sha)) },
-                            )
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        c.stats?.let { s ->
-                            Row {
-                                Text(trf("{0} 个文件变更 ", fileCount), fontSize = 13.sp, color = g.fg)
-                                Text("+${s.additions} ", fontSize = 13.sp, color = g.success, fontWeight = FontWeight.SemiBold)
-                                Text("−${s.deletions}", fontSize = 13.sp, color = g.danger, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(12.dp))
+                        val metaShape = RoundedCornerShape(10.dp)
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(metaShape)
+                                .background(g.canvasSubtle)
+                                .border(1.dp, g.borderMuted, metaShape),
+                        ) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { ctx.copy(sha) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Oc(R.drawable.oc_git_commit, g.fgMuted, 14.dp)
+                                Text("SHA", fontSize = 12.sp, color = g.fgMuted)
+                                Text(
+                                    sha,
+                                    Modifier.weight(1f),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp,
+                                    color = g.fg,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Oc(R.drawable.oc_copy, g.fgMuted, 14.dp, contentDescription = tr("复制 SHA"))
+                            }
+                            if (c.parents.isNotEmpty()) {
+                                HDivider()
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(tr("父提交"), fontSize = 12.sp, color = g.fgMuted)
+                                    FlowRow(
+                                        Modifier.weight(1f),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        c.parents.forEach { p ->
+                                            val chipShape = RoundedCornerShape(6.dp)
+                                            Row(
+                                                Modifier
+                                                    .clip(chipShape)
+                                                    .background(g.accentSubtle)
+                                                    .border(1.dp, g.accent.copy(alpha = 0.35f), chipShape)
+                                                    .clickable { nav.push(Screen.CommitDetail(owner, name, p.sha)) }
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Oc(R.drawable.oc_git_commit, g.accent, 12.dp)
+                                                Text(
+                                                    p.sha.take(7),
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = g.accent,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            c.stats?.let { s ->
+                                HDivider()
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Oc(R.drawable.oc_file_diff, g.fgMuted, 14.dp)
+                                    Text(trf("{0} 个文件变更", fileCount), Modifier.weight(1f), fontSize = 12.sp, color = g.fg, fontWeight = FontWeight.Medium)
+                                    Text("+${s.additions}", fontSize = 12.sp, color = g.success, fontWeight = FontWeight.SemiBold)
+                                    Text("−${s.deletions}", fontSize = 12.sp, color = g.danger, fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
                         relatedPulls.data.orEmpty().takeIf { it.isNotEmpty() }?.let { pulls ->
-                            Text(tr("关联 Pull Request"), fontWeight = FontWeight.SemiBold, color = g.fg, modifier = Modifier.padding(top = 12.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
-                                pulls.forEach { pull -> Pill("#${pull.number} ${pull.title.take(24)}", g.accent, Modifier.clickable { nav.push(Screen.IssueDetail(owner, name, pull.number, true)) }) }
+                            Text(tr("关联 Pull Request"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = g.fg, modifier = Modifier.padding(top = 12.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(top = 6.dp),
+                            ) {
+                                pulls.forEach { pull ->
+                                    val prShape = RoundedCornerShape(50)
+                                    Row(
+                                        Modifier
+                                            .clip(prShape)
+                                            .background(g.accentSubtle)
+                                            .border(1.dp, g.accent.copy(alpha = 0.35f), prShape)
+                                            .clickable { nav.push(Screen.IssueDetail(owner, name, pull.number, true)) }
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Oc(R.drawable.oc_git_pull_request, g.accent, 12.dp)
+                                        Text("#${pull.number} ${pull.title.take(24)}", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = g.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
                             }
                         }
                         relatedBranches.data.orEmpty().takeIf { it.isNotEmpty() }?.let { branches ->
-                            Text(tr("包含此提交的分支"), fontWeight = FontWeight.SemiBold, color = g.fg, modifier = Modifier.padding(top = 10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
-                                branches.forEach { branch -> Pill(branch.name, g.fgMuted) }
+                            Text(tr("包含此提交的分支"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = g.fg, modifier = Modifier.padding(top = 10.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(top = 6.dp),
+                            ) {
+                                branches.forEach { branch ->
+                                    val branchShape = RoundedCornerShape(50)
+                                    Row(
+                                        Modifier
+                                            .clip(branchShape)
+                                            .background(g.canvasSubtle)
+                                            .border(1.dp, g.borderMuted, branchShape)
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Oc(R.drawable.oc_git_branch, g.fgMuted, 12.dp)
+                                        Text(branch.name, fontSize = 12.sp, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
                             }
                         }
                     }
                     HDivider()
                 }
                 if (fileCount > 1) item {
-                    CompactSearchField(pathFilter, { pathFilter = it }, tr("筛选变更文件"), Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                    CompactSearchField(
+                        pathFilter,
+                        { pathFilter = it },
+                        tr("筛选变更文件"),
+                        Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        trailing = if (pathFilter.isNotBlank()) {
+                            { Text("${visible.size}/$fileCount", fontSize = 12.sp, color = g.fgMuted) }
+                        } else null,
+                    )
                 }
                 item {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         val expand = visible.any { collapsed[it.file.filename] != false }
-                        OcButton(if (expand) R.drawable.oc_unfold else R.drawable.oc_fold,
-                            { visible.forEach { collapsed[it.file.filename] = !expand } }, enabled = visible.isNotEmpty(),
-                            description = if (expand) tr("全部展开") else tr("全部折叠"))
-                        Text("${visible.size}/$fileCount", Modifier.weight(1f), fontSize = 12.sp, color = g.fgMuted)
+                        val toggleShape = RoundedCornerShape(8.dp)
+                        val toggleEnabled = visible.isNotEmpty()
+                        Row(
+                            Modifier
+                                .heightIn(min = 34.dp)
+                                .clip(toggleShape)
+                                .background(g.canvasSubtle)
+                                .border(1.dp, g.borderMuted, toggleShape)
+                                .clickable(enabled = toggleEnabled) {
+                                    visible.forEach { collapsed[it.file.filename] = !expand }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Oc(
+                                if (expand) R.drawable.oc_unfold else R.drawable.oc_fold,
+                                if (toggleEnabled) g.fg else g.fgMuted.copy(alpha = 0.45f),
+                                14.dp,
+                            )
+                            Text(
+                                if (expand) tr("全部展开") else tr("全部折叠"),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (toggleEnabled) g.fg else g.fgMuted.copy(alpha = 0.45f),
+                                maxLines = 1,
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
                         DiffModeToggle()
                     }
                     if (visible.isEmpty() && pathFilter.isNotBlank()) Text(tr("无匹配结果"), Modifier.padding(16.dp), color = g.fgMuted)

@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -43,6 +44,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -84,8 +86,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -106,6 +110,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import com.mobilegh.R
 import com.mobilegh.nav.LocalNav
+import com.mobilegh.nav.Screen
+import com.mobilegh.nav.isRepoScope
 import com.mobilegh.nav.Loader
 import com.mobilegh.nav.Pager
 import com.mobilegh.ui.theme.Gh
@@ -245,15 +251,28 @@ fun Page(
     /** 页面内的撤销提示（见 offerUndo）；传入后显示在底部，不占用内容区 */
     snackbar: androidx.compose.material3.SnackbarHostState? = null,
     translationInMenu: Boolean = false,
+    showTranslateButton: Boolean = true,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val nav = LocalNav.current
+    val registry = LocalPageTranslationRegistry.current
+    val currentEntry = com.mobilegh.nav.LocalEntry.current
+    val entryId = if (registry != null && showTranslateButton) currentEntry.id else null
+    val isRepoPage = currentEntry.screen.isRepoScope()
     // 页面内的主列表登记到这里（见 RegisterScrollTop），右下角的「回到顶部」按钮据此显示和回滚
     val scrollTop = remember { ScrollTopTarget() }
     val translation = remember { PageTranslation() }
+    androidx.compose.runtime.DisposableEffect(registry, entryId, translation) {
+        if (entryId != null && registry != null) {
+            registry.register(entryId, translation)
+            onDispose { registry.unregister(entryId, translation) }
+        } else {
+            onDispose {}
+        }
+    }
     CompositionLocalProvider(
         LocalScrollTopTarget provides scrollTop,
-        LocalPageTranslation provides translation.takeIf { translationInMenu },
+        LocalPageTranslation provides translation,
     ) {
         Scaffold(
             containerColor = Gh.c.canvas,
@@ -281,7 +300,12 @@ fun Page(
                         navigationIcon = {
                             if (back || onBack != null) OcButton(R.drawable.oc_arrow_left, { if (onBack != null) onBack() else nav.pop() })
                         },
-                        actions = actions,
+                        actions = {
+                            if (showTranslateButton && com.mobilegh.data.TranslationEngine.topBarButtonEnabled) {
+                                PageTranslationButton(translation, settingsMode = !isRepoPage)
+                            }
+                            actions()
+                        },
                         colors = TopAppBarDefaults.topAppBarColors(containerColor = Gh.c.header, titleContentColor = Gh.c.fg),
                     )
                     HDivider()
@@ -300,6 +324,457 @@ fun Page(
             contentWindowInsets = contentWindowInsets ?: androidx.compose.material3.ScaffoldDefaults.contentWindowInsets,
             content = content,
         )
+    }
+}
+
+/**
+ * 通用页面右上角翻译按钮（全局状态同步）：
+ * - 视觉态：仅在翻译开启时呈蓝色药丸高亮（文A 双 / 文A 译），关闭时为中性图标。
+ * - [settingsMode] = true（仓库外页面：首页、仓库列表、Star、探索、搜索、通知等）：
+ *   单击直接打开翻译设置弹窗，长按一键开关全局翻译。
+ * - [settingsMode] = false（仓库内页面：仓库主页、README、Issue、PR、Commit、Release、Wiki 等）：
+ *   关闭态单击立即按默认样式开启全局翻译并同步展开控制菜单；已开启态单击直接展开菜单；长按一键开关全局翻译。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun PageTranslationButton(
+    translation: PageTranslation,
+    settingsMode: Boolean = false,
+) {
+    val g = Gh.c
+    val nav = LocalNav.current
+    val haptic = LocalHapticFeedback.current
+    val quickTranslate = LocalQuickTranslate.current
+    var menuOpen by remember { mutableStateOf(false) }
+    var showTargetPicker by remember { mutableStateOf(false) }
+    fun openTranslationSettings() {
+        if (nav.top.screen !is Screen.TranslationSettings) {
+            nav.push(Screen.TranslationSettings)
+        }
+    }
+    val active = translation.active
+    // 仓库外作为全局翻译设置入口，样式与其他顶栏功能图标完全一致（同色纯图标、无胶囊与文字标签）；
+    // 仓库内作为页面翻译开关与菜单入口，开启时以蓝色胶囊标示当前模式。
+    val showActivePill = active && !settingsMode
+    val modeBadge = when (translation.mode) {
+        com.mobilegh.data.TranslationDisplayMode.Bilingual -> tr("双")
+        com.mobilegh.data.TranslationDisplayMode.Translated -> tr("译")
+        com.mobilegh.data.TranslationDisplayMode.Off -> null
+    }
+    val desc = if (settingsMode) {
+        tr("翻译设置")
+    } else {
+        when (translation.mode) {
+            com.mobilegh.data.TranslationDisplayMode.Off -> tr("双语翻译")
+            com.mobilegh.data.TranslationDisplayMode.Bilingual -> tr("双语对照中")
+            com.mobilegh.data.TranslationDisplayMode.Translated -> tr("仅译文中")
+        }
+    }
+    Box {
+        val pillShape = RoundedCornerShape(50)
+        // 统一外层点击容器：避免开关态在 Box/Row 之间切换导致手势状态重置或触控区过小
+        Box(
+            Modifier
+                .heightIn(min = 40.dp)
+                .clip(if (showActivePill) pillShape else CircleShape)
+                .combinedClickable(
+                    onClickLabel = desc,
+                    onClick = {
+                        if (settingsMode) {
+                            openTranslationSettings()
+                        } else {
+                            translation.activateIfOff()
+                            menuOpen = true
+                        }
+                    },
+                    onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        translation.toggleQuick()
+                    },
+                )
+                .padding(horizontal = if (showActivePill) 2.dp else 0.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (showActivePill) {
+                Row(
+                    Modifier
+                        .heightIn(min = 32.dp)
+                        .clip(pillShape)
+                        .background(g.accentSubtle)
+                        .border(1.dp, g.accent.copy(alpha = 0.45f), pillShape)
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Oc(R.drawable.oc_translate, g.accent, 15.dp, contentDescription = desc)
+                    if (modeBadge != null) {
+                        Text(modeBadge, color = g.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            } else {
+                Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                    Oc(R.drawable.oc_translate, g.fg, 20.dp, contentDescription = desc)
+                }
+            }
+        }
+        if (menuOpen) {
+            TranslationPopoverMenu(
+                translation = translation,
+                onDismiss = { menuOpen = false },
+                onPickLanguage = {
+                    menuOpen = false
+                    showTargetPicker = true
+                },
+                onQuickTranslate = quickTranslate?.let { open ->
+                    {
+                        menuOpen = false
+                        open("")
+                    }
+                },
+                onOpenSettings = {
+                    menuOpen = false
+                    openTranslationSettings()
+                },
+            )
+        }
+    }
+    if (showTargetPicker) {
+        val options = com.mobilegh.data.TranslationEngine.targetLanguageOptions
+        val selectedCode = translation.selectedTargetCode
+        GhDialog(tr("选择目标语言"), onDismiss = { showTargetPicker = false }) {
+            Column(Modifier.verticalScrollWithBar()) {
+                options.forEach { opt ->
+                    RadioRow(
+                        selected = selectedCode == opt.code,
+                        title = com.mobilegh.data.TranslationEngine.languageLabel(opt.code),
+                        desc = opt.nativeName.takeUnless { opt.code == "auto" || it == com.mobilegh.data.TranslationEngine.languageLabel(opt.code) },
+                    ) {
+                        translation.selectTarget(opt.code, activateIfOff = true)
+                        showTargetPicker = false
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val topBarQuickLanguages = listOf(
+    "zh" to "中文",
+    "en" to "EN",
+    "ja" to "日本語",
+    "ko" to "한국어",
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TranslationPopoverMenu(
+    translation: PageTranslation,
+    onDismiss: () -> Unit,
+    onPickLanguage: () -> Unit,
+    onQuickTranslate: (() -> Unit)?,
+    onOpenSettings: () -> Unit,
+) {
+    val g = Gh.c
+    val active = translation.active
+    val currentTarget = translation.effectiveTarget()
+    val engineLabel = com.mobilegh.data.TranslationEngine.shortProviderLabel(com.mobilegh.data.TranslationEngine.provider)
+    DropdownMenu(
+        expanded = true,
+        onDismissRequest = onDismiss,
+        modifier = Modifier.width(264.dp).testTag("translation-topbar-menu"),
+        shape = RoundedCornerShape(14.dp),
+        containerColor = if (g.dark) g.canvasSubtle else g.canvas,
+        border = BorderStroke(1.dp, g.border),
+        shadowElevation = 4.dp,
+    ) {
+        Column(
+            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // 顶栏标题 + 当前翻译引擎徽章
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Oc(R.drawable.oc_translate, if (active) g.accent else g.fgMuted, 16.dp)
+                Text(
+                    tr("翻译"),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = g.fg,
+                )
+                Spacer(Modifier.weight(1f))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(g.canvasSubtle)
+                        .border(1.dp, g.borderMuted, RoundedCornerShape(50))
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        engineLabel,
+                        fontSize = 11.sp,
+                        color = g.fgMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            HDivider()
+
+            // 显示模式单选区：明确蓝色底色 + 描边 + 右侧对勾
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    tr("显示模式"),
+                    Modifier.padding(horizontal = 4.dp),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = g.fgMuted,
+                )
+                TranslationModeMenuOption(
+                    icon = R.drawable.oc_translate,
+                    label = tr("双语对照"),
+                    selected = translation.mode == com.mobilegh.data.TranslationDisplayMode.Bilingual,
+                    onClick = {
+                        translation.mode = com.mobilegh.data.TranslationDisplayMode.Bilingual
+                        onDismiss()
+                    },
+                )
+                TranslationModeMenuOption(
+                    icon = R.drawable.oc_book,
+                    label = tr("仅显示译文"),
+                    selected = translation.mode == com.mobilegh.data.TranslationDisplayMode.Translated,
+                    onClick = {
+                        translation.mode = com.mobilegh.data.TranslationDisplayMode.Translated
+                        onDismiss()
+                    },
+                )
+                TranslationModeMenuOption(
+                    icon = R.drawable.oc_file,
+                    label = tr("显示原文"),
+                    selected = translation.mode == com.mobilegh.data.TranslationDisplayMode.Off,
+                    onClick = {
+                        translation.mode = com.mobilegh.data.TranslationDisplayMode.Off
+                        onDismiss()
+                    },
+                )
+            }
+
+            HDivider()
+
+            // 目标语言快选胶囊：当前语言蓝色高亮 + 对勾，支持展开更多语言
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        tr("目标语言"),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = g.fgMuted,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onPickLanguage)
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(tr("更多"), fontSize = 11.sp, color = g.accent, fontWeight = FontWeight.Medium)
+                        Oc(R.drawable.oc_chevron_right, g.accent, 12.dp)
+                    }
+                }
+                FlowRow(
+                    Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val hasCustomTarget = topBarQuickLanguages.none { it.first == currentTarget }
+                    topBarQuickLanguages.forEach { (code, label) ->
+                        val selected = currentTarget == code
+                        TranslationLangChip(label = label, selected = selected) {
+                            translation.selectTarget(code, activateIfOff = true)
+                            onDismiss()
+                        }
+                    }
+                    if (hasCustomTarget) {
+                        TranslationLangChip(
+                            label = com.mobilegh.data.TranslationEngine.languageLabel(currentTarget),
+                            selected = true,
+                            onClick = onPickLanguage,
+                        )
+                    }
+                }
+            }
+
+            HDivider()
+
+            // 工具与设置操作区
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (onQuickTranslate != null) {
+                    TranslationUtilityMenuRow(
+                        icon = R.drawable.oc_pencil,
+                        label = tr("快捷翻译文本…"),
+                        onClick = onQuickTranslate,
+                    )
+                }
+                val ballEnabled = com.mobilegh.data.TranslationEngine.floatingBallEnabled
+                val ballHidden = com.mobilegh.data.TranslationEngine.floatingBallHiddenForSession
+                val ballActive = ballEnabled && !ballHidden
+                val ballStatus = when {
+                    !ballEnabled -> tr("已关闭")
+                    ballHidden -> tr("已隐藏")
+                    else -> tr("已开启")
+                }
+                TranslationUtilityMenuRow(
+                    icon = R.drawable.oc_translate,
+                    label = tr("悬浮翻译球"),
+                    badge = ballStatus,
+                    badgeAccent = ballActive,
+                    onClick = {
+                        when {
+                            !ballEnabled -> com.mobilegh.data.TranslationEngine.chooseFloatingBallEnabled(true)
+                            ballHidden -> com.mobilegh.data.TranslationEngine.restoreFloatingBallForSession()
+                            else -> com.mobilegh.data.TranslationEngine.chooseFloatingBallEnabled(false)
+                        }
+                        onDismiss()
+                    },
+                )
+                TranslationUtilityMenuRow(
+                    icon = R.drawable.oc_gear,
+                    label = tr("翻译设置"),
+                    trailingChevron = true,
+                    onClick = onOpenSettings,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TranslationModeMenuOption(
+    @DrawableRes icon: Int,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val g = Gh.c
+    val shape = RoundedCornerShape(10.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (selected) g.accentSubtle else Color.Transparent)
+            .then(if (selected) Modifier.border(1.dp, g.accent.copy(alpha = 0.35f), shape) else Modifier)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Oc(icon, if (selected) g.accent else g.fgMuted, 16.dp)
+        Text(
+            label,
+            Modifier.weight(1f),
+            fontSize = 14.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) g.accent else g.fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (selected) {
+            Oc(R.drawable.oc_check, g.accent, 16.dp)
+        } else {
+            Spacer(Modifier.size(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun TranslationLangChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val g = Gh.c
+    val shape = RoundedCornerShape(50)
+    Row(
+        Modifier
+            .clip(shape)
+            .background(if (selected) g.accentSubtle else g.canvasSubtle)
+            .border(1.dp, if (selected) g.accent else g.borderMuted, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(
+            label,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) g.accent else g.fg,
+            maxLines = 1,
+        )
+        if (selected) {
+            Oc(R.drawable.oc_check, g.accent, 12.dp)
+        }
+    }
+}
+
+@Composable
+private fun TranslationUtilityMenuRow(
+    @DrawableRes icon: Int,
+    label: String,
+    badge: String? = null,
+    badgeAccent: Boolean = false,
+    trailingChevron: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val g = Gh.c
+    val shape = RoundedCornerShape(9.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Oc(icon, g.fgMuted, 15.dp)
+        Text(
+            label,
+            Modifier.weight(1f),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = g.fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (badge != null) {
+            val pill = RoundedCornerShape(50)
+            Box(
+                Modifier
+                    .clip(pill)
+                    .background(if (badgeAccent) g.accentSubtle else g.canvasSubtle)
+                    .border(1.dp, if (badgeAccent) g.accent.copy(alpha = 0.35f) else g.borderMuted, pill)
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    badge,
+                    fontSize = 11.sp,
+                    fontWeight = if (badgeAccent) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (badgeAccent) g.accent else g.fgMuted,
+                )
+            }
+        }
+        if (trailingChevron) {
+            Oc(R.drawable.oc_chevron_right, g.fgMuted, 14.dp)
+        }
     }
 }
 

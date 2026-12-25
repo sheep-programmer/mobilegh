@@ -43,19 +43,21 @@ object MergeQueues {
         return MergeQueueInfo(true, entries)
     }
 
-    suspend fun enqueuePullRequest(pullRequestId: String) {
+    suspend fun enqueuePullRequest(pullRequestId: String, owner: String? = null, name: String? = null) {
         require(pullRequestId.isNotBlank())
         Api.graphql(
             "mutation(\$id: ID!) { enqueuePullRequest(input: { pullRequestId: \$id }) { mergeQueueEntry { id } } }",
             mapOf("id" to pullRequestId), force = true,
         )
+        if (!owner.isNullOrBlank() && !name.isNullOrBlank()) RepoWrite.changed(owner, name, RepoWrite.ISSUES)
     }
 
-    suspend fun dequeuePullRequest(pullRequestId: String) {
+    suspend fun dequeuePullRequest(pullRequestId: String, owner: String? = null, name: String? = null) {
         require(pullRequestId.isNotBlank())
         Api.graphql(
             "mutation(\$id: ID!) { dequeuePullRequest(input: { pullRequestId: \$id }) { mergeQueueEntry { id } } }",
             mapOf("id" to pullRequestId), force = true,
         )
+        if (!owner.isNullOrBlank() && !name.isNullOrBlank()) RepoWrite.changed(owner, name, RepoWrite.ISSUES)
     }
 }

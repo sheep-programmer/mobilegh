@@ -1,6 +1,5 @@
 package com.mobilegh.ui.components
 
-import com.mobilegh.data.OfflineTranslation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -27,18 +26,19 @@ class SelectionTranslationTest {
         assertEquals("en", selectionTarget("zh", "en"))
     }
 
-    @Test fun comparisonHandlesSameLanguageMissingModelsFailureAndRetry() = runBlocking {
+    @Test fun comparisonHandlesSameLanguageFailureAndRetry() = runBlocking {
         assertEquals(ComparisonState.Ready("abc"), compareSelection("abc", "en", "en") { error("unused") })
-        assertEquals(ComparisonState.Failure("ja"), compareSelection("abc", "ja", "zh") { throw OfflineTranslation.ModelMissing("ja") })
-        assertEquals(ComparisonState.Failure(), compareSelection("abc", "en", "zh") { error("no provider") })
+        assertEquals(ComparisonState.Failure("config error"), compareSelection("abc", "ja", "zh") { throw IllegalStateException("config error") })
+        val failed = compareSelection("abc", "en", "zh") { throw java.io.IOException("network down") }
+        assertTrue(failed is ComparisonState.Failure)
         assertEquals(ComparisonState.Ready("译"), compareSelection("abc", "en", "zh") { "译" })
     }
 
     @Test fun longTextKeepsSurrogatePairsAndCancellation() = runBlocking {
-        val original = "a".repeat(8191) + "🌍" + "b".repeat(33000)
+        val original = "a".repeat(4095) + "🌍" + "b".repeat(16000)
         val parts = mutableListOf<String>()
         assertEquals(ComparisonState.Ready(original), compareSelection(original, "en", "zh") { parts += it; it })
-        assertTrue(parts.all { it.length <= 8192 && !it.last().isHighSurrogate() })
+        assertTrue(parts.all { it.length <= 4096 && !it.last().isHighSurrogate() })
         try {
             compareSelection("abc", "en", "zh") { throw CancellationException() }
             fail()

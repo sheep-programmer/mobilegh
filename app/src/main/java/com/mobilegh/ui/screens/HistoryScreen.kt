@@ -25,8 +25,10 @@ import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,9 +44,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.data.History
+import com.mobilegh.data.MobileCloudSupport
+import com.mobilegh.data.OfficialRecentInteraction
+import com.mobilegh.data.OfficialRecentInteractions
 import com.mobilegh.data.SearchFilterCodec
 import com.mobilegh.data.SearchHistoryEntry
 import com.mobilegh.data.SearchType
+import com.mobilegh.data.Session
 import androidx.compose.ui.text.font.FontWeight
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
@@ -242,11 +248,22 @@ fun RecentRepositoriesScreen() {
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
     var filter by rememberSaveable { mutableStateOf("") }
     val rev by History.changes.collectAsState()
     val all = remember(rev) { History.data().repositories }
     val shown = all.filter { it.fullName.contains(filter.trim(), true) }
+    val cloudRecent by OfficialRecentInteractions.state.collectAsState()
+    val shownInteractions = remember(cloudRecent.items, filter) {
+        val q = filter.trim()
+        if (q.isEmpty()) cloudRecent.items
+        else cloudRecent.items.filter { it.title.contains(q, true) || it.repoFullName.contains(q, true) }
+    }
     val state = rememberLazyListState()
+
+    LaunchedEffect(Session.login) {
+        if (Session.login != null) OfficialRecentInteractions.syncFromCloud(force = false)
+    }
 
     fun removeOne(repo: com.mobilegh.data.RecentRepository) {
         val before = History.data().repositories
@@ -267,36 +284,132 @@ fun RecentRepositoriesScreen() {
     Page(
         tr("最近浏览"),
         snackbar = snackbar,
-        actions = { if (all.isNotEmpty()) OcButton(R.drawable.oc_trash, ::clearAll, description = tr("清空最近浏览")) },
+        actions = {
+            if (tab == 0 && all.isNotEmpty()) {
+                OcButton(R.drawable.oc_trash, ::clearAll, description = tr("清空最近浏览"))
+            } else if (tab == 1) {
+                OcButton(
+                    R.drawable.oc_sync,
+                    { OfficialRecentInteractions.syncAsync(force = true) },
+                    enabled = !cloudRecent.loading,
+                    description = tr("刷新云端互动"),
+                )
+            }
+        },
     ) { pad ->
         Column(Modifier.padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize()) {
-            CompactSearchField(filter, { filter = it }, tr("搜索最近浏览的仓库"), Modifier.padding(12.dp), trailing = {
-                if (filter.isNotEmpty()) FieldAction(R.drawable.oc_x, tr("清空最近浏览搜索")) { filter = "" }
-            })
-            Text(tr("仅保存在本机，按账号区分；左滑或点右侧 ✕ 可移除"), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Gh.c.fgMuted, fontSize = 12.sp)
-            if (all.isEmpty()) EmptyState(tr("还没有浏览过仓库"), R.drawable.oc_history)
-            else if (shown.isEmpty()) EmptyState(tr("没有匹配的仓库"), R.drawable.oc_search, action = tr("清除搜索")) { filter = "" }
-            else ScrollbarLazyColumn(state = state) {
-                items(shown, key = { it.fullName.lowercase() }) { repo ->
-                    Column(Modifier.animateItem()) {
-                        SwipeDeleteRow(onDelete = { removeOne(repo) }) {
-                            Row(
-                                Modifier.fillMaxWidth().clickable { nav.push(Screen.Repo(repo.owner, repo.name)) }
-                                    .padding(start = 16.dp, end = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Oc(R.drawable.oc_repo, Gh.c.fgMuted)
-                                Text(repo.fullName, Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 14.dp), color = Gh.c.accent, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                IconButton(
-                                    { removeOne(repo) },
-                                    Modifier.semantics { contentDescription = trf("移除最近浏览：{0}", repo.fullName) },
-                                ) { Oc(R.drawable.oc_x, Gh.c.fgMuted, 18.dp) }
+            Chips(listOf(tr("最近仓库"), tr("云端互动")), tab) { tab = it }
+            HDivider()
+            CompactSearchField(
+                filter,
+                { filter = it },
+                if (tab == 0) tr("搜索最近浏览的仓库") else tr("搜索最近互动的 Issue / PR"),
+                Modifier.padding(12.dp),
+                trailing = {
+                    if (filter.isNotEmpty()) FieldAction(R.drawable.oc_x, tr("清空最近浏览搜索")) { filter = "" }
+                },
+            )
+            if (tab == 0) {
+                Text(tr("仅保存在本机，按账号区分；左滑或点右侧 ✕ 可移除"), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Gh.c.fgMuted, fontSize = 12.sp)
+                if (all.isEmpty()) EmptyState(tr("还没有浏览过仓库"), R.drawable.oc_history)
+                else if (shown.isEmpty()) EmptyState(tr("没有匹配的仓库"), R.drawable.oc_search, action = tr("清除搜索")) { filter = "" }
+                else ScrollbarLazyColumn(state = state) {
+                    items(shown, key = { it.fullName.lowercase() }) { repo ->
+                        Column(Modifier.animateItem()) {
+                            SwipeDeleteRow(onDelete = { removeOne(repo) }) {
+                                Row(
+                                    Modifier.fillMaxWidth().clickable { nav.push(Screen.Repo(repo.owner, repo.name)) }
+                                        .padding(start = 16.dp, end = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Oc(R.drawable.oc_repo, Gh.c.fgMuted)
+                                    Text(repo.fullName, Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 14.dp), color = Gh.c.accent, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    IconButton(
+                                        { removeOne(repo) },
+                                        Modifier.semantics { contentDescription = trf("移除最近浏览：{0}", repo.fullName) },
+                                    ) { Oc(R.drawable.oc_x, Gh.c.fgMuted, 18.dp) }
+                                }
                             }
+                            HDivider()
                         }
-                        HDivider()
+                    }
+                }
+            } else {
+                Text(
+                    if (cloudRecent.support == MobileCloudSupport.Unavailable) {
+                        tr("当前授权不支持读取 GitHub 云端最近互动；启用数字审批或使用移动端登录后可跨设备同步")
+                    } else {
+                        tr("来自 GitHub 云端跨设备最近互动的 Issue 与 Pull Request")
+                    },
+                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    color = Gh.c.fgMuted,
+                    fontSize = 12.sp,
+                )
+                when {
+                    cloudRecent.loading && cloudRecent.items.isEmpty() -> Loading(Modifier.fillMaxWidth().height(160.dp))
+                    cloudRecent.lastError != null && cloudRecent.items.isEmpty() -> InlineError(cloudRecent.lastError!!, Modifier.padding(16.dp)) {
+                        OfficialRecentInteractions.syncAsync(force = true)
+                    }
+                    cloudRecent.items.isEmpty() -> EmptyState(
+                        if (cloudRecent.support == MobileCloudSupport.Unavailable) tr("暂未启用云端互动同步") else tr("暂无跨设备最近互动"),
+                        R.drawable.oc_history,
+                    )
+                    shownInteractions.isEmpty() -> EmptyState(tr("没有匹配的互动记录"), R.drawable.oc_search, action = tr("清除搜索")) { filter = "" }
+                    else -> ScrollbarLazyColumn {
+                        items(shownInteractions, key = { it.stableKey }) { item ->
+                            RecentInteractionRow(item) {
+                                nav.push(
+                                    Screen.IssueDetail(
+                                        owner = item.repoOwner,
+                                        name = item.repoName,
+                                        number = item.number,
+                                        isPull = item.isPullRequest,
+                                        commentId = item.commentId?.toLong(),
+                                    ),
+                                )
+                            }
+                            HDivider()
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun RecentInteractionRow(item: OfficialRecentInteraction, onOpen: () -> Unit) {
+    val g = Gh.c
+    val icon = when {
+        item.isPullRequest && item.merged -> R.drawable.oc_git_merge
+        item.isPullRequest && item.isDraft -> R.drawable.oc_git_pull_request_draft
+        item.isPullRequest -> R.drawable.oc_git_pull_request
+        item.state.equals("CLOSED", ignoreCase = true) -> R.drawable.oc_issue_closed
+        else -> R.drawable.oc_issue_opened
+    }
+    val tint = when {
+        item.isPullRequest && item.merged -> g.done
+        item.state.equals("OPEN", ignoreCase = true) -> g.success
+        item.isDraft -> g.fgMuted
+        else -> g.danger
+    }
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Oc(icon, tint, 16.dp, Modifier.padding(top = 2.dp))
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${item.repoFullName} #${item.number}", fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (item.occurredAt.isNotBlank()) {
+                    Text(relTime(item.occurredAt), fontSize = 12.sp, color = g.fgMuted)
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(item.title.ifBlank { "#${item.number}" }, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = g.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(4.dp))
+            Pill(item.interactionLabel(), g.accent)
         }
     }
 }

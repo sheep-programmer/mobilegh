@@ -484,15 +484,18 @@ object UserLists {
     private val http by lazy { Api.http.newBuilder().retryOnConnectionFailure(false).build() }
     private val client = UserListsClient(StarListAccount::current, ::graphql)
     private const val MAX_RESPONSE_BYTES = 4L * 1024 * 1024
+    @Volatile private var appContext: android.content.Context? = null
 
-    private suspend fun graphql(account: StarListAccount, query: String, vars: JsonObject): JsonObject {
-        check(account.matches(StarListAccount.current())) { tr("账号已切换或退出") }
-        val token = Session.token ?: error(tr("请先登录 GitHub"))
+    fun init(context: android.content.Context) {
+        appContext = context.applicationContext
+    }
+
+    private suspend fun executeGraphql(account: StarListAccount, token: String, requireSessionTokenMatch: Boolean, query: String, vars: JsonObject): JsonObject {
         val body = buildJsonObject { put("query", query); put("variables", vars) }
         val request = Api.buildApiRequest("POST", "/graphql", Api.jsonBody(body), force = true, callToken = token)
         suspend fun send(): Resp {
             currentCoroutineContext().ensureActive()
-            check(Session.token == token && account.matches(StarListAccount.current())) { tr("账号已切换或退出") }
+            check((!requireSessionTokenMatch || Session.token == token) && account.matches(StarListAccount.current())) { tr("账号已切换或退出") }
             return http.routed().newCall(request).await().use { response ->
                 val source = response.body.source()
                 require(!source.request(MAX_RESPONSE_BYTES + 1)) { tr("GitHub 列表响应超过读取上限") }
@@ -512,6 +515,26 @@ object UserLists {
         }
         check(account.matches(StarListAccount.current())) { tr("账号已切换或退出") }
         return data
+    }
+
+    private suspend fun graphql(account: StarListAccount, query: String, vars: JsonObject): JsonObject {
+        check(account.matches(StarListAccount.current())) { tr("账号已切换或退出") }
+        val token = Session.token ?: error(tr("请先登录 GitHub"))
+        return try {
+            executeGraphql(account, token, requireSessionTokenMatch = true, query = query, vars = vars)
+        } catch (failure: ApiException) {
+            // 官方 `Repository.lists(onlyOwnedByViewer: true)` 属于一方移动端字段：
+            // 若当前使用普通 PAT 登录但同账号已启用本机 2FA 一方令牌，自动改用一方令牌直连，省去慢速全表扫描。
+            val msg = failure.message.orEmpty()
+            val mobileToken = if (query.contains("onlyOwnedByViewer") && msg.contains("lists") &&
+                (msg.contains("doesn't exist") || msg.contains("undefined") || msg.contains("not exist") || msg.contains("Unknown"))
+            ) appContext?.let { MobileApproval.mobileTokenFor(it, account.login) } else null
+            if (mobileToken != null && mobileToken != token) {
+                executeGraphql(account, mobileToken, requireSessionTokenMatch = false, query = query, vars = vars)
+            } else {
+                throw failure
+            }
+        }
     }
     internal fun strictGraphqlData(root: JsonObject): JsonObject {
         val errors = root["errors"] as? JsonArray

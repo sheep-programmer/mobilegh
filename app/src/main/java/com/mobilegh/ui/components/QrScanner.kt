@@ -107,7 +107,7 @@ fun QrScannerScreen(onScanned: (QrResult) -> Unit, onBack: () -> Unit) {
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
     LaunchedEffect(Unit) { if (!granted) permission.launch(Manifest.permission.CAMERA) }
     if (!granted) {
-        Page(tr("扫码导入"), onBack = onBack) { pad ->
+        Page(tr("扫码导入"), onBack = onBack, showTranslateButton = false) { pad ->
             Column(
                 Modifier.padding(pad).fillMaxSize().padding(32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -128,7 +128,7 @@ fun QrScannerScreen(onScanned: (QrResult) -> Unit, onBack: () -> Unit) {
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val executor = remember { Executors.newSingleThreadExecutor() }
     DisposableEffect(Unit) { onDispose { executor.shutdown() } }
-    Page(tr("扫码导入"), onBack = onBack) { pad ->
+    Page(tr("扫码导入"), onBack = onBack, showTranslateButton = false) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),

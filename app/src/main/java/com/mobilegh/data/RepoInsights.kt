@@ -51,23 +51,23 @@ internal object RepoInsights {
     }
 
     suspend fun codeFrequency(owner: String, name: String, force: Boolean = false): List<CodeFrequencyWeek> =
-        statsGet("/repos/$owner/$name/stats/code_frequency", force) { parseCodeFrequency(Api.json.decodeFromString<List<List<Long>>>(it)) }
+        statsGet("/repos/$owner/$name/stats/code_frequency", force, empty = { emptyList() }) { parseCodeFrequency(Api.json.decodeFromString<List<List<Long>>>(it)) }
 
     suspend fun punchCard(owner: String, name: String, force: Boolean = false): PunchCardSummary =
-        statsGet("/repos/$owner/$name/stats/punch_card", force) { aggregatePunchCard(Api.json.decodeFromString<List<List<Int>>>(it)) }
+        statsGet("/repos/$owner/$name/stats/punch_card", force, empty = { aggregatePunchCard(emptyList()) }) { aggregatePunchCard(Api.json.decodeFromString<List<List<Int>>>(it)) }
 
     suspend fun participation(owner: String, name: String, force: Boolean = false): ParticipationStats =
-        statsGet("/repos/$owner/$name/stats/participation", force) { Api.json.decodeFromString(it) }
+        statsGet("/repos/$owner/$name/stats/participation", force, empty = { ParticipationStats() }) { Api.json.decodeFromString(it) }
 
     suspend fun sbom(owner: String, name: String, force: Boolean = false): SbomDocument =
-        statsGet("/repos/$owner/$name/dependency-graph/sbom", force) { Api.json.decodeFromString(it) }
+        statsGet("/repos/$owner/$name/dependency-graph/sbom", force, empty = { SbomDocument() }) { parseSbomResponse(it) }
 
-    private suspend fun <T> statsGet(path: String, force: Boolean, decode: (String) -> T): T {
+    private suspend fun <T> statsGet(path: String, force: Boolean, empty: () -> T, decode: (String) -> T): T {
         repeat(3) { attempt ->
             if (attempt > 0) delay(1200L * attempt)
             val response = Api.call("GET", path, force = force || attempt > 0)
             if (response.code == 202) return@repeat
-            if (response.code == 204) return decode("[]")
+            if (response.code == 204) return empty()
             return decode(Api.ensureOk(response).body)
         }
         throw ApiException(202, tr("GitHub 正在计算统计数据，请稍后下拉刷新"))
@@ -152,10 +152,32 @@ fun aggregatePunchCard(values: List<List<Int>>): PunchCardSummary {
 }
 
 @kotlinx.serialization.Serializable
-data class SbomPackage(val name: String = "", val versionInfo: String? = null, val licenseConcluded: String? = null, val purl: String? = null)
+data class SbomExternalRef(val referenceType: String = "", val referenceLocator: String = "")
+
+@kotlinx.serialization.Serializable
+data class SbomPackage(
+    val name: String = "",
+    val versionInfo: String? = null,
+    val licenseConcluded: String? = null,
+    val purl: String? = null,
+    val externalRefs: List<SbomExternalRef> = emptyList(),
+) {
+    val resolvedPurl: String?
+        get() = purl?.takeIf { it.isNotBlank() }
+            ?: externalRefs.firstOrNull { it.referenceType.equals("purl", true) }?.referenceLocator?.takeIf { it.isNotBlank() }
+}
 
 @kotlinx.serialization.Serializable
 data class SbomDocument(val spdxVersion: String? = null, val packages: List<SbomPackage> = emptyList())
+
+@kotlinx.serialization.Serializable
+private data class SbomEnvelope(val sbom: SbomDocument? = null)
+
+internal fun parseSbomResponse(body: String): SbomDocument {
+    val envelope = Api.plain.decodeFromString<SbomEnvelope>(body)
+    val doc = envelope.sbom ?: Api.plain.decodeFromString<SbomDocument>(body)
+    return doc.copy(packages = doc.packages.map { pkg -> pkg.copy(purl = pkg.resolvedPurl) })
+}
 
 /** Stable cache envelopes for insight panels. Keep these serializable when adding fields. */
 @Serializable

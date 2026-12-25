@@ -97,6 +97,7 @@ import com.mobilegh.ui.components.loadingItem
 import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.OcButton
 import com.mobilegh.ui.components.Page
+import com.mobilegh.ui.components.fastScrollToTop
 import com.mobilegh.ui.components.PagedList
 import com.mobilegh.ui.components.RefreshBox
 import com.mobilegh.ui.components.relTime
@@ -199,10 +200,11 @@ fun ReposTab() {
         if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
     }
     val state = rememberLazyListState()
-    // loadCached already verifies stale data. A fresh tab entry needs no forced window refresh.
+    // 双击「仓库」标签：优先快速回到顶部；若当前已在顶部且加载失败则顺便重试
     if (filter != 3) com.mobilegh.nav.OnTabReselect(Tab.Repos) {
-        state.animateScrollToItem(0)
-        if (pager.error != null) pager.retry() else if (!pager.loading && !pager.silentRefreshing) pager.pullRefresh()
+        val atTop = state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0
+        state.fastScrollToTop()
+        if (atTop && pager.error != null) pager.retry()
     }
     val scan = filter != 3 && (keyword.isNotEmpty() || localSort != null)
     DisposableEffect(pager, scan) { onDispose { pager.cancelLoadAll() } }
@@ -382,7 +384,7 @@ private fun OrganizationReposPanel(
     val listState = rememberEntryLazyListState(
         if (tab == 0) "org-repos:$login:$orgKey" else "org-events:$login:$orgKey:${category.name}",
     )
-    com.mobilegh.nav.OnTabReselect(Tab.Repos) { listState.animateScrollToItem(0) }
+    com.mobilegh.nav.OnTabReselect(Tab.Repos) { listState.fastScrollToTop() }
     val index = if (tab == 1 && events.data != null) {
         rememberFeedIndex("org:$login:$orgKey", listState, category) { events.data.orEmpty() }
     } else null

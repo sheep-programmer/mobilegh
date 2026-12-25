@@ -27,6 +27,7 @@ class NavRestoreTest {
         Screen.StarLists("octo", local = true),
         Screen.GistEditor(null),
         Screen.Settings,
+        Screen.TranslationSettings,
         Screen.ImportRepo,
     )
 
@@ -53,6 +54,37 @@ class NavRestoreTest {
     @Test fun roundTripKeepsTabAndEveryScreen() {
         val text = NavRestore.encode(Tab.Repos, stack, "octo")
         assertEquals(RestoredNav(Tab.Repos, stack), NavRestore.decode(text, "octo"))
+    }
+
+    @Test fun doubleTappingCurrentRootTabTriggersReselectOnlyWhenAlreadyOnThatTab() {
+        val nav = Navigator()
+        assertEquals(Tab.Home, nav.tab)
+        assertEquals(0, nav.reselect)
+
+        // 切到 Star 时立刻再点一下不触发回顶（第一次点时不在 Star 页）
+        nav.select(Tab.Star, nowMs = 1_000L)
+        assertEquals(Tab.Star, nav.tab)
+        assertEquals(0, nav.reselect)
+        nav.select(Tab.Star, nowMs = 1_150L)
+        assertEquals(0, nav.reselect)
+
+        // 已在 Star 页且间隔超过双击窗口不触发
+        nav.select(Tab.Star, nowMs = 2_000L)
+        assertEquals(0, nav.reselect)
+
+        // 已在 Star 页且在窗口内双击触发回顶
+        nav.select(Tab.Star, nowMs = 2_250L)
+        assertEquals(1, nav.reselect)
+
+        // 三连击不会在第三次重复触发
+        nav.select(Tab.Star, nowMs = 2_400L)
+        assertEquals(1, nav.reselect)
+
+        // 处于子页面（非根页签）时点击同 Tab 不触发回顶
+        nav.push(Screen.Settings)
+        nav.select(Tab.Star, nowMs = 3_000L)
+        nav.select(Tab.Star, nowMs = 3_120L)
+        assertEquals(1, nav.reselect)
     }
 
     @Test fun actionsSettingsSectionsSurviveNavigationRestore() {

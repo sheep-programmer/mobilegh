@@ -38,7 +38,8 @@ object ImageFetch {
     /** 放宽到 24 MiB，兼容 GitHub README 里较大的演示 GIF 与高分截图 */
     private const val MAX_BYTES = 24 * 1024 * 1024
     private const val CACHE_TTL_MS = 10 * 60 * 1000L
-    private const val AVATAR_CACHE_TTL_MS = 60 * 60 * 1000L
+    /** 用户头像变更极低频，内存字节缓存保留 7 天，避免同会话内反复重下 */
+    private const val AVATAR_CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000L
 
     /** 失败后短时间内不重试，避免 WebView 重排或列表回滚时对同一张图反复跑完整条节点链 */
     private const val FAIL_TTL_MS = 10 * 1000L
@@ -56,15 +57,19 @@ object ImageFetch {
     private var explicitDiskDir: File? = null
 
     private const val MAX_DISK_CACHE_BYTES = 80L * 1024 * 1024 // 80 MB
+    private const val MAX_AVATAR_DISK_CACHE_BYTES = 24L * 1024 * 1024 // 24 MB 独立头像磁盘缓存，不被 README 大图淘汰
     private val lastTrimTime = AtomicLong()
+    private val lastAvatarTrimTime = AtomicLong()
 
     fun init(cacheDir: File) {
         explicitDiskDir = File(cacheDir, "image_cache").also { if (!it.exists()) it.mkdirs() }
     }
 
-    private fun resolveDiskDir(): File? {
-        val dir = explicitDiskDir ?: runCatching { Api.cacheDir }.getOrNull()?.let { File(it, "image_cache") }
-        return dir?.takeIf { it.isDirectory || it.mkdirs() || it.isDirectory }
+    private fun resolveDiskDir(isAvatar: Boolean = false): File? {
+        val root = explicitDiskDir ?: runCatching { Api.cacheDir }.getOrNull()?.let { File(it, "image_cache") }
+        val base = root?.takeIf { it.isDirectory || it.mkdirs() || it.isDirectory } ?: return null
+        if (!isAvatar) return base
+        return File(base, "avatars").takeIf { it.isDirectory || it.mkdirs() || it.isDirectory }
     }
 
     private fun diskKey(url: String): String = url.encodeUtf8().sha256().hex()
@@ -95,7 +100,7 @@ object ImageFetch {
     }
 
     private fun readDiskCache(entry: Entry): Result? {
-        val dir = resolveDiskDir() ?: return null
+        val dir = resolveDiskDir(entry.isAvatar) ?: return null
         val file = File(dir, entry.fileName)
         if (Thread.currentThread().isInterrupted || !file.isFile) return null
         val result = try {
@@ -128,7 +133,7 @@ object ImageFetch {
     }
 
     private fun writeDiskCache(version: Version, result: Result) {
-        val dir = resolveDiskDir() ?: return
+        val dir = resolveDiskDir(version.entry.isAvatar) ?: return
         try {
             val mimeBytes = (result.mime ?: "").toByteArray(Charsets.UTF_8)
             if (mimeBytes.size > 255) return
@@ -148,21 +153,23 @@ object ImageFetch {
             } finally {
                 if (tmp.exists()) tmp.delete()
             }
-            trimDiskCacheIfNeeded(dir)
+            trimDiskCacheIfNeeded(dir, version.entry.isAvatar)
         } catch (error: InterruptedException) {
             throw error
         } catch (_: Throwable) {
         }
     }
 
-    private fun trimDiskCacheIfNeeded(dir: File) {
+    private fun trimDiskCacheIfNeeded(dir: File, isAvatar: Boolean = false) {
         val now = SystemClock.elapsedRealtime()
-        val previous = lastTrimTime.get()
-        if (now - previous < 60_000L || !lastTrimTime.compareAndSet(previous, now)) return
+        val timer = if (isAvatar) lastAvatarTrimTime else lastTrimTime
+        val previous = timer.get()
+        if (now - previous < 60_000L || !timer.compareAndSet(previous, now)) return
+        val maxBytes = if (isAvatar) MAX_AVATAR_DISK_CACHE_BYTES else MAX_DISK_CACHE_BYTES
         runCatching {
             val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") } ?: return
             var total = files.sumOf { it.length() }
-            if (total > MAX_DISK_CACHE_BYTES) {
+            if (total > maxBytes) {
                 val sorted = files.map { it to it.lastModified() }.sortedBy { it.second }
                 for ((file, modified) in sorted) {
                     withDiskFile(file.name, wait = false) {
@@ -170,7 +177,7 @@ object ImageFetch {
                         val length = file.length()
                         if (file.delete()) total -= length
                     }
-                    if (total <= MAX_DISK_CACHE_BYTES * 0.75) break
+                    if (total <= maxBytes * 0.75) break
                 }
             }
         }
@@ -228,12 +235,27 @@ object ImageFetch {
         override fun sizeOf(key: String, value: Result) = value.bytes.size.coerceAtLeast(1)
     }
 
+    /** 独立的用户头像字节缓存（6 MB，约 500+ 位作者），彻底隔离 README 大图/动图，永不被大图挤出内存 */
+    private val avatarByteCache = object : LruCache<String, Result>(6 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Result) = value.bytes.size.coerceAtLeast(1)
+    }
+
+    private fun byteCache(isAvatar: Boolean) = if (isAvatar) avatarByteCache else cache
+
     /** 地址 → 失败时间；只保留最近一小段时间，网络恢复后自动重试 */
     private data class Failure(val at: Long, val missing: Boolean, val route: Deferred<Unit> = AppNetwork.routeChange)
     private val failed = LruCache<String, Failure>(256)
 
     /** 这张图上次是从哪个节点拿到的。字节缓存被淘汰后重下时直接命中正确的节点 */
     private val nodeMemo = object : LruCache<String, Pair<Long, String>>(MAX_NODE_MEMO) {}
+
+    fun clearCache() {
+        cache.evictAll()
+        avatarByteCache.evictAll()
+        failed.evictAll()
+        nodeMemo.evictAll()
+        ImageContent.clearAvatarAliases()
+    }
 
     internal class InFlight(val background: Boolean, val force: Boolean = false) {
         private val latch = CountDownLatch(1)
@@ -249,6 +271,8 @@ object ImageFetch {
         val generation: Int,
         val account: String?,
         diskTarget: String,
+        val isAvatar: Boolean = false,
+        val canonicalAvatar: String? = null,
     ) {
         val fileName by lazy(LazyThreadSafetyMode.PUBLICATION) { diskKey(diskTarget) }
         @Volatile
@@ -279,10 +303,27 @@ object ImageFetch {
         "$generation:${account.orEmpty()}:$target"
 
     private fun entry(url: String, generation: Int, account: String?): Entry {
-        val target = normalize(url)
-        val key = accountKey(target, generation, account)
+        val normalized = normalize(url)
+        val avatarCanon = ImageContent.resolveAvatarCanonical(normalized)
+        val isAvatar = avatarCanon != null
+        val target = if (avatarCanon != null) {
+            // 同一作者的所有查询参数/尺寸变体统一按 256px 拉取一次并共享同一份缓存，避免重复下载
+            if (ImageContent.isNumericAvatarIdentity(avatarCanon)) "$avatarCanon?v=4&s=256"
+            else "$avatarCanon?s=256"
+        } else normalized
+        val identity = avatarCanon ?: normalized
+        val key = accountKey(identity, generation, account)
+        val disk = if (isAvatar) identity else diskTarget(normalized, account)
         return synchronized(entries) {
-            entries[key]?.get() ?: Entry(target, key, generation, account, diskTarget(target, account)).also {
+            entries[key]?.get() ?: Entry(
+                target = target,
+                key = key,
+                generation = generation,
+                account = account,
+                diskTarget = disk,
+                isAvatar = isAvatar,
+                canonicalAvatar = avatarCanon,
+            ).also {
                 // WeakHashMap keeps the original key object on replacement; retain the new entry's key instead.
                 entries.remove(key)
                 entries[key] = WeakReference(it)
@@ -318,15 +359,20 @@ object ImageFetch {
         return base + "?" + query.joinToString("&") + (fragment?.let { "#$it" } ?: "")
     }
 
-    fun cacheKey(url: String): String = accountKey(normalize(url), Session.generation, Session.login)
+    fun cacheKey(url: String): String {
+        val normalized = normalize(url)
+        val identity = ImageContent.resolveAvatarCanonical(normalized) ?: normalized
+        return accountKey(identity, Session.generation, Session.login)
+    }
 
     fun cached(url: String): Result? = cached(version(url))
 
     private fun memory(version: Version): Result? {
-        val result = version.flight?.result ?: cache.get(version.key) ?: return null
-        val ttl = if (Net.imageClass(version.entry.target) == "avatar") AVATAR_CACHE_TTL_MS else CACHE_TTL_MS
+        val memCache = byteCache(version.entry.isAvatar)
+        val result = version.flight?.result ?: memCache.get(version.key) ?: return null
+        val ttl = if (version.entry.isAvatar || Net.imageClass(version.entry.target) == "avatar") AVATAR_CACHE_TTL_MS else CACHE_TTL_MS
         if (SystemClock.elapsedRealtime() - result.fetchedAt <= ttl) return result
-        cache.remove(version.key)
+        memCache.remove(version.key)
         return null
     }
 
@@ -347,7 +393,7 @@ object ImageFetch {
                 if (Thread.currentThread().isInterrupted) return null
                 memory(version)?.let { return it }
                 if (version.byteRevision != revision) return null
-                disk?.also { cache.put(version.key, it) }
+                disk?.also { byteCache(version.entry.isAvatar).put(version.key, it) }
             }
         }
     }
@@ -382,7 +428,7 @@ object ImageFetch {
             version.flight ?: own.also {
                 if (force && !version.refreshPending) {
                     version.byteRevision++
-                    cache.remove(key)
+                    byteCache(version.entry.isAvatar).remove(key)
                 }
                 version.flight = it
             }
@@ -426,7 +472,7 @@ object ImageFetch {
                 if (r != null) {
                     version.byteRevision++
                     failed.remove(key)
-                    cache.put(key, r)
+                    byteCache(version.entry.isAvatar).put(key, r)
                 } else if (!background || refresh) {
                     failed.put(key, Failure(SystemClock.elapsedRealtime(), network.missing, route))
                 }
@@ -435,6 +481,20 @@ object ImageFetch {
             if (accepted != true) return null
             if (r != null) {
                 writeDiskCache(version, r)
+                // 用户名头像 302 重定向到数字 ID 后，记录别名并双写规范键，确保后续按用户名或 ID 都能直接秒中缓存
+                val finalUrl = network.finalUrl
+                if (version.entry.isAvatar && !finalUrl.isNullOrBlank()) {
+                    ImageContent.rememberAvatarRedirect(target, finalUrl)
+                    val finalCanon = ImageContent.canonicalAvatarIdentity(finalUrl)
+                    if (finalCanon != null && finalCanon != version.entry.canonicalAvatar &&
+                        ImageContent.isNumericAvatarIdentity(finalCanon)) {
+                        val finalVersion = version(finalCanon, version.entry.generation, version.entry.account)
+                        if (finalVersion.key != version.key) {
+                            avatarByteCache.put(finalVersion.key, r)
+                            writeDiskCache(finalVersion, r)
+                        }
+                    }
+                }
             } else if (!background || refresh) {
                 val status = if (network.missing) "missing" else "unavailable"
                 AppLog.warn("image", "[$status] " + tr("图片加载失败：") + target.substringBefore('?').take(200),
@@ -618,6 +678,7 @@ object ImageFetch {
         val code: Int? = null,
         val quarantineNode: Boolean = skipNode,
         val failure: String? = null,
+        val finalUrl: String? = null,
     ) {
         val missing: Boolean get() = code == 404 || code == 410
     }
@@ -758,7 +819,7 @@ object ImageFetch {
             ?: return Outcome(null, true, quarantineNode = false, failure = "image too large")
         if (bytes.isEmpty() || looksLikeHtml(bytes)) return Outcome(null, true, failure = "empty or HTML response")
         val mime = mimeOf(url, bytes) ?: return Outcome(null, true, failure = "unrecognized image data")
-        return Outcome(Result(bytes, mime), false)
+        return Outcome(Result(bytes, mime), false, finalUrl = resp.request.url.toString())
     }
 
     private fun looksLikeHtml(b: ByteArray): Boolean {

@@ -95,4 +95,37 @@ class AvatarLoadingOptimizationTest {
         )
         assertEquals(1, ImageFetch.canonicalAvatarPrefetchUrls(urls, maxCount = 1).size)
     }
+
+    @Test
+    fun sameAuthorAvatarUrlVariantsCollapseToSingleCacheKeyAndAliasLogin() {
+        ImageContent.clearAvatarAliases()
+        val variants = listOf(
+            "https://avatars.githubusercontent.com/u/998877?",
+            "https://avatars.githubusercontent.com/u/998877?v=4",
+            "https://avatars.githubusercontent.com/u/998877?v=4&s=80",
+            "https://avatars.githubusercontent.com/u/998877?v=4&s=128",
+            "https://avatars.githubusercontent.com/u/998877?v=4&s=256",
+            "https://avatars.githubusercontent.com/u/998877?u=deadbeef123456&v=4&s=128",
+        )
+        val keys = variants.map { ImageFetch.cacheKey(it) }.distinct()
+        assertEquals(1, keys.size)
+        val versions = variants.map { ImageFetch.version(it) }
+        versions.forEach { assertEquals(versions.first().entry.fileName, it.entry.fileName) }
+
+        // EventActor / User 构造后，用户名头像 URL 自动映射到同一数字 ID 缓存键
+        EventActor(login = "Crosery", avatarUrl = "https://avatars.githubusercontent.com/u/998877?")
+        assertEquals(keys.single(), ImageFetch.cacheKey("https://avatars.githubusercontent.com/Crosery"))
+        assertEquals(keys.single(), ImageFetch.cacheKey("https://avatars.githubusercontent.com/crosery?s=128"))
+        assertEquals(keys.single(), ImageFetch.cacheKey("https://github.com/Crosery.png"))
+
+        // 302 重定向同样建立别名
+        ImageContent.rememberAvatarRedirect(
+            "https://avatars.githubusercontent.com/Tsoding?s=256",
+            "https://avatars.githubusercontent.com/u/165283?v=4&s=256",
+        )
+        assertEquals(
+            ImageFetch.cacheKey("https://avatars.githubusercontent.com/u/165283?v=4"),
+            ImageFetch.cacheKey("https://avatars.githubusercontent.com/tsoding"),
+        )
+    }
 }

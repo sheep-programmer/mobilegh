@@ -85,6 +85,8 @@ import com.mobilegh.ui.components.FilterEntry
 import com.mobilegh.ui.components.InlineError
 import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.Page
+import com.mobilegh.ui.components.RegisterScrollTop
+import com.mobilegh.ui.components.fastScrollToTop
 import com.mobilegh.ui.components.PagedList
 import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.MenuAction
@@ -181,9 +183,9 @@ internal fun StarredRepoPage(login: String, name: String, isRootTab: Boolean = f
             // Keep one scrollable hierarchy mounted at a time. Animating two LazyColumns
             // here makes their cards overlap the search controls during the transition.
             if (lists != null) {
-                StarListsTab(lists, isMe, login, account, selectedList) { selectedList = it }
+                StarListsTab(lists, isMe, login, account, selectedList, isRootTab = isRootTab) { selectedList = it }
             } else {
-                StarFeedTab(login, isMe, signedIn)
+                StarFeedTab(login, isMe, signedIn, isRootTab = isRootTab)
             }
         }
     }
@@ -206,7 +208,7 @@ internal fun canAddStarListFromLongPress(isMe: Boolean, signedIn: Boolean): Bool
 
 /** 服务端搜索 + 两种服务端排序，每个都能切正序 / 倒序 */
 @Composable
-private fun ColumnScope.StarFeedTab(login: String, isMe: Boolean, signedIn: Boolean) {
+private fun ColumnScope.StarFeedTab(login: String, isMe: Boolean, signedIn: Boolean, isRootTab: Boolean = false) {
     // 输入框即时筛选已加载内容；同时防抖 300ms 触发服务端全量 Star 搜索，清空时立即恢复
     var input by rememberSaveable { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
@@ -313,6 +315,9 @@ private fun ColumnScope.StarFeedTab(login: String, isMe: Boolean, signedIn: Bool
         },
     )
     val state = rememberLazyListState()
+    if (isRootTab) {
+        com.mobilegh.nav.OnTabReselect(com.mobilegh.nav.Tab.Star) { state.fastScrollToTop() }
+    }
     PagedList(
         pager,
         Modifier.fillMaxWidth().weight(1f),
@@ -618,6 +623,7 @@ private fun ColumnScope.StarListsTab(
     login: String,
     account: StarListAccount,
     selectedList: String?,
+    isRootTab: Boolean = false,
     onSelect: (String?) -> Unit,
 ) {
     // 列表条目默认倒序（从列表尾部往回读）；方向一变就换一整套请求
@@ -626,13 +632,14 @@ private fun ColumnScope.StarListsTab(
     when {
         all == null && lists.error != null -> ErrorState(lists.error!!, Modifier.weight(1f).fillMaxWidth()) { lists.load(true) }
         all == null -> Loading(Modifier.weight(1f).fillMaxWidth())
-        selectedList == null -> StarListDirectory(lists, all, isMe, login, account) { onSelect(it) }
+        selectedList == null -> StarListDirectory(lists, all, isMe, login, account, isRootTab = isRootTab) { onSelect(it) }
         else -> StarListDetail(
             pager = rememberListDetailPager(selectedList, itemDesc, lists, account),
             list = all.firstOrNull { it.id == selectedList },
             descending = itemDesc,
             isMe = isMe,
             account = account,
+            isRootTab = isRootTab,
             onFlip = { itemDesc = !itemDesc },
             onBack = { onSelect(null) },
         )
@@ -647,6 +654,7 @@ private fun StarListDirectory(
     isMe: Boolean,
     login: String,
     account: StarListAccount,
+    isRootTab: Boolean = false,
     onSelect: (String) -> Unit,
 ) {
     val entry = LocalEntry.current
@@ -705,6 +713,7 @@ private fun StarListDirectory(
         silentRefreshing = lists.silentRefreshing,
         isMe = isMe,
         login = login,
+        isRootTab = isRootTab,
         header = header,
         onNewList = { picker = true },
         onRetry = { lists.load(true) },
@@ -733,6 +742,7 @@ private fun StarListRows(
     silentRefreshing: Boolean = false,
     isMe: Boolean,
     login: String,
+    isRootTab: Boolean = false,
     header: @Composable () -> Unit,
     onNewList: () -> Unit,
     onRetry: () -> Unit,
@@ -756,7 +766,12 @@ private fun StarListRows(
             )
         }
         else -> Box(Modifier.fillMaxSize()) {
-            ScrollbarLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 6.dp)) {
+            val state = rememberLazyListState()
+            RegisterScrollTop(state)
+            if (isRootTab) {
+                com.mobilegh.nav.OnTabReselect(com.mobilegh.nav.Tab.Star) { state.fastScrollToTop() }
+            }
+            ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(vertical = 6.dp)) {
                 item(contentType = "controls") { header() }
                 items(shown, key = { it.id }) { list -> StarListRow(list) { onOpen(list.id) } }
             }
@@ -848,6 +863,7 @@ private fun ColumnScope.StarListDetail(
     descending: Boolean,
     isMe: Boolean,
     account: StarListAccount,
+    isRootTab: Boolean = false,
     onFlip: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -885,6 +901,9 @@ private fun ColumnScope.StarListDetail(
     }
     // 倒序的每页在数据层已经倒着放好，这里不再反转，只做搜索过滤
     val state = rememberLazyListState()
+    if (isRootTab) {
+        com.mobilegh.nav.OnTabReselect(com.mobilegh.nav.Tab.Star) { state.fastScrollToTop() }
+    }
     PagedList(
         pager,
         Modifier.fillMaxWidth().weight(1f),

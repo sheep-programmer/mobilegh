@@ -276,7 +276,7 @@ private fun ReleaseCard(owner: String, name: String, r: Release, first: Boolean,
             // 标题行撑满卡片宽度，「...」才能贴到右边；不撑满时 Row 只有内容宽，菜单会停在中间
             Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = if (menu.isEmpty()) 12.dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
+                    com.mobilegh.ui.components.TranslatableText(
                         r.name?.takeIf { it.isNotBlank() } ?: r.tagName,
                         fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = g.fg,
                         modifier = Modifier.weight(1f, false),
@@ -308,7 +308,7 @@ private fun ReleaseCard(owner: String, name: String, r: Release, first: Boolean,
                     Row(Modifier.padding(horizontal = 8.dp)) { SectionActionChip(tr("收起"), onClick = onToggle) }
                 } else {
                     r.body?.takeIf(String::isNotBlank)?.let { body ->
-                        Text(
+                        com.mobilegh.ui.components.TranslatableText(
                             body.replace(Regex("[#*`>_]"), "").trim(), Modifier.padding(horizontal = 12.dp),
                             fontSize = 13.sp, color = g.fgMuted, maxLines = 4, overflow = TextOverflow.Ellipsis,
                         )
@@ -1280,7 +1280,7 @@ private fun SettingsForm(r: Repo, reload: () -> Unit) {
         }
     }
 
-    if (inviting) InviteCollaboratorDialog(o, r.name, { inviting = false })
+    if (inviting) InviteCollaboratorDialog(o, r.name, { inviting = false }, isOrganization = r.owner.type.equals("Organization", true))
     if (pickBranch) BranchPicker(o, r.name, branch, onDismiss = { pickBranch = false }) { branch = it; pickBranch = false }
     when (confirm) {
         "visibility" -> GhDialog(tr("更改可见性"), { confirm = null }, confirm = tr("确认"), danger = true, onConfirm = {
@@ -1369,9 +1369,18 @@ private fun DangerRow(title: String, desc: String, action: String, onClick: () -
 
 // ======================= 协作者 =======================
 
+internal fun collaboratorPermissionsForOwner(isOrganization: Boolean): List<String> =
+    if (isOrganization) listOf("pull", "triage", "push", "maintain", "admin") else emptyList()
+
 /** 邀请协作者对话框：支持模糊搜索 GitHub 用户/昵称，实时展现候选人列表，选择后支持配置权限并进行二次确认 */
 @Composable
-fun InviteCollaboratorDialog(owner: String, name: String, onDismiss: () -> Unit, onSent: () -> Unit = {}) {
+fun InviteCollaboratorDialog(
+    owner: String,
+    name: String,
+    onDismiss: () -> Unit,
+    onSent: () -> Unit = {},
+    isOrganization: Boolean = false,
+) {
     val g = Gh.c
     val entry = LocalEntry.current
     val ctx = rememberCtx()
@@ -1379,8 +1388,8 @@ fun InviteCollaboratorDialog(owner: String, name: String, onDismiss: () -> Unit,
     var results by remember { mutableStateOf<List<User>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var selectedUser by remember { mutableStateOf<User?>(null) }
-    var perm by remember { mutableStateOf(2) }
-    val perms = listOf("pull", "triage", "push", "maintain", "admin")
+    val perms = remember(isOrganization) { collaboratorPermissionsForOwner(isOrganization) }
+    var perm by remember(isOrganization) { mutableStateOf(if (perms.size > 2) 2 else 0) }
     var confirmTarget by remember { mutableStateOf<Pair<String, String?>?>(null) } // targetLogin to targetName
 
     // 边搜边出（防抖 300ms 模糊搜索 GitHub 用户）
@@ -1414,12 +1423,14 @@ fun InviteCollaboratorDialog(owner: String, name: String, onDismiss: () -> Unit,
             onConfirm = {
                 confirmTarget = null
                 onDismiss()
+                val selectedPerm = perms.getOrNull(perm)
                 entry.act({ ctx.toast(it) }, onSent) {
-                    GitHub.addCollaborator(owner, name, targetLogin, perms[perm])
+                    GitHub.addCollaborator(owner, name, targetLogin, selectedPerm)
                     ctx.toast(trf("已向 {0} 发送协作者邀请", targetLogin))
                 }
             },
         ) {
+            val selectedPerm = perms.getOrNull(perm)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     trf("确定邀请「{0}」成为 {1}/{2} 的协作者吗？", targetLogin, owner, name),
@@ -1431,7 +1442,8 @@ fun InviteCollaboratorDialog(owner: String, name: String, onDismiss: () -> Unit,
                     Text(trf("用户昵称/全名：{0}", targetName), color = g.fgMuted, fontSize = 13.sp)
                 }
                 Text(
-                    trf("分配权限：{0} ({1})", permZh(perms[perm]), perms[perm]),
+                    if (selectedPerm != null) trf("分配权限：{0} ({1})", permZh(selectedPerm), selectedPerm)
+                    else tr("分配权限：写入（个人仓库默认）"),
                     color = g.accent,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1596,16 +1608,26 @@ fun InviteCollaboratorDialog(owner: String, name: String, onDismiss: () -> Unit,
                 }
             }
 
-            // 权限选择
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(tr("分配权限："), color = g.fgMuted, fontSize = 14.sp)
-                Spacer(Modifier.weight(1f))
-                Dropdown(permZh(perms[perm]), perms.map(::permZh), { perm = it })
+            // 权限选择：仅组织仓库支持细分角色；个人仓库固定为默认写入权限
+            if (perms.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(tr("分配权限："), color = g.fgMuted, fontSize = 14.sp)
+                    Spacer(Modifier.weight(1f))
+                    Dropdown(permZh(perms[perm]), perms.map(::permZh), { perm = it })
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(tr("分配权限：写入（个人仓库默认）"), color = g.fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text(tr("GitHub 个人账号仓库仅支持默认写入权限，组织仓库支持只读、分拣、维护等细分权限。"), color = g.fgMuted, fontSize = 12.sp)
+                }
             }
         }
     }
@@ -1617,6 +1639,7 @@ fun CollaboratorsScreen(owner: String, name: String) {
     val nav = LocalNav.current
     val entry = LocalEntry.current
     val ctx = rememberCtx()
+    val repo = rememberRepoInfo(owner, name)
     val collabs = rememberLoader("collabs") { GitHub.collaborators(owner, name, it) }
     val pending = rememberLoader("pending") { runCatching { GitHub.pendingInvites(owner, name, it) }.getOrDefault(emptyList()) }
     var adding by remember { mutableStateOf(false) }
@@ -1659,7 +1682,13 @@ fun CollaboratorsScreen(owner: String, name: String) {
             }
         }
     }
-    if (adding) InviteCollaboratorDialog(owner, name, { adding = false }, ::reload)
+    if (adding) InviteCollaboratorDialog(
+        owner,
+        name,
+        { adding = false },
+        ::reload,
+        isOrganization = repo.data?.owner?.type.equals("Organization", true),
+    )
     removing?.let { u ->
         GhDialog(tr("移除协作者"), { removing = null }, confirm = tr("移除"), danger = true, onConfirm = {
             removing = null

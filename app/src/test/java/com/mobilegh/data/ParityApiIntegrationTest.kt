@@ -2,7 +2,12 @@ package com.mobilegh.data
 
 import com.mobilegh.MainDispatcherRule
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import org.junit.Assert.assertEquals
@@ -139,9 +144,98 @@ class ParityApiIntegrationTest {
         assertEquals("/repos/o/r/deployments?per_page=1", request().target)
         respond("""[{"id":8,"ref":"main"}]""")
         assertEquals("main", GitHub.deployments("o", "r", true).single().ref)
-        assertEquals("/repos/o/r/deployments?per_page=20", request().target)
+        assertEquals("/repos/o/r/deployments?per_page=50&page=1", request().target)
         respond("""[{"state":"success"}]""")
         assertEquals("success", GitHub.deploymentStatus("o", "r", 8, true)?.state)
         assertEquals("/repos/o/r/deployments/8/statuses?per_page=1", request().target)
+    }
+
+    @Test fun collaboratorInviteOmitsPermissionForPersonalReposAndIncludesItForOrgs() = withServer {
+        respond("", 201)
+        GitHub.addCollaborator("alice", "repo", "bob", permission = null)
+        val personalReq = request()
+        assertEquals("PUT", personalReq.method)
+        assertEquals("/repos/alice/repo/collaborators/bob", personalReq.target)
+        assertEquals("", personalReq.body?.utf8().orEmpty())
+
+        respond("", 201)
+        GitHub.addCollaborator("acme", "repo", "bob", permission = "pull")
+        val orgReq = request()
+        assertEquals("PUT", orgReq.method)
+        assertEquals("/repos/acme/repo/collaborators/bob", orgReq.target)
+        assertEquals("pull", Api.plain.parseToJsonElement(orgReq.body!!.utf8()).jsonObject["permission"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun accountExtrasEndpointsSendSpecCompliantVerbsPathsAndBodies() = withServer {
+        respond("", 204)
+        AccountExtras.deleteEmail("dev@example.com")
+        val delEmail = request()
+        assertEquals("DELETE", delEmail.method)
+        assertEquals("/user/emails", delEmail.target)
+        assertEquals(listOf("dev@example.com"), Api.plain.parseToJsonElement(delEmail.body!!.utf8()).jsonObject["emails"]!!.jsonArray.map { it.jsonPrimitive.content })
+
+        respond("[]", 200)
+        AccountExtras.setEmailVisibility("private")
+        val vis = request()
+        assertEquals("PATCH", vis.method)
+        assertEquals("/user/email/visibility", vis.target)
+        val visBody = Api.plain.parseToJsonElement(vis.body!!.utf8()).jsonObject
+        assertEquals("private", visBody["visibility"]!!.jsonPrimitive.content)
+        assertFalse(visBody.containsKey("email"))
+
+        respond("""[{"provider":"generic","url":"https://example.com/@dev"}]""", 201)
+        val added = AccountExtras.addSocialAccount("https://example.com/@dev")
+        assertEquals("https://example.com/@dev", added.single().url)
+        val addSocial = request()
+        assertEquals("POST", addSocial.method)
+        assertEquals("/user/social_accounts", addSocial.target)
+        assertEquals(listOf("https://example.com/@dev"), Api.plain.parseToJsonElement(addSocial.body!!.utf8()).jsonObject["account_urls"]!!.jsonArray.map { it.jsonPrimitive.content })
+
+        respond("", 204)
+        AccountExtras.removeSocialAccount("https://example.com/@dev")
+        val delSocial = request()
+        assertEquals("DELETE", delSocial.method)
+        assertEquals("/user/social_accounts", delSocial.target)
+        assertEquals(listOf("https://example.com/@dev"), Api.plain.parseToJsonElement(delSocial.body!!.utf8()).jsonObject["account_urls"]!!.jsonArray.map { it.jsonPrimitive.content })
+
+        respond("""{"id":777,"login":"bob"}""", 200)
+        respond("""{"id":99,"login":"bob","role":"direct_member"}""", 201)
+        val invited = AccountExtras.inviteToOrg("acme", "bob", null, "direct_member")
+        assertEquals(99L, invited.id)
+        assertEquals("/users/bob", request().target)
+        val inviteReq = request()
+        assertEquals("POST", inviteReq.method)
+        assertEquals("/orgs/acme/invitations", inviteReq.target)
+        assertEquals(777L, Api.plain.parseToJsonElement(inviteReq.body!!.utf8()).jsonObject["invitee_id"]!!.jsonPrimitive.long)
+    }
+
+    @Test fun updatePagesAccepts204AndSbomHandles204AndSpdxEnvelope() = withServer {
+        respond("", 204)
+        GitHub.updatePages("o", "r", buildJsonObject { put("source", buildJsonObject { put("branch", "main"); put("path", "/") }) })
+        val pagesReq = request()
+        assertEquals("PUT", pagesReq.method)
+        assertEquals("/repos/o/r/pages", pagesReq.target)
+
+        respond("", 204)
+        assertTrue(RepoInsights.sbom("o", "r", force = true).packages.isEmpty())
+        assertEquals("/repos/o/r/dependency-graph/sbom", request().target)
+
+        respond("", 204)
+        assertTrue(RepoInsights.participation("o", "r", force = true).all.isEmpty())
+        assertEquals("/repos/o/r/stats/participation", request().target)
+    }
+
+    @Test fun repoOpsAndReleasesEncodeSlashesInSingleSegments() = withServer {
+        respond("{}", 200)
+        RepoOps.updateBranchProtection("o", "r", "release/1.0", branchProtectionPayload())
+        assertEquals("/repos/o/r/branches/release%2F1.0/protection", request().target)
+
+        respond("""{"name":"prod/us"}""", 200)
+        RepoOps.environment("o", "r", "prod/us", force = true)
+        assertEquals("/repos/o/r/environments/prod%2Fus", request().target)
+
+        respond("""{"id":1,"tag_name":"v1.0 beta"}""", 200)
+        assertEquals("v1.0 beta", GitHub.releaseByTag("o", "r", "v1.0 beta", force = true)?.tagName)
+        assertEquals("/repos/o/r/releases/tags/v1.0%20beta", request().target)
     }
 }

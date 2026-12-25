@@ -732,6 +732,8 @@ object Api {
 
     fun encodePath(path: String) = path.split('/').joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
 
+    fun encodeSegment(value: String) = java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
     fun q(s: String) = java.net.URLEncoder.encode(s, "UTF-8")
 }
 
@@ -767,6 +769,9 @@ fun JsonElement?.obj(key: String): JsonObject? = (this as? JsonObject)?.get(key)
 fun JsonElement?.arr(key: String): JsonArray? = ((this as? JsonObject)?.get(key) as? JsonArray)
 
 fun JsonElement?.int(key: String): Int? = str(key)?.toIntOrNull()
+
+fun JsonElement?.long(key: String): Long? = str(key)?.toLongOrNull()
+
 
 internal fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
 

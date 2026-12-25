@@ -8,12 +8,18 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -22,10 +28,15 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.currentStateAsState
+import com.mobilegh.R
 import com.mobilegh.data.*
 import com.mobilegh.ui.theme.Gh
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.delay
 
 @Composable
 fun MobileApprovalCard(modifier: Modifier = Modifier) {
@@ -49,10 +60,24 @@ fun MobileApprovalCard(modifier: Modifier = Modifier) {
             } else {
                 Text("@${device.login}", color = g.fg, fontWeight = FontWeight.Medium)
                 SwitchRow(tr("自动检测 2FA 请求"), tr("收到请求自动弹窗（应用在后台时才发通知）"), state.enabled) { MobileApprovalMonitor.setEnabled(ctx, it) }
-                Text(if (!state.enabled) tr("数字审批已关闭") else if (state.approvedId != null) tr("验证已批准，返回浏览器继续登录。")
-                    else if (state.request != null) tr("有一条验证请求等待确认") else if (state.connected) tr("已开启，正在自动检测验证请求") else tr("正在连接 GitHub…"),
-                    color = if (state.approvedId != null) g.success else g.fgMuted, fontSize = 13.sp)
-                if (state.request != null) GhButton(tr("输入数字并批准"), primary = true) { MobileApprovalMonitor.show() }
+                val pendingReq = state.request
+                Text(if (!state.enabled) tr("数字审批已关闭")
+                    else if (state.approvedId != null) tr("验证已批准，返回浏览器继续登录。")
+                    else if (state.rejectedId != null) tr("已向 GitHub 拒绝该验证请求。")
+                    else if (pendingReq != null) {
+                        val t = formatApprovalTimestamp(pendingReq.effectiveTimeMs)
+                        if (t != null) trf("有一条验证请求等待确认（{0}）", t) else tr("有一条验证请求等待确认")
+                    } else if (state.hasExpiredRequest) tr("最近一条验证请求已过期，请在浏览器重新发起。")
+                    else if (state.connected) tr("已开启，正在自动检测验证请求")
+                    else tr("正在连接 GitHub…"),
+                    color = when {
+                        state.approvedId != null -> g.success
+                        state.rejectedId != null -> g.danger
+                        state.hasExpiredRequest -> g.attention
+                        else -> g.fgMuted
+                    },
+                    fontSize = 13.sp)
+                if (pendingReq != null) GhButton(tr("输入数字并批准"), primary = true) { MobileApprovalMonitor.show() }
                 if (state.error != null && !state.connected) SectionActionChip(tr("重新授权")) {
                     runCatching { MobileApprovalOAuth.begin(ctx) }.onSuccess { authUrl ->
                         GitHubWebLogin.request(tr("GitHub 授权登录"), authUrl, onDismiss = { MobileApprovalOAuth.cancel(ctx) })
@@ -74,24 +99,217 @@ fun MobileApprovalHost() {
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val request = state.request
     if (request != null && state.dialogVisible && lifecycle.isAtLeast(Lifecycle.State.RESUMED)) {
-        var digits by remember(request) { mutableStateOf("") }
-        GhDialog(tr("GitHub 两步验证"), { if (!state.busy) MobileApprovalMonitor.dismiss() },
-            confirm = if (state.busy) tr("正在批准…") else tr("确认并批准"),
-            confirmEnabled = !state.busy && state.connected && (!request.challengeRequired || digits.isNotBlank()),
-            onConfirm = { MobileApprovalMonitor.approve(ctx, request, digits) }) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("@${state.device?.login}", color = Gh.c.fg, fontWeight = FontWeight.SemiBold)
-                Text(trf("{0}（请求 {1}）", approvalRequestLabel(request.type), request.id), color = Gh.c.fgMuted, fontSize = 13.sp)
-                if (request.challengeRequired) GhField(digits, { value ->
-                    if (value.length <= 5 && value.all { it in '0'..'9' }) digits = value
-                }, tr("浏览器显示的数字"), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                else Text(tr("请确认这是你发起的验证。"), color = Gh.c.fgMuted, fontSize = 13.sp)
-                state.error?.let { Text(it, color = Gh.c.danger, fontSize = 13.sp) }
-            }
-        }
+        MobileApprovalDialog(
+            login = state.device?.login.orEmpty(),
+            request = request,
+            busy = state.busy,
+            connected = state.connected,
+            error = state.error,
+            onDismiss = { if (!state.busy) MobileApprovalMonitor.dismiss() },
+            onApprove = { digits -> MobileApprovalMonitor.approve(ctx, request, digits) },
+            onReject = { MobileApprovalMonitor.reject(ctx, request) },
+        )
     }
     LaunchedEffect(state.approvedId) { if (state.approvedId != null) ctx.toast(tr("GitHub 验证已批准")) }
+    LaunchedEffect(state.rejectedId) { if (state.rejectedId != null) ctx.toast(tr("GitHub 验证已拒绝")) }
     ApprovalSetupPrompt()
+}
+
+@Composable
+internal fun MobileApprovalDialog(
+    login: String,
+    request: MobileApprovalRequest,
+    busy: Boolean,
+    connected: Boolean,
+    error: String?,
+    onDismiss: () -> Unit,
+    onApprove: (String) -> Unit,
+    onReject: () -> Unit = {},
+) {
+    val g = Gh.c
+    // 以请求 ID 与签名 payload 为键，避免推送上下文后到补全时清空用户正在输入的数字
+    var digits by remember(request.id, request.payload) { mutableStateOf("") }
+    var nowMs by remember(request.id) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(request.id) {
+        while (true) {
+            delay(1_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    val reqCtx = request.context
+    val timeMs = request.effectiveTimeMs.takeIf { it > 0L } ?: nowMs
+    val exactTime = remember(timeMs) { formatApprovalTimestamp(timeMs) ?: "" }
+    val elapsed = formatApprovalElapsed(timeMs, nowMs)
+    val notProvided = tr("GitHub 接口未提供")
+    val hasSourceMeta = !reqCtx?.device.isNullOrBlank() || !reqCtx?.ip.isNullOrBlank() || !reqCtx?.location.isNullOrBlank()
+
+    GhDialog(
+        tr("GitHub 两步验证"),
+        onDismiss = onDismiss,
+        confirm = if (busy) tr("处理中…") else tr("确认并批准"),
+        confirmEnabled = !busy && connected && (!request.challengeRequired || digits.isNotBlank()),
+        dismissEnabled = !busy,
+        dismissText = tr("稍后"),
+        onConfirm = { onApprove(digits) },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Oc(R.drawable.oc_shield_lock, g.accent, 18.dp)
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "@$login",
+                        color = g.fg,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    request.userEmail?.takeIf { it.isNotBlank() }?.let { email ->
+                        Text(
+                            email,
+                            color = g.fgMuted,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Pill(approvalRequestLabel(request.type), g.accent)
+            }
+
+            // 请求上下文详情卡片：展示时间、来源设备、IP、地点与请求编号
+            val cardShape = RoundedCornerShape(8.dp)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(cardShape)
+                    .background(g.canvasSubtle)
+                    .border(1.dp, g.borderMuted, cardShape)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ApprovalDetailRow(
+                    icon = R.drawable.oc_clock,
+                    label = tr("认证时间"),
+                    value = if (exactTime.isNotEmpty()) "$exactTime · $elapsed" else elapsed,
+                    monospace = true,
+                )
+                HDivider()
+                ApprovalDetailRow(
+                    icon = R.drawable.oc_device_mobile,
+                    label = tr("请求设备"),
+                    value = reqCtx?.device?.takeIf { it.isNotBlank() } ?: notProvided,
+                    muted = reqCtx?.device.isNullOrBlank(),
+                )
+                HDivider()
+                ApprovalDetailRow(
+                    icon = R.drawable.oc_globe,
+                    label = tr("来源 IP"),
+                    value = reqCtx?.ip?.takeIf { it.isNotBlank() } ?: notProvided,
+                    monospace = !reqCtx?.ip.isNullOrBlank(),
+                    muted = reqCtx?.ip.isNullOrBlank(),
+                )
+                reqCtx?.location?.takeIf { it.isNotBlank() }?.let { loc ->
+                    HDivider()
+                    ApprovalDetailRow(
+                        icon = R.drawable.oc_location,
+                        label = tr("来源地点"),
+                        value = loc,
+                    )
+                }
+                HDivider()
+                val channel = if (reqCtx?.pushReceived == true) tr("推送实时送达") else tr("轮询检测")
+                ApprovalDetailRow(
+                    icon = R.drawable.oc_key,
+                    label = tr("请求编号"),
+                    value = "#${request.id} · $channel",
+                    monospace = true,
+                )
+                reqCtx?.pushBody?.takeIf { it.isNotBlank() }?.let { body ->
+                    HDivider()
+                    Text(
+                        body,
+                        color = g.fg,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                }
+                if (!hasSourceMeta) {
+                    Text(
+                        tr("GitHub 2FA 查询接口未返回来源设备与 IP，仅在推送附带时展示；请核对浏览器上的操作与数字。"),
+                        color = g.fgMuted,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
+            }
+
+            if (request.challengeRequired) {
+                GhField(
+                    digits,
+                    { value -> if (value.length <= 5 && value.all { it in '0'..'9' }) digits = value },
+                    tr("浏览器显示的数字"),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+            } else {
+                Text(tr("请确认这是你发起的验证。"), color = g.fgMuted, fontSize = 13.sp)
+            }
+            GhButton(
+                text = tr("拒绝此验证请求"),
+                modifier = Modifier.fillMaxWidth(),
+                danger = true,
+                enabled = !busy && connected,
+                onClick = onReject,
+            )
+            error?.let { Text(it, color = g.danger, fontSize = 13.sp) }
+        }
+    }
+}
+
+@Composable
+private fun ApprovalDetailRow(
+    @DrawableRes icon: Int,
+    label: String,
+    value: String,
+    monospace: Boolean = false,
+    muted: Boolean = false,
+) {
+    val g = Gh.c
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Oc(icon, g.fgMuted, 14.dp, Modifier.padding(top = 2.dp))
+        Text(label, color = g.fgMuted, fontSize = 12.sp, modifier = Modifier.widthIn(min = 56.dp))
+        Text(
+            value,
+            Modifier.weight(1f),
+            color = if (muted) g.fgMuted else g.fg,
+            fontSize = 12.sp,
+            fontFamily = if (monospace) FontFamily.Monospace else null,
+            fontWeight = if (muted) FontWeight.Normal else FontWeight.Medium,
+            lineHeight = 17.sp,
+        )
+    }
+}
+
+private val approvalTimeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+
+internal fun formatApprovalTimestamp(epochMs: Long, zone: ZoneId = ZoneId.systemDefault()): String? {
+    if (epochMs <= 0L) return null
+    return runCatching { Instant.ofEpochMilli(epochMs).atZone(zone).format(approvalTimeFormatter) }.getOrNull()
+}
+
+internal fun formatApprovalElapsed(epochMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+    val diffSec = ((nowMs - epochMs) / 1_000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 5L -> tr("刚刚")
+        diffSec < 60L -> trf("{0} 秒前", diffSec)
+        diffSec < 3600L -> trf("{0} 分钟前", diffSec / 60L)
+        else -> trf("{0} 小时前", diffSec / 3600L)
+    }
 }
 
 /** 已登录但本机未注册验证设备时（旧版本升级、设备码或 Token 登录），监听不会运行；提示一次去授权 */

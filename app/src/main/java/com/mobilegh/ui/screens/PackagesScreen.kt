@@ -58,7 +58,7 @@ fun PackagesScreen(ownerKind: ProjectOwnerKind, login: String, repo: String) {
     }
     val versions = selected?.let { name ->
         rememberLoader("package-versions:$ownerKind:$login:$repo:$type:$name") {
-            Packages.versions(ownerKind, login, name, type, force = it)
+            Packages.versions(ownerKind, login, name, type, force = it, repo = repo)
         }
     }
     val ctx = rememberCtx()

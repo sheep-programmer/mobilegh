@@ -53,7 +53,7 @@ fun AuthenticatorScreen(onBack: (() -> Unit)? = null) {
         )
         return
     }
-    Page(tr("两步验证"), onBack = onBack, actions = {
+    Page(tr("两步验证"), onBack = onBack, showTranslateButton = false, actions = {
         OcButton(R.drawable.oc_scan, { scanning = true }, description = tr("扫码导入"))
         OcButton(R.drawable.oc_plus, { editingSecret = null; editing = true })
     }) { pad ->

@@ -68,7 +68,7 @@ fun AccountEmailsScreen() {
                 loader.httpErrorCode == 403 -> Text(tr("当前令牌缺少 user:email 权限，请重新授权后管理账号邮箱。"), color = Gh.c.fgMuted)
                 loader.data.orEmpty().isEmpty() -> Text(tr("暂无账号邮箱"), color = Gh.c.fgMuted)
                 else -> loader.data.orEmpty().forEach { email -> EmailRow(email, onDelete = { if (!email.primary) remove = email }, onVisibility = { visibility ->
-                    scope.launch { runCatching { AccountExtras.setEmailVisibility(email.email, visibility) }.onSuccess { loader.load(true) }.onFailure { ctx.toast(it.message ?: tr("操作失败")) } }
+                    scope.launch { runCatching { AccountExtras.setEmailVisibility(visibility) }.onSuccess { loader.load(true) }.onFailure { ctx.toast(it.message ?: tr("操作失败")) } }
                 }) }
             }
         }
@@ -101,7 +101,9 @@ private fun EmailRow(email: AccountEmail, onDelete: () -> Unit, onVisibility: (S
             }
             Text(tr(if (email.visibility.equals("public", true)) "公开" else "私密"), color = Gh.c.fgMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-                GhButton(tr(if (email.visibility.equals("public", true)) "设为私密" else "设为公开"), onClick = { onVisibility(if (email.visibility.equals("public", true)) "private" else "public") })
+                if (email.primary) {
+                    GhButton(tr(if (email.visibility.equals("public", true)) "设为私密" else "设为公开"), onClick = { onVisibility(if (email.visibility.equals("public", true)) "private" else "public") })
+                }
                 if (!email.primary) GhButton(tr("删除"), danger = true, onClick = onDelete)
             }
         }

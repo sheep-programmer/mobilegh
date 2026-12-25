@@ -21,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +62,7 @@ import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.Tab
 import com.mobilegh.nav.UserKind
+import com.mobilegh.nav.friendly
 import com.mobilegh.ui.components.Avatar
 import com.mobilegh.ui.components.ButtonRowAdaptive
 import com.mobilegh.ui.components.CardDropdownMenu
@@ -642,14 +644,24 @@ fun HomeAchievementsRow(badges: List<Achievement>?, error: String?, onOpen: () -
 }
 
 /**
- * 移出首页收藏：立即生效，撤销窗口内可按原位放回。收藏只存在本机，不需要等待提交，所以不用延后写入。
- * 仓库本身不受影响。
+ * 移出首页收藏：立即更新界面并同步调用官方 `deleteUserDashboardPin`；
+ * 撤销窗口内按原位放回，并同步恢复官方云端顺序（`updateUserDashboardPins`）。
  */
 fun removeFavoriteWithUndo(scope: CoroutineScope, snackbar: SnackbarHostState, index: Int, repo: FavoriteRepo) {
-    HomePrefs.removeFavorite(repo)
     scope.launch {
-        if (snackbar.offerUndo(trf("已移出收藏「{0} / {1}」", repo.owner, repo.name))) {
-            HomePrefs.restoreFavorite(index, repo)
+        val synced = try {
+            com.mobilegh.data.OfficialFavorites.remove(repo.owner, repo.name, repo.nodeId)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            snackbar.showSnackbar(trf("移出收藏失败：{0}", e.friendly()))
+            return@launch
+        }
+        val msg = if (synced) trf("已移出收藏「{0} / {1}」（已同步）", repo.owner, repo.name)
+        else trf("已移出收藏「{0} / {1}」", repo.owner, repo.name)
+        if (snackbar.offerUndo(msg)) {
+            runCatching { com.mobilegh.data.OfficialFavorites.restore(index, repo) }
+                .onFailure { snackbar.showSnackbar(trf("恢复收藏失败：{0}", it.friendly())) }
         }
     }
 }
@@ -659,9 +671,15 @@ fun removeFavoriteWithUndo(scope: CoroutineScope, snackbar: SnackbarHostState, i
 fun ConfirmDeleteSearchDialog(search: SavedSearch, onDismiss: () -> Unit) {
     val g = Gh.c
     val ctx = rememberCtx()
+    val scope = rememberCoroutineScope()
     GhDialog(tr("删除保存的搜索？"), onDismiss, confirm = tr("删除"), danger = true, onConfirm = {
-        HomePrefs.removeSearch(search.id)
-        ctx.toast(trf("已删除「{0}」", search.name))
+        scope.launch {
+            val synced = runCatching { com.mobilegh.data.OfficialDashboard.removeSearch(search) }.getOrDefault(false)
+            ctx.toast(
+                if (synced) trf("已删除「{0}」并同步至 GitHub", search.name)
+                else trf("已删除「{0}」", search.name),
+            )
+        }
         onDismiss()
     }) {
         Text(trf("「{0}」会从首页「我的工作」中移除。", search.name), color = g.fg)
@@ -714,7 +732,7 @@ fun HomePinnedCard(
 
             Spacer(Modifier.height(8.dp))
 
-            Text(
+            com.mobilegh.ui.components.TranslatableText(
                 text = p.description.orEmpty(),
                 fontSize = 12.sp,
                 color = g.fgMuted,

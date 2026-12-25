@@ -13,6 +13,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.dp
 import com.mobilegh.nav.retain
 import com.mobilegh.ui.theme.Gh
@@ -22,6 +25,7 @@ import kotlinx.coroutines.withContext
 internal class RepoReadmeDocument(val html: String, val ref: String, val baseUrl: String, val parsed: ParsedHtml) {
     val chunks: List<List<HtmlBlock>> = splitReadme(parsed.blocks)
     val isChunked: Boolean get() = chunks.isNotEmpty()
+    val renderedBlocks: List<HtmlBlock> = if (isChunked) chunks.flatten() else parsed.blocks
     private val anchors = buildMap {
         fun addAnchors(blocks: List<HtmlBlock>, index: Int) {
             for (block in blocks) when (block) {
@@ -103,15 +107,30 @@ internal fun renderReadmePreview(markdown: String): String {
     return body.html()
 }
 
-private const val READ_ME_EAGER_LIMIT = 24
-private const val CHUNK_SIZE = 8
+private const val READ_ME_EAGER_LIMIT = 12
+private const val CHUNK_SIZE = 4
 
-/** Keeps short documents intact; slices common large containers without breaking media or tables. */
+private fun isHeavyReadmeBlock(block: HtmlBlock): Boolean = when (block) {
+    is HtmlBlock.Code,
+    is HtmlBlock.Table,
+    is HtmlBlock.Image,
+    is HtmlBlock.ImageRow,
+    is HtmlBlock.Web,
+    -> true
+    is HtmlBlock.ListBlock -> block.items.size >= 3
+    is HtmlBlock.Aligned -> block.blocks.size >= CHUNK_SIZE
+    else -> false
+}
+
+/** Keeps short documents intact; slices large containers finely so bilingual LazyColumn items stay light per frame. */
 private fun splitReadme(blocks: List<HtmlBlock>): List<List<HtmlBlock>> {
     fun parts(block: HtmlBlock): List<HtmlBlock> = when (block) {
         is HtmlBlock.ListBlock -> if (block.items.size <= CHUNK_SIZE) listOf(block) else
             block.items.chunked(CHUNK_SIZE).mapIndexed { index, items ->
-                block.copy(start = block.start + index * CHUNK_SIZE, items = items)
+                val startIdx = index * CHUNK_SIZE
+                val endIdx = (startIdx + items.size).coerceAtMost(block.taskItems.size)
+                val tasks = if (startIdx < endIdx) block.taskItems.subList(startIdx, endIdx) else emptyList()
+                block.copy(start = block.start + startIdx, items = items, taskItems = tasks)
             }
         is HtmlBlock.Aligned -> {
             val children = block.blocks.flatMap(::parts)
@@ -121,18 +140,17 @@ private fun splitReadme(blocks: List<HtmlBlock>): List<List<HtmlBlock>> {
         else -> listOf(block)
     }
     val parts = blocks.flatMap(::parts)
-    if (parts.size == blocks.size && blocks.size <= READ_ME_EAGER_LIMIT) return emptyList()
+    if (parts.size == blocks.size && blocks.size <= READ_ME_EAGER_LIMIT && parts.none(::isHeavyReadmeBlock)) return emptyList()
     return buildList {
         var chunk = mutableListOf<HtmlBlock>()
         for (block in parts) {
-            if (chunk.isNotEmpty() && (chunk.size == CHUNK_SIZE || block is HtmlBlock.Heading)) {
+            val heavy = isHeavyReadmeBlock(block)
+            if (chunk.isNotEmpty() && (chunk.size == CHUNK_SIZE || block is HtmlBlock.Heading || heavy)) {
                 add(chunk)
                 chunk = mutableListOf()
             }
             chunk.add(block)
-            // A container slice already has its own group of children, so don't accumulate slices.
-            if ((block is HtmlBlock.ListBlock && block.items.size >= CHUNK_SIZE) ||
-                (block is HtmlBlock.Aligned && block.blocks.size >= CHUNK_SIZE)) {
+            if (heavy) {
                 add(chunk)
                 chunk = mutableListOf()
             }
@@ -145,6 +163,23 @@ private fun splitReadme(blocks: List<HtmlBlock>): List<List<HtmlBlock>> {
 @Composable
 internal fun ReadmeCardSection(first: Boolean = false, last: Boolean = false, content: @Composable () -> Unit) {
     val g = Gh.c
+    if (!first && !last) {
+        val borderColor = g.border
+        val canvasColor = g.canvas
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .background(canvasColor)
+                .drawBehind {
+                    val stroke = 1.dp.toPx()
+                    drawRect(borderColor, topLeft = Offset.Zero, size = Size(stroke, size.height))
+                    drawRect(borderColor, topLeft = Offset(size.width - stroke, 0f), size = Size(stroke, size.height))
+                }
+                .padding(horizontal = 1.dp),
+        ) { content() }
+        return
+    }
     val top = if (first) 8.dp else 0.dp
     val bottom = if (last) 8.dp else 0.dp
     val shape = RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)

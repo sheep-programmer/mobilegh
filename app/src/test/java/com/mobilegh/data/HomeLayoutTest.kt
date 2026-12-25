@@ -138,15 +138,24 @@ class HomeLayoutTest {
             PinnedRepo(name = "pinned-2", owner = GqlOwner(login = "alice")),
             PinnedRepo(name = "pinned-3", owner = GqlOwner(login = "alice")),
         )
-        // With merge = true, local-repo is kept, pinned-3 is appended, pinned-2 is not duplicated
+        // With merge = true, unpinned pinned-1 is removed, manual local-repo is kept, pinned-3 is appended
         store.syncWithPinned("alice", updatedPins, merge = true)
         val l2 = store.read("alice")
-        assertEquals(listOf("alice/pinned-1", "alice/pinned-2", "mona/local-repo", "alice/pinned-3"), l2.favorites.map { it.fullName })
+        assertEquals(listOf("alice/pinned-2", "mona/local-repo", "alice/pinned-3"), l2.favorites.map { it.fullName })
 
-        // With merge = false, completely overwrites with updatedPins
+        // When all pins are removed on GitHub, merge = true removes previously synced pins and keeps only manual favorites
+        store.syncWithPinned("alice", emptyList(), merge = true)
+        val lUnpinnedMerge = store.read("alice")
+        assertEquals(listOf("mona/local-repo"), lUnpinnedMerge.favorites.map { it.fullName })
+
+        // With merge = false, completely overwrites with updatedPins (and clears completely when empty)
         store.syncWithPinned("alice", updatedPins, merge = false)
         val l3 = store.read("alice")
         assertEquals(listOf("alice/pinned-2", "alice/pinned-3"), l3.favorites.map { it.fullName })
+
+        store.syncWithPinned("alice", emptyList(), merge = false)
+        val l4 = store.read("alice")
+        assertTrue(l4.favorites.isEmpty())
     }
 
     @Test fun moveFavoriteToReordersWithinBoundsAndIgnoresInvalidIndices() {
@@ -173,5 +182,26 @@ class HomeLayoutTest {
         assertEquals(0, com.mobilegh.ui.screens.freeDragTargetIndex(0, 30f, heights))
         assertEquals(2, com.mobilegh.ui.screens.freeDragTargetIndex(0, 210f, heights))
         assertEquals(4, com.mobilegh.ui.screens.freeDragTargetIndex(0, 500f, heights))
+    }
+
+    @Test fun applyCloudFavoritesPreservesNodeIdsAndMarksCloudSynced() {
+        assertFalse(store.read("alice").cloudFavoritesSynced)
+        store.applyCloudFavorites(
+            "alice",
+            listOf(
+                FavoriteRepo("alice", "mobilegh", "R_1"),
+                FavoriteRepo("org", "tools", "R_2"),
+            ),
+        )
+        val l = store.read("alice")
+        assertTrue(l.cloudFavoritesSynced)
+        assertEquals(listOf("alice/mobilegh", "org/tools"), l.favorites.map { it.fullName })
+        assertEquals(listOf("R_1", "R_2"), l.favorites.map { it.nodeId })
+
+        // Clearing on official app clears local favorites once cloud sync is active
+        store.applyCloudFavorites("alice", emptyList())
+        val cleared = store.read("alice")
+        assertTrue(cleared.cloudFavoritesSynced)
+        assertTrue(cleared.favorites.isEmpty())
     }
 }

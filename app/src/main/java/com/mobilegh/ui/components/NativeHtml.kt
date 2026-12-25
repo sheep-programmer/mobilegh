@@ -61,7 +61,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -353,6 +355,18 @@ private fun BlockAlign?.textAlign(): TextAlign? = when (this) {
 @Composable
 private fun HeadingBlock(block: HtmlBlock.Heading) {
     val g = Gh.c
+    val inBilingual = LocalInBilingualTranslation.current
+    if (inBilingual) {
+        // 双语译文框内的标题紧凑排布：不重复 16~20dp 顶距、不画第二条底部分隔线，也不覆盖目录锚点坐标
+        val (size, lineHeight) = when (block.level) {
+            1 -> 20.sp to 27.sp
+            2 -> 17.sp to 24.sp
+            3 -> 15.sp to 21.sp
+            else -> 14.sp to 20.sp
+        }
+        HtmlText(block.inlines, color = g.fg, fontSize = size, fontWeight = FontWeight.SemiBold, lineHeight = lineHeight)
+        return
+    }
     val scroll = LocalHtmlScroll.current
     val (size, lineHeight) = when (block.level) {
         1 -> 24.sp to 32.sp
@@ -402,12 +416,19 @@ private fun ListView(block: HtmlBlock.ListBlock, muted: Boolean) {
 @Composable
 private fun QuoteBlock(block: HtmlBlock.Quote) {
     val g = Gh.c
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-        Box(Modifier.width(4.dp).fillMaxHeight().background(g.border))
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            block.blocks.forEach { RenderBlock(it, muted = true) }
-        }
+    val barColor = g.border
+    // 用 drawBehind 绘制左侧引用竖线，避免 Row.height(IntrinsicSize.Min) 在引用内含图片/表格
+    // (BoxWithConstraints / SubcomposeLayout) 时触发 Intrinsic 测量崩溃。
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                drawRect(barColor, topLeft = Offset.Zero, size = Size(4.dp.toPx(), size.height))
+            }
+            .padding(start = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        block.blocks.forEach { RenderBlock(it, muted = true) }
     }
 }
 
@@ -506,8 +527,13 @@ private fun CodeBlock(code: String, language: String?) {
 
 @Composable
 private fun TableBlock(block: HtmlBlock.Table) {
+    BilingualTableBlock(block, translated = null)
+}
+
+@Composable
+internal fun BilingualTableBlock(original: HtmlBlock.Table, translated: HtmlBlock.Table?) {
     val g = Gh.c
-    val columns = maxOf(block.header.size, block.rows.maxOfOrNull { it.size } ?: 0, block.aligns.size)
+    val columns = maxOf(original.header.size, original.rows.maxOfOrNull { it.size } ?: 0, original.aligns.size)
     if (columns == 0) return
     val shape = RoundedCornerShape(6.dp)
     val tableScroll = rememberScrollState()
@@ -523,33 +549,93 @@ private fun TableBlock(block: HtmlBlock.Table) {
                 .horizontalScrollWithBar(tableScroll),
         ) {
             Column(Modifier.padding(bottom = 6.dp)) {
-                if (block.header.isNotEmpty()) {
-                    TableRow(block.header, columns, colWidth, block.aligns, header = true)
+                if (original.header.isNotEmpty()) {
+                    TableRow(
+                        original.header,
+                        translated?.header,
+                        columns,
+                        colWidth,
+                        original.aligns,
+                        header = true,
+                    )
                 }
-                block.rows.forEach { TableRow(it, columns, colWidth, block.aligns, header = false) }
+                original.rows.forEachIndexed { idx, row ->
+                    TableRow(
+                        row,
+                        translated?.rows?.getOrNull(idx),
+                        columns,
+                        colWidth,
+                        original.aligns,
+                        header = false,
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun TableRow(cells: List<List<Inline>>, columns: Int, colWidth: Dp, aligns: List<TableAlign>, header: Boolean) {
+private fun TableRow(
+    cells: List<List<Inline>>,
+    translatedCells: List<List<Inline>>?,
+    columns: Int,
+    colWidth: Dp,
+    aligns: List<TableAlign>,
+    header: Boolean,
+) {
     val g = Gh.c
+    val transBg = g.accent.copy(alpha = if (g.dark) 0.11f else 0.055f)
+    val transBar = g.accent.copy(alpha = if (g.dark) 0.65f else 0.5f)
     Row(Modifier.height(IntrinsicSize.Min).background(if (header) g.canvasSubtle else Color.Transparent)) {
         for (c in 0 until columns) {
             val align = aligns.getOrElse(c) { TableAlign.None }
+            val textAlign = when (align) {
+                TableAlign.Left -> TextAlign.Start
+                TableAlign.Center -> TextAlign.Center
+                TableAlign.Right -> TextAlign.End
+                TableAlign.None -> null
+            }
+            val orig = cells.getOrElse(c) { emptyList() }
+            val trans = translatedCells?.getOrNull(c)?.takeIf { it.isNotEmpty() && it != orig }
             // fillMaxHeight：同一行的格子拉到同样高，边框连成完整的表格线，不会出现矮一截的格子
             Box(Modifier.width(colWidth).fillMaxHeight().border(0.5.dp, g.borderMuted).padding(horizontal = 8.dp, vertical = 6.dp)) {
-                CellContent(
-                    cells.getOrElse(c) { emptyList() }, colWidth - 16.dp - 1.dp,
-                    fontWeight = if (header) FontWeight.SemiBold else null,
-                    textAlign = when (align) {
-                        TableAlign.Left -> TextAlign.Start
-                        TableAlign.Center -> TextAlign.Center
-                        TableAlign.Right -> TextAlign.End
-                        TableAlign.None -> null
-                    },
-                )
+                if (trans == null) {
+                    CellContent(
+                        orig,
+                        colWidth - 16.dp - 1.dp,
+                        fontWeight = if (header) FontWeight.SemiBold else null,
+                        textAlign = textAlign,
+                    )
+                } else {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        CellContent(
+                            orig,
+                            colWidth - 16.dp - 1.dp,
+                            fontWeight = if (header) FontWeight.SemiBold else null,
+                            textAlign = textAlign,
+                        )
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .drawBehind {
+                                    val r = 4.dp.toPx()
+                                    drawRoundRect(transBg, cornerRadius = androidx.compose.ui.geometry.CornerRadius(r, r))
+                                    val barW = 2.dp.toPx()
+                                    drawRoundRect(transBar, topLeft = Offset.Zero, size = Size(barW, size.height), cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.dp.toPx(), 1.dp.toPx()))
+                                }
+                                .padding(start = 6.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                        ) {
+                            CompositionLocalProvider(LocalInBilingualTranslation provides true) {
+                                CellContent(
+                                    trans,
+                                    (colWidth - 26.dp - 1.dp).coerceAtLeast(32.dp),
+                                    fontWeight = if (header) FontWeight.Medium else null,
+                                    textAlign = textAlign,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -627,9 +713,9 @@ private data class ReadmeImage(
     val missing: Boolean = false,
 ) {
     fun openPreview(src: String, viewSrc: String?, alt: String, link: String?) {
-        if (viewSrc != null && drawable != null &&
-            ImageFetch.mimeOf(viewSrc) in setOf("image/png", "image/jpeg", "image/bmp")
-        ) {
+        val srcIsAnimated = drawable != null || svg != null || ImageFetch.mimeOf(src) == "image/gif"
+        val viewIsGif = viewSrc != null && ImageFetch.mimeOf(viewSrc) == "image/gif"
+        if (viewSrc != null && srcIsAnimated && !viewIsGif) {
             ImageViewer.open(src, alt, viewSrc)
         } else {
             ImageViewer.open(viewSrc ?: src, alt, link)
@@ -1274,7 +1360,12 @@ private fun HtmlText(
                     val span = linkSpan ?: built.links.firstOrNull { it.url == link }
                     val image = span?.image
                     if (linkedImagesOpenLink && image != null) {
-                        ImageViewer.open(image.viewSrc ?: image.src, image.alt, image.link)
+                        val openSrc = if (ImageFetch.mimeOf(image.src) == "image/gif" && image.viewSrc != null && ImageFetch.mimeOf(image.viewSrc) != "image/gif") {
+                            image.src
+                        } else {
+                            image.viewSrc ?: image.src
+                        }
+                        ImageViewer.open(openSrc, image.alt, image.link)
                     } else if (link.startsWith("https://") || link.startsWith("http://")) {
                         forced = span?.let { it.start until it.end }
                         LinkMenu.show(link, span?.label)

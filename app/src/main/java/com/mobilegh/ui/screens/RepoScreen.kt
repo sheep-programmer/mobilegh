@@ -509,17 +509,18 @@ fun RepoScreen(owner: String, name: String) {
                     ctx.toast(if (isSaved) tr("已移出稍后阅读") else tr("已保存到稍后阅读"))
                 })
                 if (HomePrefs.layout().isFavorite(owner, name)) add(MenuAction(tr("移出收藏")) {
-                    HomePrefs.toggleFavorite(owner, name)
-                    ctx.toast(tr("已移出收藏"))
+                    entry.act({ ctx.toast(it) }) {
+                        val synced = com.mobilegh.data.OfficialFavorites.remove(owner, name, r?.nodeId)
+                        ctx.toast(if (synced) tr("已移出收藏（已同步至官方）") else tr("已移出收藏"))
+                    }
                 }) else add(MenuAction(tr("加入收藏")) {
                     // 使用仓库返回的规范大小写，避免收藏里出现 Owner/Repo 与 owner/repo 两种写法
                     val targetOwner = r?.owner?.login ?: owner
                     val targetName = r?.name ?: name
-                    runCatching { HomePrefs.toggleFavorite(targetOwner, targetName) }
-                        .onSuccess {
-                            ctx.toast(tr("已加入收藏"))
-                        }
-                        .onFailure { ctx.toast(it.message ?: tr("收藏失败")) }
+                    entry.act({ ctx.toast(it) }) {
+                        val synced = com.mobilegh.data.OfficialFavorites.add(targetOwner, targetName, r?.nodeId)
+                        ctx.toast(if (synced) tr("已加入收藏（已同步至官方）") else tr("已加入收藏"))
+                    }
                 })
                 if (r != null) add(MenuAction(tr("生成仓库名片图"), icon = R.drawable.oc_share_android) {
                     val bmp = com.mobilegh.ui.components.ShareCardRenderer.renderRepoCard(r, g.dark)
@@ -1251,7 +1252,12 @@ private fun RepoReadmeLazyColumn(
         if (document == null) {
             ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state) { content(null) { block, render -> render(block) } }
         } else {
-            DocumentTranslationContent(document.parsed, allowed = true) { header, translate ->
+            DocumentTranslationContent(
+                parsed = document.parsed,
+                allowed = true,
+                renderedBlocks = document.renderedBlocks,
+                chunked = document.isChunked,
+            ) { header, translate ->
                 ScrollbarLazyColumn(
                     Modifier.fillMaxSize().readmeZoomViewport(zoom),
                     state = state,

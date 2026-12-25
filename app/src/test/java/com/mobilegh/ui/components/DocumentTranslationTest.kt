@@ -1,7 +1,13 @@
 package com.mobilegh.ui.components
 
+import com.mobilegh.data.TranslationEngine
+import com.mobilegh.data.TranslationProviderKind
 import kotlinx.coroutines.runBlocking
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Test
 
 class DocumentTranslationTest {
@@ -11,17 +17,19 @@ class DocumentTranslationTest {
         val code = Inline.Text("run ./install.sh", InlineStyle(code = true))
         val image = Inline.Image("https://example.org/cover.png", "Cover", 80, 60, "https://example.org/")
         val details = HtmlBlock.Details(false, listOf(Inline.Text("More")), listOf(HtmlBlock.Paragraph(listOf(code, image))))
+        val alert = HtmlBlock.Alert("tip", "Tip", listOf(HtmlBlock.Paragraph(listOf(Inline.Text("Use bilingual mode")))))
         val list = HtmlBlock.ListBlock(false, 1, listOf(listOf(HtmlBlock.Paragraph(listOf(Inline.Text("  Guide @octocat for owner/repo v1.2.3  ", style))))))
         val codeBlock = HtmlBlock.Code("sh", "make install")
 
-        val result = translateDocumentBlocks(listOf(heading, list, details, codeBlock)) { if ("[XQ" in it) "broken marker" else "[$it]" }
+        val result = translateDocumentBlocks(listOf(heading, list, details, alert, codeBlock)) { if ("[XQ" in it) "broken marker" else "[$it]" }
 
         assertEquals(heading.copy(inlines = listOf(Inline.Text("[Installation]"))), result[0])
         assertEquals(list.copy(items = listOf(listOf(HtmlBlock.Paragraph(listOf(
             Inline.Text("  [Guide] @octocat [for] owner/repo v1.2.3  ", style),
         ))))), result[1])
         assertEquals(details.copy(summary = listOf(Inline.Text("[More]"))), result[2])
-        assertEquals(codeBlock, result[3])
+        assertEquals(alert.copy(children = listOf(HtmlBlock.Paragraph(listOf(Inline.Text("[Use bilingual mode]"))))), result[3])
+        assertEquals(codeBlock, result[4])
     }
 
     @Test fun translatesFormattedSentenceAsOneRunAndRestoresProtectedText() = runBlocking {
@@ -66,5 +74,107 @@ class DocumentTranslationTest {
         assertEquals("$base#install", HtmlParser.safeResolve(base, "README.md#install"))
         assertEquals("https://github.com/example/project/blob/main/README.md?plain=1#install",
             HtmlParser.safeResolve(base, "../README.md?plain=1#install"))
+    }
+
+    @Test fun documentTableTranslatesInSingleBatchAndHitsSyncCache() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        val prevProvider = TranslationEngine.provider
+        try {
+            TranslationEngine.httpOverride = OkHttpClient.Builder().build()
+            TranslationEngine.googleEndpointOverride = server.url("/translate_a/t").toString()
+            TranslationEngine.selectProvider(TranslationProviderKind.Google)
+            TranslationEngine.invalidateCaches()
+
+            val table = HtmlBlock.Table(
+                header = listOf(listOf(Inline.Text("Feature")), listOf(Inline.Text("Usage"))),
+                rows = listOf(
+                    listOf(listOf(Inline.Text("Timetable")), listOf(Inline.Text("View by week or day"))),
+                    listOf(listOf(Inline.Text("Reminders")), listOf(Inline.Text("Schedule class alarms"))),
+                ),
+                aligns = listOf(TableAlign.Left, TableAlign.Left),
+            )
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .body("""["功能","用法","课表","按周或按天查看","提醒","设置上课闹钟"]""")
+                    .build(),
+            )
+
+            val parsed = ParsedHtml(listOf(table))
+            val cache = TranslationParagraphCache()
+            val engine = DocumentTranslation(parsed, "zh", cache, "test:scope")
+
+            val translated = engine.translate(table) as HtmlBlock.Table
+            assertEquals(1, server.requestCount)
+            assertEquals("功能", (translated.header[0][0] as Inline.Text).text)
+            assertEquals("设置上课闹钟", (translated.rows[1][1][0] as Inline.Text).text)
+
+            // 同步缓存命中：零网络请求直接返回整张翻译表
+            val syncCached = engine.tryTranslateCached(table) as? HtmlBlock.Table
+            assertNotNull(syncCached)
+            assertEquals(translated, syncCached)
+            assertEquals(1, server.requestCount)
+            engine.close()
+        } finally {
+            TranslationEngine.selectProvider(prevProvider)
+            TranslationEngine.httpOverride = null
+            TranslationEngine.googleEndpointOverride = null
+            TranslationEngine.invalidateCaches()
+            server.close()
+        }
+    }
+
+    @Test
+    fun prefetchAheadPreAssemblesUpcomingRenderedBlocksForInstantScrollHit() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        val prevProvider = TranslationEngine.provider
+        try {
+            TranslationEngine.httpOverride = OkHttpClient.Builder().build()
+            TranslationEngine.googleEndpointOverride = server.url("/translate_a/t").toString()
+            TranslationEngine.selectProvider(TranslationProviderKind.Google)
+
+            val b0 = HtmlBlock.Paragraph(listOf(Inline.Text("First block")))
+            val b1 = HtmlBlock.Paragraph(listOf(Inline.Text("Second block")))
+            val b2 = HtmlBlock.Paragraph(listOf(Inline.Text("Third block")))
+            val parsed = ParsedHtml(listOf(b0))
+            // 模拟分块切片后 renderedBlocks 中存在不在 parsed.blocks 引用内的切片块
+            val rendered = listOf(b0, b1, b2)
+
+            server.enqueue(MockResponse.Builder().code(200).body("""["第一块"]""").build())
+            server.enqueue(MockResponse.Builder().code(200).body("""["第二块","第三块"]""").build())
+
+            val cache = TranslationParagraphCache()
+            val engine = DocumentTranslation(parsed, "zh", cache, "test:prefetch", renderedBlocks = rendered)
+            try {
+                val t0 = engine.translate(b0) as HtmlBlock.Paragraph
+                assertEquals("第一块", (t0.inlines[0] as Inline.Text).text)
+
+                // 触发后台预取并提前拼装后方渲染块
+                engine.launchPrefetchAhead(b0, ahead = 4, behind = 0)
+                val deadline = System.currentTimeMillis() + 3_000L
+                while ((engine.tryTranslateCached(b1) == null || engine.tryTranslateCached(b2) == null) &&
+                    System.currentTimeMillis() < deadline) {
+                    kotlinx.coroutines.delay(15L)
+                }
+
+                val cached1 = engine.tryTranslateCached(b1) as? HtmlBlock.Paragraph
+                val cached2 = engine.tryTranslateCached(b2) as? HtmlBlock.Paragraph
+                assertNotNull(cached1)
+                assertNotNull(cached2)
+                assertEquals("第二块", (cached1!!.inlines[0] as Inline.Text).text)
+                assertEquals("第三块", (cached2!!.inlines[0] as Inline.Text).text)
+                assertEquals(2, server.requestCount)
+            } finally {
+                engine.close()
+            }
+        } finally {
+            TranslationEngine.selectProvider(prevProvider)
+            TranslationEngine.httpOverride = null
+            TranslationEngine.googleEndpointOverride = null
+            TranslationEngine.invalidateCaches()
+            server.close()
+        }
     }
 }

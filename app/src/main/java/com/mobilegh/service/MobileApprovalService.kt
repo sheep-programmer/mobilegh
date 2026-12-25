@@ -59,11 +59,13 @@ class MobileApprovalService : Service() {
                             else if (failures >= 3) AppLog.info("2fa_push", tr("认证推送已重连（此前失败 ") + failures + tr(" 次）"))
                             failures = 0
                         }
-                    } }, onAuthRequest = { id, persistentId -> withContext(Dispatchers.Main.immediate) {
+                    } }, onAuthRequest = { id, persistentId, authContext -> withContext(Dispatchers.Main.immediate) {
                         if (persistentId != null && !ids.add(persistentId)) return@withContext
                         if (persistentId != null) prefs.edit().putStringSet(key, ids.takeLastIds()).apply()
                         if (MobileApprovalMonitor.state.value.device != activeDevice) return@withContext
-                        AppLog.info("2fa_push", trf("收到认证推送 {0}", id))
+                        MobileApprovalMonitor.recordPushContext(id, authContext)
+                        val keySummary = authContext.payloadKeys.takeIf { it.isNotEmpty() }?.joinToString(",") ?: "-"
+                        AppLog.info("2fa_push", trf("收到认证推送 {0}", id) + " (keys=$keySummary)")
                         val wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mobilegh:2fa-request")
                         wake.acquire(30_000)
                         scope.launch {

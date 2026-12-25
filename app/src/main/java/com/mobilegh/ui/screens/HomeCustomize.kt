@@ -63,9 +63,13 @@ fun HomeCustomizeScreen() {
     val g = Gh.c
     val nav = LocalNav.current
     val layout = HomePrefs.layout()
+    val cloudDash by OfficialDashboard.state.collectAsState()
     var pendingSearch by remember { mutableStateOf<SavedSearch?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    LaunchedEffect(Session.login) {
+        if (Session.login != null) OfficialDashboard.syncFromCloud(force = false)
+    }
     val tick = rememberTick()
     val scrollState = rememberScrollState()
     val reorderScroll = rememberReorderScroll(scrollState)
@@ -164,13 +168,30 @@ fun HomeCustomizeScreen() {
         lastShortcutTargetId = null
     }
 
+    val subtitle = when {
+        cloudDash.syncing -> tr("同步官方首页配置中…")
+        cloudDash.support == MobileCloudSupport.Supported -> tr("官方入口与快捷键已与 GitHub 同步")
+        else -> tr("仅保存在本机")
+    }
     Page(
         tr("自定义首页"),
-        subtitle = tr("仅保存在本机"),
+        subtitle = subtitle,
         snackbar = snackbar,
         actions = {
             MoreMenu(
                 listOf(
+                    MenuAction(tr("同步官方首页配置"), icon = R.drawable.oc_sync, enabled = !cloudDash.syncing) {
+                        scope.launch {
+                            val res = OfficialDashboard.syncFromCloud(force = true)
+                            snackbar.showSnackbar(
+                                when {
+                                    res.lastError != null -> trf("同步失败：{0}", res.lastError)
+                                    res.support == MobileCloudSupport.Unavailable -> tr("当前授权方式不支持官方首页同步，已使用本机配置")
+                                    else -> tr("已与 GitHub 官方首页配置同步")
+                                },
+                            )
+                        }
+                    },
                     MenuAction(tr("新建快捷键")) { nav.push(Screen.NewShortcut) },
                     MenuAction(tr("恢复默认入口")) { confirmReset = true },
                 ),
@@ -403,44 +424,49 @@ fun HomeCustomizeScreen() {
 
                 Spacer(Modifier.height(24.dp))
 
-                // 4. 收藏仓库
-                var syncingPinned by remember { mutableStateOf(false) }
+                // 4. 收藏仓库（与官方 GitHub App Favorites 双向云端同步）
+                var syncingFavs by remember { mutableStateOf(false) }
                 SectionTitle(
                     tr("收藏仓库"),
                     trailing = {
-                        SectionActionChip(tr("同步置顶"), tooltip = tr("同步 GitHub 置顶仓库"), enabled = !syncingPinned) {
-                            val login = Session.login ?: return@SectionActionChip
-                            if (syncingPinned) return@SectionActionChip
-                            syncingPinned = true
+                        SectionActionChip(tr("同步官方"), tooltip = tr("与官方 GitHub App 收藏同步"), enabled = !syncingFavs) {
+                            if (Session.login == null || syncingFavs) return@SectionActionChip
+                            syncingFavs = true
                             scope.launch {
                                 try {
-                                    val pins = GitHub.pinned(login)
-                                    if (pins.isNotEmpty()) {
-                                        HomePrefs.syncWithPinned(pins, merge = true)
-                                        snackbar.showSnackbar(trf("已同步 {0} 个 GitHub 置顶仓库", pins.size))
-                                    } else {
-                                        snackbar.showSnackbar(tr("GitHub 暂无置顶仓库"))
-                                    }
+                                    val res = com.mobilegh.data.OfficialFavorites.syncFromCloud(force = true)
+                                    snackbar.showSnackbar(
+                                        when {
+                                            res.lastError != null -> trf("同步失败：{0}", res.lastError)
+                                            res.items.isNotEmpty() -> trf("已与官方同步 {0} 个收藏仓库", res.items.size)
+                                            else -> tr("已同步：官方云端当前暂无收藏仓库")
+                                        },
+                                    )
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Throwable) {
                                     snackbar.showSnackbar(trf("同步失败：{0}", e.friendly()))
                                 } finally {
-                                    syncingPinned = false
+                                    syncingFavs = false
                                 }
                             }
                         }
                     },
                 )
                 if (layout.favorites.isEmpty()) {
-                    Hint(tr("可与 GitHub 官方置顶仓库自动同步，或在仓库页右上角菜单选择「加入收藏」。"))
+                    Hint(tr("与官方 GitHub App 收藏实时同步，也可在仓库页右上角菜单选择「加入收藏」。"))
                 } else {
-                    Hint(tr("拖动左侧手柄或长按仓库排序，拖到屏幕边缘可继续滚动。"))
+                    Hint(tr("拖动左侧手柄或长按仓库排序，松手后自动同步至 GitHub 官方收藏。"))
                     Spacer(Modifier.height(8.dp))
                     FreeDraggableFavoritesList(
                         favorites = layout.favorites,
                         reorderScroll = reorderScroll,
-                        onMove = { from, to -> HomePrefs.moveFavoriteTo(from, to) },
+                        onMove = { from, to ->
+                            scope.launch {
+                                runCatching { com.mobilegh.data.OfficialFavorites.move(from, to) }
+                                    .onFailure { snackbar.showSnackbar(trf("同步排序失败：{0}", it.friendly())) }
+                            }
+                        },
                         onRemove = { index, repo -> removeFavoriteWithUndo(scope, snackbar, index, repo) },
                         modifier = Modifier.padding(horizontal = 16.dp),
                     )
@@ -751,6 +777,7 @@ fun NewShortcutScreen() {
     val g = Gh.c
     val nav = LocalNav.current
     val ctx = rememberCtx()
+    val scope = rememberCoroutineScope()
 
     var name by remember { mutableStateOf("") }
     var icon by remember { mutableStateOf("search") }
@@ -759,6 +786,7 @@ fun NewShortcutScreen() {
     var state by remember { mutableStateOf(IssueStateFilter.Open) }
     var involves by remember { mutableStateOf(Involvement.Created) }
     var text by remember { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
 
     val repoText = repo.trim().removePrefix("https://github.com/").trimEnd('/')
     val repoOk = repoText.isEmpty() || IssueQuery(repo = repoText).normalized().repo != null
@@ -772,8 +800,29 @@ fun NewShortcutScreen() {
     ).normalized()
 
     val nameOver = savedSearchNameOverflow(name)
-    val valid = name.isNotBlank() && nameOver == 0 && repoOk
+    val valid = name.isNotBlank() && nameOver == 0 && repoOk && !saving
     val previewColor = if (pulls) g.accent else g.success
+
+    fun submitShortcut() {
+        if (!valid) return
+        saving = true
+        scope.launch {
+            try {
+                val res = OfficialDashboard.addSearch(name, icon, query)
+                ctx.toast(
+                    if (res.syncedToCloud) tr("已创建快捷键并同步到 GitHub")
+                    else tr("已创建快捷键并添加到首页「我的工作」"),
+                )
+                nav.pop()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                ctx.toast(e.message ?: tr("保存失败"))
+            } finally {
+                saving = false
+            }
+        }
+    }
 
     Page(
         tr("新建快捷键"),
@@ -783,14 +832,7 @@ fun NewShortcutScreen() {
                 tr("保存"),
                 primary = true,
                 enabled = valid,
-            ) {
-                runCatching { HomePrefs.addSearch(name, icon, query) ?: error(tr("请先登录")) }
-                    .onSuccess {
-                        ctx.toast(tr("已创建快捷键并添加到首页「我的工作」"))
-                        nav.pop()
-                    }
-                    .onFailure { ctx.toast(it.message ?: tr("保存失败")) }
-            }
+            ) { submitShortcut() }
         },
     ) { pad ->
         Column(
@@ -970,14 +1012,7 @@ fun NewShortcutScreen() {
                 primary = true,
                 enabled = valid,
                 icon = R.drawable.oc_check,
-            ) {
-                runCatching { HomePrefs.addSearch(name, icon, query) ?: error(tr("请先登录")) }
-                    .onSuccess {
-                        ctx.toast(tr("已创建快捷键并添加到首页「我的工作」"))
-                        nav.pop()
-                    }
-                    .onFailure { ctx.toast(it.message ?: tr("保存失败")) }
-            }
+            ) { submitShortcut() }
 
             Spacer(Modifier.height(24.dp))
         }

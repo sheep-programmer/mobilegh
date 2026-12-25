@@ -47,7 +47,7 @@ MobileGH 是一款使用 Kotlin 和 Jetpack Compose 开发的原生 Android GitH
 
 ## 下载与登录
 
-支持 **Android 8.0（API 26）及以上**。当前版本为 **v0.43.0**，各架构的安装包和校验值见最新 Release。 [Release 说明](docs/RELEASE_v0.43.0.md)
+支持 **Android 8.0（API 26）及以上**。当前版本为 **v0.44.0**，各架构的安装包和校验值见最新 Release。 [Release 说明](docs/RELEASE_v0.44.0.md)
 
 | 设备 | 安装包 |
 | --- | --- |
@@ -71,11 +71,11 @@ MobileGH 是一款使用 Kotlin 和 Jetpack Compose 开发的原生 Android GitH
 | 账号与安全 | 多账号各自使用独立的 OAuth 和网页会话，支持应用锁、本机 TOTP 验证器、通知时段设置，以及导出诊断日志和崩溃记录。 |
 | 阅读、加速与更新 | 支持中英文、深色模式、悬浮底栏和平板、折叠屏布局。可分别配置文件和下载加速镜像，筛选 Release 附件，从 Actions 产物中提取 APK，并继续中断的下载。 |
 
-### 离线翻译
+### 翻译
 
-默认关闭。在「设置 → 外观与语言 → 阅读」开启后，按提示下载并安装独立组件，再下载中英互译模型。模型通过完整性校验和双向试译后，开关才会开启。其他语言可按需下载。
+内置原生翻译体系，开箱即用，无需安装独立组件或下载离线模型。全局翻译与悬浮翻译球默认关闭：在仓库内点击右上角翻译按钮即可自动开启双语或仅译文并展开快捷菜单，在仓库外点击则直接进入独立「翻译」设置页；同时支持长按划词翻译与快捷文本翻译。
 
-开启后，页面右上角的「⋯」可在译文和原文之间切换。正文在设备上翻译，译文只在本次会话内存中缓存。独立组件及下载的语言模型保留在设备上，主安装包无需携带翻译引擎。
+在「设置 → 翻译」可切换内置必应/Google 自动容灾或自定义 OpenAI 兼容 AI 模型，并可按需开启可拖拽的悬浮翻译球或调整顶栏入口。
 
 ### 下载与更新
 
@@ -85,16 +85,16 @@ MobileGH 是一款使用 Kotlin 和 Jetpack Compose 开发的原生 Android GitH
 
 ## 构建与贡献
 
-需要 JDK 17 或更高版本和 Android SDK 36。仓库包含 `app`（Kotlin、Compose UI 与 GitHub API）及 `translation-plugin`（可单独安装的离线翻译组件）。
+需要 JDK 17 或更高版本和 Android SDK 36。仓库包含 Android `app` 模块（Kotlin、Compose UI 与 GitHub API）。
 
 ```bash
 ./gradlew :app:assembleDebug
 ./gradlew :app:testDebugUnitTest
 ./gradlew :app:connectedDebugAndroidTest
-./gradlew :app:assembleRelease :translation-plugin:assembleRelease
+./gradlew :app:assembleRelease
 ```
 
-维护 Release 时，将 `translation-plugin/build/outputs/apk/release/translation-plugin-release.apk` 以 `mobilegh-offline-translation.apk` 的名称加入同一 Release。主包与组件须使用同一签名证书，GitHub Release 资产须提供 SHA-256 摘要。构建读取本地 `keystore.properties` 或 `MOBILEGH_*` 签名环境变量，缺少发布密钥时回退到调试签名。
+构建读取本地 `keystore.properties` 或 `MOBILEGH_*` 签名环境变量，缺少发布密钥时回退到调试签名。
 
 可用 `tools/readme_screenshots.sh` 在专用模拟器上运行中英文截图测试。提交问题时请附版本号、Android 版本、复现步骤和截图。
 
@@ -104,4 +104,4 @@ MobileGH 是一款使用 Kotlin 和 Jetpack Compose 开发的原生 Android GitH
 
 MobileGH 项目自有代码采用 **GNU Lesser General Public License v3.0 或更高版本（`LGPL-3.0-or-later`）**。分发修改版本时须遵守许可证的源代码和通知要求。与其他代码链接使用时，适用 LGPL 的附加许可及其条件。 [LGPL 正文](LICENSE) | [GPL v3 基础条款](COPYING)
 
-第三方代码、依赖和资源沿用各自的许可证或使用条款，包括可选翻译组件使用的 Google ML Kit。 [内置网页资源的第三方声明](app/src/main/assets/web/THIRD_PARTY_LICENSES.txt)
+第三方代码、依赖和资源沿用各自的许可证或使用条款。 [内置网页资源的第三方声明](app/src/main/assets/web/THIRD_PARTY_LICENSES.txt)

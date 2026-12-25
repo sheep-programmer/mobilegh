@@ -795,21 +795,26 @@ fun MenuActionItem(
 ) {
     val g = Gh.c
     val iconRes = a.icon ?: inferActionIcon(a.text, a.danger)
+    val selected = a.checked == true
     val itemFg = when {
         !a.enabled -> g.fgMuted.copy(alpha = 0.45f)
         a.danger -> g.danger
+        selected -> g.accent
         else -> g.fg
     }
     val iconFg = when {
         !a.enabled || a.danger -> itemFg
+        selected -> g.accent
         iconRes == R.drawable.oc_check -> g.success
         else -> g.fgMuted
     }
+    val itemShape = RoundedCornerShape(Dimens.radiusSmall)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(Dimens.radiusSmall))
-            .background(if (a.checked == true) g.accentSubtle else Color.Transparent)
+            .clip(itemShape)
+            .background(if (selected) g.accentSubtle else Color.Transparent)
+            .then(if (selected) Modifier.border(1.dp, g.accent.copy(alpha = 0.30f), itemShape) else Modifier)
             .semantics(mergeDescendants = true) {
                 if (!a.enabled) disabled()
             }
@@ -887,12 +892,7 @@ fun MutableList<MenuAction>.addLinkActions(ctx: android.content.Context, url: St
 
 @Composable
 internal fun TranslationMoreMenu(actions: List<MenuAction>) {
-    val translation = if (com.mobilegh.data.Session.translateDocuments) LocalPageTranslation.current else null
-    val items = if (translation != null) {
-        val label = if (translation.showOriginal) tr("翻译") else tr("显示原文")
-        listOf(MenuAction(label, icon = R.drawable.oc_book) { translation.showOriginal = !translation.showOriginal }) + actions
-    } else actions
-    if (items.isNotEmpty()) MoreMenu(items)
+    if (actions.isNotEmpty()) MoreMenu(actions)
 }
 
 /** 右上角"更多"菜单：每一个菜单选项都有独立的圆角卡片、图标与清晰的边界 */

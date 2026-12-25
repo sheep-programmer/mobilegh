@@ -149,6 +149,8 @@ fun AppRoot(nav: Navigator) = key(Session.login) {
             if (AppLock.locked && Session.token != null) {
                 AppLockScreen()
             } else {
+                val translationRegistry = remember(generation) { com.mobilegh.ui.components.PageTranslationRegistry() }
+                CompositionLocalProvider(com.mobilegh.ui.components.LocalPageTranslationRegistry provides translationRegistry) {
                 com.mobilegh.ui.components.SelectionTranslationHost {
                     holder.SaveableStateProvider("app") {
                         Box(Modifier.fillMaxSize()) {
@@ -163,9 +165,15 @@ fun AppRoot(nav: Navigator) = key(Session.login) {
                                 MainNavigation(nav)
                             }
                             BoxWithConstraints(Modifier.fillMaxSize()) {
-                                DownloadOverlayLayout(
-                                    bottomBarVisible = Session.token != null && nav.stack.isEmpty() && maxWidth < 840.dp,
-                                ) { DownloadHost() }
+                                val bottomBarVisible = Session.token != null && nav.stack.isEmpty() && maxWidth < 840.dp
+                                if (Session.token != null) {
+                                    val activeEntryId = nav.stack.lastOrNull()?.id ?: nav.tabEntries.getValue(nav.tab).id
+                                    com.mobilegh.ui.components.TranslationBallHost(
+                                        pageTranslation = translationRegistry.activeFor(activeEntryId),
+                                        bottomBarVisible = bottomBarVisible,
+                                    )
+                                }
+                                DownloadOverlayLayout(bottomBarVisible = bottomBarVisible) { DownloadHost() }
                             }
                             com.mobilegh.ui.components.ApkArchiveDialogHost()
                             com.mobilegh.ui.components.ImageViewerHost()
@@ -179,6 +187,7 @@ fun AppRoot(nav: Navigator) = key(Session.login) {
                             GitHubWebLoginHost()
                         }
                     }
+                }
                 }
             }
         }
@@ -369,7 +378,12 @@ internal fun RootNavigationRail(nav: Navigator) {
             val selected = nav.tab == tab
             NavigationRailItem(
                 selected = selected,
-                onClick = { nav.popToRoot(); nav.select(tab) },
+                onClick = {
+                    val hadStack = nav.stack.isNotEmpty()
+                    if (hadStack) nav.popToRoot()
+                    // 若刚从子页面返回根页签，不计作原页双击起点
+                    if (!hadStack || nav.tab != tab) nav.select(tab)
+                },
                 icon = { Oc(tab.icon(selected), if (selected) palette.selectedTab else palette.fgMuted, 22.dp) },
                 label = { RootTabLabel(tab, selected) },
                 colors = colors,
@@ -543,6 +557,7 @@ private fun ScreenHost(s: Screen) {
         is Screen.Achievements -> AchievementsScreen(s.login)
         Screen.DeveloperKeys -> DeveloperKeysScreen()
         Screen.Settings -> SettingsScreen()
+        Screen.TranslationSettings -> TranslationSettingsScreen()
         Screen.AccountEmails -> AccountEmailsScreen()
         Screen.BlockedUsers -> BlockedUsersScreen()
         Screen.InstalledApps -> InstalledAppsScreen()

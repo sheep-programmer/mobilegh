@@ -41,7 +41,7 @@ fun SecurityAdvisoriesScreen(owner: String, name: String) {
                 items(advisories.data.orEmpty(), key = { it.ghsaId }) { advisory ->
                     Card(Modifier.padding(horizontal = 12.dp, vertical = 5.dp).clickable { selected = advisory }) {
                         Column(Modifier.padding(14.dp)) {
-                            Text(advisory.summary.ifBlank { advisory.ghsaId }, fontWeight = FontWeight.SemiBold, color = Gh.c.fg)
+                            com.mobilegh.ui.components.TranslatableText(advisory.summary.ifBlank { advisory.ghsaId }, fontWeight = FontWeight.SemiBold, color = Gh.c.fg)
                             Text(listOfNotNull(advisory.ghsaId, advisory.cveId, advisory.severity, advisory.state).joinToString(" · "), color = Gh.c.fgMuted, fontSize = 12.sp)
                         }
                     }
@@ -51,7 +51,7 @@ fun SecurityAdvisoriesScreen(owner: String, name: String) {
     }
     selected?.let { advisory ->
         GhDialog(advisory.summary.ifBlank { advisory.ghsaId }, { selected = null }) {
-            Text(advisory.description.orEmpty().ifBlank { tr("没有描述") }, color = Gh.c.fg)
+            com.mobilegh.ui.components.TranslatableText(advisory.description.orEmpty().ifBlank { tr("没有描述") }, color = Gh.c.fg)
             advisory.vulnerabilities.forEach { vulnerability ->
                 Text(vulnerability.`package`?.name.orEmpty() + " " + vulnerability.vulnerableVersionRange.orEmpty(), color = Gh.c.fgMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
             }

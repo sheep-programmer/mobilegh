@@ -2,9 +2,70 @@ package com.mobilegh.data
 
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.util.concurrent.ConcurrentHashMap
 
 /** 不依赖 Android 的图片地址、格式及限读校验。 */
 internal object ImageContent {
+    /** 用户名头像 URL（如 avatars.githubusercontent.com/login）→ 规范数字 ID 头像地址映射 */
+    private val avatarAliases = ConcurrentHashMap<String, String>()
+
+    /**
+     * 将同一 GitHub 作者的不同头像 URL 变体统一归一化为一个规范身份键：
+     * - `avatars.githubusercontent.com/u/123?` / `?v=4` / `?v=4&s=128` / `?u=hash&v=4&s=256`
+     *   全部归一为 `https://avatars.githubusercontent.com/u/123`；
+     * - `avatars.githubusercontent.com/Login` 与 `github.com/Login.png` 统一归一为小写用户名地址。
+     */
+    fun canonicalAvatarIdentity(url: String): String? {
+        val (host, path, _) = parseUrl(url) ?: return null
+        val segs = path.split('/').filter { it.isNotEmpty() }
+        return when (host) {
+            "avatars.githubusercontent.com" -> when {
+                segs.size == 2 &&
+                    (segs[0].equals("u", ignoreCase = true) ||
+                        segs[0].equals("t", ignoreCase = true) ||
+                        segs[0].equals("in", ignoreCase = true)) &&
+                    segs[1].isNotEmpty() && segs[1].all(Char::isDigit) ->
+                    "https://avatars.githubusercontent.com/${segs[0].lowercase()}/${segs[1]}"
+                segs.size == 1 && segs[0].isNotBlank() ->
+                    "https://avatars.githubusercontent.com/${segs[0].lowercase()}"
+                else -> null
+            }
+            "github.com" -> if (segs.size == 1 && segs[0].endsWith(".png", ignoreCase = true) && segs[0].length > 4) {
+                "https://avatars.githubusercontent.com/${segs[0].dropLast(4).lowercase()}"
+            } else null
+            else -> null
+        }
+    }
+
+    fun isNumericAvatarIdentity(canonical: String): Boolean {
+        val rest = canonical.removePrefix("https://avatars.githubusercontent.com/")
+        return rest.startsWith("u/") || rest.startsWith("t/") || rest.startsWith("in/")
+    }
+
+    fun rememberAvatarAlias(login: String?, avatarUrl: String?) {
+        if (login.isNullOrBlank() || avatarUrl.isNullOrBlank()) return
+        val canon = canonicalAvatarIdentity(avatarUrl) ?: return
+        if (!isNumericAvatarIdentity(canon)) return
+        val loginKey = "https://avatars.githubusercontent.com/${login.trim().lowercase()}"
+        avatarAliases[loginKey] = canon
+    }
+
+    fun rememberAvatarRedirect(originUrl: String, finalUrl: String) {
+        val orig = canonicalAvatarIdentity(originUrl) ?: return
+        val dest = canonicalAvatarIdentity(finalUrl) ?: return
+        if (orig != dest && isNumericAvatarIdentity(dest)) {
+            avatarAliases[orig] = dest
+        }
+    }
+
+    fun resolveAvatarCanonical(url: String): String? {
+        val canon = canonicalAvatarIdentity(url) ?: return null
+        return avatarAliases[canon] ?: canon
+    }
+
+    fun clearAvatarAliases() {
+        avatarAliases.clear()
+    }
     /** 安全解析 URL 中的 host、path、query，避免 URI 遇空格/特殊字符时抛异常导致解析直接失败 */
     fun parseUrl(url: String): Triple<String, String, String?>? {
         val idx = url.indexOf("://")
@@ -85,19 +146,67 @@ internal object ImageContent {
         }
     }
 
-    /** 是否属于可能包含多帧动画的图像（GIF87a/89a 或含 ANIM 块的动图 WebP）。 */
-    fun isAnimatedImage(bytes: ByteArray): Boolean {
-        val mime = mimeOf("", bytes) ?: return false
-        if (mime == "image/gif") return true
-        if (mime == "image/webp") {
-            val limit = minOf(bytes.size, 4096) - 4
-            for (i in 12..limit) {
-                if (bytes[i] == 'A'.code.toByte() && bytes[i + 1] == 'N'.code.toByte() &&
-                    bytes[i + 2] == 'I'.code.toByte() && bytes[i + 3] == 'M'.code.toByte()
-                ) return true
-            }
+    /** 是否属于含 ANIM 块的动图 WebP。 */
+    fun isAnimatedWebp(bytes: ByteArray): Boolean {
+        if (bytes.size < 20 || mimeOf("", bytes) != "image/webp") return false
+        var pos = 12
+        while (pos + 8 <= bytes.size) {
+            val a = bytes[pos].toInt() and 0xFF
+            val b = bytes[pos + 1].toInt() and 0xFF
+            val c = bytes[pos + 2].toInt() and 0xFF
+            val d = bytes[pos + 3].toInt() and 0xFF
+            if (a == 'A'.code && b == 'N'.code && c == 'I'.code && d == 'M'.code) return true
+            if (a == 'V'.code && b == 'P'.code && c == '8'.code && d == 'X'.code &&
+                pos + 9 <= bytes.size && (bytes[pos + 8].toInt() and 0x02) != 0
+            ) return true
+            val size = (bytes[pos + 4].toInt() and 0xFF) or
+                ((bytes[pos + 5].toInt() and 0xFF) shl 8) or
+                ((bytes[pos + 6].toInt() and 0xFF) shl 16) or
+                ((bytes[pos + 7].toInt() and 0xFF) shl 24)
+            if (size < 0) break
+            val padded = size.toLong() + (size and 1)
+            val next = pos.toLong() + 8L + padded
+            if (next <= pos || next > bytes.size) break
+            pos = next.toInt()
         }
         return false
+    }
+
+    /** 是否属于含 acTL 块（且帧数 > 1）的动图 PNG（APNG）。按 APNG 规范，acTL 必须位于首个 IDAT 之前。 */
+    fun isAnimatedPng(bytes: ByteArray): Boolean {
+        if (bytes.size < 33 || mimeOf("", bytes) != "image/png") return false
+        var pos = 8
+        while (pos + 12 <= bytes.size) {
+            val length = ((bytes[pos].toInt() and 0xFF) shl 24) or
+                ((bytes[pos + 1].toInt() and 0xFF) shl 16) or
+                ((bytes[pos + 2].toInt() and 0xFF) shl 8) or
+                (bytes[pos + 3].toInt() and 0xFF)
+            if (length < 0) break
+            val type = String(bytes, pos + 4, 4, Charsets.ISO_8859_1)
+            if (type == "IDAT" || type == "IEND") return false
+            if (type == "acTL" && length >= 8 && pos + 16 <= bytes.size) {
+                val frames = ((bytes[pos + 8].toInt() and 0xFF) shl 24) or
+                    ((bytes[pos + 9].toInt() and 0xFF) shl 16) or
+                    ((bytes[pos + 10].toInt() and 0xFF) shl 8) or
+                    (bytes[pos + 11].toInt() and 0xFF)
+                return frames > 1
+            }
+            val next = pos.toLong() + 12L + length.toLong()
+            if (next <= pos || next > bytes.size) break
+            pos = next.toInt()
+        }
+        return false
+    }
+
+    /** 是否属于可能包含多帧动画的图像（GIF87a/89a、动图 WebP 或 APNG）。 */
+    fun isAnimatedImage(bytes: ByteArray): Boolean {
+        val mime = mimeOf("", bytes) ?: return false
+        return when (mime) {
+            "image/gif" -> true
+            "image/webp" -> isAnimatedWebp(bytes)
+            "image/png" -> isAnimatedPng(bytes)
+            else -> false
+        }
     }
 
     private val SVG_ANIM_MARKERS = Regex(

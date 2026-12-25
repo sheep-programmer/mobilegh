@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "MobileGH"
-include(":app", ":translation-plugin")
+include(":app")

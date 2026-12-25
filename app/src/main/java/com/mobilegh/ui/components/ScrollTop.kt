@@ -40,6 +40,16 @@ class ScrollTopTarget {
 
 val LocalScrollTopTarget = compositionLocalOf<ScrollTopTarget?> { null }
 
+/**
+ * 快速回到列表顶部：距离较远时先无感瞬移至前段再平滑收尾，
+ * 既保证“双击底部栏快速回顶”的干脆响应，又保留视觉收尾的顺滑感。
+ */
+internal suspend fun LazyListState.fastScrollToTop() {
+    if (firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset == 0) return
+    if (firstVisibleItemIndex > 12) scrollToItem(8)
+    animateScrollToItem(0)
+}
+
 /** 把页面的主列表登记给所在页面的「回到顶部」按钮；离开组合时自动撤销。 */
 @Composable
 fun RegisterScrollTop(state: LazyListState) {
@@ -85,8 +95,7 @@ fun ScrollToTopButton(target: ScrollTopTarget) {
             onClick = {
                 scope.launch {
                     if (state == null || target.list !== state) return@launch
-                    if (state.firstVisibleItemIndex > 18) state.scrollToItem(12)
-                    state.animateScrollToItem(0)
+                    state.fastScrollToTop()
                 }
             },
             containerColor = g.canvas,

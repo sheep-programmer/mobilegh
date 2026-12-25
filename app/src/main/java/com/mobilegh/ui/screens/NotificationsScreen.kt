@@ -49,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -96,6 +97,8 @@ import com.mobilegh.ui.components.Dropdown
 import com.mobilegh.ui.components.EmptyState
 import com.mobilegh.ui.components.GhDialog
 import com.mobilegh.ui.components.HDivider
+import com.mobilegh.ui.components.InlineError
+import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.MdText
 import com.mobilegh.ui.components.MenuAction
 import com.mobilegh.ui.components.MoreMenu
@@ -105,6 +108,7 @@ import com.mobilegh.ui.components.inferActionIcon
 import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.OcButton
 import com.mobilegh.ui.components.Page
+import com.mobilegh.ui.components.fastScrollToTop
 import com.mobilegh.ui.components.PagedList
 import com.mobilegh.ui.components.Pill
 import com.mobilegh.ui.components.boxedItems
@@ -474,6 +478,9 @@ private fun NotificationRow(
     n: Notification,
     grouped: Boolean,
     state: NotifState,
+    saved: Boolean,
+    canRestore: Boolean,
+    cloudSavedSupported: Boolean,
     selection: Boolean,
     selected: Boolean,
     busy: Boolean,
@@ -481,6 +488,7 @@ private fun NotificationRow(
     onToggleSelect: () -> Unit,
     onDone: () -> Unit,
     onToggleRead: () -> Unit,
+    onToggleSaved: () -> Unit,
     onUnsubscribe: () -> Unit,
     onIgnore: () -> Unit,
     onRestore: () -> Unit,
@@ -579,6 +587,10 @@ private fun NotificationRow(
                         Spacer(Modifier.width(6.dp))
                         Text(relTime(n.updatedAt), fontSize = 12.sp, color = g.fgMuted)
                     }
+                    if (saved) {
+                        Spacer(Modifier.width(6.dp))
+                        Oc(R.drawable.oc_bookmark, g.attention, 12.dp)
+                    }
                     if (n.id in state.unsubscribed) {
                         Spacer(Modifier.width(6.dp))
                         Oc(R.drawable.oc_bell_slash, g.fgMuted, 12.dp)
@@ -589,11 +601,13 @@ private fun NotificationRow(
                 MoreMenu(
                     buildList<MenuAction> {
                         add(MenuAction(if (unread) tr("标为已读") else tr("标为未读"), onClick = onToggleRead))
+                        if (cloudSavedSupported) {
+                            add(MenuAction(if (saved) tr("取消保存通知") else tr("保存通知"), onClick = onToggleSaved))
+                        }
                         add(MenuAction(tr("完成"), onClick = onDone))
                         add(MenuAction(tr("取消订阅此线程"), onClick = onUnsubscribe))
                         add(MenuAction(tr("忽略此线程"), danger = true, onClick = onIgnore))
-                        // 只对本机记录为忽略的线程提供恢复：GitHub 列表不返回订阅状态，无法得知其他设备上的忽略
-                        if (n.id in state.ignored) add(MenuAction(tr("恢复订阅"), onClick = onRestore))
+                        if (canRestore) add(MenuAction(tr("恢复订阅"), onClick = onRestore))
                     },
                     tint = g.fgMuted,
                 )
@@ -630,31 +644,133 @@ private fun DoneRow(n: Notification, pending: Boolean, onOpen: () -> Unit, onUnd
     }
 }
 
-/** 「已完成」视图：只来自本机状态 */
+/** 「已完成」视图：优先同步 GitHub 云端已完成通知并支持移回收件箱，无一方授权时回落至本机列表。 */
 @Composable
-private fun DoneView(items: List<Notification>, state: NotifState, onOpen: (Notification) -> Unit, onUndo: (String) -> Unit) {
+private fun DoneView(
+    items: List<Notification>,
+    state: NotifState,
+    cloudSynced: Boolean,
+    loading: Boolean,
+    error: String?,
+    onRefresh: () -> Unit,
+    onOpen: (Notification) -> Unit,
+    onUndo: (String) -> Unit,
+    onCloudUndone: (Notification) -> Unit,
+) {
     val g = Gh.c
     val listState = rememberLazyListState()
     ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState) {
         item {
-            Text(
-                tr("已完成的通知保存在本机，最多 500 条；GitHub 接口不提供已完成通知的查询"),
-                fontSize = 11.sp, color = g.fgMuted,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (cloudSynced) tr("已与 GitHub 云端同步已完成通知，可随时撤销移回收件箱")
+                    else tr("当前展示本机已完成通知；启用本机数字审批或 GitHub 移动端登录后可跨设备同步"),
+                    fontSize = 11.sp, color = g.fgMuted, modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                SectionActionChip(tr("刷新"), enabled = !loading, onClick = onRefresh)
+            }
         }
-        if (items.isEmpty()) {
+        if (error != null) {
+            item { InlineError(error, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { onRefresh() } }
+        }
+        if (loading && items.isEmpty()) {
+            item { Loading(Modifier.fillMaxWidth().height(160.dp)) }
+        } else if (items.isEmpty()) {
             item {
                 EmptyState(tr("还没有已完成的通知"), R.drawable.oc_check_circle, Modifier.fillMaxWidth().height(240.dp))
             }
         } else {
             boxedItems(items, key = { it.id }) { n ->
+                val pending = state.pending[n.id]
                 DoneRow(
                     n = n,
-                    pending = n.id in state.pending,
+                    pending = pending != null,
                     onOpen = { onOpen(n) },
-                    onUndo = if (state.pending[n.id]?.committing == false) ({ onUndo(n.id) }) else null,
+                    onUndo = when {
+                        pending != null && !pending.committing -> ({ onUndo(n.id) })
+                        pending == null && cloudSynced -> ({ onCloudUndone(n) })
+                        else -> null
+                    },
                 )
+            }
+        }
+    }
+}
+
+/** 「已保存」通知视图：直接同步 GitHub 云端 Saved notifications。 */
+@Composable
+private fun SavedThreadsView(
+    items: List<Notification>,
+    cloudSupported: Boolean,
+    loading: Boolean,
+    error: String?,
+    onRefresh: () -> Unit,
+    onOpen: (Notification) -> Unit,
+    onUnsave: (Notification) -> Unit,
+) {
+    val g = Gh.c
+    val listState = rememberLazyListState()
+    ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState) {
+        item {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (cloudSupported) tr("与 GitHub 网页及官方 App 的已保存通知实时同步")
+                    else tr("当前授权不支持读取 GitHub 云端已保存通知，请在设置中授权数字审批或使用移动端登录"),
+                    fontSize = 11.sp, color = g.fgMuted, modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                SectionActionChip(tr("刷新"), enabled = !loading, onClick = onRefresh)
+            }
+        }
+        if (error != null) {
+            item { InlineError(error, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { onRefresh() } }
+        }
+        if (loading && items.isEmpty()) {
+            item { Loading(Modifier.fillMaxWidth().height(160.dp)) }
+        } else if (items.isEmpty()) {
+            item {
+                EmptyState(
+                    if (cloudSupported) tr("暂无已保存的通知") else tr("暂未启用云端通知同步"),
+                    R.drawable.oc_bookmark,
+                    Modifier.fillMaxWidth().height(240.dp),
+                )
+            }
+        } else {
+            boxedItems(items, key = { it.id }) { n ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(g.canvas)
+                        .clickable { onOpen(n) }
+                        .padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Oc(subjectIcon(n.subject.type), if (n.unread) g.fg else g.fgMuted, 16.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(n.repository.fullName, fontSize = 12.sp, color = g.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        MdText(
+                            n.subject.title,
+                            fontSize = 14.sp, lineHeight = 20.sp, maxLines = 2,
+                            fontWeight = if (n.unread) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (n.unread) g.fg else g.fgMuted,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Oc(R.drawable.oc_bookmark, g.attention, 12.dp)
+                            Spacer(Modifier.width(4.dp))
+                            Text(relTime(n.updatedAt), fontSize = 12.sp, color = g.fgMuted)
+                        }
+                    }
+                    SectionActionChip(tr("取消保存")) { onUnsave(n) }
+                }
             }
         }
     }
@@ -689,11 +805,56 @@ fun NotificationsScreen() {
     // 放在 Entry 的 bag 里：切到别的 Tab 再回来，本机的已读 / 已完成状态不会丢
     val state = retain("notif:state") { NotifState(com.mobilegh.data.NotificationStore.read(it.login.orEmpty())) }
     val snackbar = retain("notif:snackbar") { SnackbarHostState() }
+    val cloudNotif by com.mobilegh.data.OfficialNotifications.state.collectAsState()
+    var selectedCloudFilter by remember { mutableStateOf<com.mobilegh.data.OfficialNotificationFilter?>(null) }
+    var cloudSavedItems by remember { mutableStateOf<List<Notification>>(emptyList()) }
+    var cloudDoneItems by remember { mutableStateOf<List<Notification>>(emptyList()) }
+    var cloudQueryItems by remember { mutableStateOf<List<Notification>>(emptyList()) }
+    var cloudViewLoading by remember { mutableStateOf(false) }
+    var cloudViewError by remember { mutableStateOf<String?>(null) }
 
-    val f = filter // 固定到当前 Pager，切换筛选时不影响进行中的请求
+    fun refreshCloudView(mode: Int = filter, cloudFilter: com.mobilegh.data.OfficialNotificationFilter? = selectedCloudFilter) {
+        entry.scope.launch {
+            cloudViewLoading = true
+            cloudViewError = null
+            try {
+                when {
+                    cloudFilter != null -> {
+                        val list = com.mobilegh.data.OfficialNotifications.fetchByQuery(cloudFilter.queryString)
+                        cloudQueryItems = list.orEmpty().map { it.toNotification() }
+                    }
+                    mode == 3 -> {
+                        val list = com.mobilegh.data.OfficialNotifications.fetchSavedThreads()
+                        cloudSavedItems = list.orEmpty().map { it.toNotification() }
+                    }
+                    mode == 4 -> {
+                        val list = com.mobilegh.data.OfficialNotifications.fetchDoneThreads()
+                        cloudDoneItems = list.orEmpty().map { it.toNotification() }
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                cloudViewError = e.friendly()
+            } finally {
+                cloudViewLoading = false
+            }
+        }
+    }
+
+    LaunchedEffect(entry.login) {
+        if (!entry.login.isNullOrBlank()) com.mobilegh.data.OfficialNotifications.syncMetaAsync(force = false)
+    }
+    LaunchedEffect(filter, selectedCloudFilter) {
+        if (selectedCloudFilter != null || filter == 3 || filter == 4) {
+            refreshCloudView(filter, selectedCloudFilter)
+        }
+    }
+
+    val f = filter.coerceIn(0, 2) // 固定到当前 REST Pager（0 未读 / 1 全部 / 2 参与）
     val pager = rememberBrowsePager("notif:$f", "notifications") { p, force -> GitHub.notifications(f == 1, f == 2, p, force) }
     val listState = rememberLazyListState()
-    com.mobilegh.nav.OnTabReselect(Tab.Notifications) { listState.animateScrollToItem(0) }
+    com.mobilegh.nav.OnTabReselect(Tab.Notifications) { listState.fastScrollToTop() }
 
     LaunchedEffect(pager) {
         androidx.compose.runtime.snapshotFlow { pager.items.toList() }.collect { loaded ->
@@ -778,7 +939,7 @@ fun NotificationsScreen() {
                 }
                 p.committing = true
                 try {
-                    GitHub.markDone(n.id)
+                    com.mobilegh.data.OfficialNotifications.markDone(n.id)
                     state.pending.remove(n.id)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -821,10 +982,78 @@ fun NotificationsScreen() {
                 }
             }
         } else {
-            // GitHub 没有「标为未读」接口，只能在本机模拟
+            val wasRead = n.id in state.read
+            val wasUnread = n.id in state.markedUnread
             state.markUnread(n.id)
             bumpBadge(1)
-            ctx.toast(tr("已在本机标为未读（GitHub 不支持远程标为未读）"))
+            state.writing[n.id] = true
+            entry.scope.launch {
+                try {
+                    val synced = com.mobilegh.data.OfficialNotifications.markUnread(n.id)
+                    ctx.toast(
+                        if (synced) tr("已标为未读（已同步至 GitHub）")
+                        else tr("已在本机标为未读（当前授权不支持远程标为未读）"),
+                    )
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    state.rollbackRead(n.id, wasRead, wasUnread)
+                    bumpBadge(-1)
+                    throw e
+                } catch (e: Throwable) {
+                    state.rollbackRead(n.id, wasRead, wasUnread)
+                    bumpBadge(-1)
+                    ctx.toast(e.friendly())
+                } finally {
+                    state.writing.remove(n.id)
+                }
+            }
+        }
+    }
+
+    /** 云端保存 / 取消保存通知 */
+    fun toggleSaved(n: Notification) {
+        if (state.busyLabel != null || n.id in state.writing || n.id in state.pending) return
+        state.writing[n.id] = true
+        entry.scope.launch {
+            try {
+                val (nowSaved, synced) = com.mobilegh.data.OfficialNotifications.toggleSaved(n.id)
+                if (synced) {
+                    if (!nowSaved) cloudSavedItems = cloudSavedItems.filterNot { it.id == n.id }
+                    ctx.toast(if (nowSaved) tr("已保存通知（已同步至 GitHub）") else tr("已取消保存通知（已同步）"))
+                } else {
+                    ctx.toast(tr("当前授权不支持云端保存通知"))
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                ctx.toast(e.friendly())
+            } finally {
+                state.writing.remove(n.id)
+            }
+        }
+    }
+
+    /** 将已完成的云端通知移回收件箱（markNotificationAsUndone） */
+    fun undoCloudDone(n: Notification) {
+        if (state.busyLabel != null || n.id in state.writing) return
+        state.writing[n.id] = true
+        entry.scope.launch {
+            try {
+                val synced = com.mobilegh.data.OfficialNotifications.markUndone(n.id)
+                if (synced) {
+                    state.restore(n.id)
+                    cloudDoneItems = cloudDoneItems.filterNot { it.id == n.id }
+                    ctx.toast(tr("已移回收件箱（已同步至 GitHub）"))
+                    pager.refreshSilently()
+                } else {
+                    ctx.toast(tr("当前授权不支持远程撤销完成"))
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                ctx.toast(e.friendly())
+            } finally {
+                state.writing.remove(n.id)
+            }
         }
     }
 
@@ -878,9 +1107,10 @@ fun NotificationsScreen() {
         }
     }
 
-    /** 恢复订阅：只对本机记录为忽略的线程，把忽略标记改回未忽略 */
+    /** 恢复订阅：对本机或云端记录为忽略/取消订阅的线程恢复订阅 */
     fun restoreThread(id: String) {
-        if (state.busyLabel != null || id in state.writing || id !in state.ignored) return
+        if (state.busyLabel != null || id in state.writing) return
+        if (id !in state.ignored && id !in cloudNotif.ignoredThreadIds) return
         state.writing[id] = true
         entry.scope.launch {
             try {
@@ -954,7 +1184,7 @@ fun NotificationsScreen() {
                     val n = byId.getValue(id)
                     when (kind) {
                         BulkKind.Done -> {
-                            GitHub.markDone(id)
+                            com.mobilegh.data.OfficialNotifications.markDone(id)
                             val wasUnread = state.unread(n)
                             state.complete(n)
                             if (wasUnread) bumpBadge(-1)
@@ -1063,14 +1293,24 @@ fun NotificationsScreen() {
                                 }
                             },
                             MenuAction(tr("完成"), enabled = canAct) { if (canAct) askBulk = BulkKind.Done },
-                            MenuAction(tr("标为未读（仅本机）"), enabled = canAct) {
+                            MenuAction(tr("标为未读"), enabled = canAct) {
                                 if (!canAct) return@MenuAction
                                 val items = visible.filter { it.id in selected }
                                 val wasUnread = items.count { state.unread(it) }
                                 items.forEach { state.markUnread(it.id) }
                                 bumpBadge(items.size - wasUnread)
-                                if (items.isNotEmpty()) ctx.toast(trf("已在本机将 {0} 条标为未读", items.size))
                                 clearSelection()
+                                if (items.isNotEmpty()) {
+                                    entry.scope.launch {
+                                        val synced = runCatching {
+                                            com.mobilegh.data.OfficialNotifications.markManyUnread(items.map { it.id })
+                                        }.getOrDefault(false)
+                                        ctx.toast(
+                                            if (synced) trf("已将 {0} 条标为未读（已同步至 GitHub）", items.size)
+                                            else trf("已在本机将 {0} 条标为未读", items.size),
+                                        )
+                                    }
+                                }
                             },
                             MenuAction(tr("忽略所选线程"), danger = true, enabled = canAct) { if (canAct) askBulk = BulkKind.Ignore },
                             MenuAction(tr("取消")) { clearSelection() },
@@ -1101,12 +1341,40 @@ fun NotificationsScreen() {
         },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            Chips(listOf(tr("未读"), tr("全部"), tr("参与的")), filter) {
+            Chips(listOf(tr("未读"), tr("全部"), tr("参与的"), tr("已保存"), tr("已完成")), filter) {
                 filter = it
+                selectedCloudFilter = null
                 clearSelection()
             }
             HDivider()
 
+            if (filter == 3) {
+                SavedThreadsView(
+                    items = cloudSavedItems,
+                    cloudSupported = cloudNotif.support != com.mobilegh.data.MobileCloudSupport.Unavailable,
+                    loading = cloudViewLoading,
+                    error = cloudViewError,
+                    onRefresh = { refreshCloudView(3, null) },
+                    onOpen = { open(it) },
+                    onUnsave = { toggleSaved(it) },
+                )
+            } else if (filter == 4) {
+                val mergedDone = remember(cloudDoneItems, state.doneItems.toList()) {
+                    (state.doneItems.filter { it.id in state.pending } + cloudDoneItems + state.doneItems)
+                        .distinctBy { it.id }
+                }
+                DoneView(
+                    items = mergedDone,
+                    state = state,
+                    cloudSynced = cloudNotif.support == com.mobilegh.data.MobileCloudSupport.Supported,
+                    loading = cloudViewLoading,
+                    error = cloudViewError,
+                    onRefresh = { refreshCloudView(4, null) },
+                    onOpen = { open(it) },
+                    onUndo = { undoDone(it) },
+                    onCloudUndone = { undoCloudDone(it) },
+                )
+            } else {
             // 紧凑单行筛选栏，可横向滚动。
             Row(
                 modifier = Modifier
@@ -1116,6 +1384,21 @@ fun NotificationsScreen() {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (cloudNotif.filters.isNotEmpty()) {
+                    val cloudFilterOptions = listOf(tr("云端视图：默认")) + cloudNotif.filters.map { cf ->
+                        if (cf.unreadCount > 0) "${cf.name} (${cf.unreadCount})" else cf.name
+                    }
+                    val activeFilterLabel = selectedCloudFilter?.name ?: tr("云端视图")
+                    Dropdown(
+                        label = activeFilterLabel,
+                        options = cloudFilterOptions,
+                        onSelect = { idx ->
+                            selectedCloudFilter = if (idx == 0) null else cloudNotif.filters.getOrNull(idx - 1)
+                            clearSelection()
+                        },
+                        active = selectedCloudFilter != null,
+                    )
+                }
                 val typeLabel = when {
                     selectedTypes.isEmpty() -> tr("类型")
                     selectedTypes.size == 1 -> NOTIF_TYPE_OPTIONS.firstOrNull { it.id == selectedTypes.first() }?.label ?: tr("类型")
@@ -1215,6 +1498,56 @@ fun NotificationsScreen() {
             HDivider()
 
             Box(Modifier.weight(1f)) {
+                val activeCloudFilter = selectedCloudFilter
+                if (activeCloudFilter != null) {
+                    val cloudFiltered = remember(cloudQueryItems, state.done.toList()) {
+                        cloudQueryItems.filter { it.id !in state.done }
+                    }
+                    ScrollbarLazyColumn(Modifier.fillMaxSize()) {
+                        item {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    trf("云端视图：{0}（{1}）", activeCloudFilter.name, activeCloudFilter.queryString),
+                                    fontSize = 11.sp, color = g.fgMuted, modifier = Modifier.weight(1f),
+                                )
+                                SectionActionChip(tr("刷新"), enabled = !cloudViewLoading) { refreshCloudView(filter, activeCloudFilter) }
+                            }
+                        }
+                        if (cloudViewError != null) {
+                            item { InlineError(cloudViewError!!, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { refreshCloudView(filter, activeCloudFilter) } }
+                        }
+                        if (cloudViewLoading && cloudFiltered.isEmpty()) {
+                            item { Loading(Modifier.fillMaxWidth().height(160.dp)) }
+                        } else if (cloudFiltered.isEmpty()) {
+                            item { EmptyState(tr("该云端筛选下暂无通知"), R.drawable.oc_bell, Modifier.fillMaxWidth().height(240.dp)) }
+                        } else {
+                            boxedItems(cloudFiltered, key = { it.id }) { n ->
+                                NotificationRow(
+                                    n = n,
+                                    grouped = false,
+                                    state = state,
+                                    saved = n.id in cloudNotif.savedThreadIds,
+                                    canRestore = n.id in state.ignored || n.id in cloudNotif.ignoredThreadIds,
+                                    cloudSavedSupported = cloudNotif.support != com.mobilegh.data.MobileCloudSupport.Unavailable,
+                                    selection = false,
+                                    selected = false,
+                                    busy = busy || n.id in state.writing,
+                                    onOpen = { open(n) },
+                                    onToggleSelect = { toggleSelect(n) },
+                                    onDone = { finish(n) },
+                                    onToggleRead = { toggleRead(n) },
+                                    onToggleSaved = { toggleSaved(n) },
+                                    onUnsubscribe = { unsubscribe(listOf(n.id), false) },
+                                    onIgnore = { askIgnore = n },
+                                    onRestore = { restoreThread(n.id) },
+                                )
+                            }
+                        }
+                    }
+                } else {
                 val noMatches = tr("没有匹配的通知")
                 PagedList(
                     pager,
@@ -1265,6 +1598,9 @@ fun NotificationsScreen() {
                         n = n,
                         grouped = grouped,
                         state = state,
+                        saved = n.id in cloudNotif.savedThreadIds,
+                        canRestore = n.id in state.ignored || n.id in cloudNotif.ignoredThreadIds,
+                        cloudSavedSupported = cloudNotif.support != com.mobilegh.data.MobileCloudSupport.Unavailable,
                         selection = selection,
                         selected = n.id in selected,
                         busy = busy || n.id in state.writing,
@@ -1272,11 +1608,13 @@ fun NotificationsScreen() {
                         onToggleSelect = { toggleSelect(n) },
                         onDone = { finish(n) },
                         onToggleRead = { toggleRead(n) },
+                        onToggleSaved = { toggleSaved(n) },
                         onUnsubscribe = { unsubscribe(listOf(n.id), false) },
                         // 单条忽略先弹确认，确认后才真正调用接口
                         onIgnore = { askIgnore = n },
                         onRestore = { restoreThread(n.id) },
                     )
+                }
                 }
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp)) { data ->
                     Snackbar(
@@ -1288,6 +1626,7 @@ fun NotificationsScreen() {
                         dismissActionContentColor = g.fgMuted,
                     )
                 }
+            }
             }
         }
     }

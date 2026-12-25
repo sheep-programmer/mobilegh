@@ -1,41 +1,75 @@
 package com.mobilegh.ui.components
 
-import android.util.LruCache
-import androidx.compose.foundation.Image
+import com.mobilegh.data.ByteBudgetLruCache
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onVisibilityChanged
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.data.AppLog
 import com.mobilegh.data.Net
-import com.mobilegh.data.OfflineTranslation
 import com.mobilegh.data.Session
+import com.mobilegh.data.TranslationDisplayMode
+import com.mobilegh.data.TranslationEngine
+import com.mobilegh.data.TranslationProviderKind
 import com.mobilegh.i18n.I18n
 import com.mobilegh.i18n.tr
 import com.mobilegh.ui.theme.Gh
+import java.util.Collections
+import java.util.IdentityHashMap
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal suspend fun translateDocumentBlocks(
     blocks: List<HtmlBlock>,
@@ -53,6 +87,7 @@ private suspend fun mapDocumentInlines(
         is HtmlBlock.Paragraph -> block.copy(inlines = inlines(block.inlines))
         is HtmlBlock.Quote -> block.copy(blocks = mapDocumentInlines(block.blocks, inlines))
         is HtmlBlock.Aligned -> block.copy(blocks = mapDocumentInlines(block.blocks, inlines))
+        is HtmlBlock.Alert -> block.copy(children = mapDocumentInlines(block.children, inlines))
         is HtmlBlock.ListBlock -> block.copy(items = block.items.map { mapDocumentInlines(it, inlines) })
         is HtmlBlock.Details -> block.copy(summary = inlines(block.summary), blocks = mapDocumentInlines(block.blocks, inlines))
         is HtmlBlock.Table -> block.copy(header = block.header.map { inlines(it) }, rows = block.rows.map { row -> row.map { inlines(it) } })
@@ -104,6 +139,7 @@ private fun documentText(blocks: List<HtmlBlock>): Sequence<String> = sequence {
         is HtmlBlock.Paragraph -> prose(block.inlines)
         is HtmlBlock.Quote -> yieldAll(documentText(block.blocks))
         is HtmlBlock.Aligned -> yieldAll(documentText(block.blocks))
+        is HtmlBlock.Alert -> yieldAll(documentText(block.children))
         is HtmlBlock.ListBlock -> for (item in block.items) yieldAll(documentText(item))
         is HtmlBlock.Details -> {
             prose(block.summary)
@@ -252,14 +288,364 @@ private suspend fun translateProse(text: String, translate: suspend (String) -> 
     appendProse(text.substring(offset))
 }
 
-private val translationJobs = Semaphore(2)
+private val translationJobs = Semaphore(8)
 
-internal class DocumentTranslation(private val parsed: ParsedHtml, private val target: String, private val cache: TranslationParagraphCache, private val scope: String) {
+internal fun isTranslatableHtmlBlock(block: HtmlBlock): Boolean = when (block) {
+    is HtmlBlock.Code,
+    is HtmlBlock.Image,
+    is HtmlBlock.ImageRow,
+    is HtmlBlock.Video,
+    is HtmlBlock.YouTube,
+    is HtmlBlock.Web,
+    HtmlBlock.Rule,
+    -> false
+    else -> true
+}
+
+/** 同步检查单个 inline 片段列表能否全部命中缓存（用于首帧零闪烁直接展示译文）。 */
+private fun collectInlineRequests(
+    parts: List<Inline>,
+    out: MutableList<String>,
+) {
+    val run = mutableListOf<Inline.Text>()
+    fun flush() {
+        if (run.isEmpty()) return
+        if (run.any { translationMarker.containsMatchIn(it.text) } ||
+            run.sumOf { it.text.length.toLong() } > 12_000) {
+            for (part in run) {
+                if (part.style.code) continue
+                collectProseSegments(part.text, out)
+            }
+            run.clear()
+            return
+        }
+        var markerCount = 0
+        var hasProse = false
+        val input = buildString {
+            fun mark() {
+                append("[XQ").append(markerCount++).append("X]")
+            }
+            for (part in run) {
+                if (part.text.isEmpty()) continue
+                if (part.style.code) {
+                    mark()
+                    continue
+                }
+                if (part.style != plainStyle) mark()
+                var offset = 0
+                fun prose(end: Int) {
+                    val text = part.text.substring(offset, end)
+                    hasProse = hasProse || text.any(Char::isLetter)
+                    append(text)
+                }
+                for (token in preservedTokens.findAll(part.text)) {
+                    prose(token.range.first)
+                    mark()
+                    offset = token.range.last + 1
+                }
+                prose(part.text.length)
+                if (part.style != plainStyle) mark()
+            }
+        }
+        if (hasProse) {
+            val req = input.trim()
+            if (req.length <= 12_288) {
+                out += req
+            } else {
+                for (part in run) {
+                    if (!part.style.code) collectProseSegments(part.text, out)
+                }
+            }
+        }
+        run.clear()
+    }
+    for (part in parts) {
+        if (part is Inline.Text) run.add(part) else flush()
+    }
+    flush()
+}
+
+private fun collectProseSegments(text: String, out: MutableList<String>) {
+    var offset = 0
+    fun addSegment(segment: String) {
+        val content = segment.trim()
+        if (content.any(Char::isLetter)) out += content
+    }
+    for (token in preservedTokens.findAll(text)) {
+        addSegment(text.substring(offset, token.range.first))
+        offset = token.range.last + 1
+    }
+    addSegment(text.substring(offset))
+}
+
+private fun visitBlockInlines(block: HtmlBlock, visitor: (List<Inline>) -> Unit) {
+    when (block) {
+        is HtmlBlock.Heading -> visitor(block.inlines)
+        is HtmlBlock.Paragraph -> visitor(block.inlines)
+        is HtmlBlock.Quote -> block.blocks.forEach { visitBlockInlines(it, visitor) }
+        is HtmlBlock.Aligned -> block.blocks.forEach { visitBlockInlines(it, visitor) }
+        is HtmlBlock.Alert -> block.children.forEach { visitBlockInlines(it, visitor) }
+        is HtmlBlock.ListBlock -> block.items.forEach { item -> item.forEach { visitBlockInlines(it, visitor) } }
+        is HtmlBlock.Details -> {
+            visitor(block.summary)
+            block.blocks.forEach { visitBlockInlines(it, visitor) }
+        }
+        is HtmlBlock.Table -> {
+            block.header.forEach(visitor)
+            block.rows.forEach { row -> row.forEach(visitor) }
+        }
+        else -> Unit
+    }
+}
+
+/** 纯同步、无协程开销的缓存块组装工具：仅在后台线程（Dispatchers.Default）调用，绝不阻塞主线程。 */
+private fun mapBlockInlinesSync(
+    block: HtmlBlock,
+    inlines: (List<Inline>) -> List<Inline>?,
+): HtmlBlock? = when (block) {
+    is HtmlBlock.Heading -> inlines(block.inlines)?.let { block.copy(inlines = it) }
+    is HtmlBlock.Paragraph -> inlines(block.inlines)?.let { block.copy(inlines = it) }
+    is HtmlBlock.Quote -> mapBlocksInlinesSync(block.blocks, inlines)?.let { block.copy(blocks = it) }
+    is HtmlBlock.Aligned -> mapBlocksInlinesSync(block.blocks, inlines)?.let { block.copy(blocks = it) }
+    is HtmlBlock.Alert -> mapBlocksInlinesSync(block.children, inlines)?.let { block.copy(children = it) }
+    is HtmlBlock.ListBlock -> {
+        val mapped = ArrayList<List<HtmlBlock>>(block.items.size)
+        for (item in block.items) {
+            val m = mapBlocksInlinesSync(item, inlines) ?: return null
+            mapped.add(m)
+        }
+        block.copy(items = mapped)
+    }
+    is HtmlBlock.Details -> {
+        val s = inlines(block.summary) ?: return null
+        val b = mapBlocksInlinesSync(block.blocks, inlines) ?: return null
+        block.copy(summary = s, blocks = b)
+    }
+    is HtmlBlock.Table -> {
+        val h = ArrayList<List<Inline>>(block.header.size)
+        for (cell in block.header) {
+            h.add(inlines(cell) ?: return null)
+        }
+        val rows = ArrayList<List<List<Inline>>>(block.rows.size)
+        for (row in block.rows) {
+            val mappedRow = ArrayList<List<Inline>>(row.size)
+            for (cell in row) {
+                mappedRow.add(inlines(cell) ?: return null)
+            }
+            rows.add(mappedRow)
+        }
+        block.copy(header = h, rows = rows)
+    }
+    else -> block
+}
+
+private fun mapBlocksInlinesSync(
+    blocks: List<HtmlBlock>,
+    inlines: (List<Inline>) -> List<Inline>?,
+): List<HtmlBlock>? {
+    val out = ArrayList<HtmlBlock>(blocks.size)
+    for (block in blocks) {
+        out.add(mapBlockInlinesSync(block, inlines) ?: return null)
+    }
+    return out
+}
+
+private fun translateInlineRunsSync(parts: List<Inline>, lookup: (String) -> String?): List<Inline>? {
+    val output = ArrayList<Inline>(parts.size)
+    val run = ArrayList<Inline.Text>()
+    fun flush(): Boolean {
+        if (run.isEmpty()) return true
+        val translated = translateRunSync(run, lookup) ?: return false
+        output.addAll(translated)
+        run.clear()
+        return true
+    }
+    for (part in parts) {
+        if (part is Inline.Text) run.add(part) else {
+            if (!flush()) return null
+            output.add(part)
+        }
+    }
+    return if (flush()) output else null
+}
+
+private fun translateProseSync(text: String, lookup: (String) -> String?): String? {
+    val sb = StringBuilder(text.length)
+    fun appendProse(segment: String): Boolean {
+        val content = segment.trim()
+        if (content.none(Char::isLetter)) {
+            sb.append(segment)
+            return true
+        }
+        val translated = lookup(content) ?: return false
+        val start = segment.indexOf(content)
+        sb.append(segment, 0, start)
+        sb.append(translated.ifBlank { content })
+        sb.append(segment, start + content.length, segment.length)
+        return true
+    }
+    var offset = 0
+    for (token in preservedTokens.findAll(text)) {
+        if (!appendProse(text.substring(offset, token.range.first))) return null
+        sb.append(token.value)
+        offset = token.range.last + 1
+    }
+    if (!appendProse(text.substring(offset))) return null
+    return sb.toString()
+}
+
+private fun translateRunSync(parts: List<Inline.Text>, lookup: (String) -> String?): List<Inline.Text>? {
+    fun fallback(): List<Inline.Text>? {
+        val out = ArrayList<Inline.Text>(parts.size)
+        for (part in parts) {
+            if (part.style.code) {
+                out.add(part)
+            } else {
+                val t = translateProseSync(part.text, lookup) ?: return null
+                out.add(part.copy(text = t))
+            }
+        }
+        return out
+    }
+    if (parts.any { translationMarker.containsMatchIn(it.text) } ||
+        parts.sumOf { it.text.length.toLong() } > 12_000) return fallback()
+
+    val markers = ArrayList<TranslationMarker>()
+    var hasProse = false
+    val input = buildString {
+        fun mark(marker: TranslationMarker) {
+            append("[XQ").append(markers.size).append("X]")
+            markers.add(marker)
+        }
+        for (part in parts) {
+            if (part.text.isEmpty()) continue
+            if (part.style.code) {
+                mark(TranslationMarker.Literal(part))
+                continue
+            }
+            if (part.style != plainStyle) mark(TranslationMarker.Open(part.style))
+            var offset = 0
+            fun prose(end: Int) {
+                val text = part.text.substring(offset, end)
+                hasProse = hasProse || text.any(Char::isLetter)
+                append(text)
+            }
+            for (token in preservedTokens.findAll(part.text)) {
+                prose(token.range.first)
+                mark(TranslationMarker.Literal(part.copy(text = token.value)))
+                offset = token.range.last + 1
+            }
+            prose(part.text.length)
+            if (part.style != plainStyle) mark(TranslationMarker.Close)
+        }
+    }
+    if (!hasProse) return parts
+    val request = input.trim()
+    if (request.length > 12_288) return fallback()
+    val translated = lookup(request) ?: return null
+    if (translated.isBlank() || translated == request) return parts
+
+    val output = ArrayList<Inline.Text>(parts.size)
+    fun add(text: String, style: InlineStyle) {
+        if (text.isEmpty()) return
+        val last = output.lastOrNull()
+        if (last != null && last.style == style && !style.code) {
+            output[output.lastIndex] = last.copy(text = last.text + text)
+        } else output.add(Inline.Text(text, style))
+    }
+
+    val seen = HashSet<Int>(markers.size * 2 + 1)
+    var current: TranslationMarker.Open? = null
+    var expectedClose = -1
+    var offset = 0
+    val text = input.takeWhile(Char::isWhitespace) + translated.trim() + input.takeLastWhile(Char::isWhitespace)
+    for (match in translationMarker.findAll(text)) {
+        val id = match.groupValues[1].toIntOrNull() ?: return fallback()
+        val marker = markers.getOrNull(id) ?: return fallback()
+        if (!seen.add(id)) return fallback()
+        add(text.substring(offset, match.range.first), current?.style ?: plainStyle)
+        when (marker) {
+            is TranslationMarker.Open -> {
+                if (current != null) return fallback()
+                current = marker
+                expectedClose = (id + 1 until markers.size).first { markers[it] == TranslationMarker.Close }
+            }
+            TranslationMarker.Close -> {
+                if (id != expectedClose) return fallback()
+                current = null
+                expectedClose = -1
+            }
+            is TranslationMarker.Literal -> {
+                if (marker.text.style != (current?.style ?: plainStyle) && !marker.text.style.code) return fallback()
+                if (marker.text.style.code && current != null) return fallback()
+                add(marker.text.text, marker.text.style)
+            }
+        }
+        offset = match.range.last + 1
+    }
+    if (current != null || seen.size != markers.size) return fallback()
+    add(text.substring(offset), plainStyle)
+    return output
+}
+
+private class IdentityBlockKey(val block: HtmlBlock) {
+    override fun equals(other: Any?): Boolean = other is IdentityBlockKey && block === other.block
+    override fun hashCode(): Int = System.identityHashCode(block)
+}
+
+@Stable
+internal class DocumentTranslation(
+    private val parsed: ParsedHtml,
+    private val target: String,
+    private val cache: TranslationParagraphCache,
+    private val scope: String,
+    private val renderedBlocks: List<HtmlBlock> = parsed.blocks,
+) {
     private val languageLock = Mutex()
-    private var detected = false
-    private var source: String? = null
+    @Volatile private var detected = false
+    @Volatile private var source: String? = null
+    @Volatile var lastProvider: TranslationProviderKind? = null
+        private set
 
-    private suspend fun documentLanguage(): String? = languageLock.withLock {
+    // 状态内聚在 DocumentTranslation 上，避免 DocumentTranslationContent 顶层重组波及整条 LazyColumn
+    var hasTranslated by mutableStateOf(false)
+        private set
+    var failed by mutableStateOf(false)
+        private set
+    var failedMessage by mutableStateOf<String?>(null)
+        private set
+    var attempt by mutableIntStateOf(0)
+        private set
+
+    private val blockIndices = IdentityHashMap<HtmlBlock, Int>().apply {
+        renderedBlocks.forEachIndexed { idx, block -> put(block, idx) }
+    }
+    private val prefetchedIndices = Collections.newSetFromMap(ConcurrentHashMap<Int, Boolean>())
+
+    /** 已在后台完成拼装的块级结果缓存（O(1) 无锁读，主线程零正则、零 runBlocking、零拷贝）。 */
+    private val translatedBlocks = ConcurrentHashMap<IdentityBlockKey, HtmlBlock>()
+    private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    fun markTranslated() {
+        if (!hasTranslated) hasTranslated = true
+    }
+
+    fun markFailed(message: String) {
+        failedMessage = message
+        failed = true
+    }
+
+    fun retry() {
+        failed = false
+        failedMessage = null
+        attempt++
+    }
+
+    fun close() {
+        prefetchScope.cancel()
+    }
+
+    private fun computeDocumentLanguageSync(): String? {
         if (!detected) {
             val filtered = documentText(parsed.blocks).filter { line ->
                 // 跳过顶部的多语言切换栏（如 "English | Español | 简体中文 | ..."），避免整篇语言被误判
@@ -268,37 +654,188 @@ internal class DocumentTranslation(private val parsed: ParsedHtml, private val t
             val sample = translationLanguageSample(filtered).ifBlank {
                 translationLanguageSample(documentText(parsed.blocks))
             }
-            if (sample.isNotBlank()) source = normalizeTranslationLanguageTag(OfflineTranslation.identify(sample))
+            if (sample.isNotBlank()) source = TranslationEngine.detectLanguageLocally(sample)
             detected = true
         }
-        source
+        return source
     }
 
-    suspend fun translate(block: HtmlBlock): HtmlBlock = withContext(Dispatchers.Default) {
-        translationJobs.withPermit {
-            mapDocumentInlines(listOf(block)) { parts ->
-                val sample = translationLanguageSample(parts.asSequence().filterIsInstance<Inline.Text>()
-                    .filterNot { it.style.code }.map { it.text })
-                val identified = resolveTranslationLanguage(sample, OfflineTranslation::identify, ::documentLanguage)
-                    ?: return@mapDocumentInlines parts
-                val docLang = if (identified != target && (sample.length < 24 || sample.split(Regex("\\s+")).size < 4)) {
-                    documentLanguage()
-                } else null
-                val language = docLang ?: identified
-                if (language == target) return@mapDocumentInlines parts
-                translateInlineRuns(parts) { text ->
-                    val cacheKey = TranslationParagraphCache.Key(scope, language, target, text)
-                    cache.read(cacheKey) ?: run {
-                        val result = try {
-                            OfflineTranslation.translate(language, target, text)
-                        } catch (missing: OfflineTranslation.ModelMissing) {
-                            val fallbackLang = documentLanguage()?.takeIf { it != language && it != target } ?: throw missing
-                            OfflineTranslation.translate(fallbackLang, target, text)
-                        }
-                        polishTranslation(text, result, language, target).also { cache.write(cacheKey, it) }
+    private suspend fun documentLanguage(): String? {
+        if (detected) return source
+        return languageLock.withLock { computeDocumentLanguageSync() }
+    }
+
+    private fun resolveLanguageForParts(parts: List<Inline>, docLang: String?): String? {
+        val sample = translationLanguageSample(
+            parts.asSequence().filterIsInstance<Inline.Text>().filterNot { it.style.code }.map { it.text },
+        )
+        if (sample.isBlank()) return target // 无可译文本，跳过
+        val localLang = TranslationEngine.detectLanguageLocally(sample)
+        val fallback = if (localLang == null || (localLang != target && sample.length < 20)) docLang else null
+        return localLang ?: fallback
+    }
+
+    private fun hintSource(language: String?): String? =
+        if (language == "en" || language == "zh" || language == "ja" || language == "ko" || language == "ru") language else null
+
+    private fun readCachedPolished(language: String?, text: String): String? {
+        val key = TranslationParagraphCache.Key(scope, language ?: "auto", target, text)
+        cache.read(key)?.let { return it }
+        val mem = TranslationEngine.peekCache(text, target = target, source = hintSource(language)) ?: return null
+        lastProvider = mem.provider
+        val src = mem.detectedSource ?: language ?: "en"
+        return polishTranslation(text, mem.text, src, target).also { cache.write(key, it) }
+    }
+
+    private fun storeTranslatedBlock(block: HtmlBlock, translated: HtmlBlock): HtmlBlock {
+        translatedBlocks[IdentityBlockKey(block)] = translated
+        cache.writeBlock(scope, target, block, translated)
+        return translated
+    }
+
+    /** 在后台线程用已命中的字符串缓存纯同步拼装整块译文，不调用 runBlocking。 */
+    private fun assembleFromCache(block: HtmlBlock, docLang: String?): HtmlBlock? {
+        if (!isTranslatableHtmlBlock(block)) return block
+        val assembled = mapBlockInlinesSync(block) { parts ->
+            val language = resolveLanguageForParts(parts, docLang)
+            if (language == target) parts
+            else translateInlineRunsSync(parts) { req -> readCachedPolished(language, req) }
+        } ?: return null
+        return storeTranslatedBlock(block, assembled)
+    }
+
+    /**
+     * O(1) 同步读取已拼装好的块级译文（仅做内存指针哈希查找，约几十纳秒）：
+     * 主线程组合阶段绝不执行正则、语种检测、译后润色或 runBlocking，彻底消除滑动卡顿。
+     */
+    fun tryTranslateCached(block: HtmlBlock): HtmlBlock? {
+        if (!isTranslatableHtmlBlock(block)) return block
+        val key = IdentityBlockKey(block)
+        translatedBlocks[key]?.let { return it }
+        return cache.readBlock(scope, target, block)?.also { translatedBlocks[key] = it }
+    }
+
+    /**
+     * 批量预取多个块的所有未命中文本（按源语言分组一次发出 `translateBatch`），
+     * 让整屏内容或表格/列表所有条目在单次往返内完成翻译。
+     */
+    suspend fun prefetchBlocks(blocks: List<HtmlBlock>, coalesce: Boolean = false) = withContext(Dispatchers.Default) {
+        if (blocks.isEmpty()) return@withContext
+        val docLang = documentLanguage()
+        val grouped = LinkedHashMap<String?, LinkedHashSet<String>>()
+        val buf = ArrayList<String>()
+        for (block in blocks) {
+            if (!isTranslatableHtmlBlock(block)) continue
+            if (tryTranslateCached(block) != null) continue
+            visitBlockInlines(block) { parts ->
+                val language = resolveLanguageForParts(parts, docLang)
+                if (language == target) return@visitBlockInlines
+                buf.clear()
+                collectInlineRequests(parts, buf)
+                for (req in buf) {
+                    if (readCachedPolished(language, req) == null) {
+                        grouped.getOrPut(language) { LinkedHashSet() }.add(req)
                     }
                 }
-            }.single()
+            }
+        }
+        if (grouped.isEmpty()) return@withContext
+        coroutineScope {
+            grouped.entries.map { (lang, textsSet) ->
+                async {
+                    val list = textsSet.toList()
+                    val outputs = TranslationEngine.translateBatch(
+                        texts = list,
+                        target = target,
+                        source = hintSource(lang),
+                        coalesce = coalesce,
+                    )
+                    list.forEachIndexed { idx, req ->
+                        val out = outputs[idx]
+                        lastProvider = out.provider
+                        val src = out.detectedSource ?: lang ?: "en"
+                        val polished = polishTranslation(req, out.text, src, target)
+                        cache.write(TranslationParagraphCache.Key(scope, lang ?: "auto", target, req), polished)
+                    }
+                }
+            }.awaitAll()
+        }
+    }
+
+    /**
+     * 在独立后台作用域中预取并**提前拼装**即将滚入视口的后 [ahead] 块（及前 [behind] 块）：
+     * - 不因锚点块滑出屏幕而被取消，预取完成后直接写入 [translatedBlocks]；
+     * - 用户滑到新区块时首帧 O(1) 直接命中成品译文，无加载延迟、无二次测量跳动。
+     */
+    fun launchPrefetchAhead(anchorBlock: HtmlBlock, ahead: Int = 24, behind: Int = 6) {
+        val startIdx = blockIndices[anchorBlock] ?: return
+        prefetchedIndices.add(startIdx)
+        val claimedIndices = ArrayList<Int>(ahead + behind)
+        val batch = ArrayList<HtmlBlock>(ahead + behind)
+        fun claim(idx: Int) {
+            if (idx !in renderedBlocks.indices) return
+            val b = renderedBlocks[idx]
+            if (!isTranslatableHtmlBlock(b) || tryTranslateCached(b) != null) {
+                prefetchedIndices.add(idx)
+                return
+            }
+            if (prefetchedIndices.add(idx)) {
+                claimedIndices += idx
+                batch += b
+            }
+        }
+        for (idx in (startIdx + 1) until renderedBlocks.size) {
+            if (batch.size >= ahead) break
+            claim(idx)
+        }
+        val aheadCount = batch.size
+        for (idx in (startIdx - 1) downTo 0) {
+            if (batch.size - aheadCount >= behind) break
+            claim(idx)
+        }
+        if (batch.isEmpty()) return
+        prefetchScope.launch {
+            try {
+                prefetchBlocks(batch, coalesce = false)
+                val docLang = documentLanguage()
+                for (b in batch) {
+                    assembleFromCache(b, docLang)
+                }
+            } catch (_: Throwable) {
+                // 失败或取消时释放标记，便于后续滚入视口时重新触发
+                prefetchedIndices.removeAll(claimedIndices.toSet())
+            }
+        }
+    }
+
+    suspend fun translate(block: HtmlBlock): HtmlBlock {
+        tryTranslateCached(block)?.let { return it }
+        return withContext(Dispatchers.Default) {
+            val docLang = documentLanguage()
+            // 若字符串已在 L1 缓存或刚被后台预取落盘，免进信号量直接后台组装
+            assembleFromCache(block, docLang) ?: translationJobs.withPermit {
+                // 第一阶段：收集整个块未命中文本并走 12ms 微批合并，让同屏所有可见块合为 1 次 HTTP 往返同时呈现
+                prefetchBlocks(listOf(block), coalesce = true)
+                // 第二阶段：优先纯内存同步组装；若极少数标记损坏退回分段，再按需经微批合入翻译
+                assembleFromCache(block, docLang) ?: mapDocumentInlines(listOf(block)) { parts ->
+                    val language = resolveLanguageForParts(parts, docLang)
+                    if (language == target) return@mapDocumentInlines parts
+                    translateInlineRuns(parts) { text ->
+                        readCachedPolished(language, text) ?: run {
+                            val output = TranslationEngine.translate(
+                                text = text,
+                                target = target,
+                                source = hintSource(language),
+                            )
+                            lastProvider = output.provider
+                            val src = output.detectedSource ?: language ?: "en"
+                            polishTranslation(text, output.text, src, target).also {
+                                cache.write(TranslationParagraphCache.Key(scope, language ?: "auto", target, text), it)
+                            }
+                        }
+                    }
+                }.single().also { storeTranslatedBlock(block, it) }
+            }
         }
     }
 }
@@ -307,10 +844,23 @@ internal class DocumentTranslation(private val parsed: ParsedHtml, private val t
 internal class TranslationParagraphCache {
     data class Key(val scope: String, val source: String, val target: String, val text: String)
 
-    private val entries = object : LruCache<Key, String>(8 * 1024 * 1024) {
-        override fun sizeOf(key: Key, value: String): Int =
-            128 + 2 * (key.scope.length + key.source.length + key.target.length + key.text.length + value.length)
+    private class BlockKey(val scope: String, val target: String, val block: HtmlBlock) {
+        override fun equals(other: Any?): Boolean =
+            other is BlockKey && block === other.block && target == other.target && scope == other.scope
+
+        override fun hashCode(): Int {
+            var h = System.identityHashCode(block)
+            h = 31 * h + target.hashCode()
+            h = 31 * h + scope.hashCode()
+            return h
+        }
     }
+
+    private val entries = ByteBudgetLruCache<Key, String>(8 * 1024 * 1024) { key, value ->
+        128 + 2 * (key.scope.length + key.source.length + key.target.length + key.text.length + value.length)
+    }
+
+    private val blockEntries = ByteBudgetLruCache<BlockKey, HtmlBlock>(512) { _, _ -> 1 }
 
     fun read(key: Key): String? = entries.get(key)
 
@@ -319,89 +869,499 @@ internal class TranslationParagraphCache {
             entries.put(key, value)
         }
     }
+
+    fun readBlock(scope: String, target: String, block: HtmlBlock): HtmlBlock? =
+        blockEntries.get(BlockKey(scope, target, block))
+
+    fun writeBlock(scope: String, target: String, block: HtmlBlock, translated: HtmlBlock) {
+        blockEntries.put(BlockKey(scope, target, block), translated)
+    }
+
+    fun clear() {
+        entries.evictAll()
+        blockEntries.evictAll()
+    }
 }
 
 internal val LocalTranslationCache = staticCompositionLocalOf<TranslationParagraphCache?> { null }
-internal class PageTranslation {
-    var showOriginal by mutableStateOf(false)
+
+/**
+ * 页面翻译控制器：默认（[syncedToGlobal] = true）直接绑定全局翻译状态
+ * （[Session.translateDocuments] + [TranslationEngine.defaultDisplayMode] + [TranslationEngine.targetLanguage]），
+ * 在任意页面或悬浮球开启/关闭、切换双语或仅译文、调整目标语言时，所有页面同步生效。
+ */
+internal class PageTranslation(
+    initialMode: TranslationDisplayMode = TranslationEngine.activeDisplayMode,
+    private val syncedToGlobal: Boolean = true,
+) {
+    private var localMode by mutableStateOf(initialMode)
+    private var localTargetOverride by mutableStateOf<String?>(null)
+
+    var mode: TranslationDisplayMode
+        get() = if (syncedToGlobal) TranslationEngine.activeDisplayMode else localMode
+        set(value) {
+            if (syncedToGlobal) TranslationEngine.setGlobalDisplayMode(value)
+            else localMode = value
+        }
+
+    var targetOverride: String?
+        get() = if (syncedToGlobal) TranslationEngine.targetLanguage.takeUnless { it == "auto" } else localTargetOverride
+        set(value) {
+            if (syncedToGlobal) TranslationEngine.selectTargetLanguage(value ?: "auto")
+            else localTargetOverride = value
+        }
+
+    val selectedTargetCode: String
+        get() = if (syncedToGlobal) TranslationEngine.targetLanguage else (localTargetOverride ?: "auto")
+
+    val active: Boolean get() = mode != TranslationDisplayMode.Off
+    var showOriginal: Boolean
+        get() = mode == TranslationDisplayMode.Off
+        set(value) {
+            mode = if (value) TranslationDisplayMode.Off else TranslationEngine.defaultDisplayMode
+        }
+
+    fun toggleQuick() {
+        if (syncedToGlobal) TranslationEngine.toggleGlobalTranslation()
+        else localMode = if (localMode == TranslationDisplayMode.Off) TranslationEngine.defaultDisplayMode else TranslationDisplayMode.Off
+    }
+
+    /** 关闭态下点击翻译入口时自动按默认样式开启，已开启时保持当前模式不变。 */
+    fun activateIfOff() {
+        if (!active) toggleQuick()
+    }
+
+    fun selectTarget(code: String, activateIfOff: Boolean = true) {
+        if (syncedToGlobal) {
+            TranslationEngine.chooseGlobalTargetLanguage(code, activateIfOff = activateIfOff)
+        } else {
+            localTargetOverride = code.takeUnless { it == "auto" }
+            if (activateIfOff && localMode == TranslationDisplayMode.Off) {
+                localMode = TranslationEngine.defaultDisplayMode
+            }
+        }
+    }
+
+    fun effectiveTarget(): String = TranslationEngine.effectiveTargetLanguage(targetOverride)
 }
+
+internal class PageTranslationRegistry {
+    private val map = androidx.compose.runtime.mutableStateMapOf<String, PageTranslation>()
+
+    fun register(entryId: String, translation: PageTranslation) {
+        map[entryId] = translation
+    }
+
+    fun unregister(entryId: String, translation: PageTranslation) {
+        if (map[entryId] === translation) map.remove(entryId)
+    }
+
+    fun activeFor(entryId: String): PageTranslation? = map[entryId]
+}
+
 internal val LocalPageTranslation = staticCompositionLocalOf<PageTranslation?> { null }
+internal val LocalPageTranslationRegistry = staticCompositionLocalOf<PageTranslationRegistry?> { null }
+internal val LocalQuickTranslate = staticCompositionLocalOf<((String) -> Unit)?> { null }
+internal val LocalInBilingualTranslation = staticCompositionLocalOf { false }
+
+@Composable
+internal fun BilingualBlockFrame(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val g = Gh.c
+    val bg = g.accent.copy(alpha = if (g.dark) 0.09f else 0.045f)
+    val bar = g.accent.copy(alpha = if (g.dark) 0.65f else 0.55f)
+    // 单次 drawBehind 绘制圆角底色与左侧强调竖条，既无 Skia clipRRect 裁剪开销，
+    // 也避免包裹含 BoxWithConstraints 的表格/图片/引用块时触发 intrinsic measurement 崩溃。
+    CompositionLocalProvider(LocalInBilingualTranslation provides true) {
+        Column(
+            modifier
+                .fillMaxWidth()
+                .drawBehind {
+                    val r = 6.dp.toPx()
+                    drawRoundRect(bg, cornerRadius = CornerRadius(r, r))
+                    val barW = 3.dp.toPx()
+                    val barR = 1.5.dp.toPx()
+                    drawRoundRect(bar, topLeft = Offset.Zero, size = Size(barW, size.height), cornerRadius = CornerRadius(barR, barR))
+                }
+                .padding(start = 11.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            content()
+        }
+    }
+}
+
+/** 列表处于拖拽或惯性滑行时暂缓提交会改变行高的译文状态，待停稳（或最多等待 [maxWaitMs]）再一次性合帧落地，消除滑行掉帧与跳动。 */
+private suspend fun awaitScrollSettle(isScrolling: () -> Boolean, maxWaitMs: Long = 1200L) {
+    if (!isScrolling()) return
+    withTimeoutOrNull(maxWaitMs) {
+        snapshotFlow { !isScrolling() }.first { it }
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TranslationDocumentHeader(
+    engine: DocumentTranslation,
+    mode: TranslationDisplayMode,
+    provider: TranslationProviderKind,
+    showInlineControls: Boolean,
+) {
+    if (!engine.failed && !engine.hasTranslated) return
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (engine.hasTranslated) {
+            val engineLabel = TranslationEngine.shortProviderLabel(engine.lastProvider ?: provider)
+            val badge = "${TranslationEngine.modeLabel(mode)} · $engineLabel"
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Gh.c.accentSubtle.copy(alpha = if (Gh.c.dark) 0.55f else 0.7f))
+                    .border(1.dp, Gh.c.accent.copy(alpha = 0.28f), RoundedCornerShape(50))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Oc(R.drawable.oc_translate, Gh.c.accent, 12.dp)
+                Text(badge, color = Gh.c.accent, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            }
+            if (showInlineControls) {
+                SectionActionChip(tr(if (mode == TranslationDisplayMode.Bilingual) "仅译文" else "双语对照")) {
+                    TranslationEngine.setGlobalDisplayMode(
+                        if (mode == TranslationDisplayMode.Bilingual) TranslationDisplayMode.Translated else TranslationDisplayMode.Bilingual,
+                    )
+                }
+                SectionActionChip(tr("原文")) { TranslationEngine.setGlobalDisplayMode(TranslationDisplayMode.Off) }
+            }
+        }
+        if (engine.failed) {
+            Text(
+                engine.failedMessage?.takeIf { it.isNotBlank() } ?: tr("翻译失败，正在显示原文"),
+                color = Gh.c.fgMuted,
+                fontSize = 12.sp,
+            )
+            SectionActionChip(tr("重试")) { engine.retry() }
+        }
+    }
+}
+
+@Composable
+private fun TranslatedDocumentBlock(
+    engine: DocumentTranslation,
+    block: HtmlBlock,
+    mode: TranslationDisplayMode,
+    chunked: Boolean,
+    render: @Composable (HtmlBlock) -> Unit,
+) {
+    if (!isTranslatableHtmlBlock(block)) {
+        render(block)
+        return
+    }
+    // O(1) 无锁内存块缓存查找：已预取/已译块首帧直接呈现，零主线程正则/runBlocking/高度跳动
+    var result by remember(engine, block) { mutableStateOf(engine.tryTranslateCached(block)) }
+    val isScrolling = LocalListScrolling.current
+
+    if (result != null) {
+        LaunchedEffect(engine, block) {
+            if (result != block) engine.markTranslated()
+            engine.launchPrefetchAhead(block)
+        }
+        RenderTranslatedHtmlBlock(block, result, mode, render)
+        return
+    }
+
+    // 分块 LazyColumn 自身已按视口按需组合，免挂 onVisibilityChanged 消除滚动每帧 RectManager 扫描；
+    // 非分块长文仅在尚未命中缓存时挂 minDurationMs = 80 且单向锁存的可见监听，快速甩滑不触发请求与重组。
+    var visible by remember(engine, block, chunked) { mutableStateOf(chunked) }
+    val failed = engine.failed
+    val attempt = engine.attempt
+    LaunchedEffect(engine, block, visible, failed, attempt) {
+        if (!visible || failed) return@LaunchedEffect
+        engine.tryTranslateCached(block)?.let { cached ->
+            awaitScrollSettle(isScrolling, maxWaitMs = 1200L)
+            result = cached
+            if (cached != block) engine.markTranslated()
+            engine.launchPrefetchAhead(block)
+            return@LaunchedEffect
+        }
+        if (isScrolling()) {
+            // 快速甩滑掠过的区块直接由 LazyColumn 回收取消，不启动无谓网络与 CPU 计算
+            delay(96L)
+            engine.tryTranslateCached(block)?.let { cached ->
+                awaitScrollSettle(isScrolling, maxWaitMs = 1200L)
+                result = cached
+                if (cached != block) engine.markTranslated()
+                engine.launchPrefetchAhead(block)
+                return@LaunchedEffect
+            }
+        }
+        try {
+            val updated = engine.translate(block)
+            awaitScrollSettle(isScrolling, maxWaitMs = 1200L)
+            result = updated
+            if (updated != block) engine.markTranslated()
+            engine.launchPrefetchAhead(block)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            AppLog.warn("translation", error.javaClass.simpleName + ": " + error.message.orEmpty())
+            engine.markFailed(friendlyTranslationError(error))
+        }
+    }
+
+    if (chunked) {
+        RenderTranslatedHtmlBlock(block, result, mode, render)
+    } else {
+        Box(
+            Modifier.onVisibilityChanged(minDurationMs = 80, minFractionVisible = 0f) { isVis ->
+                if (isVis && !visible) visible = true
+            },
+        ) {
+            RenderTranslatedHtmlBlock(block, result, mode, render)
+        }
+    }
+}
+
+@Composable
+private fun RenderTranslatedHtmlBlock(
+    block: HtmlBlock,
+    translatedBlock: HtmlBlock?,
+    mode: TranslationDisplayMode,
+    render: @Composable (HtmlBlock) -> Unit,
+) {
+    when {
+        mode == TranslationDisplayMode.Bilingual && translatedBlock != null && translatedBlock != block -> {
+            if (block is HtmlBlock.ListBlock && translatedBlock is HtmlBlock.ListBlock &&
+                block.items.size == translatedBlock.items.size) {
+                // 列表按条沉浸式双语对照：每一条原文下方紧跟该条译文
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    block.items.forEachIndexed { idx, origItem ->
+                        val transItem = translatedBlock.items[idx]
+                        val task = block.taskItems.getOrNull(idx) == true
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            render(HtmlBlock.ListBlock(block.ordered, block.start + idx, listOf(origItem), listOf(task)))
+                            if (transItem != origItem) {
+                                BilingualBlockFrame(Modifier.padding(start = if (task) 0.dp else 22.dp)) {
+                                    transItem.forEach { render(it) }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (block is HtmlBlock.Table && translatedBlock is HtmlBlock.Table &&
+                block.header.size == translatedBlock.header.size &&
+                block.rows.size == translatedBlock.rows.size) {
+                // 表格按单元格就地双语对照：保持单张完整表格，不再整表重复叠加双层边框
+                BilingualTableBlock(block, translatedBlock)
+            } else {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    render(block)
+                    BilingualBlockFrame { render(translatedBlock) }
+                }
+            }
+        }
+        mode == TranslationDisplayMode.Translated && translatedBlock != null -> render(translatedBlock)
+        else -> render(block)
+    }
+}
+
 @Composable
 internal fun DocumentTranslationContent(
     parsed: ParsedHtml,
     allowed: Boolean,
+    renderedBlocks: List<HtmlBlock> = parsed.blocks,
+    chunked: Boolean = false,
     content: @Composable ((@Composable () -> Unit)?, @Composable (HtmlBlock, @Composable (HtmlBlock) -> Unit) -> Unit) -> Unit,
 ) {
-    if (!allowed || !Session.translateDocuments) {
-        content(null) { block, render -> render(block) }
+    val page = LocalPageTranslation.current
+    val mode = page?.mode ?: TranslationEngine.activeDisplayMode
+    if (!allowed || mode == TranslationDisplayMode.Off) {
+        val passthrough = remember {
+            @Composable { block: HtmlBlock, render: @Composable (HtmlBlock) -> Unit -> render(block) }
+        }
+        content(null, passthrough)
         return
     }
-    val target = if (I18n.isEnglish) "en" else "zh"
-    val accountScope = "${Net.apiHost}:${Session.login.orEmpty()}"
+    val target = page?.effectiveTarget() ?: TranslationEngine.effectiveTargetLanguage()
+    val provider = TranslationEngine.provider
+    val revision = TranslationEngine.configRevision
+    val accountScope = "${Net.apiHost}:${Session.login.orEmpty()}:${provider.name}:$revision"
     val cache = LocalTranslationCache.current ?: remember { TranslationParagraphCache() }
+    val engine = remember(parsed, renderedBlocks, target, accountScope, cache) {
+        DocumentTranslation(parsed, target, cache, accountScope, renderedBlocks)
+    }
+    DisposableEffect(engine) {
+        onDispose { engine.close() }
+    }
+    val showInlineControls = page == null
+    val header = remember(engine, mode, provider, showInlineControls) {
+        @Composable { TranslationDocumentHeader(engine, mode, provider, showInlineControls) }
+    }
+    val translate = remember(engine, mode, chunked) {
+        @Composable { block: HtmlBlock, render: @Composable (HtmlBlock) -> Unit ->
+            TranslatedDocumentBlock(engine, block, mode, chunked, render)
+        }
+    }
+    content(header, translate)
+}
+
+internal fun friendlyTranslationError(error: Throwable): String {
+    val msg = error.message.orEmpty()
+    return when {
+        error is IllegalArgumentException || error is IllegalStateException -> msg.ifBlank { tr("翻译配置有误，请检查翻译设置") }
+        msg.contains("401") || msg.contains("403") -> tr("翻译接口鉴权失败，请检查 API Key")
+        msg.contains("429") -> tr("翻译请求过于频繁，请稍后重试")
+        else -> tr("翻译失败，请检查网络或切换翻译引擎")
+    }
+}
+
+/**
+ * 供普通文本（仓库描述、Issue/PR/讨论标题、Commit 说明、通知标题、个人简介等）使用的轻量级内联翻译状态。
+ * 页面未开启翻译时零开销、不发请求；开启后按可见性懒加载并复用会话 LRU 缓存。
+ */
+@Composable
+internal fun rememberInlineTranslation(text: String, enabled: Boolean = true): Pair<TranslationDisplayMode, String?> {
     val page = LocalPageTranslation.current
-    val engine = remember(parsed, target, accountScope, cache) {
-        DocumentTranslation(parsed, target, cache, accountScope)
+    val mode = page?.mode ?: TranslationDisplayMode.Off
+    if (!enabled || mode == TranslationDisplayMode.Off || text.isBlank() || text.none(Char::isLetter)) {
+        return TranslationDisplayMode.Off to null
     }
-    var failed by remember(engine) { mutableStateOf(false) }
-    var missingLanguage by remember(engine) { mutableStateOf<String?>(null) }
-    var translated by remember(engine) { mutableStateOf(false) }
-    var inlineOriginal by remember(engine) { mutableStateOf(false) }
-    val showOriginal = page?.showOriginal ?: inlineOriginal
-    var attempt by remember(engine) { mutableIntStateOf(0) }
-    val header: (@Composable () -> Unit)? = when {
-        (failed && !showOriginal) || (translated && (!showOriginal || page == null)) -> {{
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (translated) {
-                    if (page == null) {
-                        SectionActionChip(tr(if (showOriginal) "显示译文" else "显示原文")) { inlineOriginal = !inlineOriginal }
-                    }
-                    if (!showOriginal) Image(
-                        painterResource(if (Gh.c.dark) R.drawable.google_translation_attribution_dark else R.drawable.google_translation_attribution),
-                        contentDescription = tr("由 Google 自动翻译"),
-                    )
-                }
-                if (failed && !showOriginal) {
-                    val message = missingLanguage?.let {
-                        com.mobilegh.i18n.trf("请在离线翻译设置下载{0}模型，当前显示原文", OfflineTranslation.languageName(it))
-                    } ?: tr("翻译失败，正在显示原文")
-                    Text(message, color = Gh.c.fgMuted, fontSize = 12.sp)
-                    SectionActionChip(tr("重试")) { failed = false; attempt++ }
+    val target = page?.effectiveTarget() ?: TranslationEngine.effectiveTargetLanguage()
+    val provider = TranslationEngine.provider
+    val revision = TranslationEngine.configRevision
+    val cache = LocalTranslationCache.current ?: remember { TranslationParagraphCache() }
+    val scope = remember(provider, revision) { "${Net.apiHost}:${Session.login.orEmpty()}:${provider.name}:$revision" }
+    val trimmed = remember(text) { text.trim() }
+    val alreadyTarget = remember(trimmed, target) { TranslationEngine.matchesTargetLanguage(trimmed, target) }
+    if (alreadyTarget) return mode to null
+
+    val cacheKey = remember(scope, target, trimmed) {
+        TranslationParagraphCache.Key(scope, "auto", target, trimmed)
+    }
+    // 组合阶段只做 O(1) 已润色缓存查找，绝不在主线程跑正则或译后润色
+    var translated by remember(cacheKey) { mutableStateOf(cache.read(cacheKey)) }
+    val isScrolling = LocalListScrolling.current
+    LaunchedEffect(cacheKey) {
+        if (translated != null) return@LaunchedEffect
+        try {
+            // 先在后台极速检查 L1 引擎缓存并完成润色（<0.1ms，不等待滑动防抖）
+            val fromMem = withContext(Dispatchers.Default) {
+                TranslationEngine.peekCache(trimmed, target = target)?.let { mem ->
+                    val src = mem.detectedSource ?: TranslationEngine.detectLanguageLocally(trimmed) ?: "en"
+                    polishTranslation(trimmed, mem.text, src, target)
                 }
             }
-        }}
-        else -> null
-    }
-    content(header) { block, render ->
-        if (block is HtmlBlock.Code || block is HtmlBlock.Image || block is HtmlBlock.ImageRow ||
-            block is HtmlBlock.Video || block is HtmlBlock.YouTube || block is HtmlBlock.Web || block == HtmlBlock.Rule) {
-            render(block)
-        } else {
-            var visible by remember(engine, block) { mutableStateOf(false) }
-            var result by remember(engine, block) { mutableStateOf<HtmlBlock?>(null) }
-            LaunchedEffect(engine, block, visible, showOriginal, failed, attempt) {
-                if (!visible || showOriginal || failed || result != null) return@LaunchedEffect
-                try {
-                    val updated = engine.translate(block)
-                    result = updated
-                    if (updated != block) translated = true
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    AppLog.warn("translation", error.javaClass.simpleName)
-                    missingLanguage = (error as? OfflineTranslation.ModelMissing)?.language
-                    failed = true
+            if (fromMem != null) {
+                if (fromMem.isNotBlank() && fromMem != trimmed) {
+                    cache.write(cacheKey, fromMem)
+                    awaitScrollSettle(isScrolling, maxWaitMs = 1200L)
+                    translated = fromMem
+                }
+                return@LaunchedEffect
+            }
+            // 快速滑行掠过的列表行跳过请求，减少无谓网络与 GC 压力
+            if (isScrolling()) delay(96L)
+            val out = withContext(Dispatchers.Default) {
+                translationJobs.withPermit {
+                    val result = TranslationEngine.translate(trimmed, target = target)
+                    val src = result.detectedSource ?: TranslationEngine.detectLanguageLocally(trimmed) ?: "en"
+                    polishTranslation(trimmed, result.text, src, target)
                 }
             }
-            Box(Modifier.onVisibilityChanged(minDurationMs = 120, minFractionVisible = 0f) { visible = it }) {
-                render(if (showOriginal) block else result ?: block)
+            if (out.isNotBlank() && out != trimmed) {
+                cache.write(cacheKey, out)
+                awaitScrollSettle(isScrolling, maxWaitMs = 1200L)
+                translated = out
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Throwable) {
+            // 单行列表条目翻译失败静默保留原文，不刷屏报错
+        }
+    }
+    return mode to translated
+}
+
+/**
+ * 可随页面右上角「双语翻译」按钮自动进入双语对照或仅译文模式的纯文本组件。
+ * 页面未开启翻译时退化为普通 [Text]，零布局变动与性能开销。
+ */
+@Composable
+fun TranslatableText(
+    text: String,
+    modifier: Modifier = Modifier,
+    color: Color = Gh.c.fg,
+    fontSize: TextUnit = TextUnit.Unspecified,
+    fontWeight: FontWeight? = null,
+    maxLines: Int = Int.MAX_VALUE,
+    minLines: Int = 1,
+    overflow: TextOverflow = TextOverflow.Clip,
+    lineHeight: TextUnit = TextUnit.Unspecified,
+    fontFamily: androidx.compose.ui.text.font.FontFamily? = null,
+    translatable: Boolean = true,
+) {
+    val (mode, translated) = rememberInlineTranslation(text, enabled = translatable)
+    when {
+        mode == TranslationDisplayMode.Translated && !translated.isNullOrBlank() -> {
+            Text(
+                translated, modifier, color = color, fontSize = fontSize, fontWeight = fontWeight,
+                maxLines = maxLines, minLines = minLines, overflow = overflow, lineHeight = lineHeight, fontFamily = fontFamily,
+            )
+        }
+        mode == TranslationDisplayMode.Bilingual && !translated.isNullOrBlank() -> {
+            Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text, color = color, fontSize = fontSize, fontWeight = fontWeight,
+                    maxLines = maxLines, overflow = overflow, lineHeight = lineHeight, fontFamily = fontFamily,
+                )
+                BilingualInlineLine(translated, fontSize, lineHeight, maxLines)
             }
         }
+        else -> {
+            Text(
+                text, modifier, color = color, fontSize = fontSize, fontWeight = fontWeight,
+                maxLines = maxLines, minLines = minLines, overflow = overflow, lineHeight = lineHeight, fontFamily = fontFamily,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun BilingualInlineLine(
+    translated: String,
+    baseFontSize: TextUnit = TextUnit.Unspecified,
+    baseLineHeight: TextUnit = TextUnit.Unspecified,
+    maxLines: Int = Int.MAX_VALUE,
+) {
+    val g = Gh.c
+    val textSize = if (baseFontSize != TextUnit.Unspecified) (baseFontSize.value * 0.92f).coerceAtLeast(12f).sp else 13.sp
+    val lh = if (baseLineHeight != TextUnit.Unspecified) (baseLineHeight.value * 0.94f).coerceAtLeast(18f).sp else TextUnit.Unspecified
+    val bar = g.accent.copy(alpha = 0.55f)
+    val bg = g.accent.copy(alpha = if (g.dark) 0.09f else 0.045f)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                val r = 4.dp.toPx()
+                drawRoundRect(bg, cornerRadius = CornerRadius(r, r))
+                val barW = 2.5.dp.toPx()
+                val barR = 1.25.dp.toPx()
+                drawRoundRect(bar, topLeft = Offset.Zero, size = Size(barW, size.height), cornerRadius = CornerRadius(barR, barR))
+            }
+            .padding(start = 8.5.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+    ) {
+        Text(
+            translated,
+            color = g.fg.copy(alpha = 0.86f),
+            fontSize = textSize,
+            lineHeight = lh,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

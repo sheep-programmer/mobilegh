@@ -76,6 +76,8 @@ import com.mobilegh.data.Checks
 import com.mobilegh.data.Comment
 import com.mobilegh.data.CommentWrites
 import com.mobilegh.data.IssueLocalChanges
+import com.mobilegh.data.PullReviewer
+import com.mobilegh.nav.PageMetadata
 import com.mobilegh.nav.PagerPage
 import com.mobilegh.data.IssueTimelineEntry
 import com.mobilegh.data.mergeIssueTimeline
@@ -288,6 +290,32 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
         cacheFirstPageOnly = true) { page, force ->
         if (effectiveIsPull) GitHub.pullReviews(owner, name, number, force, page) else emptyList()
     }
+    val useGraphqlReviewers = effectiveIsPull && Session.token != null && !Session.authExpired
+    val reviewerTotalHint = retain("thread:reviewer-total:$useGraphqlReviewers") { intArrayOf(0) }
+    val reviewersPager = rememberBrowsePager<PullReviewer>(
+        key = "thread:reviewers:$useGraphqlReviewers",
+        group = group,
+        pageSize = 50,
+        cacheKey = "reviewers-v1:$number:$useGraphqlReviewers",
+        cacheFirstPageOnly = true,
+        fetchAfter = { cursor, force ->
+            if (!useGraphqlReviewers) PagerPage(emptyList(), hasMore = false)
+            else {
+                val page = GitHub.pullReviewersPage(owner, name, number, cursor, force)
+                val stableTotal = if (cursor == null) {
+                    reviewerTotalHint[0] = page.totalCount
+                    page.totalCount
+                } else {
+                    maxOf(page.totalCount, reviewerTotalHint[0])
+                }
+                PagerPage(
+                    items = page.items,
+                    hasMore = page.hasNextPage,
+                    metadata = PageMetadata(totalCount = stableTotal, nextCursor = page.endCursor),
+                )
+            }
+        },
+    )
     val comments = commentsLoader.threadSnapshot()
     val reviews = reviewsLoader.threadSnapshot()
     val events = timelineLoader.threadSnapshot()
@@ -384,6 +412,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
         if (effectiveIsPull) {
             pullLoader.refresh(fromPull)
             reviewsLoader.refresh()
+            if (useGraphqlReviewers) reviewersPager.refresh()
             if (!pullLoader.data?.head?.sha.isNullOrBlank()) checksLoader.load(true)
         }
         if (fromPull) commentsLoader.pullRefresh(keepPages = true) else commentsLoader.refresh()
@@ -681,7 +710,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                                 val queued = mergeQueue.data?.entries?.any { it.pullRequest?.number == number } == true
                                 add(MenuAction(if (queued) tr("移出合并队列") else tr("加入合并队列"), enabled = !writing) {
                                     write {
-                                        if (queued) MergeQueues.dequeuePullRequest(pr.nodeId) else MergeQueues.enqueuePullRequest(pr.nodeId)
+                                        if (queued) MergeQueues.dequeuePullRequest(pr.nodeId, owner, name) else MergeQueues.enqueuePullRequest(pr.nodeId, owner, name)
                                         mergeQueue.refresh()
                                         ctx.toast(if (queued) tr("已移出合并队列") else tr("已加入合并队列"))
                                     }
@@ -812,9 +841,27 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
             val th = t ?: return@LoadBox
             val ids = remember(commentsLoader.contentVersion, comments.size) { comments.mapNotNull { it.nodeId } }
             val moderation = rememberModeration(ids, access.triage, commentsLoader.windowVersion)
-            val reviewers = remember(th.pull, reviewsLoader, reviewsLoader.contentVersion) {
-                th.pull?.let { reviewerStates(it, reviews) }
+            val pagedReviewers = reviewersPager.threadSnapshot()
+            val reviewers = remember(th.pull, useGraphqlReviewers, reviewersPager.contentVersion, reviewersPager.loadedOnce, reviewersPager.error, reviewsLoader, reviewsLoader.contentVersion) {
+                th.pull?.let { pr ->
+                    if (useGraphqlReviewers && (reviewersPager.loadedOnce || pagedReviewers.isNotEmpty()) && reviewersPager.error == null) {
+                        mergePullReviewers(pr, pagedReviewers)
+                    } else if (useGraphqlReviewers && reviewersPager.loading && !reviewersPager.loadedOnce) {
+                        emptyList()
+                    } else {
+                        reviewerStates(pr, reviews)
+                    }
+                }
             }
+            val reviewerTotal = remember(reviewers, useGraphqlReviewers, reviewersPager.metadata, reviewersPager.end, reviewersPager.loadedOnce, reviewersPager.error) {
+                if (useGraphqlReviewers && reviewersPager.loadedOnce && reviewersPager.error == null) {
+                    if (reviewersPager.end) reviewers?.size
+                    else maxOf(reviewersPager.metadata.totalCount, reviewers?.size ?: 0)
+                } else {
+                    reviewers?.size
+                }
+            }
+            val activeReviewerPager = if (useGraphqlReviewers && reviewersPager.error == null) reviewersPager else reviewsLoader
             var timelineEntries by retain("thread:merged") {
                 mutableStateOf(emptyList<IssueTimelineEntry>(), androidx.compose.runtime.referentialEqualityPolicy())
             }
@@ -878,8 +925,13 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                     MetaBlock(
                         th.issue,
                         reviewers = reviewers,
-                        moreReviews = if (effectiveIsPull && (!reviewsLoader.end || reviewsLoader.error != null)) ({
-                            ThreadNextPage(reviewsLoader, tr("加载更多审查"))
+                        reviewerTotal = reviewerTotal,
+                        reviewersLoading = useGraphqlReviewers && reviewersPager.loading && !reviewersPager.loadedOnce && reviewers.isNullOrEmpty(),
+                        reviewersCanLoadMore = effectiveIsPull && activeReviewerPager.canLoadMore,
+                        reviewersLoadingMore = effectiveIsPull && activeReviewerPager.loading,
+                        reviewersError = if (effectiveIsPull) activeReviewerPager.error else null,
+                        onLoadMoreReviewers = if (effectiveIsPull) ({
+                            if (activeReviewerPager.error != null) activeReviewerPager.retry() else activeReviewerPager.loadMore()
                         }) else null,
                         copilot = copilot,
                         issueType = issueType.data,
@@ -1596,6 +1648,21 @@ internal fun reviewerStates(pr: Pull, reviews: List<Review>): List<Pair<User, St
         }
     pr.requestedReviewers.forEach { u -> latest[u.login] = u to null }
     return latest.values.toList()
+}
+
+internal fun mergePullReviewers(pr: Pull, paged: List<PullReviewer>): List<Pair<User, String?>> {
+    val byLogin = LinkedHashMap<String, Pair<User, String?>>()
+    paged.forEach { entry ->
+        if (entry.user.login.isNotBlank() && !entry.user.login.equals(pr.user?.login, true)) {
+            byLogin[entry.user.login.lowercase()] = entry.user to entry.state
+        }
+    }
+    pr.requestedReviewers.forEach { u ->
+        if (u.login.isNotBlank() && !u.login.equals(pr.user?.login, true)) {
+            byLogin[u.login.lowercase()] = u to null
+        }
+    }
+    return byLogin.values.toList()
 }
 
 @Composable

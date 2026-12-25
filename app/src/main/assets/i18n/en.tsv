@@ -1030,8 +1030,8 @@ GitHub 返回了部分结果，请添加仓库、路径或语言条件缩小范�
 浏览此版本的文件	Browse files at this version
 {0} 于 {1} 提交	{0} committed on {1}
 {0} 于 {1} 合入	Merged by {0} on {1}
-父提交  {0}	Parent commit  {0}
-{0} 个文件变更 	{0} files changed
+父提交	Parent
+{0} 个文件变更	{0} files changed
 文件已重命名（无内容变化）	File renamed (no content change)
 二进制文件或变更过大，无法显示 diff	Binary file or the change is too large, diff cannot be shown
 新增	Added
@@ -3453,28 +3453,7 @@ PR 已更新，请刷新文件变更	This pull request has changed. Refresh the 
 
 最小化	Minimize
 彻底关闭	Close download panel
-离线翻译	Offline translation
-默认关闭；开启后自动翻译正文，可在页面菜单切换原文和译文。首次需联网下载语言模型	Off by default. When enabled, content is translated automatically. Switch between the original and translation in the page menu. An internet connection is needed to download language models the first time.
 翻译	Translate
-下载并校验模型后开启。正文在设备上翻译，可从页面菜单切换原文和译文	Enable after downloading and verifying models. Content is translated on your device. Switch views from the page menu.
-下载离线翻译模型	Download offline translation models
-首次使用需安装独立翻译组件并联网下载中英互译模型。下载和校验通过后，离线翻译会自动开启。	First use requires installing the separate translation component and downloading the Chinese–English model. Offline translation turns on after verification.
-正在下载并校验中英互译模型…	Downloading and verifying the Chinese–English model…
-正在下载并校验翻译组件…	Downloading and verifying the translation component…
-正在下载并校验翻译模型…	Downloading and verifying the translation model…
-正在读取语言列表…	Loading languages…
-下载或校验失败，请检查网络和存储空间后重试	Download or verification failed. Check your connection and storage, then try again.
-翻译组件未安装，离线翻译仍关闭	The translation component was not installed. Offline translation is still off.
-当前版本尚未提供离线翻译组件	The current release does not include a downloadable offline translation component.
-下载其他翻译语言	Download other translation languages
-选择语言	Select language
-请在离线翻译设置下载{0}模型，当前显示原文	Download the {0} model in Offline translation settings. Showing the original.
-已下载的语言	Downloaded languages
-{0}（内置）	{0} (built in)
-{0}（已下载）	{0} (downloaded)
-更新翻译组件后，可在这里查看已下载的语言	Update the translation component to see downloaded languages here
-还没有下载语言模型	No language models downloaded yet
-英语已内置；其他语言之间会经英语中转翻译	English is built in; other languages are translated through English
 
 当前 Token 无法上传附件（HTTP {0}），请确认账号对仓库有写权限	The current token cannot upload attachments (HTTP {0}). Confirm that the account has write access to the repository.
 当前 GitHub 站点不支持应用内附件上传	This GitHub site does not support in-app attachment uploads.
@@ -4698,3 +4677,386 @@ JSON 节点	JSON node
 空文件	Empty file
 视频预览	Video preview
 音频预览	Audio preview
+无法获取待提交审查编号，请刷新后重试	Could not read the pending review ID. Refresh and try again.
+已同步：GitHub 当前暂无置顶仓库	Synced: no pinned repositories on GitHub
+置顶仓库	Pinned repositories
+刷新 GitHub 置顶仓库	Refresh GitHub pinned repositories
+GitHub 主页暂无置顶仓库	No pinned repositories on your GitHub profile
+分配权限：写入（个人仓库默认）	Permission: Write (default for personal repositories)
+GitHub 个人账号仓库仅支持默认写入权限，组织仓库支持只读、分拣、维护等细分权限。	Personal repositories on GitHub only support default Write access. Organization repositories support Read, Triage, Maintain, and Admin roles.
+跟随应用语言	Follow app language
+繁体中文	Traditional Chinese
+自动（必应 / Google）	Auto (Bing / Google)
+必应翻译	Bing Translate
+Google 翻译	Google Translate
+自定义 AI 模型	Custom AI Model
+内置翻译	Built-in
+AI 翻译	AI Translate
+双语对照	Bilingual
+仅译文	Translated only
+所有翻译引擎均不可用，请检查网络连接	All translation engines are unavailable. Check your network connection.
+AI 接口地址格式无效	Invalid AI API endpoint URL
+远程 AI 接口仅支持 HTTPS，仅本机或局域网地址允许 HTTP	Remote AI endpoints require HTTPS. HTTP is only allowed for localhost or LAN addresses.
+请在翻译设置中填写 AI 模型名称	Enter an AI model name in Translation Settings
+双	Bi
+译	Tr
+双语翻译	Bilingual translation
+双语对照中	Bilingual active
+仅译文中	Translated only active
+仅显示译文	Translated only
+目标语言：{0}	Target language: {0}
+快捷翻译文本…	Quick translate text…
+翻译设置（{0}）	Translation settings ({0})
+选择本页目标语言	Choose target language for this page
+翻译配置有误，请检查翻译设置	Invalid translation settings. Please review your configuration.
+翻译接口鉴权失败，请检查 API Key	Translation authentication failed. Check your API key.
+翻译请求过于频繁，请稍后重试	Too many translation requests. Try again shortly.
+翻译失败，请检查网络或切换翻译引擎	Translation failed. Check your network or switch engines.
+已复制译文	Translation copied
+目标语言	Target language
+必应	Bing
+复制双语	Copy bilingual
+已复制双语对照	Bilingual text copied
+快捷翻译	Quick translate
+输入或粘贴要翻译的文本	Enter or paste text to translate
+翻译引擎与双语对照	Translation engines & bilingual mode
+翻译行为	Behavior
+打开页面自动翻译	Auto-translate pages on open
+关闭时仍可随时点击任意页面右上角按钮一键开启双语翻译	Even when off, tap the top-right translate button on any screen for instant bilingual view
+划词翻译	Selection translation
+长按选中任意文本后，在菜单中点击「翻译」查看对照	Long-press to select any text and tap Translate in the context menu
+默认显示样式	Default display mode
+双语对照会在原文下方紧跟译文，方便阅读 README、Issue、PR、Commit 和评论；可随时在页面右上角菜单单独切换。	Bilingual mode shows translated text directly under the original across READMEs, Issues, PRs, Commits, and comments. Switch anytime from the top-right menu.
+翻译引擎	Translation engine
+默认推荐：自动按延迟优选 Google 批量通道与必应直连，超时自动对冲容灾	Recommended: adaptively picks the fastest engine between Google native batch and direct Bing, with hedged failover
+内置必应翻译，直连友好，响应迅速	Built-in Bing Translate, fast and direct-access friendly
+内置 Google 翻译，支持百余种语言（受网络代理设置控制）	Built-in Google Translate supporting 100+ languages (respects proxy settings)
+当前模型：{0}（点击下方配置接口）	Current model: {0} (configure below)
+接入 DeepSeek、OpenAI、硅基流动或本地 Ollama 等 OpenAI 兼容接口	Connect DeepSeek, OpenAI, SiliconFlow, local Ollama, or any OpenAI-compatible API
+配置自定义 AI 模型	Configure custom AI model
+未配置	Not configured
+清空本次翻译缓存	Clear translation cache
+已清空翻译缓存	Translation cache cleared
+翻译设置	Translation settings
+自定义 AI 翻译模型	Custom AI translation model
+已保存并切换至自定义 AI 翻译	Saved and switched to custom AI translation
+兼容 OpenAI /chat/completions 协议。API Key 使用系统 Keystore (AES-GCM) 加密保存在本机。	Supports OpenAI /chat/completions API. API keys are encrypted locally with Android Keystore (AES-GCM).
+API 地址 (Base URL)	API Base URL
+模型名称	Model name
+API Key（本地 Ollama 可留空）	API Key (optional for local Ollama)
+测试中…	Testing…
+测试连接	Test connection
+连接成功（{0}ms）：{1}	Connected ({0}ms): {1}
+清空 Key	Clear key
+自动	Auto
+松手关闭翻译球	Release to close ball
+拖到此处关闭翻译球	Drag here to close ball
+已本次隐藏翻译球，可从顶栏或设置随时恢复	Translation ball hidden for this session. Restore from top bar or Settings anytime
+已关闭悬浮翻译球，可在设置 → 翻译重新开启	Floating translation ball turned off. Re-enable in Settings → Translation
+悬浮翻译球：点击开启双语翻译，长按展开菜单，拖动可移动或关闭	Floating translation ball: tap for bilingual translation, long-press for menu, drag to move or close
+悬浮翻译球：双语对照中，点击展开翻译菜单	Floating translation ball: bilingual view active, tap for translation menu
+悬浮翻译球：仅译文中，点击展开翻译菜单	Floating translation ball: translation only active, tap for translation menu
+翻译球	Translate ball
+双语	Bilingual
+仅译	Translated
+更多…	More…
+翻译引擎与设置	Engine & settings
+本次隐藏	Hide for now
+关闭翻译球	Turn off ball
+显示悬浮翻译球	Show floating translation ball
+恢复悬浮翻译球	Restore floating translation ball
+关闭悬浮翻译球	Hide floating translation ball
+悬浮球与入口	Floating ball & controls
+悬浮翻译球	Floating translation ball
+在任意页面边缘悬浮显示，单击一键双语对照、长按展开菜单，拖动到底部可随时关闭	Floats along the screen edge on any page. Tap for bilingual view, long-press for menu, or drag to bottom to close
+恢复本次隐藏的悬浮翻译球	Restore hidden floating ball
+空闲时半透明靠边	Fade & tuck when idle
+未开启翻译时自动淡化微收，减少对正文与代码的遮挡	Gently fades and tucks to the edge when inactive to keep text unobstructed
+顶栏翻译按钮	Top-bar translate button
+在页面右上角显示双语翻译按钮，关闭后仍可通过悬浮翻译球或此处管理	Shows the translate button in the top-right bar; can still be controlled via the floating ball or here
+关闭时仍可随时通过悬浮翻译球或页面右上角按钮一键开启双语翻译	When off, you can still tap the floating ball or top-right button anytime for bilingual translation
+已转换为 GIF 动图并保存到 {0}	Converted to animated GIF and saved to {0}
+全局翻译	Global translation
+开启全局翻译	Enable global translation
+开启后首页、列表与仓库内所有页面同步翻译；关闭则全部恢复原文	Syncs translation across Home, lists, and all repo pages; turn off to restore original text everywhere
+显示样式	Display style
+双语对照会在原文下方紧跟译文，方便阅读 README、Issue、PR、Commit 和评论；所有页面实时同步生效。	Bilingual view places translations below the original for READMEs, issues, PRs, commits, and comments, synced across all screens.
+在任意页面边缘悬浮显示，单击一键开关全局翻译、长按展开菜单，拖动到底部可随时关闭	Floats along the screen edge on any page. Tap to toggle global translation, long-press for menu, or drag to bottom to close
+仓库内可一键开关翻译，仓库外直接打开全局翻译设置	One-tap toggle inside repositories; opens global translation settings outside repositories
+双语对照中 · 翻译设置	Bilingual active · Translation settings
+仅译文中 · 翻译设置	Translation only · Translation settings
+选择目标语言	Select target language
+从 {0} Fork 该仓库	Forked from {0}
+创建了标签	created a tag
+已在仓库中创建标签 {0}	Created tag {0} in repository
+浏览标签代码	Browse tag files
+创建了分支	created a branch
+分支 {0}	Branch {0}
+已创建分支 {0}（默认分支：{1}）	Created branch {0} (default: {1})
+已在仓库中创建分支 {0}	Created branch {0} in repository
+浏览分支代码	Browse branch files
+删除了标签 {0}	deleted tag {0}
+删除了标签	deleted a tag
+已删除标签	Deleted tag
+已删除仓库标签	Deleted a repository tag
+查看发布列表	View releases
+删除了分支 {0}	deleted branch {0}
+删除了分支	deleted a branch
+已删除分支	Deleted branch
+已删除仓库分支	Deleted a repository branch
+查看分支列表	View branches
+删除了 {0}	deleted {0}
+删除了引用	deleted a ref
+推送了 {0} 个提交	pushed {0} commits
+推送了代码	pushed code
+推送代码到{0} {1}	pushed code to {0} {1}
+推送了 {0} 个提交到{1} {2}	pushed {0} commits to {1} {2}
+变更范围：{0} → {1}	Compare: {0} → {1}
+最新提交：{0}	Latest commit: {0}
+查看提交变更	View diff
+查看提交记录	View commits
+发起了	opened
+关闭了	closed
+重新开启了	reopened
+删除了	deleted
+编辑了	edited
+标记了	labeled
+移除了标签	unlabeled
+指派了	assigned
+取消指派了	unassigned
+置顶了	pinned
+更新了	updated
+该 Issue 已被删除	This issue has been deleted
+添加标签：{0}	Added label: {0}
+移除标签：{0}	Removed label: {0}
+指派给 @{0}	Assigned to @{0}
+取消指派 @{0}	Unassigned @{0}
+查看 Issues	View issues
+删除了 {0} 的评论	deleted a comment on {0}
+编辑了 {0} 的评论	edited a comment on {0}
+评论了 {0}	commented on {0}
+该条评论已被删除	This comment has been deleted
+查看评论	View comment
+合并了 {0}	merged {0}
+发起了 {0}	opened {0}
+关闭了 {0}	closed {0}
+重新开启了 {0}	reopened {0}
+更新了 {0} 的代码	updated {0}
+给 {0} 添加了标签	labeled {0}
+移除了 {0} 的标签	unlabeled {0}
+将 {0} 标为可审查	marked {0} ready for review
+将 {0} 转为草稿	converted {0} to draft
+请求审查 {0}	requested review on {0}
+编辑了 {0}	edited {0}
+更新了 {0}	updated {0}
+审查者：@{0}	Reviewer: @{0}
+撤销了 {0} 的审查	dismissed a review on {0}
+批准了 {0}	approved {0}
+请求修改 {0}	requested changes on {0}
+审查了 {0}	reviewed {0}
+查看审查	View review
+删除了 {0} 的代码评论	deleted a code comment on {0}
+编辑了 {0} 的代码评论	edited a code comment on {0}
+评论了 {0} 的代码	commented on code in {0}
+该条代码评论已被删除	This code comment has been deleted
+查看代码评论	View code comment
+删除了提交 {0} 的评论	deleted a comment on commit {0}
+删除了提交评论	deleted a commit comment
+编辑了提交 {0} 的评论	edited a comment on commit {0}
+编辑了提交评论	edited a commit comment
+评论了提交 {0}	commented on commit {0}
+评论了提交	commented on a commit
+查看提交评论	View commit comments
+删除了版本 {0}	deleted release {0}
+删除了发布	deleted a release
+编辑了版本 {0}	edited release {0}
+编辑了发布	edited a release
+发布了预发行版 {0}	published pre-release {0}
+发布了预发行版	published a pre-release
+发布了版本 {0}	published release {0}
+发布了新版本	published a release
+已删除版本 {0}	Deleted release {0}
+更新了 {0} 个 Wiki 页面	updated {0} Wiki pages
+创建了 Wiki 页面	created a Wiki page
+编辑了 Wiki 页面	edited a Wiki page
+查看 Wiki	View Wiki
+删除了{0}的评论	deleted a comment in {0}
+评论了{0}	commented on {0}
+删除了{0}	deleted {0}
+关闭了{0}	closed {0}
+采纳了{0}的回答	accepted an answer in {0}
+发起了{0}	started {0}
+更新了{0}	updated {0}
+查看讨论	View discussion
+查看讨论列表	View discussions
+移除了协作者	removed a collaborator
+更新了协作者权限	updated collaborator permissions
+添加了协作者	added a collaborator
+已将 @{0} 移出协作者	Removed @{0} from collaborators
+协作者：@{0}	Collaborator: @{0}
+查看成员主页	View member profile
+公开了仓库	made repository public
+已将该仓库设为公开	This repository is now public
+赞助了项目	sponsored the project
+显示模式	Display mode
+已隐藏	Hidden
+悬浮翻译球：点击展开翻译菜单，长按一键开启双语翻译，拖动可移动或关闭	Floating translation ball: tap for menu, long-press to toggle translation, drag to move or dismiss
+悬浮翻译球：双语对照中，点击展开翻译菜单，长按一键关闭	Floating translation ball: bilingual active, tap for menu, long-press to turn off
+悬浮翻译球：仅译文中，点击展开翻译菜单，长按一键关闭	Floating translation ball: translated only, tap for menu, long-press to turn off
+在任意页面边缘悬浮显示，单击展开翻译菜单、长按一键开关全局翻译，拖动到底部可随时关闭	Float at screen edge on any page: tap for menu, long-press to toggle global translation, drag to bottom to dismiss
+悬浮翻译球：点击开启翻译并展开菜单，长按一键开关，拖动可移动或关闭	Floating translation ball: tap to start translation and open menu, long-press to toggle, drag to move or dismiss
+默认关闭；开启后在页面边缘悬浮显示，单击自动开启翻译并展开菜单，长按一键开关，拖动到底部可关闭	Off by default; floats at screen edge when enabled—tap to start translating and open menu, long-press to toggle, drag to bottom to close
+操作失败：{0}	Action failed: {0}
+时间：{0}	Time: {0}
+设备：{0}	Device: {0}
+地点：{0}	Location: {0}
+有一条验证请求等待确认（{0}）	One verification request pending ({0})
+GitHub 接口未提供	Not provided by GitHub API
+认证时间	Time
+请求设备	Device
+来源 IP	IP Address
+来源地点	Location
+推送实时送达	Push delivered
+轮询检测	Polled
+请求编号	Request ID
+GitHub 2FA 查询接口未返回来源设备与 IP，仅在推送附带时展示；请核对浏览器上的操作与数字。	GitHub's 2FA query API does not include device or IP unless supplied in push metadata; verify the action and digits in your browser.
+{0} 秒前	{0}s ago
+请求已过期或已被处理	The request has expired or was already handled
+GitHub 未返回拒绝结果	GitHub did not confirm the rejection
+GitHub 验证请求 {0} 已拒绝	GitHub verification request {0} rejected
+拒绝失败	Failed to reject request
+已向 GitHub 拒绝该验证请求。	Verification request rejected on GitHub.
+最近一条验证请求已过期，请在浏览器重新发起。	Your latest verification request expired. Start a new one in your browser.
+GitHub 验证已拒绝	GitHub verification rejected
+拒绝此验证请求	Reject this request
+GitHub 收藏响应不完整	Incomplete GitHub favorites response
+GitHub 收藏返回了其他账号的数据	GitHub favorites returned data for another account
+缺少仓库节点 ID	Missing repository node ID
+GitHub 未确认收藏顺序更新	GitHub did not confirm the favorites update
+找不到仓库 {0}/{1}	Repository {0}/{1} not found
+无法读取仓库 {0}/{1} 的节点 ID	Could not read node ID for {0}/{1}
+GitHub 收藏响应无法解析	Could not parse GitHub favorites response
+GitHub 收藏同步失败	Failed to sync GitHub favorites
+GitHub 收藏数据不完整	Incomplete GitHub favorites data
+同步官方收藏失败	Failed to sync official favorites
+移出收藏失败：{0}	Failed to remove favorite: {0}
+已移出收藏「{0} / {1}」（已同步）	Removed "{0} / {1}" from favorites (synced)
+恢复收藏失败：{0}	Failed to restore favorite: {0}
+整理与排序收藏仓库	Organize and reorder favorite repositories
+添加收藏仓库	Add favorite repositories
+刷新 GitHub 主页置顶仓库	Refresh GitHub pinned repositories
+添加常用仓库到收藏，与官方 GitHub App 实时同步	Add favorite repositories synced with official GitHub Mobile
+添加常用仓库到收藏，随时一键打开	Add favorite repositories for quick access
+已加入收藏并同步：{0}	Added to favorites & synced: {0}
+已移出收藏并同步：{0}	Removed from favorites & synced: {0}
+同步官方收藏中…	Syncing official favorites…
+已收藏 {0} 个仓库 · 与官方同步	{0} favorites · Synced with GitHub
+已与 GitHub 官方收藏同步	Synced with official GitHub favorites
+同步官方收藏	Sync official favorites
+当前授权方式不支持官方云端收藏同步，已使用本机列表	Current token does not support official cloud favorites sync; using local list
+已与官方同步 {0} 个收藏仓库	Synced {0} favorite repositories with GitHub
+已同步：官方云端当前暂无收藏仓库	Synced: no cloud favorites on GitHub
+同步排序失败：{0}	Failed to sync order: {0}
+正在同步官方收藏…	Syncing official favorites…
+共 {0} 个仓库 · 已与官方同步	{0} repositories · Synced
+共 {0} 个仓库 · 仅本机保存	{0} repositories · Local only
+把常用仓库加入收藏，打开 App 就能一键进入，并自动与官方 GitHub App 的 Favorites 实时同步。	Add favorite repositories for one-tap access, synced automatically with official GitHub Mobile Favorites.
+同步官方	Sync official
+与官方 GitHub App 收藏同步	Sync with official GitHub Mobile Favorites
+与官方 GitHub App 收藏实时同步，也可在仓库页右上角菜单选择「加入收藏」。	Synced with official GitHub Mobile Favorites, or add from any repository menu.
+拖动左侧手柄或长按仓库排序，松手后自动同步至 GitHub 官方收藏。	Drag the handle or long-press to reorder; syncs automatically with GitHub Mobile Favorites.
+已移出收藏（已同步至官方）	Removed from favorites (synced)
+已加入收藏（已同步至官方）	Added to favorites (synced)
+GitHub 同步响应无法解析	Could not parse GitHub sync response
+GitHub 同步数据不完整	Incomplete GitHub sync data
+GitHub 官方同步失败	Official GitHub sync failed
+GitHub 首页配置响应不完整	Incomplete GitHub dashboard response
+GitHub 首页配置缺失	Missing GitHub dashboard data
+GitHub 首页配置返回了其他账号的数据	GitHub dashboard returned data for another account
+GitHub 未返回新建的搜索快捷键	GitHub did not return the created shortcut
+缺少快捷键 ID	Missing shortcut ID
+GitHub 首页配置同步失败	Failed to sync GitHub dashboard
+GitHub 通知响应不完整	Incomplete GitHub notifications response
+GitHub 通知返回了其他账号的数据	GitHub notifications returned data for another account
+GitHub 通知云端同步失败	Failed to sync GitHub notifications
+GitHub 推送设置响应不完整	Incomplete GitHub push settings response
+GitHub 推送设置返回了其他账号的数据	GitHub push settings returned data for another account
+GitHub 推送设置同步失败	Failed to sync GitHub push settings
+创建了	Authored
+评论了	Commented
+收到评论	Received comment
+编辑了评论	Edited comment
+评论有更新	Comment updated
+评审了代码	Reviewed code
+请求评审	Review requested
+收到评审	Received review
+部署了	Deployed
+互动了	Interacted
+GitHub 最近互动响应不完整	Incomplete GitHub recent interactions response
+GitHub 最近互动返回了其他账号的数据	GitHub recent interactions returned data for another account
+GitHub 最近互动同步失败	Failed to sync GitHub recent interactions
+同步官方首页配置中…	Syncing official dashboard…
+官方入口与快捷键已与 GitHub 同步	Navigation links & shortcuts synced with GitHub
+同步官方首页配置	Sync official dashboard
+当前授权方式不支持官方首页同步，已使用本机配置	Current token does not support official dashboard sync; using local layout
+已与 GitHub 官方首页配置同步	Synced with official GitHub dashboard
+已创建快捷键并同步到 GitHub	Shortcut created and synced to GitHub
+已删除「{0}」并同步至 GitHub	Deleted "{0}" and synced to GitHub
+已添加到首页「我的工作」并同步到 GitHub	Added to Home "My Work" and synced to GitHub
+取消保存通知	Unsave notification
+保存通知	Save notification
+已与 GitHub 云端同步已完成通知，可随时撤销移回收件箱	Synced with GitHub Done notifications; move back to inbox anytime
+当前展示本机已完成通知；启用本机数字审批或 GitHub 移动端登录后可跨设备同步	Showing local Done notifications; enable 2FA mobile approval or sign in via GitHub Mobile for cross-device sync
+与 GitHub 网页及官方 App 的已保存通知实时同步	Synced with GitHub web and official mobile Saved notifications
+当前授权不支持读取 GitHub 云端已保存通知，请在设置中授权数字审批或使用移动端登录	Current token cannot read cloud Saved notifications; authorize 2FA mobile approval or sign in via GitHub Mobile
+暂无已保存的通知	No saved notifications
+暂未启用云端通知同步	Cloud notification sync not enabled
+取消保存	Unsave
+已标为未读（已同步至 GitHub）	Marked as unread (synced to GitHub)
+已在本机标为未读（当前授权不支持远程标为未读）	Marked as unread locally (current token cannot mark unread remotely)
+已保存通知（已同步至 GitHub）	Notification saved (synced to GitHub)
+已取消保存通知（已同步）	Notification unsaved (synced)
+当前授权不支持云端保存通知	Current token does not support cloud saved notifications
+已移回收件箱（已同步至 GitHub）	Moved back to inbox (synced to GitHub)
+当前授权不支持远程撤销完成	Current token does not support undoing Done remotely
+已将 {0} 条标为未读（已同步至 GitHub）	Marked {0} as unread (synced to GitHub)
+云端视图：默认	Cloud filter: Default
+云端视图	Cloud filter
+云端视图：{0}（{1}）	Cloud filter: {0} ({1})
+该云端筛选下暂无通知	No notifications in this cloud filter
+按本机时区控制提醒，并与 GitHub 官方移动端工作时间排班双向同步	Uses device time zone and syncs bidirectionally with official GitHub Mobile working hours
+同步推送偏好失败：{0}	Failed to sync push preferences: {0}
+同步通知偏好失败：{0}	Failed to sync notification preferences: {0}
+GitHub 官方推送偏好	GitHub Mobile Push Preferences
+已与 GitHub 官方推送设置同步	Synced with official GitHub push settings
+直接 @ 提及	Direct @mentions
+评论或正文中直接提及你时推送	Notify when directly mentioned in comments or descriptions
+被指派到 Issue 或 PR 时推送	Notify when assigned to an issue or PR
+被请求评审 Pull Request 时推送	Notify when requested to review a pull request
+PR 评审动态	PR review activity
+你提交的 PR 收到评审意见时推送	Notify when your pull request receives reviews
+部署审批请求	Deployment approval requests
+Actions 环境等待部署审批时推送	Notify when an Actions environment awaits approval
+CI / Actions 活动	CI / Actions activity
+工作流状态变化时推送	Notify on workflow status changes
+仅在 CI 失败时推送	CI failures only
+跳过成功的工作流推送，减少打扰	Skip successful workflow notifications
+关注仓库的新版本发布	Watched repository releases
+关注的仓库发布新 Release 时推送	Notify when a watched repository publishes a release
+云端推送时区	Cloud push time zone
+GitHub 网页通知设置	GitHub Web Notification Settings
+参与的主题（网页）	Participating threads (Web)
+在 GitHub 网页通知中心接收参与主题更新	Receive participating updates on GitHub web
+关注的仓库（网页）	Watched repositories (Web)
+在 GitHub 网页通知中心接收关注仓库动态	Receive watched repository updates on GitHub web
+安全漏洞告警（网页）	Vulnerability alerts (Web)
+在 GitHub 网页接收 Dependabot 安全告警	Receive Dependabot security alerts on GitHub web
+刷新云端互动	Refresh cloud interactions
+最近仓库	Recent repos
+云端互动	Cloud activity
+搜索最近互动的 Issue / PR	Search recent issues & PRs
+当前授权不支持读取 GitHub 云端最近互动；启用数字审批或使用移动端登录后可跨设备同步	Current token cannot read cloud recent interactions; authorize 2FA mobile approval or sign in via GitHub Mobile
+来自 GitHub 云端跨设备最近互动的 Issue 与 Pull Request	Cross-device recent issue and pull request interactions from GitHub
+暂未启用云端互动同步	Cloud activity sync not enabled
+暂无跨设备最近互动	No cross-device recent interactions
+没有匹配的互动记录	No matching interactions

@@ -80,6 +80,119 @@ internal object MobilePushCodec {
         }
         return Json.parseToJsonElement(plain.toString(Charsets.UTF_8)).jsonObject
     }
+
+    private val ipv4Regex = Regex("""(?<!\d)(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?!\d)""")
+    private val ipv6Regex = Regex("""(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{1,4}(?![0-9A-Fa-f:])""")
+    private val deviceInTextRegex = Regex("""(?i)(?<!-)\b(?:from|using|on)\s+((?:Chrome|Safari|Firefox|Edge|Opera|Brave|Arc|GitHub\s+CLI|macOS|Windows|Linux|Ubuntu|Android|iOS|iPadOS|iPhone)(?:(?!\s+(?:near|in)\s+[A-Z])[^.,;()\n]){0,60})""")
+    private val nearLocationRegex = Regex("""(?i)(?<!-)\bnear[ \t]+([\p{Lu}][\p{L}\p{N} \t,'-]{1,60})""")
+    private val inLocationRegex = Regex("""(?<!-)\bin[ \t]+([\p{Lu}][\p{L}\p{N} \t,'-]{1,60})""")
+
+    internal fun decodeVarint(bytes: ByteArray?): Long? {
+        if (bytes == null || bytes.isEmpty()) return null
+        return runCatching { number(ByteArrayInputStream(bytes)) }.getOrNull()
+    }
+
+    private fun parseTimestampMs(element: JsonElement?): Long? {
+        val prim = element as? JsonPrimitive ?: return null
+        val raw = prim.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        raw.toLongOrNull()?.let { n ->
+            return when {
+                n in 1_000_000_000L..9_999_999_999L -> n * 1_000L
+                n in 1_000_000_000_000L..9_999_999_999_999L -> n
+                else -> null
+            }
+        }
+        return runCatching { java.time.Instant.parse(raw).toEpochMilli() }.getOrNull()
+    }
+
+    private fun collectObjects(root: JsonObject): List<JsonObject> {
+        val result = ArrayList<JsonObject>(4)
+        result += root
+        for (nested in listOf("data", "metadata", "context", "request", "device_info", "device", "location", "aps", "alert")) {
+            val child = root[nested] as? JsonObject ?: continue
+            result += child
+            if (nested == "aps") (child["alert"] as? JsonObject)?.let { result += it }
+        }
+        return result
+    }
+
+    private fun findString(objects: List<JsonObject>, vararg keys: String): String? {
+        for (obj in objects) {
+            for (k in keys) {
+                val prim = obj[k] as? JsonPrimitive ?: continue
+                if (!prim.isString && prim.contentOrNull.isNullOrBlank()) continue
+                val text = prim.contentOrNull?.trim()
+                if (!text.isNullOrEmpty()) return text
+            }
+        }
+        return null
+    }
+
+    private fun findTimestampMs(objects: List<JsonObject>, vararg keys: String): Long? {
+        for (obj in objects) {
+            for (k in keys) {
+                parseTimestampMs(obj[k])?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /**
+     * 从解密后的 GitHub `mobile_device_auth` 推送 JSON 与 MCS 发送时间中提取认证上下文。
+     * 只提取真实存在于推送载荷中的字段，不猜测、不伪造缺失项。
+     */
+    fun parseAuthContext(
+        notification: JsonObject,
+        sentAtMs: Long? = null,
+        fallbackNowMs: Long = System.currentTimeMillis(),
+    ): MobileApprovalRequestContext {
+        val objs = collectObjects(notification)
+        val title = findString(objs, "title", "heading")
+        val subtitle = findString(objs, "subtitle")
+        val rawBody = findString(objs, "body", "message", "text")
+        // 对齐官方 PushNotificationsService.c：subtitle 与 body 同时存在时合并保留，避免丢失副标题信息
+        val body = listOfNotNull(subtitle, rawBody)
+            .distinct()
+            .joinToString("\n")
+            .takeIf { it.isNotBlank() }
+        val combinedText = listOfNotNull(title, body).joinToString("\n")
+
+        val browser = findString(objs, "browser", "browser_name", "browserName", "client", "client_name")
+        val os = findString(objs, "os", "os_name", "osName", "operating_system", "operatingSystem", "platform")
+        val deviceRaw = findString(objs, "device_name", "deviceName", "device_model", "deviceModel", "device", "user_agent", "userAgent")
+        val structuredDevice = listOfNotNull(browser, os).distinct().joinToString(" · ").ifBlank { deviceRaw }
+        val device = structuredDevice?.takeIf { it.isNotBlank() }
+            ?: deviceInTextRegex.find(combinedText)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+
+        val structuredIp = findString(objs, "ip", "ip_address", "ipAddress", "client_ip", "clientIp", "actor_ip", "actorIp", "remote_ip", "remoteIp")
+        val ip = structuredIp
+            ?: ipv4Regex.find(combinedText)?.value
+            ?: ipv6Regex.find(combinedText)?.value
+
+        val directLoc = findString(objs, "approximate_location", "approximateLocation", "geo_location", "geoLocation", "location")
+        val city = findString(objs, "city")
+        val region = findString(objs, "region", "state", "province")
+        val country = findString(objs, "country", "country_name", "countryName")
+        val partsLoc = listOfNotNull(city, region, country).distinct().joinToString(", ").ifBlank { null }
+        val location = directLoc ?: partsLoc
+            ?: (nearLocationRegex.find(combinedText) ?: inLocationRegex.find(combinedText))
+                ?.groupValues?.getOrNull(1)?.trim()?.trimEnd('.', ',', ';')?.takeIf { it.isNotEmpty() }
+
+        val timeMs = findTimestampMs(objs, "created_at", "createdAt", "requested_at", "requestedAt", "sent_at", "sentAt", "timestamp")
+            ?: sentAtMs?.takeIf { it in 1_000_000_000_000L..9_999_999_999_999L }
+            ?: fallbackNowMs
+
+        return MobileApprovalRequestContext(
+            receivedAtMs = timeMs,
+            pushReceived = true,
+            pushTitle = title,
+            pushBody = body,
+            device = device,
+            ip = ip,
+            location = location,
+            payloadKeys = notification.keys.sorted(),
+        )
+    }
 }
 
 /** Authenticated FCM MCS connection, independent of Google Play services and the official APK. */
@@ -87,7 +200,10 @@ internal class MobileApprovalPush(private val credentials: JsonObject, private v
     @Volatile private var socket: Socket? = null
     fun close() { runCatching { socket?.close() } }
 
-    suspend fun listen(onConnected: suspend (Boolean) -> Unit, onAuthRequest: suspend (Int, String?) -> Unit) = withContext(Dispatchers.IO) {
+    suspend fun listen(
+        onConnected: suspend (Boolean) -> Unit,
+        onAuthRequest: suspend (Int, String?, MobileApprovalRequestContext) -> Unit,
+    ) = withContext(Dispatchers.IO) {
         // 配置了代理时让推送长连接也走代理，否则 SOCKS/HTTP 模式下此 Socket 会绕过代理直连失败
         val proxy = AppNetwork.config.takeIf { it.mode != ProxyMode.System }?.proxy()
         val raw = proxy?.let { Socket(it) } ?: Socket()
@@ -144,7 +260,9 @@ internal class MobileApprovalPush(private val credentials: JsonObject, private v
                     val notification = runCatching { MobilePushCodec.decrypt(encoded, credentials) }.getOrNull() ?: continue
                     if (notification["type"]?.jsonPrimitive?.content != "mobile_device_auth") continue
                     val requestId = notification["thread_id"]?.jsonPrimitive?.content?.toIntOrNull() ?: continue
-                    onAuthRequest(requestId, text(9))
+                    val sentAtMs = MobilePushCodec.decodeVarint(fields[23]?.firstOrNull())
+                    val authContext = MobilePushCodec.parseAuthContext(notification, sentAtMs = sentAtMs)
+                    onAuthRequest(requestId, text(9), authContext)
                 }
             }
         } finally {

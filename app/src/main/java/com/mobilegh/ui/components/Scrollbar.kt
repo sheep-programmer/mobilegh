@@ -679,6 +679,13 @@ fun Modifier.horizontalScrollWithBar(
     persistent: Boolean = true,
 ): Modifier = horizontalScrollbar(state, persistent).horizontalScroll(state, flingBehavior = rememberDampedFlingBehavior())
 
+/**
+ * 当前所在列表是否正在滑动的零重组读取入口：
+ * 通过 lambda 仅在协程（如翻译防抖、滚动稳态提交）中读取 `state.isScrollInProgress`，
+ * 避免在组合阶段读取导致起滑/停滑触发全树重组。
+ */
+internal val LocalListScrolling = androidx.compose.runtime.staticCompositionLocalOf<() -> Boolean> { { false } }
+
 /** 带右侧滚动条的 LazyColumn，参数与 LazyColumn 一致，默认启用指数阻尼惯性渐停 */
 @Composable
 fun ScrollbarLazyColumn(
@@ -696,23 +703,26 @@ fun ScrollbarLazyColumn(
     onDragStateChange: ((ScrollbarDragState) -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
-    LazyColumn(
-        modifier = if (!userScrollEnabled) modifier else modifier.lazyScrollbar(
+    val isScrolling = remember(state) { { state.isScrollInProgress } }
+    androidx.compose.runtime.CompositionLocalProvider(LocalListScrolling provides isScrolling) {
+        LazyColumn(
+            modifier = if (!userScrollEnabled) modifier else modifier.lazyScrollbar(
+                state = state,
+                sectionNodes = sectionNodes,
+                showSectionNodes = showSectionNodes,
+                activeSectionIndex = activeSectionIndex,
+                onDragStateChange = onDragStateChange,
+            ),
             state = state,
-            sectionNodes = sectionNodes,
-            showSectionNodes = showSectionNodes,
-            activeSectionIndex = activeSectionIndex,
-            onDragStateChange = onDragStateChange,
-        ),
-        state = state,
-        contentPadding = contentPadding,
-        reverseLayout = reverseLayout,
-        verticalArrangement = verticalArrangement,
-        horizontalAlignment = horizontalAlignment,
-        flingBehavior = flingBehavior,
-        userScrollEnabled = userScrollEnabled,
-        content = content,
-    )
+            contentPadding = contentPadding,
+            reverseLayout = reverseLayout,
+            verticalArrangement = verticalArrangement,
+            horizontalAlignment = horizontalAlignment,
+            flingBehavior = flingBehavior,
+            userScrollEnabled = userScrollEnabled,
+            content = content,
+        )
+    }
 }
 
 /**

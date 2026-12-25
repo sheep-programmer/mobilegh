@@ -22,6 +22,33 @@ class RepoInsightsParityTest {
         assertEquals(1, sbomPackages(SbomDocument(packages = listOf(a, a))).size)
     }
 
+    @Test fun sbomParsesGithubSpdxEnvelopeAndExternalRefPurl() {
+        val body = """
+            {
+              "sbom": {
+                "spdxVersion": "SPDX-2.3",
+                "packages": [
+                  {
+                    "name": "github.com/cli/go-gh/v2",
+                    "versionInfo": "v2.13.0",
+                    "licenseConcluded": "MIT",
+                    "externalRefs": [
+                      {"referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": "pkg:golang/github.com/cli/go-gh/v2@v2.13.0"}
+                    ]
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val parsed = parseSbomResponse(body)
+        assertEquals("SPDX-2.3", parsed.spdxVersion)
+        assertEquals(1, parsed.packages.size)
+        assertEquals("github.com/cli/go-gh/v2", parsed.packages.single().name)
+        assertEquals("v2.13.0", parsed.packages.single().versionInfo)
+        assertEquals("MIT", parsed.packages.single().licenseConcluded)
+        assertEquals("pkg:golang/github.com/cli/go-gh/v2@v2.13.0", parsed.packages.single().purl)
+    }
+
     @Test fun everyInsightCacheModelRoundTrips() {
         Api.plain.decodeFromString<CodeFrequencyWeek>(Api.plain.encodeToString(CodeFrequencyWeek(1, 2, -3)))
         Api.plain.decodeFromString<CodeFrequencySummary>(Api.plain.encodeToString(CodeFrequencySummary(listOf(CodeFrequencyWeek(1, 2, 3)))))

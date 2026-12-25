@@ -47,7 +47,7 @@ Captured with MobileGH v0.41.7 on an Android emulator using sample accounts and 
 
 ## Download and sign in
 
-Requires **Android 8.0 (API 26) or later**. The current version is **v0.43.0**. See the latest release for APKs and checksums. [Release notes](docs/RELEASE_v0.43.0.md)
+Requires **Android 8.0 (API 26) or later**. The current version is **v0.44.0**. See the latest release for APKs and checksums. [Release notes](docs/RELEASE_v0.44.0.md)
 
 | Device | APK |
 | --- | --- |
@@ -71,11 +71,11 @@ Each release includes `SHA256SUMS.txt`. Sign in with GitHub authorization or a p
 | Accounts and security | Switch between accounts with separate OAuth and web sessions. Use app lock, on-device TOTP, notification schedules, and diagnostic log and crash report exports. |
 | Reading, mirrors and updates | Choose English or Chinese, use dark mode and an optional floating bottom bar, or read on a tablet or foldable. Configure mirrors independently for files and downloads, filter release assets, extract APKs from Actions artifacts, and resume interrupted downloads. |
 
-### Offline translation
+### Translation
 
-Translation is off by default. Enable it under **Settings → Appearance & language → Reading**. The app prompts you to download and install the optional component, then downloads the Chinese–English model. The switch turns on after the model passes integrity checks and a translation test in both directions. Other languages can be downloaded on demand.
+Native translation works out of the box with no extra components or model downloads. Global translation and the floating translation ball are off by default: tap the top-right translate button inside any repository to enable bilingual or translated-only view and open the quick menu immediately, or tap the button outside repositories to open **Translation** settings.
 
-Use the page’s **⋯** menu to switch between the translation and the original. Translation runs on the device, with results cached in memory for the current session. The component and downloaded language models are stored separately from the main APK.
+Select any text to translate it inline. Configure engines (Auto Bing/Google failover, Bing, Google, or a custom OpenAI-compatible AI endpoint), the optional draggable floating translation ball, and display preferences under **Settings → Translation**.
 
 ### Downloads and updates
 
@@ -85,16 +85,16 @@ In-app updates use a dedicated update UI distinct from regular file downloads an
 
 ## Build and contribute
 
-Use JDK 17 or later and Android SDK 36. The repository contains `app` (Kotlin, Compose UI, and GitHub APIs) and `translation-plugin` (the separately installable offline translation component).
+Use JDK 17 or later and Android SDK 36. The repository contains the Android `app` module (Kotlin, Compose UI, and GitHub APIs).
 
 ```bash
 ./gradlew :app:assembleDebug
 ./gradlew :app:testDebugUnitTest
 ./gradlew :app:connectedDebugAndroidTest
-./gradlew :app:assembleRelease :translation-plugin:assembleRelease
+./gradlew :app:assembleRelease
 ```
 
-When preparing a release, attach `translation-plugin/build/outputs/apk/release/translation-plugin-release.apk` to the same GitHub Release as `mobilegh-offline-translation.apk`. Sign both APKs with the same certificate. The component asset must have a SHA-256 digest in GitHub Release metadata. Release signing reads local `keystore.properties` or the `MOBILEGH_*` signing environment variables. With no release key configured, the build uses debug signing.
+Release signing reads local `keystore.properties` or the `MOBILEGH_*` signing environment variables. With no release key configured, the build uses debug signing.
 
 Use `tools/readme_screenshots.sh` on a dedicated emulator to run the Chinese and English screenshot suite. Include the app version, Android version, reproduction steps, and screenshots when reporting a problem.
 
@@ -104,4 +104,4 @@ Use `tools/readme_screenshots.sh` on a dedicated emulator to run the Chinese and
 
 MobileGH’s original code is licensed under the **GNU Lesser General Public License v3.0 or later (`LGPL-3.0-or-later`)**. Redistribution of a modified version carries the license’s source and notice obligations. The LGPL’s additional permissions and conditions apply when linking with other code. [LGPL text](LICENSE) | [Underlying GPL v3 terms](COPYING)
 
-Third-party code, dependencies, and assets retain their own licenses or terms, including Google ML Kit in the optional translation component. [Bundled web assets and third-party notices](app/src/main/assets/web/THIRD_PARTY_LICENSES.txt)
+Third-party code, dependencies, and assets retain their own licenses or terms. [Bundled web assets and third-party notices](app/src/main/assets/web/THIRD_PARTY_LICENSES.txt)

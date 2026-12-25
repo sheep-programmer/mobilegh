@@ -3,8 +3,11 @@ package com.mobilegh.ui.components
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
@@ -173,10 +176,15 @@ fun MdText(
     linkLongPress: Boolean = true,
     inlineContent: Map<String, InlineTextContent> = emptyMap(),
     trailingInlineId: String? = null,
+    translatable: Boolean = true,
 ) {
+    val (mode, translated) = rememberInlineTranslation(text, enabled = translatable)
+    val displayText = if (mode == com.mobilegh.data.TranslationDisplayMode.Translated && !translated.isNullOrBlank()) {
+        translated
+    } else text
     val g = Gh.c
-    val annotated = remember(text, g, trailingInlineId) {
-        val base = mdInline(limitCombiningMarks(text), g)
+    val annotated = remember(displayText, g, trailingInlineId) {
+        val base = mdInline(limitCombiningMarks(displayText), g)
         if (trailingInlineId != null) {
             buildAnnotatedString {
                 append(base)
@@ -208,11 +216,24 @@ fun MdText(
             } while (event.changes.any { it.pressed })
         }
     }
-    Text(
-        annotated,
-        modifier.then(linkModifier),
-        color = color, fontSize = fontSize, fontWeight = fontWeight, maxLines = maxLines, overflow = TextOverflow.Ellipsis, lineHeight = lineHeight,
-        inlineContent = inlineContent,
-        onTextLayout = if (layoutRef == null) ({}) else layoutRef::set,
-    )
+    if (mode == com.mobilegh.data.TranslationDisplayMode.Bilingual && !translated.isNullOrBlank()) {
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                annotated,
+                linkModifier,
+                color = color, fontSize = fontSize, fontWeight = fontWeight, maxLines = maxLines, overflow = TextOverflow.Ellipsis, lineHeight = lineHeight,
+                inlineContent = inlineContent,
+                onTextLayout = if (layoutRef == null) ({}) else layoutRef::set,
+            )
+            BilingualInlineLine(translated, fontSize, lineHeight, maxLines)
+        }
+    } else {
+        Text(
+            annotated,
+            modifier.then(linkModifier),
+            color = color, fontSize = fontSize, fontWeight = fontWeight, maxLines = maxLines, overflow = TextOverflow.Ellipsis, lineHeight = lineHeight,
+            inlineContent = inlineContent,
+            onTextLayout = if (layoutRef == null) ({}) else layoutRef::set,
+        )
+    }
 }

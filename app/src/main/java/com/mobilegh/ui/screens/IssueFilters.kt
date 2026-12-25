@@ -43,6 +43,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -738,13 +739,30 @@ fun rememberIssueQuery(initial: IssueQuery): MutableState<IssueQuery> =
 fun SaveSearchDialog(query: IssueQuery, defaultName: String, onDismiss: () -> Unit) {
     val g = Gh.c
     val ctx = rememberCtx()
+    val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf(defaultName.take(HomeLayout.MAX_NAME)) }
     var icon by remember { mutableStateOf(if (query.pulls) "pr" else "issue") }
-    val valid = name.isNotBlank() && name.trim().length <= HomeLayout.MAX_NAME
+    var saving by remember { mutableStateOf(false) }
+    val valid = name.isNotBlank() && name.trim().length <= HomeLayout.MAX_NAME && !saving
     GhDialog(tr("保存到首页"), onDismiss, confirm = tr("保存"), confirmEnabled = valid, onConfirm = {
-        runCatching { HomePrefs.addSearch(name, icon, query) ?: error(tr("请先登录")) }
-            .onSuccess { ctx.toast(tr("已添加到首页「我的工作」")); onDismiss() }
-            .onFailure { ctx.toast(it.message ?: tr("保存失败")) }
+        if (!valid) return@GhDialog
+        saving = true
+        scope.launch {
+            try {
+                val res = com.mobilegh.data.OfficialDashboard.addSearch(name, icon, query)
+                ctx.toast(
+                    if (res.syncedToCloud) tr("已添加到首页「我的工作」并同步到 GitHub")
+                    else tr("已添加到首页「我的工作」"),
+                )
+                onDismiss()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                ctx.toast(e.message ?: tr("保存失败"))
+            } finally {
+                saving = false
+            }
+        }
     }) {
         Column {
             GhField(name, { name = it.take(HomeLayout.MAX_NAME + 8) }, tr("名称"))

@@ -61,7 +61,12 @@ internal fun MarkdownFilePreview(
         }
     } else null
 
-    DocumentTranslationContent(document.parsed, allowed = true) { header, translate ->
+    DocumentTranslationContent(
+        parsed = document.parsed,
+        allowed = true,
+        renderedBlocks = document.renderedBlocks,
+        chunked = document.isChunked,
+    ) { header, translate ->
         ScrollbarLazyColumn(modifier.fillMaxSize().readmeZoomViewport(zoom, panOnDown = false), state = zoom.list) {
             itemsIndexed(chunks, key = { index, _ -> "$positionKey:$index" }) { index, blocks ->
                 val inset = if (index == 0) 12.dp else 0.dp

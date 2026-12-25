@@ -24,6 +24,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -55,10 +56,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.mobilegh.R
+import com.mobilegh.data.CloudFavoritesSupport
 import com.mobilegh.data.FavoriteRepo
 import com.mobilegh.data.GitHub
 import com.mobilegh.data.HomeLayout
 import com.mobilegh.data.HomePrefs
+import com.mobilegh.data.OfficialFavorites
 import com.mobilegh.data.RepoWrite
 import com.mobilegh.data.Session
 import com.mobilegh.i18n.tr
@@ -92,8 +95,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * 添加首页收藏（对应官方 App 首页的 Favorites → Add favorites）：
- * 不输入时列出 GitHub 官方置顶仓库、自己的仓库和 Star 的仓库，输入关键词后搜索全部仓库；点一行加入或移出收藏。
+ * 添加首页收藏（对应官方 App 首页的 Favorites → Add favorites，与个人主页置顶仓库分开管理）：
+ * 不输入时列出自己的仓库和 Star 的仓库，输入关键词后搜索全部仓库；点一行加入或移出收藏。
  */
 @Composable
 fun AddFavoritesScreen() {
@@ -106,46 +109,70 @@ fun AddFavoritesScreen() {
         delay(400)
         query = input.trim()
     }
-    // 收藏变化时刷新勾选状态
-    var version by rememberSaveable { mutableIntStateOf(0) }
-    val layout = remember(version) { HomePrefs.layout() }
+    val layout = HomePrefs.layout()
+    val cloudState by OfficialFavorites.state.collectAsState()
     val login = Session.login.orEmpty()
-    val pinned = rememberBrowseLoader("fav-pinned", RepoWrite.SOCIAL, "pinned:$login") { if (login.isBlank()) emptyList() else GitHub.pinned(login) }
+    LaunchedEffect(login) {
+        if (login.isNotBlank()) OfficialFavorites.syncFromCloud(force = false)
+    }
     val mine = rememberBrowseLoader("fav-mine", RepoWrite.REPOS) { GitHub.myRepos("owner,collaborator,organization_member", "pushed", "all", 1, it) }
     val starred = rememberBrowseLoader("fav-starred", RepoWrite.STARS) { GitHub.starred(Session.login, 1, it) }
     val searchText = query
     val search = rememberBrowseLoader("fav-search:$searchText", RepoWrite.REPOS) { force ->
         if (searchText.isBlank()) emptyList() else GitHub.searchRepos(searchText, null, 1, force).items
     }
+    var busyKey by remember { mutableStateOf<String?>(null) }
 
-    fun toggle(owner: String, name: String, fullName: String) {
-        if (!layout.isFavorite(owner, name) && layout.favorites.size >= HomeLayout.MAX_FAVORITES) {
+    fun toggle(owner: String, name: String, fullName: String, nodeId: String? = null) {
+        if (busyKey != null) return
+        val cur = HomePrefs.layout()
+        if (!cur.isFavorite(owner, name) && cur.favorites.size >= HomeLayout.MAX_FAVORITES) {
             ctx.toast(trf("最多收藏 {0} 个仓库", HomeLayout.MAX_FAVORITES))
             return
         }
-        val added = HomePrefs.toggleFavorite(owner, name)
-        version++
-        ctx.toast(if (added) trf("已加入收藏：{0}", fullName) else trf("已移出收藏：{0}", fullName))
+        busyKey = fullName
+        scope.launch {
+            try {
+                val res = OfficialFavorites.toggle(owner, name, nodeId)
+                ctx.toast(
+                    when {
+                        res.added && res.syncedToCloud -> trf("已加入收藏并同步：{0}", fullName)
+                        res.added -> trf("已加入收藏：{0}", fullName)
+                        res.syncedToCloud -> trf("已移出收藏并同步：{0}", fullName)
+                        else -> trf("已移出收藏：{0}", fullName)
+                    },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                ctx.toast(trf("操作失败：{0}", e.friendly()))
+            } finally {
+                busyKey = null
+            }
+        }
     }
 
-    fun syncAllPinned() {
-        val pins = pinned.data.orEmpty()
-        if (pins.isEmpty()) {
-            ctx.toast(tr("GitHub 暂无置顶仓库"))
-            return
-        }
-        HomePrefs.syncWithPinned(pins, merge = true)
-        version++
-        ctx.toast(trf("已同步 {0} 个 GitHub 置顶仓库", pins.size))
+    val syncLabel = when {
+        cloudState.syncing -> tr("同步官方收藏中…")
+        cloudState.support == CloudFavoritesSupport.Supported -> trf("已收藏 {0} 个仓库 · 与官方同步", layout.favorites.size)
+        else -> trf("已收藏 {0} 个仓库", layout.favorites.size)
     }
 
     Page(
         tr("添加收藏"),
-        subtitle = trf("已收藏 {0} 个仓库", layout.favorites.size),
+        subtitle = syncLabel,
         actions = {
-            if (pinned.data.orEmpty().isNotEmpty()) {
-                OcButton(R.drawable.oc_sync, { syncAllPinned() }, description = tr("一键同步 GitHub 置顶"))
-            }
+            OcButton(
+                R.drawable.oc_sync,
+                {
+                    scope.launch {
+                        val res = OfficialFavorites.syncFromCloud(force = true)
+                        ctx.toast(res.lastError ?: tr("已与 GitHub 官方收藏同步"))
+                    }
+                },
+                enabled = !cloudState.syncing,
+                description = tr("同步官方收藏"),
+            )
         },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
@@ -166,33 +193,10 @@ fun AddFavoritesScreen() {
                                 isOrg = repo.owner.type == "Organization",
                                 description = repo.description,
                                 favorite = layout.isFavorite(repo.owner.login, repo.name),
-                            ) { toggle(repo.owner.login, repo.name, repo.fullName) }
+                            ) { toggle(repo.owner.login, repo.name, repo.fullName, repo.nodeId) }
                         }
                     }
                 } else {
-                    val pins = pinned.data.orEmpty()
-                    if (pins.isNotEmpty()) {
-                        item {
-                            SectionTitle(
-                                tr("GitHub 置顶仓库"),
-                                trailing = {
-                                    SectionActionChip(tr("一键全部导入"), tooltip = tr("将全部置顶仓库加入收藏夹")) {
-                                        syncAllPinned()
-                                    }
-                                },
-                            )
-                        }
-                        items(pins, key = { "pin:" + it.owner.login + "/" + it.name }) { p ->
-                            FavoriteCandidate(
-                                fullName = "${p.owner.login}/${p.name}",
-                                avatarUrl = "https://avatars.githubusercontent.com/${p.owner.login}",
-                                isOrg = false,
-                                description = p.description,
-                                favorite = layout.isFavorite(p.owner.login, p.name),
-                                badgeText = tr("GitHub 置顶"),
-                            ) { toggle(p.owner.login, p.name, "${p.owner.login}/${p.name}") }
-                        }
-                    }
                     item { SectionTitle(tr("你的仓库")) }
                     mine.data?.let { list ->
                         items(list, key = { "m:" + it.fullName }) { repo ->
@@ -202,7 +206,7 @@ fun AddFavoritesScreen() {
                                 isOrg = repo.owner.type == "Organization",
                                 description = repo.description,
                                 favorite = layout.isFavorite(repo.owner.login, repo.name),
-                            ) { toggle(repo.owner.login, repo.name, repo.fullName) }
+                            ) { toggle(repo.owner.login, repo.name, repo.fullName, repo.nodeId) }
                         }
                     } ?: item { Loading(Modifier.fillMaxWidth().padding(24.dp)) }
                     item { SectionTitle(tr("Star 的仓库")) }
@@ -214,7 +218,7 @@ fun AddFavoritesScreen() {
                                 isOrg = repo.owner.type == "Organization",
                                 description = repo.description,
                                 favorite = layout.isFavorite(repo.owner.login, repo.name),
-                            ) { toggle(repo.owner.login, repo.name, repo.fullName) }
+                            ) { toggle(repo.owner.login, repo.name, repo.fullName, repo.nodeId) }
                         }
                     } ?: item { Loading(Modifier.fillMaxWidth().padding(24.dp)) }
                 }
@@ -230,7 +234,6 @@ private fun FavoriteCandidate(
     isOrg: Boolean = false,
     description: String? = null,
     favorite: Boolean,
-    badgeText: String? = null,
     onToggle: () -> Unit,
 ) {
     val g = Gh.c
@@ -240,18 +243,7 @@ private fun FavoriteCandidate(
     ) {
         Avatar(avatarUrl, 28.dp, square = isOrg)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(fullName, color = g.fg, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                if (badgeText != null) {
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        badgeText,
-                        color = g.attention,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-            }
+            Text(fullName, color = g.fg, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             description?.takeIf { it.isNotBlank() }?.let {
                 Text(it, color = g.fgMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -264,7 +256,7 @@ private fun FavoriteCandidate(
 
 /**
  * 收藏夹列表（「我的工作」里的收藏夹入口）：按收藏顺序列出仓库，长按可上移、下移或移出，
- * 支持与 GitHub 官方置顶仓库双向打通与同步。
+ * 与官方 GitHub App Favorites（dashboardPinnedItems）双向同步，独立于个人主页置顶仓库。
  */
 @Composable
 fun FavoritesScreen(initialOrganize: Boolean = false) {
@@ -273,35 +265,62 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val layout = HomePrefs.layout()
+    val cloudState by OfficialFavorites.state.collectAsState()
     val login = Session.login.orEmpty()
     var organizing by rememberSaveable(initialOrganize) { mutableStateOf(initialOrganize) }
-    var syncingPinned by remember { mutableStateOf(false) }
+    var busySync by remember { mutableStateOf(false) }
 
-    fun syncPinned() {
-        if (syncingPinned || login.isBlank()) return
-        syncingPinned = true
+    LaunchedEffect(login) {
+        if (login.isNotBlank()) OfficialFavorites.syncFromCloud(force = false)
+    }
+
+    fun syncCloud() {
+        if (busySync || cloudState.syncing || login.isBlank()) return
+        busySync = true
         scope.launch {
             try {
-                val pins = GitHub.pinned(login)
-                if (pins.isNotEmpty()) {
-                    HomePrefs.syncWithPinned(pins, merge = true)
-                    snackbar.showSnackbar(trf("已同步 {0} 个 GitHub 置顶仓库", pins.size))
-                } else {
-                    snackbar.showSnackbar(tr("GitHub 暂无置顶仓库"))
+                val res = OfficialFavorites.syncFromCloud(force = true)
+                when {
+                    res.lastError != null -> snackbar.showSnackbar(trf("同步失败：{0}", res.lastError))
+                    res.support == CloudFavoritesSupport.Unavailable -> snackbar.showSnackbar(tr("当前授权方式不支持官方云端收藏同步，已使用本机列表"))
+                    res.items.isNotEmpty() -> snackbar.showSnackbar(trf("已与官方同步 {0} 个收藏仓库", res.items.size))
+                    else -> snackbar.showSnackbar(tr("已同步：官方云端当前暂无收藏仓库"))
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 snackbar.showSnackbar(trf("同步失败：{0}", e.friendly()))
             } finally {
-                syncingPinned = false
+                busySync = false
             }
         }
     }
 
+    fun persistMove(from: Int, to: Int) {
+        scope.launch {
+            runCatching { OfficialFavorites.move(from, to) }
+                .onFailure { snackbar.showSnackbar(trf("同步排序失败：{0}", it.friendly())) }
+        }
+    }
+
+    fun persistMoveBy(index: Int, delta: Int) {
+        scope.launch {
+            runCatching { OfficialFavorites.moveBy(index, delta) }
+                .onFailure { snackbar.showSnackbar(trf("同步排序失败：{0}", it.friendly())) }
+        }
+    }
+
+    val isSyncing = busySync || cloudState.syncing
+    val subtitle = when {
+        isSyncing -> tr("正在同步官方收藏…")
+        cloudState.support == CloudFavoritesSupport.Supported -> trf("共 {0} 个仓库 · 已与官方同步", layout.favorites.size)
+        cloudState.support == CloudFavoritesSupport.Unavailable -> trf("共 {0} 个仓库 · 仅本机保存", layout.favorites.size)
+        else -> trf("共 {0} 个仓库", layout.favorites.size)
+    }
+
     Page(
         if (organizing) tr("整理收藏") else tr("收藏夹"),
-        subtitle = trf("共 {0} 个仓库", layout.favorites.size),
+        subtitle = subtitle,
         snackbar = snackbar,
         actions = {
             if (layout.favorites.isNotEmpty()) {
@@ -309,8 +328,8 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
             }
             MoreMenu(
                 listOf(
-                    MenuAction(tr("同步 GitHub 置顶"), icon = R.drawable.oc_sync, enabled = !syncingPinned) { syncPinned() },
-                    MenuAction(tr("添加收藏")) { nav.push(Screen.AddFavorites) },
+                    MenuAction(tr("同步官方收藏"), icon = R.drawable.oc_sync, enabled = !isSyncing) { syncCloud() },
+                    MenuAction(tr("添加收藏"), icon = R.drawable.oc_plus) { nav.push(Screen.AddFavorites) },
                 ),
             )
         },
@@ -327,15 +346,15 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
                     Text(tr("还没有收藏的仓库"), color = g.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        tr("把常用仓库加入收藏，打开 App 就能一键进入。你可以直接同步 GitHub 官方置顶，也可以手动添加。"),
+                        tr("把常用仓库加入收藏，打开 App 就能一键进入，并自动与官方 GitHub App 的 Favorites 实时同步。"),
                         color = g.fgMuted,
                         fontSize = 13.sp,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(18.dp))
                     ButtonRowAdaptive(spacing = 10.dp) {
-                        GhButton(tr("同步 GitHub 置顶"), icon = R.drawable.oc_sync, primary = true, enabled = !syncingPinned) {
-                            syncPinned()
+                        GhButton(tr("同步官方收藏"), icon = R.drawable.oc_sync, primary = true, enabled = !isSyncing) {
+                            syncCloud()
                         }
                         GhButton(tr("手动添加"), icon = R.drawable.oc_plus) { nav.push(Screen.AddFavorites) }
                     }
@@ -349,7 +368,7 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
                             FreeDraggableFavoritesList(
                                 favorites = layout.favorites,
                                 reorderScroll = reorderScroll,
-                                onMove = { from, to -> HomePrefs.moveFavoriteTo(from, to) },
+                                onMove = { from, to -> persistMove(from, to) },
                                 onRemove = { index, repo -> removeFavoriteWithUndo(scope, snackbar, index, repo) },
                                 modifier = Modifier.padding(horizontal = 16.dp),
                             )
@@ -365,7 +384,7 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
                                     HomeFavoriteRow(
                                         f, canUp = i > 0, canDown = i < layout.favorites.lastIndex,
                                         onOpen = { nav.push(Screen.Repo(f.owner, f.name)) },
-                                        onMove = { d -> HomePrefs.moveFavorite(i, d) },
+                                        onMove = { d -> persistMoveBy(i, d) },
                                         onRemove = { removeFavoriteWithUndo(scope, snackbar, i, f) },
                                     )
                                 }
@@ -378,7 +397,7 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
                             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            SectionActionChip(tr("同步 GitHub 置顶"), enabled = !syncingPinned) { syncPinned() }
+                            SectionActionChip(tr("同步官方收藏"), enabled = !isSyncing) { syncCloud() }
                             SectionActionChip(tr("添加更多收藏")) { nav.push(Screen.AddFavorites) }
                         }
                     }

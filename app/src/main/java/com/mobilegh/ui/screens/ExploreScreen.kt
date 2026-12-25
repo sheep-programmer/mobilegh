@@ -80,9 +80,9 @@ fun ExploreScreen() {
 
     com.mobilegh.nav.OnTabReselect(Tab.Explore) {
         if (selectedTab == 0) {
-            activityState.animateScrollToItem(0)
+            activityState.fastScrollToTop()
         } else {
-            feedState.animateScrollToItem(0)
+            feedState.fastScrollToTop()
         }
     }
 
@@ -572,140 +572,15 @@ private fun DiscoverEntryRow(
     }
 }
 
-/** 活动动态卡片描述数据 */
-private data class ExploreCardDesc(
-    val actorAction: String,
-    val badgeIcon: Int,
-    val badgeColor: Color,
-    val title: String,
-    val body: String?,
-    val actionLabel: String,
-    val target: Screen,
-)
-
-/** 构造与官方 GitHub App 一致的活动卡片内容 */
-private fun buildExploreCard(e: Event, o: String, r: String, colors: GhColors): ExploreCardDesc {
-    val p = e.payload
-    val repo = Screen.Repo(o, r)
-    return when (e.type) {
-        "ReleaseEvent" -> {
-            val rel = p.obj("release")
-            val tag = rel.str("tag_name")
-            val name = rel.str("name")?.takeIf { it.isNotBlank() } ?: tag ?: "$o/$r"
-            ExploreCardDesc(
-                actorAction = tr("发布了一个版本"),
-                badgeIcon = R.drawable.oc_tag,
-                badgeColor = colors.success,
-                title = name,
-                body = rel.str("body"),
-                actionLabel = tr("查看发布详情"),
-                target = Screen.Releases(o, r, tag = tag),
-            )
-        }
-        "PullRequestEvent" -> {
-            val pr = p.obj("pull_request")
-            val merged = pr.str("merged") == "true"
-            val act = if (merged) tr("合并了 PR") else if (p.str("action") == "opened") tr("发起了 PR") else tr("更新了 PR")
-            val n = p.int("number") ?: pr.int("number") ?: 0
-            ExploreCardDesc(
-                actorAction = act,
-                badgeIcon = R.drawable.oc_git_pull_request,
-                badgeColor = if (merged) colors.done else colors.accent,
-                title = pr.str("title") ?: trf("PR #{0}", n),
-                body = pr.str("body"),
-                actionLabel = tr("查看 PR"),
-                target = Screen.IssueDetail(o, r, n, true),
-            )
-        }
-        "IssuesEvent" -> {
-            val issue = p.obj("issue")
-            val closed = p.str("action") == "closed"
-            val act = if (closed) tr("关闭了 Issue") else if (p.str("action") == "opened") tr("发起了 Issue") else tr("更新了 Issue")
-            val n = issue.int("number") ?: 0
-            ExploreCardDesc(
-                actorAction = act,
-                badgeIcon = if (closed) R.drawable.oc_issue_closed else R.drawable.oc_issue_opened,
-                badgeColor = if (closed) colors.done else colors.success,
-                title = issue.str("title") ?: trf("Issue #{0}", n),
-                body = issue.str("body"),
-                actionLabel = tr("查看 Issue"),
-                target = Screen.IssueDetail(o, r, n, false),
-            )
-        }
-        "WatchEvent" -> {
-            ExploreCardDesc(
-                actorAction = tr("Star 了仓库"),
-                badgeIcon = R.drawable.oc_star_fill,
-                badgeColor = colors.star,
-                title = "$o / $r",
-                body = tr("已将此项目加入关注收藏"),
-                actionLabel = tr("查看仓库"),
-                target = repo,
-            )
-        }
-        "ForkEvent" -> {
-            val forkee = p.obj("forkee").str("full_name") ?: "$o/$r"
-            val fo = forkee.substringBefore('/')
-            val fn = forkee.substringAfter('/')
-            ExploreCardDesc(
-                actorAction = tr("Fork 了仓库"),
-                badgeIcon = R.drawable.oc_repo_forked,
-                badgeColor = colors.accent,
-                title = forkee,
-                body = p.obj("forkee").str("description") ?: trf("从 {0} fork 该仓库", "$o/$r"),
-                actionLabel = tr("查看 Fork 仓库"),
-                target = Screen.Repo(fo, fn),
-            )
-        }
-        "CreateEvent" -> {
-            val t = p.str("ref_type")
-            val act = if (t == "repository") tr("创建了仓库") else if (t == "tag") trf("创建了标签 {0}", p.str("ref") ?: "") else trf("创建了分支 {0}", p.str("ref") ?: "")
-            val icon = if (t == "tag") R.drawable.oc_tag else if (t == "repository") R.drawable.oc_repo else R.drawable.oc_git_branch
-            ExploreCardDesc(
-                actorAction = act,
-                badgeIcon = icon,
-                badgeColor = colors.accent,
-                title = if (t == "repository") "$o / $r" else trf("{0} 分支", p.str("ref") ?: ""),
-                body = p.str("description"),
-                actionLabel = tr("查看仓库"),
-                target = repo,
-            )
-        }
-        "PushEvent" -> {
-            val branch = p.str("ref")?.removePrefix("refs/heads/") ?: "main"
-            val commits = (p["commits"] as? JsonArray)?.mapNotNull { it.str("message")?.lineSequence()?.firstOrNull() }
-            val size = p.int("size") ?: commits?.size ?: 1
-            ExploreCardDesc(
-                actorAction = trf("推送了 {0} 个提交到 {1}", size, branch),
-                badgeIcon = R.drawable.oc_repo_push,
-                badgeColor = colors.accent,
-                title = commits?.firstOrNull() ?: trf("向 {0} 推送提交", branch),
-                body = commits?.drop(1)?.take(3)?.joinToString("\n"),
-                actionLabel = tr("查看提交"),
-                target = pushEventTarget(o, r, branch, p),
-            )
-        }
-        else -> {
-            ExploreCardDesc(
-                actorAction = e.type?.removeSuffix("Event") ?: tr("动态"),
-                badgeIcon = R.drawable.oc_pulse,
-                badgeColor = colors.fgMuted,
-                title = "$o / $r",
-                body = null,
-                actionLabel = tr("查看仓库"),
-                target = repo,
-            )
-        }
-    }
-}
-
-/** 类似官方 GitHub App 的精美活动卡片 */
+/** 类似官方 GitHub App 的精美活动卡片（统一使用 describeEvent，支持全量事件详情与直达跳转） */
 @Composable
 internal fun ExploreActivityCard(e: Event) {
     val nav = LocalNav.current
     val g = Gh.c
     val (o, r) = remember(e.repo.name) { e.repo.name.substringBefore('/') to e.repo.name.substringAfter('/', "") }
-    val card = remember(e, g, I18n.isEnglish) { buildExploreCard(e, o, r, g) }
+    val repo = remember(o, r) { Screen.Repo(o, r) }
+    val desc = remember(e, I18n.isEnglish) { describeEvent(e, repo) }
+    val badgeColor = eventToneColor(desc.tone, g)
     val (repoDesc, repoOwnerAvatar) = rememberRepoMeta(o, r)
     val repoAvatarUrl = remember(e.actor, o, repoOwnerAvatar) {
         repoOwnerAvatar?.takeIf { it.isNotBlank() }
@@ -735,10 +610,10 @@ internal fun ExploreActivityCard(e: Event) {
                         .background(g.canvas)
                         .padding(1.dp)
                         .clip(CircleShape)
-                        .background(card.badgeColor),
+                        .background(badgeColor),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Oc(card.badgeIcon, g.canvas, 9.dp)
+                    Oc(desc.icon, g.canvas, 9.dp)
                 }
             }
             Spacer(Modifier.width(10.dp))
@@ -748,11 +623,11 @@ internal fun ExploreActivityCard(e: Event) {
                         append(e.actor.displayLogin ?: e.actor.login)
                     }
                     withStyle(SpanStyle(color = g.fgMuted)) {
-                        append("  ${card.actorAction}")
+                        append("  ${desc.action}")
                     }
                 },
                 fontSize = 13.sp,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
@@ -764,7 +639,7 @@ internal fun ExploreActivityCard(e: Event) {
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { nav.push(card.target) },
+                .clickable { nav.push(desc.target) },
         ) {
             Column(
                 Modifier
@@ -773,7 +648,7 @@ internal fun ExploreActivityCard(e: Event) {
             ) {
                 // 仓库行（小头像 + owner/repo）
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).clickable { nav.push(Screen.Repo(o, r)) },
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).clickable { nav.push(repo) },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Avatar(repoAvatarUrl, size = 16.dp)
@@ -790,38 +665,51 @@ internal fun ExploreActivityCard(e: Event) {
                 }
                 Spacer(Modifier.height(8.dp))
 
-                // 大标题
-                Text(
-                    card.title,
+                // 对象大标题（评论所属 Issue/PR、删除的分支/标签名、提交首行、讨论标题等）
+                TranslatableText(
+                    desc.title,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = g.fg,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                    translatable = desc.translatableTitle,
                 )
 
-                // 预览正文（保证每个仓库起码简介要有）
-                val displayBody = if (!repoDesc.isNullOrBlank() && (card.body.isNullOrBlank() || e.type == "WatchEvent")) {
-                    repoDesc
-                } else {
-                    card.body
+                // 仅仓库级动态允许回退展示仓库简介；具体操作始终展示事件自身内容
+                val usingRepoDesc = (e.type == "WatchEvent" && !repoDesc.isNullOrBlank()) ||
+                    (desc.detail.isNullOrBlank() && desc.allowRepoDescFallback && !repoDesc.isNullOrBlank())
+                val displayBody = when {
+                    usingRepoDesc -> repoDesc
+                    !desc.detail.isNullOrBlank() -> desc.detail
+                    else -> null
                 }
 
                 if (!displayBody.isNullOrBlank()) {
                     Spacer(Modifier.height(6.dp))
-                    Text(
+                    TranslatableText(
                         displayBody.trim(),
                         fontSize = 13.sp,
                         color = g.fgMuted,
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                         lineHeight = 18.sp,
+                        translatable = usingRepoDesc || desc.translatableDetail,
                     )
+                }
+
+                if (desc.commits.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        desc.commits.forEach { commit ->
+                            EventCommit(repo, commit) { nav.push(desc.target) }
+                        }
+                    }
                 }
 
                 Spacer(Modifier.height(10.dp))
 
-                SectionActionChip(card.actionLabel) { nav.push(card.target) }
+                SectionActionChip(desc.actionLabel) { nav.push(desc.target) }
             }
         }
     }

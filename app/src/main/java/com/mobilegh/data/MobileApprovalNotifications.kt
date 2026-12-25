@@ -65,14 +65,39 @@ object MobileApprovalNotifications {
         return PendingIntent.getActivity(context, request ?: REQUEST_RC, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
+    private fun formatTime(epochMs: Long): String? {
+        if (epochMs <= 0L) return null
+        return runCatching {
+            java.time.Instant.ofEpochMilli(epochMs)
+                .atZone(java.time.ZoneId.systemDefault())
+                .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"))
+        }.getOrNull()
+    }
+
     fun request(context: Context, device: MobileApprovalDevice, request: MobileApprovalRequest): Boolean {
         channels(context)
         if (!allowed(context)) return false
-        val notification = NotificationCompat.Builder(context, REQUEST_CHANNEL).setSmallIcon(R.drawable.oc_shield_lock)
-            .setContentTitle(tr("GitHub 验证请求")).setContentText(trf("@{0}，点击输入浏览器显示的数字", device.login))
+        val ctx = request.context
+        val timeText = formatTime(request.effectiveTimeMs)
+        val summaryLine = trf("@{0}，点击输入浏览器显示的数字", device.login)
+        val details = buildList {
+            add(summaryLine)
+            timeText?.let { add(trf("时间：{0}", it)) }
+            ctx?.device?.takeIf { it.isNotBlank() }?.let { add(trf("设备：{0}", it)) }
+            ctx?.ip?.takeIf { it.isNotBlank() }?.let { add(trf("IP：{0}", it)) }
+            ctx?.location?.takeIf { it.isNotBlank() }?.let { add(trf("地点：{0}", it)) }
+            ctx?.pushBody?.takeIf { it.isNotBlank() }?.let { add(it) }
+        }
+        val builder = NotificationCompat.Builder(context, REQUEST_CHANNEL).setSmallIcon(R.drawable.oc_shield_lock)
+            .setContentTitle(tr("GitHub 验证请求"))
+            .setContentText(summaryLine)
             .setContentIntent(intent(context, request.id)).setAutoCancel(true).setOnlyAlertOnce(true)
             .setTimeoutAfter(120_000).setPriority(NotificationCompat.PRIORITY_DEFAULT).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setCategory(NotificationCompat.CATEGORY_STATUS).build()
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+        if (details.size > 1) {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(details.joinToString("\n")))
+        }
+        val notification = builder.build()
         @Suppress("MissingPermission")
         return try {
             NotificationManagerCompat.from(context).notify(REQUEST_ID, notification)

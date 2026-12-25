@@ -1,6 +1,13 @@
 package com.mobilegh.ui.screens
 
+import com.mobilegh.data.Api
+import com.mobilegh.data.Pull
+import com.mobilegh.data.PullReviewer
 import com.mobilegh.data.User
+import com.mobilegh.data.collaboratorInvitePayload
+import com.mobilegh.data.parsePullReviewerPage
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -44,5 +51,67 @@ class ThreadPresentationTest {
         assertFalse(showExpiredAuthorization(false, true))
         assertFalse(showExpiredAuthorization(false, false))
         assertTrue(showExpiredAuthorization(true, true))
+    }
+
+    @Test fun reviewerListStateUsesKnownTotalBeforeAllPagesLoad() {
+        val model = reviewerListState(reviewers, totalCount = 2373)
+        assertEquals(3, model.preview.size)
+        assertEquals(2373, model.total)
+        assertEquals(2370, model.remaining)
+    }
+
+    @Test fun pullReviewerPageParsesTotalCountExcludesAuthorAndMergesRequests() {
+        val prJson = Api.plain.parseToJsonElement(
+            """
+            {
+              "author": {"login": "pr-owner"},
+              "latestReviews": {
+                "totalCount": 95,
+                "pageInfo": {"hasNextPage": true, "endCursor": "CUR50"},
+                "nodes": [
+                  {"author": {"login": "pr-owner", "avatarUrl": ""}, "state": "COMMENTED"},
+                  {"author": {"login": "alice", "avatarUrl": "https://a"}, "state": "APPROVED"},
+                  {"author": {"login": "bob", "avatarUrl": "https://b"}, "state": "PENDING"}
+                ]
+              },
+              "reviewRequests": {
+                "totalCount": 2,
+                "nodes": [
+                  {"requestedReviewer": {"login": "alice", "avatarUrl": "https://a"}},
+                  {"requestedReviewer": {"login": "carol", "avatarUrl": "https://c"}}
+                ]
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+        val page = parsePullReviewerPage(prJson, includeRequests = true)
+        assertTrue(page.hasNextPage)
+        assertEquals("CUR50", page.endCursor)
+        // 95 latestReviews - 1 pr-owner + 1 unreviewed request (carol; alice was already in latestReviews)
+        assertEquals(95, page.totalCount)
+        assertEquals(listOf("alice" to null, "carol" to null), page.items.map { it.user.login to it.state })
+    }
+
+    @Test fun mergePullReviewersOverlaysRequestedReviewersWithoutDuplicates() {
+        val pr = Pull(
+            user = User(login = "author"),
+            requestedReviewers = listOf(User(login = "Alice"), User(login = "dave")),
+        )
+        val merged = mergePullReviewers(
+            pr,
+            listOf(
+                PullReviewer(User(login = "alice"), "APPROVED"),
+                PullReviewer(User(login = "bob"), "CHANGES_REQUESTED"),
+            ),
+        )
+        assertEquals(listOf("Alice" to null, "bob" to "CHANGES_REQUESTED", "dave" to null), merged.map { it.first.login to it.second })
+    }
+
+    @Test fun collaboratorPermissionsAndPayloadMatchOwnerType() {
+        assertEquals(emptyList<String>(), collaboratorPermissionsForOwner(isOrganization = false))
+        assertEquals(listOf("pull", "triage", "push", "maintain", "admin"), collaboratorPermissionsForOwner(isOrganization = true))
+        assertNull(collaboratorInvitePayload(null))
+        assertNull(collaboratorInvitePayload("   "))
+        assertEquals("pull", collaboratorInvitePayload("pull")?.get("permission")?.jsonPrimitive?.content)
     }
 }

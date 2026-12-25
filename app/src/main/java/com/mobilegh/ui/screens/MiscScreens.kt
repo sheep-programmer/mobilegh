@@ -195,10 +195,11 @@ private fun AppLockSection() {
 
 /** 设置的页面：先是一张分类清单，每个分类再进入自己的子页，不再把所有选项堆在一个长页面里 */
 private enum class SettingsPage {
-    Home, Appearance, Security, TwoFactor, Network, Quota, Storage, Developer, About;
+    Home, Appearance, Translation, Security, TwoFactor, Network, Quota, Storage, Developer, About;
     val title: String get() = when (this) {
         Home -> tr("设置")
         Appearance -> tr("外观与语言")
+        Translation -> tr("翻译")
         Security -> tr("安全与隐私")
         TwoFactor -> tr("两步验证与数字批准")
         Network -> tr("网络与加速")
@@ -225,11 +226,18 @@ fun SettingsScreen() {
     Page(
         page.title,
         onBack = if (page != SettingsPage.Home) ({ page = SettingsPage.Home }) else null,
+        showTranslateButton = page != SettingsPage.Translation,
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().verticalScrollWithBar()) {
             when (page) {
                 SettingsPage.Home -> SettingsHome(open = { page = it }, onLogout = { confirmOut = true })
-                SettingsPage.Appearance -> AppearanceSettings()
+                SettingsPage.Appearance -> AppearanceSettings(openTranslation = { page = SettingsPage.Translation })
+                SettingsPage.Translation -> {
+                    val quickTranslate = com.mobilegh.ui.components.LocalQuickTranslate.current
+                    TranslationSettingsPageContent(
+                        onOpenQuickTranslate = quickTranslate?.let { open -> { open("") } },
+                    )
+                }
                 SettingsPage.Security -> {
                     val developerKeysVisible = canReadAnyDeveloperKeys(Session.grantedScopes)
                     val emailsVisible = canReadEmails(Session.grantedScopes)
@@ -277,6 +285,8 @@ fun SettingsScreen() {
                         MenuRow(R.drawable.oc_trash, tr("清除缓存")) {
                             Api.clearCache()
                             com.mobilegh.data.BrowseCache.clear()
+                            com.mobilegh.data.ImageFetch.clearCache()
+                            com.mobilegh.ui.components.Images.clearCache()
                             ctx.cacheDir.listFiles()?.filter { it.name != "http" }?.forEach { it.deleteRecursively() }
                             ctx.toast(tr("缓存已清除"))
                         }
@@ -548,6 +558,13 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
     SectionTitle(tr("阅读"))
     MenuGroup {
         MenuRow(R.drawable.oc_sun, tr("外观与语言"), g.accent, value = themeName() + "  " + languageName()) { open(SettingsPage.Appearance) }
+        MenuRow(
+            R.drawable.oc_translate,
+            tr("翻译"),
+            g.accent,
+            value = com.mobilegh.data.TranslationEngine.shortProviderLabel(com.mobilegh.data.TranslationEngine.provider) +
+                " · " + com.mobilegh.data.TranslationEngine.modeLabel(com.mobilegh.data.TranslationEngine.defaultDisplayMode),
+        ) { open(SettingsPage.Translation) }
     }
     SectionTitle(tr("应用锁"))
     MenuGroup {
@@ -599,7 +616,7 @@ private fun accelerationModeLabels() = listOf(tr("自动（推荐）"), tr("手�
 
 /** 外观与语言：主题、界面语言、代码换行 */
 @Composable
-private fun AppearanceSettings() {
+private fun AppearanceSettings(openTranslation: () -> Unit) {
     val g = Gh.c
     val ctx = rememberCtx()
     SectionTitle(tr("主题"))
@@ -636,7 +653,13 @@ private fun AppearanceSettings() {
     SectionTitle(tr("阅读"))
     MenuGroup {
         SwitchRow(tr("悬浮底栏"), tr("首页底部使用圆角导航栏"), Session.floatingNavigation, onChange = Session::chooseFloatingNavigation)
-        OfflineTranslationSettings()
+        MenuRow(
+            R.drawable.oc_translate,
+            tr("翻译引擎与双语对照"),
+            g.accent,
+            value = com.mobilegh.data.TranslationEngine.shortProviderLabel(com.mobilegh.data.TranslationEngine.provider),
+            onClick = openTranslation,
+        )
         SwitchRow(tr("代码自动换行"), tr("查看源码和日志时自动折行"), Session.codeWrap) { Session.toggleWrap() }
         SwitchRow(tr("回到顶部按钮"), tr("列表向下翻过第一屏后，在右下角显示按钮"), Session.scrollToTopButton) { Session.chooseScrollToTopButton(it) }
     }

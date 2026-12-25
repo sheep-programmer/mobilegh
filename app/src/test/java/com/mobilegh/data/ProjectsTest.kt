@@ -3,6 +3,7 @@ package com.mobilegh.data
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -412,5 +413,52 @@ class ProjectsTest {
         assertEquals("-2", ProjectsClient.fmtNumber(-2.0))
         assertEquals("2.5", ProjectsClient.fmtNumber(2.5))
         assertNull(ProjectsClient.fmtNumber(null))
+    }
+
+    @Test fun projectAdminMutationsMatchGithubGraphqlSchema() = runBlocking {
+        val calls = mutableListOf<Pair<String, JsonObject>>()
+        val client = ProjectsClient { query, vars ->
+            val input = vars["input"] as JsonObject
+            calls += query to input
+            when {
+                query.contains("createProjectV2(") -> json("""{"data":{"createProjectV2":{"projectV2":{"id":"PVT_1"}}}}""")
+                query.contains("updateProjectV2(") -> json("""{"data":{"updateProjectV2":{"projectV2":{"id":"PVT_1"}}}}""")
+                query.contains("deleteProjectV2(") -> json("""{"data":{"deleteProjectV2":{"projectV2":{"id":"PVT_1"}}}}""")
+                query.contains("createProjectV2Field(") -> json("""{"data":{"createProjectV2Field":{"projectV2Field":{"id":"PVTF_1"}}}}""")
+                query.contains("deleteProjectV2Field(") -> json("""{"data":{"deleteProjectV2Field":{"projectV2Field":{"id":"PVTF_1"}}}}""")
+                query.contains("convertProjectV2DraftIssueItemToIssue(") ->
+                    json("""{"data":{"convertProjectV2DraftIssueItemToIssue":{"item":{"id":"PVTI_1","content":{"id":"I_42"}}}}}""")
+                query.contains("clearProjectV2ItemFieldValue(") -> json("""{"data":{"clearProjectV2ItemFieldValue":{"projectV2Item":{"id":"PVTI_1"}}}}""")
+                else -> error("unexpected query: $query")
+            }
+        }
+
+        val createdId = client.createProjectV2("U_1", "Roadmap", description = "Q4", public = true)
+        assertEquals("PVT_1", createdId)
+        assertFalse(calls[0].second.containsKey("public"))
+        assertFalse(calls[0].second.containsKey("shortDescription"))
+        assertTrue(calls[1].first.contains("updateProjectV2("))
+        assertEquals("Q4", calls[1].second["shortDescription"]!!.jsonPrimitive.content)
+
+        val fieldId = client.createProjectV2Field("PVT_1", "Priority", "SINGLE_SELECT", listOf("High", "Low"))
+        assertEquals("PVTF_1", fieldId)
+        assertTrue(calls[2].first.contains("... on ProjectV2FieldCommon { id }"))
+        val opts = calls[2].second["singleSelectOptions"]!!.jsonArray
+        assertEquals("High", opts[0].jsonObject["name"]!!.jsonPrimitive.content)
+        assertEquals("GRAY", opts[0].jsonObject["color"]!!.jsonPrimitive.content)
+
+        client.deleteProjectV2Field("PVTF_1")
+        assertTrue(calls[3].first.contains("projectV2Field { ... on ProjectV2FieldCommon { id } }"))
+
+        val issueId = client.convertProjectV2DraftIssueItemToIssue("PVTI_1", "R_1")
+        assertEquals("I_42", issueId)
+        assertEquals("PVTI_1", calls[4].second["itemId"]!!.jsonPrimitive.content)
+        assertFalse(calls[4].second.containsKey("draftIssueItemId"))
+
+        client.setProjectIteration("PVT_1", "PVTI_1", "PVTF_ITER", null)
+        assertTrue(calls[5].first.contains("clearProjectV2ItemFieldValue("))
+
+        client.deleteProjectV2("PVT_1")
+        assertTrue(calls[6].first.contains("projectV2 { id }"))
     }
 }

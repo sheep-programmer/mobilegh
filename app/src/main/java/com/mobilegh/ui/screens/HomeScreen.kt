@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.data.BuiltinShortcut
+import com.mobilegh.data.CloudFavoritesSupport
 import com.mobilegh.data.Downloads
 import com.mobilegh.data.FavoriteRepo
 import com.mobilegh.data.GitHub
@@ -30,6 +31,7 @@ import com.mobilegh.data.HomePrefs
 import com.mobilegh.data.InvitationChanges
 import com.mobilegh.data.Involvement
 import com.mobilegh.data.IssueQuery
+import com.mobilegh.data.OfficialFavorites
 import com.mobilegh.data.ProjectOwnerKind
 import com.mobilegh.data.Repo
 import com.mobilegh.data.RepoWrite
@@ -89,65 +91,29 @@ fun HomeScreen() {
         }
         (repositoryCount + organizationCount).takeIf { it > 0 }
     }
-    val pinned = rememberBrowseLoader("home-pinned:$login", RepoWrite.SOCIAL, "pinned:$login") { GitHub.pinned(login) }
+    val showcase = rememberBrowseLoader("home-showcase:$login", RepoWrite.SOCIAL, "showcase:$login") { GitHub.profileShowcase(login, force = it) }
+    val cloudFavs by OfficialFavorites.state.collectAsState()
+    val cloudDash by com.mobilegh.data.OfficialDashboard.state.collectAsState()
+    LaunchedEffect(login, homeGeneration) {
+        launch { OfficialFavorites.syncFromCloud(force = false) }
+        launch { com.mobilegh.data.OfficialDashboard.syncFromCloud(force = false) }
+    }
     val state = rememberLazyListState()
     val layout = HomePrefs.layout()
     val workLayout = remember(layout.shortcuts, layout.searches) {
         HomeLayout(shortcuts = layout.shortcuts, searches = layout.searches)
     }
-    // 首次进入或未同步过时，自动将 GitHub 官方置顶仓库同步至收藏夹
-    LaunchedEffect(pinned.data, layout.pinnedSynced) {
-        val pins = pinned.data
-        if (pins != null && !layout.pinnedSynced) {
-            if (pins.isNotEmpty() && layout.favorites.isEmpty()) {
-                HomePrefs.syncWithPinned(pins, merge = true)
-            } else {
-                HomePrefs.markPinnedSynced()
-            }
-        }
-    }
-    com.mobilegh.nav.OnTabReselect(Tab.Home) { state.animateScrollToItem(0) }
+    com.mobilegh.nav.OnTabReselect(Tab.Home) { state.fastScrollToTop() }
     var creatingList by remember { mutableStateOf(false) }
     var showCreateSheet by remember { mutableStateOf(false) }
     var pickingIssueRepo by remember { mutableStateOf(false) }
     var creatingBusy by remember { mutableStateOf(false) }
     var creatingError by remember { mutableStateOf<String?>(null) }
-    var syncingPinned by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val context = rememberCtx()
-    val loaders = remember(me, userStatus, lists, pinned, repoInvites, orgInvites) {
-        listOf(me, userStatus, lists, pinned, repoInvites, orgInvites)
-    }
-
-    fun syncPinned(addIfEmpty: Boolean) {
-        if (syncingPinned) return
-        syncingPinned = true
-        scope.launch {
-            val message = try {
-                val pins = GitHub.pinned(login)
-                if (Session.generation != homeGeneration) return@launch
-                when {
-                    pins.isNotEmpty() -> {
-                        HomePrefs.syncWithPinned(pins, merge = true)
-                        trf("已同步 {0} 个 GitHub 置顶仓库", pins.size)
-                    }
-                    addIfEmpty -> {
-                        context.toast(tr("GitHub 暂无置顶仓库，去添加常用仓库"))
-                        nav.push(Screen.AddFavorites)
-                        return@launch
-                    }
-                    else -> tr("GitHub 暂无置顶仓库")
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                trf("同步失败：{0}", failure.friendly())
-            } finally {
-                syncingPinned = false
-            }
-            snackbar.showSnackbar(message)
-        }
+    val loaders = remember(me, userStatus, lists, showcase, repoInvites, orgInvites) {
+        listOf(me, userStatus, lists, showcase, repoInvites, orgInvites)
     }
 
     Page(
@@ -166,8 +132,12 @@ fun HomeScreen() {
         },
     ) { pad ->
         RefreshBox(
-            isRefreshing = loaders.any { it.refreshing },
-            onRefresh = { loaders.forEach { it.refresh(fromPull = true) } },
+            isRefreshing = loaders.any { it.refreshing } || cloudFavs.syncing || cloudDash.syncing,
+            onRefresh = {
+                loaders.forEach { it.refresh(fromPull = true) }
+                OfficialFavorites.syncAsync(force = true)
+                com.mobilegh.data.OfficialDashboard.syncAsync(force = true)
+            },
             modifier = Modifier.padding(pad).fillMaxSize(),
             error = me.error,
         ) {
@@ -195,30 +165,30 @@ fun HomeScreen() {
                     HomeWorkGrid(login, workLayout, invitationCount)
                 }
                 item(key = "favorites-header", contentType = "favorites-header") {
-                    HomeSectionHeader(tr("收藏夹")) {
-                        SectionActionChip(tr("同步"), tooltip = tr("同步 GitHub 置顶仓库"), enabled = !syncingPinned) {
-                            syncPinned(addIfEmpty = false)
-                        }
-                        SectionActionChip(tr("添加"), tooltip = tr("添加收藏")) { nav.push(Screen.AddFavorites) }
+                    HomeSectionHeader(tr("收藏仓库")) {
                         if (layout.favorites.isNotEmpty()) {
-                            SectionActionChip(tr("整理"), tooltip = tr("整理收藏")) { nav.push(Screen.FavoritesOrganize) }
+                            SectionActionChip(tr("整理"), tooltip = tr("整理与排序收藏仓库")) {
+                                nav.push(Screen.FavoritesOrganize)
+                            }
                         }
                         if (layout.favorites.size > HOME_FAVORITES_MAX) {
                             SectionActionChip(tr("全部"), tooltip = trf("查看全部 {0} 个收藏", layout.favorites.size)) {
                                 nav.push(Screen.Favorites)
                             }
                         }
+                        SectionActionChip(tr("添加"), tooltip = tr("添加收藏仓库")) {
+                            nav.push(Screen.AddFavorites)
+                        }
                     }
                 }
                 item(key = "favorites", contentType = "favorites") {
-                    if (layout.favorites.isEmpty()) {
-                        EmptyHomeFavorites(
-                            syncing = syncingPinned,
-                            onSync = { syncPinned(addIfEmpty = true) },
+                    when {
+                        layout.favorites.isEmpty() && cloudFavs.syncing -> Loading(Modifier.fillMaxWidth().height(84.dp))
+                        layout.favorites.isEmpty() -> EmptyHomeFavorites(
+                            cloudSupported = cloudFavs.support != CloudFavoritesSupport.Unavailable,
                             onAdd = { nav.push(Screen.AddFavorites) },
                         )
-                    } else {
-                        Column(Modifier.fillMaxWidth().padding(horizontal = Dimens.pagePadding).homeCard()) {
+                        else -> Column(Modifier.fillMaxWidth().padding(horizontal = Dimens.pagePadding).homeCard()) {
                             val favorites = layout.favorites
                             repeat(minOf(favorites.size, HOME_FAVORITES_MAX)) { index ->
                                 val repo = favorites[index]
@@ -230,12 +200,43 @@ fun HomeScreen() {
                                         canUp = index > 0,
                                         canDown = index < favorites.lastIndex,
                                         onOpen = { nav.push(Screen.Repo(repo.owner, repo.name)) },
-                                        onMove = { delta -> HomePrefs.moveFavorite(index, delta) },
+                                        onMove = { delta ->
+                                            scope.launch {
+                                                runCatching { OfficialFavorites.moveBy(index, delta) }
+                                                    .onFailure { snackbar.showSnackbar(trf("同步排序失败：{0}", it.friendly())) }
+                                            }
+                                        },
                                         onRemove = { removeFavoriteWithUndo(scope, snackbar, index, repo) },
                                     )
                                 }
                             }
                         }
+                    }
+                }
+                item(key = "pinned-header", contentType = "pinned-header") {
+                    HomeSectionHeader(tr("置顶仓库")) {
+                        SectionActionChip(
+                            tr("刷新"),
+                            tooltip = tr("刷新 GitHub 主页置顶仓库"),
+                            enabled = !showcase.loading && !showcase.refreshing,
+                        ) {
+                            showcase.refresh(fromPull = true)
+                        }
+                    }
+                }
+                item(key = "pinned", contentType = "pinned") {
+                    val showcaseData = showcase.data
+                    val pins = showcaseData?.items
+                    when {
+                        showcaseData == null && showcase.loading -> Loading(Modifier.fillMaxWidth().height(96.dp))
+                        showcaseData == null && showcase.error != null -> InlineError(showcase.error!!, Modifier.padding(horizontal = Dimens.pagePadding)) {
+                            showcase.load(true)
+                        }
+                        pins.isNullOrEmpty() -> EmptyHomePinned()
+                        else -> HomePinnedRow(
+                            pins = pins,
+                            onOpen = { p -> nav.push(Screen.Repo(p.owner.login, p.name)) },
+                        )
                     }
                 }
 
@@ -336,7 +337,17 @@ internal fun HomeWorkGrid(login: String, layout: HomeLayout, invitationCount: In
         onInvitations = { nav.push(Screen.Invitations) },
         invitationsCount = invitationCount,
     )
-    val shortcuts = arrangedShortcuts(layout, builtins) { nav.push(savedSearchScreen(it.query)) }
+    val shortcuts = arrangedShortcuts(layout, builtins) { s ->
+        val raw = s.rawQuery?.trim().orEmpty()
+        val dest = when {
+            s.searchType.equals("REPOSITORIES", ignoreCase = true) && raw.isNotBlank() ->
+                Screen.Search(com.mobilegh.data.SearchType.REPO, raw)
+            s.searchType.equals("DISCUSSIONS", ignoreCase = true) && raw.isNotBlank() ->
+                Screen.Search(com.mobilegh.data.SearchType.DISCUSSION, raw)
+            else -> savedSearchScreen(s.query)
+        }
+        nav.push(dest)
+    }
     val displayed = shortcuts.filterNot { shortcut ->
         ((shortcut.id == BuiltinShortcut.Favorites.id || shortcut.id == BuiltinShortcut.Lists.id) &&
             layout.shortcuts?.any { it.id == shortcut.id && it.visible } != true) ||
@@ -355,23 +366,41 @@ internal fun HomeWorkGrid(login: String, layout: HomeLayout, invitationCount: In
 }
 
 @Composable
-private fun EmptyHomeFavorites(syncing: Boolean, onSync: () -> Unit, onAdd: () -> Unit) {
+private fun EmptyHomeFavorites(cloudSupported: Boolean, onAdd: () -> Unit) {
     val colors = Gh.c
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = Dimens.pagePadding).homeCard().padding(Dimens.cardPadding),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = Dimens.pagePadding).homeCard().homeClickable(onClick = onAdd).padding(Dimens.cardPadding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Oc(R.drawable.oc_bookmark, colors.fgMuted, 20.dp)
-            Text(
-                tr("将仓库加入收藏夹以便随时快速访问，而无需搜索"),
-                fontSize = 13.sp, lineHeight = 18.sp, color = colors.fgMuted,
-            )
-        }
-        ButtonRowAdaptive {
-            GhButton(tr("同步 GitHub 置顶"), icon = R.drawable.oc_sync, primary = true, enabled = !syncing, onClick = onSync)
-            GhButton(tr("添加收藏"), icon = R.drawable.oc_plus, onClick = onAdd)
-        }
+        Oc(R.drawable.oc_star, colors.fgMuted, 20.dp)
+        Text(
+            if (cloudSupported) tr("添加常用仓库到收藏，与官方 GitHub App 实时同步")
+            else tr("添加常用仓库到收藏，随时一键打开"),
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            color = colors.fgMuted,
+            modifier = Modifier.weight(1f),
+        )
+        Oc(R.drawable.oc_plus, colors.accent, 18.dp)
+    }
+}
+
+@Composable
+private fun EmptyHomePinned() {
+    val colors = Gh.c
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = Dimens.pagePadding).homeCard().padding(Dimens.cardPadding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Oc(R.drawable.oc_pin, colors.fgMuted, 20.dp)
+        Text(
+            tr("GitHub 主页暂无置顶仓库"),
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            color = colors.fgMuted,
+        )
     }
 }
 

@@ -42,8 +42,8 @@ class App : Application() {
         com.mobilegh.data.ImageFetch.init(cacheDir)
         com.mobilegh.data.AppNetwork.init(this)
         Net.init(this)
-        com.mobilegh.data.OfflineTranslation.init(this)
         Session.init(this)
+        com.mobilegh.data.TranslationEngine.init(this)
         AppLock.init(this)
         WidgetStore.init(this)
         com.mobilegh.data.NotificationStore.init(this)
@@ -53,7 +53,10 @@ class App : Application() {
         com.mobilegh.data.MobileApprovalMonitor.reload(this)
         History.init(this)
         com.mobilegh.data.SavedItems.init(this)
+        com.mobilegh.data.MobileGraphQL.init(this)
         com.mobilegh.data.HomePrefs.init(this)
+        com.mobilegh.data.OfficialFavorites.init(this)
+        com.mobilegh.data.UserLists.init(this)
         Update.init(this)
         LinkDefault.init(this)
         Downloads.init(this)
@@ -76,6 +79,7 @@ class App : Application() {
                 com.mobilegh.data.Web.warmUp()
                 com.mobilegh.data.WebAttachmentUploader.renewSessionAsync()
                 com.mobilegh.data.HomePrefs.warmFavoritesAsync()
+                com.mobilegh.data.TranslationEngine.warmUpAsync()
             }
             main.postDelayed({ Net.refreshMirrorsAndProbeAsync() }, STARTUP_CDN_PROBE_DELAY_MS)
         }

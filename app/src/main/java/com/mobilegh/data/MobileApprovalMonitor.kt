@@ -21,6 +21,8 @@ data class ApprovalMonitorState(
     val busy: Boolean = false,
     val error: String? = null,
     val approvedId: Int? = null,
+    val rejectedId: Int? = null,
+    val hasExpiredRequest: Boolean = false,
 )
 
 /** Global request state: survives navigation, never shares approval between device/account identities. */
@@ -33,8 +35,47 @@ object MobileApprovalMonitor {
     private var notifiedId: Int? = null
     private var dismissedId: Int? = null
     private var notificationTarget: Int? = null
+    /** 最近收到的推送附带上下文（按 requestId 索引，保留最近 16 条），保证推送先到或后到都能与轮询请求合并。 */
+    private val pushContexts = LinkedHashMap<Int, MobileApprovalRequestContext>()
     var foreground = false
         private set
+
+    fun recordPushContext(requestId: Int, authContext: MobileApprovalRequestContext) {
+        synchronized(pushContexts) {
+            pushContexts.remove(requestId)
+            pushContexts[requestId] = authContext
+            while (pushContexts.size > 16) {
+                val oldest = pushContexts.keys.firstOrNull() ?: break
+                pushContexts.remove(oldest)
+            }
+        }
+        val current = state.value
+        val active = current.request
+        if (active != null && active.id == requestId) {
+            val enriched = enrichRequest(active, existing = active, nowMs = active.receivedAtMs)
+            if (enriched != active) {
+                mutableState.value = current.copy(request = enriched)
+            }
+        }
+    }
+
+    internal fun enrichRequest(
+        raw: MobileApprovalRequest,
+        existing: MobileApprovalRequest? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ): MobileApprovalRequest {
+        val pushCtx = synchronized(pushContexts) { pushContexts[raw.id] }
+        val sameAsExisting = MobileApprovalProtocol.sameRequest(raw, existing)
+        val mergedCtx = pushCtx ?: if (sameAsExisting) existing?.context else raw.context
+        val firstSeenMs = when {
+            mergedCtx?.receivedAtMs?.let { it > 0L } == true -> mergedCtx.receivedAtMs
+            sameAsExisting && (existing?.receivedAtMs ?: 0L) > 0L -> existing!!.receivedAtMs
+            raw.receivedAtMs > 0L -> raw.receivedAtMs
+            else -> nowMs
+        }
+        val mergedEmail = raw.userEmail ?: if (sameAsExisting) existing?.userEmail else null
+        return raw.copy(userEmail = mergedEmail, receivedAtMs = firstSeenMs, context = mergedCtx)
+    }
 
     fun reload(context: Context) {
         val device = MobileApproval.device(context)
@@ -43,6 +84,7 @@ object MobileApprovalMonitor {
             val previous = state.value
             refreshJob?.cancel()
             notifiedId = null; dismissedId = null
+            synchronized(pushContexts) { pushContexts.clear() }
             mutableState.value = ApprovalMonitorState(device, enabled)
             // Cold starts must preserve the system notification being tapped; poll validates its id.
             if (previous.device != null || device == null || !enabled) MobileApprovalNotifications.clearRequest(context)
@@ -106,25 +148,36 @@ object MobileApprovalMonitor {
         val device = snapshot.device ?: return@withLock
         if (!snapshot.enabled || snapshot.busy) return@withLock
         try {
-            val request = MobileApproval.poll(context, device)
+            val pollResult = MobileApproval.pollStatus(context, device)
+            val rawRequest = pollResult.request
             if (state.value.device != device || !state.value.enabled || state.value.busy) return@withLock
             val current = state.value
-            if (request != null && request.id == current.approvedId) return@withLock
-            val changed = request != current.request
-            if (request == null) {
+            if (rawRequest != null && (rawRequest.id == current.approvedId || rawRequest.id == current.rejectedId)) return@withLock
+            if (rawRequest == null) {
                 MobileApprovalNotifications.clearRequest(context)
                 if (notificationTarget != null) {
                     notificationTarget = null
                     mutableState.value = current.copy(request = null, dialogVisible = false, connected = true,
+                        hasExpiredRequest = pollResult.hasExpiredAuthRequest,
                         error = tr("验证请求已结束，请在浏览器重新发起"))
-                } else mutableState.value = current.copy(request = null, dialogVisible = false, connected = true)
+                } else mutableState.value = current.copy(request = null, dialogVisible = false, connected = true,
+                    hasExpiredRequest = pollResult.hasExpiredAuthRequest)
                 return@withLock
             }
+            val request = enrichRequest(rawRequest, existing = current.request)
+            val changed = !MobileApprovalProtocol.sameRequest(request, current.request)
             val fromNotification = notificationTarget == request.id
             notificationTarget = null
             val visible = fromNotification || current.dialogVisible || (changed && dismissedId != request.id)
-            mutableState.value = current.copy(request = request, dialogVisible = visible, connected = true,
-                error = if (changed) null else current.error, approvedId = if (changed) null else current.approvedId)
+            mutableState.value = current.copy(
+                request = request,
+                dialogVisible = visible,
+                connected = true,
+                hasExpiredRequest = pollResult.hasExpiredAuthRequest,
+                error = if (changed) null else current.error,
+                approvedId = if (changed) null else current.approvedId,
+                rejectedId = if (changed) null else current.rejectedId,
+            )
             // 应用开着就直接弹对话框，不发系统通知；只有退到后台才提醒一次
             if (!foreground && notifiedId != request.id) {
                 if (MobileApprovalNotifications.request(context, device, request)) notifiedId = request.id
@@ -139,19 +192,41 @@ object MobileApprovalMonitor {
     fun approve(context: Context, expected: MobileApprovalRequest, digits: String) {
         val current = state.value
         val device = current.device ?: return
-        if (current.busy || current.request != expected || !current.enabled) return
+        if (current.busy || !MobileApprovalProtocol.sameRequest(expected, current.request) || !current.enabled) return
         mutableState.value = current.copy(busy = true, error = null)
         scope.launch {
             try {
                 MobileApproval.approve(context.applicationContext, device, expected, digits)
-                if (state.value.device == device && state.value.request == expected) {
-                    mutableState.value = state.value.copy(request = null, dialogVisible = false, busy = false, approvedId = expected.id, error = null)
+                if (state.value.device == device && MobileApprovalProtocol.sameRequest(expected, state.value.request)) {
+                    mutableState.value = state.value.copy(request = null, dialogVisible = false, busy = false, approvedId = expected.id, rejectedId = null, error = null)
                     MobileApprovalNotifications.clearRequest(context)
                     AppLog.info("2fa", trf("GitHub 验证请求 {0} 已批准", expected.id))
                 }
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
                 if (state.value.device == device) mutableState.value = state.value.copy(busy = false, error = e.networkHint() ?: e.message ?: tr("批准失败"))
+            } finally {
+                if (state.value.device == device && state.value.busy) mutableState.value = state.value.copy(busy = false)
+            }
+        }
+    }
+
+    fun reject(context: Context, expected: MobileApprovalRequest) {
+        val current = state.value
+        val device = current.device ?: return
+        if (current.busy || !MobileApprovalProtocol.sameRequest(expected, current.request) || !current.enabled) return
+        mutableState.value = current.copy(busy = true, error = null)
+        scope.launch {
+            try {
+                MobileApproval.reject(context.applicationContext, device, expected)
+                if (state.value.device == device && MobileApprovalProtocol.sameRequest(expected, state.value.request)) {
+                    mutableState.value = state.value.copy(request = null, dialogVisible = false, busy = false, rejectedId = expected.id, approvedId = null, error = null)
+                    MobileApprovalNotifications.clearRequest(context)
+                    AppLog.info("2fa", trf("GitHub 验证请求 {0} 已拒绝", expected.id))
+                }
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) {
+                if (state.value.device == device) mutableState.value = state.value.copy(busy = false, error = e.networkHint() ?: e.message ?: tr("拒绝失败"))
             } finally {
                 if (state.value.device == device && state.value.busy) mutableState.value = state.value.copy(busy = false)
             }

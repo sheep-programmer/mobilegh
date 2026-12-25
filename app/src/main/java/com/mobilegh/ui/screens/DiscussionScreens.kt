@@ -602,8 +602,10 @@ fun DiscussionDetailScreen(
                 item(key = "header") {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         com.mobilegh.ui.components.SelectionContainer {
-                            Text(remember(discussion.title) { com.mobilegh.ui.components.limitCombiningMarks(discussion.title) },
-                                fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
+                            com.mobilegh.ui.components.TranslatableText(
+                                remember(discussion.title) { com.mobilegh.ui.components.limitCombiningMarks(discussion.title) },
+                                fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = g.fg,
+                            )
                         }
                         DiscussionStats(discussion, detail = true)
                     }
@@ -901,7 +903,7 @@ private fun DiscussionRow(discussion: Discussion, onClick: () -> Unit) {
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(discussion.title, color = g.fg, fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        com.mobilegh.ui.components.TranslatableText(discussion.title, color = g.fg, fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, maxLines = 3, overflow = TextOverflow.Ellipsis)
         DiscussionStats(discussion, detail = false)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {

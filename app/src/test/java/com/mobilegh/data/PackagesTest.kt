@@ -23,4 +23,10 @@ class PackagesTest {
         val version = GitHubPackageVersion(metadata = Api.json.parseToJsonElement("{\"container\":{\"tags\":[\"latest\",\"v1\"]}}") as JsonObject)
         assertEquals(listOf("latest", "v1"), version.containerTags())
     }
+
+    @Test fun repoPackageOwnerSegmentDistinguishesOrgsAndUsers() {
+        assertEquals("orgs/acme", packageOwnerSegment(ProjectOwnerKind.Repo, "acme", isOrgOwner = true))
+        assertEquals("orgs/acme", packageOwnerSegment(ProjectOwnerKind.Org, "acme"))
+        assertEquals("users/octo", packageOwnerSegment(ProjectOwnerKind.Repo, "octo", isOrgOwner = false))
+    }
 }

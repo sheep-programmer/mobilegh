@@ -2,6 +2,12 @@ package com.mobilegh.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.snapshotFlow
+import com.mobilegh.ui.components.InlineError
+import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.ScrollbarLazyColumn
 import com.mobilegh.ui.components.verticalScrollWithBar
 import androidx.compose.foundation.border
@@ -321,6 +327,12 @@ internal fun TimelineEventRow(event: IssueTimelineEvent, owner: String, name: St
 fun MetaBlock(
     issue: Issue,
     reviewers: List<Pair<User, String?>>? = null,
+    reviewerTotal: Int? = null,
+    reviewersLoading: Boolean = false,
+    reviewersCanLoadMore: Boolean = false,
+    reviewersLoadingMore: Boolean = false,
+    reviewersError: String? = null,
+    onLoadMoreReviewers: (() -> Unit)? = null,
     copilot: CopilotAction? = null,
     issueType: com.mobilegh.data.IssueType? = null,
     showIssueType: Boolean = false,
@@ -328,13 +340,18 @@ fun MetaBlock(
     issueTypeError: String? = null,
     onIssueTypeRetry: () -> Unit = {},
     onRerequestReview: ((String) -> Unit)? = null,
-    moreReviews: (@Composable () -> Unit)? = null,
     onEdit: ((String) -> Unit)?,
 ) = MetaRows(
     labels = issue.labels.map { it.name to it.color },
     assignees = issue.assignees.map { it.login to it.avatarUrl },
     milestone = issue.milestone?.title,
     reviewers = reviewers,
+    reviewerTotal = reviewerTotal,
+    reviewersLoading = reviewersLoading,
+    reviewersCanLoadMore = reviewersCanLoadMore,
+    reviewersLoadingMore = reviewersLoadingMore,
+    reviewersError = reviewersError,
+    onLoadMoreReviewers = onLoadMoreReviewers,
     copilot = copilot,
     issueType = issueType?.toMetaOpt(),
     showIssueType = showIssueType,
@@ -342,7 +359,6 @@ fun MetaBlock(
     issueTypeError = issueTypeError,
     onIssueTypeRetry = onIssueTypeRetry,
     onRerequestReview = onRerequestReview,
-    moreReviews = moreReviews,
     onEdit = onEdit,
 )
 
@@ -354,6 +370,12 @@ fun MetaRows(
     assignees: List<Pair<String, String?>>,
     milestone: String?,
     reviewers: List<Pair<User, String?>>? = null,
+    reviewerTotal: Int? = null,
+    reviewersLoading: Boolean = false,
+    reviewersCanLoadMore: Boolean = false,
+    reviewersLoadingMore: Boolean = false,
+    reviewersError: String? = null,
+    onLoadMoreReviewers: (() -> Unit)? = null,
     copilot: CopilotAction? = null,
     issueType: MetaOpt? = null,
     showIssueType: Boolean = false,
@@ -361,7 +383,6 @@ fun MetaRows(
     issueTypeError: String? = null,
     onIssueTypeRetry: () -> Unit = {},
     onRerequestReview: ((String) -> Unit)? = null,
-    moreReviews: (@Composable () -> Unit)? = null,
     /** null 表示只读（没有 triage 权限），不显示铅笔也不可点 */
     onEdit: ((String) -> Unit)?,
 ) {
@@ -381,9 +402,19 @@ fun MetaRows(
         }
         if (reviewers != null) {
             row(R.drawable.oc_code_review, tr("审查者"), "reviewers") {
-                if (reviewers.isNotEmpty()) ReviewerList(reviewers, onRerequestReview, moreReviews)
-                else if (moreReviews != null) moreReviews()
-                else Text(tr("无"), fontSize = 13.sp, color = g.fgMuted)
+                when {
+                    reviewersLoading && reviewers.isEmpty() -> Text(tr("加载中…"), fontSize = 13.sp, color = g.fgMuted)
+                    reviewers.isNotEmpty() || (reviewerTotal ?: 0) > 0 -> ReviewerList(
+                        reviewers = reviewers,
+                        totalCount = reviewerTotal,
+                        canLoadMore = reviewersCanLoadMore,
+                        loadingMore = reviewersLoadingMore,
+                        loadError = reviewersError,
+                        onLoadMore = onLoadMoreReviewers,
+                        rerequest = onRerequestReview,
+                    )
+                    else -> Text(tr("无"), fontSize = 13.sp, color = g.fgMuted)
+                }
             }
             HDivider()
         }
@@ -854,13 +885,13 @@ internal fun appendQuotedReply(current: String, login: String?, text: String?): 
 
 internal typealias Reviewer = Pair<User, String?>
 
-internal class ReviewerListState(val sorted: List<Reviewer>) {
+internal class ReviewerListState(val sorted: List<Reviewer>, totalCount: Int? = null) {
     val preview = sorted.take(3)
-    val total = sorted.size
-    val remaining = total - preview.size
+    val total = (totalCount ?: sorted.size).coerceAtLeast(sorted.size)
+    val remaining = (total - preview.size).coerceAtLeast(0)
 }
 
-internal fun reviewerListState(reviewers: List<Reviewer>) = ReviewerListState(
+internal fun reviewerListState(reviewers: List<Reviewer>, totalCount: Int? = null) = ReviewerListState(
     reviewers.sortedBy { (_, state) ->
         when (state) {
             "CHANGES_REQUESTED" -> 0
@@ -870,6 +901,7 @@ internal fun reviewerListState(reviewers: List<Reviewer>) = ReviewerListState(
             else -> 4
         }
     },
+    totalCount = totalCount,
 )
 
 private fun reviewLabel(state: String?) = when (state) {
@@ -889,32 +921,68 @@ internal fun filterReviewers(reviewers: List<Reviewer>, input: String): List<Rev
 }
 
 @Composable
-private fun ReviewerList(reviewers: List<Reviewer>, rerequest: ((String) -> Unit)?, more: (@Composable () -> Unit)?) {
+private fun ReviewerList(
+    reviewers: List<Reviewer>,
+    totalCount: Int?,
+    canLoadMore: Boolean,
+    loadingMore: Boolean,
+    loadError: String?,
+    onLoadMore: (() -> Unit)?,
+    rerequest: ((String) -> Unit)?,
+) {
     val g = Gh.c
     val nav = LocalNav.current
-    val model = remember(reviewers) { reviewerListState(reviewers) }
+    val model = remember(reviewers, totalCount) { reviewerListState(reviewers, totalCount) }
     var expanded by remember { mutableStateOf(false) }
     val profile: (User) -> Unit = { expanded = false; nav.push(Screen.Profile(it.login)) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(if (more == null) trf("共 {0} 位", model.total) else trf("已加载 {0} 位", model.total), fontSize = 12.sp, color = g.fgMuted)
+        Text(trf("共 {0} 位", model.total), fontSize = 12.sp, color = g.fgMuted)
         model.preview.forEach { ReviewerRow(it, profile, rerequest) }
         if (model.remaining > 0) Text(
-            if (more == null) trf("查看全部 {0} 位（另有 {1} 位）", model.total, model.remaining)
-            else trf("查看 {0} 位（另有 {1} 位）", model.total, model.remaining),
+            trf("查看全部 {0} 位（另有 {1} 位）", model.total, model.remaining),
             Modifier.clickable { expanded = true }.padding(vertical = 6.dp), fontSize = 13.sp, color = g.accent,
         )
-        more?.invoke()
     }
     if (expanded) GhDialog(trf("审查者（{0}）", model.total), { expanded = false }) {
         var input by remember { mutableStateOf("") }
         val matches = remember(model, input) { filterReviewers(model.sorted, input) }
+        val listState = rememberLazyListState()
+        var searchAutoPages by remember(input) { mutableIntStateOf(0) }
+        LaunchedEffect(listState, canLoadMore, loadingMore, loadError, onLoadMore) {
+            if (onLoadMore == null) return@LaunchedEffect
+            snapshotFlow {
+                val li = listState.layoutInfo
+                canLoadMore && !loadingMore && loadError == null && li.totalItemsCount > 0 &&
+                    (li.visibleItemsInfo.lastOrNull()?.index ?: 0) >= li.totalItemsCount - 8
+            }.collect { if (it) onLoadMore() }
+        }
+        LaunchedEffect(input, matches.size, canLoadMore, loadingMore, loadError, onLoadMore) {
+            if (onLoadMore != null && input.isNotBlank() && matches.size < 10 &&
+                canLoadMore && !loadingMore && loadError == null && searchAutoPages < 3
+            ) {
+                searchAutoPages++
+                onLoadMore()
+            }
+        }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             GhField(input, { input = it }, tr("搜索用户名或审查状态"))
-            more?.invoke()
-            if (matches.isEmpty()) Text(tr("无匹配结果"), color = g.fgMuted)
-            else ScrollbarLazyColumn(Modifier.heightIn(max = 360.dp)) {
-                items(matches, key = { it.first.login }, contentType = { "reviewer" }) { reviewer ->
-                    ReviewerRow(reviewer, profile, rerequest)
+            if (matches.isEmpty() && !loadingMore) {
+                if (loadError != null && onLoadMore != null) InlineError(loadError) { onLoadMore() }
+                else Text(tr("无匹配结果"), color = g.fgMuted)
+            } else {
+                ScrollbarLazyColumn(Modifier.heightIn(max = 360.dp), state = listState) {
+                    items(matches, key = { it.first.login.lowercase() }, contentType = { "reviewer" }) { reviewer ->
+                        ReviewerRow(reviewer, profile, rerequest)
+                    }
+                    if (loadingMore || (canLoadMore && loadError == null)) {
+                        item(key = "reviewers-loading", contentType = "loading") {
+                            Loading(Modifier.fillMaxWidth().height(40.dp))
+                        }
+                    } else if (loadError != null && onLoadMore != null) {
+                        item(key = "reviewers-error", contentType = "error") {
+                            InlineError(loadError, Modifier.padding(vertical = 4.dp)) { onLoadMore() }
+                        }
+                    }
                 }
             }
         }

@@ -23,11 +23,11 @@ object IssueDependencyPaths {
 object IssueDependencies {
     private val apiHeaders = mapOf("X-GitHub-Api-Version" to "2026-03-10")
 
-    suspend fun blockedBy(owner: String, name: String, number: Int, force: Boolean = false): List<IssueDependency> =
-        Api.get(IssueDependencyPaths.blockedBy(owner, name, number), force, headers = apiHeaders)
+    suspend fun blockedBy(owner: String, name: String, number: Int, force: Boolean = false, page: Int = 1): List<IssueDependency> =
+        Api.get("${IssueDependencyPaths.blockedBy(owner, name, number)}?per_page=100&page=$page", force, headers = apiHeaders)
 
-    suspend fun blocking(owner: String, name: String, number: Int, force: Boolean = false): List<IssueDependency> =
-        Api.get(IssueDependencyPaths.blocking(owner, name, number), force, headers = apiHeaders)
+    suspend fun blocking(owner: String, name: String, number: Int, force: Boolean = false, page: Int = 1): List<IssueDependency> =
+        Api.get("${IssueDependencyPaths.blocking(owner, name, number)}?per_page=100&page=$page", force, headers = apiHeaders)
 
     suspend fun addBlockedBy(owner: String, name: String, number: Int, dependencyId: Long) {
         Api.exec(
@@ -36,9 +36,11 @@ object IssueDependencies {
             kotlinx.serialization.json.buildJsonObject { put("issue_id", kotlinx.serialization.json.JsonPrimitive(dependencyId)) },
             headers = apiHeaders,
         )
+        RepoWrite.changed(owner, name, RepoWrite.ISSUES)
     }
 
     suspend fun removeBlockedBy(owner: String, name: String, number: Int, dependencyId: Long) {
         Api.exec("DELETE", IssueDependencyPaths.removeBlockedBy(owner, name, number, dependencyId), headers = apiHeaders)
+        RepoWrite.changed(owner, name, RepoWrite.ISSUES)
     }
 }

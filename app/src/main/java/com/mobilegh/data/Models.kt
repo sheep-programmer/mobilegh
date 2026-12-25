@@ -42,7 +42,11 @@ data class User(
     val description: String? = null,
     val pronouns: String? = null,
     val socialAccounts: List<SocialAccount> = emptyList(),
-)
+) {
+    init {
+        ImageContent.rememberAvatarAlias(login, avatarUrl)
+    }
+}
 
 @Serializable
 data class Plan(val name: String = "", val privateRepos: Long = 0)
@@ -107,6 +111,7 @@ data class Repo(
     val allowRebaseMerge: Boolean? = null,
     val allowAutoMerge: Boolean? = null,
     val deleteBranchOnMerge: Boolean? = null,
+    @SerialName("node_id") val nodeId: String? = null,
 )
 
 @Serializable
@@ -144,7 +149,11 @@ data class Reactions(
 data class ReactionResp(val id: Long = 0, val content: String = "")
 
 @Serializable
-data class Assignable(val login: String = "", val avatarUrl: String = "")
+data class Assignable(val login: String = "", val avatarUrl: String = "") {
+    init {
+        ImageContent.rememberAvatarAlias(login, avatarUrl)
+    }
+}
 
 @Serializable
 data class Issue(
@@ -237,11 +246,25 @@ data class ReviewTeam(val slug: String, val name: String = "")
 @Serializable
 data class Review(
     val id: Long = 0,
+    val nodeId: String? = null,
     val user: User? = null,
     val body: String? = null,
     val bodyHtml: String? = null,
     val state: String = "",
     val submittedAt: String? = null,
+)
+
+@Serializable
+data class PullReviewer(
+    val user: User,
+    val state: String? = null,
+)
+
+data class PullReviewerPage(
+    val items: List<PullReviewer>,
+    val totalCount: Int,
+    val hasNextPage: Boolean,
+    val endCursor: String? = null,
 )
 
 /** 审查意见（行内评论）/pulls/{n}/comments —— 与普通 Issue 评论是不同的接口 */
@@ -645,7 +668,11 @@ data class Invitation(
 data class OrgMembership(val state: String = "", val role: String = "", val organization: Org = Org())
 
 @Serializable
-data class EventActor(val login: String = "", val displayLogin: String? = null, val avatarUrl: String = "")
+data class EventActor(val login: String = "", val displayLogin: String? = null, val avatarUrl: String = "") {
+    init {
+        ImageContent.rememberAvatarAlias(login, avatarUrl)
+    }
+}
 
 @Serializable
 data class EventRepo(val name: String = "")
@@ -851,7 +878,7 @@ data class Contributions(
 data class GqlLang(val name: String = "", val color: String? = null)
 
 @Serializable
-data class GqlOwner(val login: String = "")
+data class GqlOwner(val login: String = "", val avatarUrl: String = "")
 
 @Serializable
 data class PinnedRepo(
@@ -862,4 +889,12 @@ data class PinnedRepo(
     val forkCount: Int = 0,
     val isPrivate: Boolean = false,
     val primaryLanguage: GqlLang? = null,
+    val id: String = "",
+)
+
+/** 对应官方 `ProfileItemShowcase`：`hasPinnedItems = true` 为手动置顶仓库，`false` 为 GitHub 自动精选的热门仓库。 */
+@Serializable
+data class ProfileShowcase(
+    val hasPinnedItems: Boolean = false,
+    val items: List<PinnedRepo> = emptyList(),
 )

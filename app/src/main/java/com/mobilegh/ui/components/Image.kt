@@ -51,8 +51,11 @@ import com.mobilegh.ui.theme.Gh
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -83,7 +86,20 @@ internal val LocalReadmeImageRefresh = staticCompositionLocalOf<ReadmeImageRefre
 /** 极简图片加载器：内存 LRU + 磁盘缓存 + 按显示尺寸采样解码。替代 Coil/Glide 以保持轻量。 */
 object Images {
     private val mem = object : LruCache<String, ImageBitmap>((Runtime.getRuntime().maxMemory() / 1024 / 8).toInt()) {
-        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4 / 1024
+        override fun sizeOf(key: String, value: ImageBitmap) = (value.width * value.height * 4 / 1024).coerceAtLeast(1)
+    }
+
+    /** 独立用户头像位图内存缓存（8 MB，常驻约 100~250 位作者），不会被 README 大图挤出内存 */
+    private val avatarMem = object : LruCache<String, ImageBitmap>(8 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap) = (value.width * value.height * 4 / 1024).coerceAtLeast(1)
+    }
+
+    /** 头像下载/解码作用域：单条列表项滑出屏幕时不中断同一作者的共享下载任务，避免同屏/返屏反复重下 */
+    private val avatarLoadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun clearCache() {
+        mem.evictAll()
+        avatarMem.evictAll()
     }
 
     private val ladder = intArrayOf(64, 128, 256, 512, 1024, 1536, 2048)
@@ -124,10 +140,11 @@ object Images {
         if (fitWidth) "$raw#width$pixels" else "$raw#$pixels"
 
     internal fun cachedByKey(raw: String, maxDim: Int, fitWidth: Boolean = false): ImageBitmap? {
+        avatarMem.get(raw)?.let { return it }
         mem.get(bitmapKey(raw, maxDim, fitWidth))?.let { return it }
-        // Avatar requests are quantized into 128px and 256px buckets. Reuse the
-        // other bucket when it is already decoded instead of downloading again.
+        // 兼容历史带尺寸参数的头像键，复用已有解码位图
         avatarCacheVariantKeys(raw).forEach { variant ->
+            avatarMem.get(variant)?.let { return it }
             mem.get(bitmapKey(variant, maxDim, fitWidth))?.let { return it }
             for (dim in ladder) {
                 if (dim <= maxDim) continue
@@ -158,8 +175,11 @@ object Images {
         readme: Boolean = false,
         fitWidth: Boolean = false,
     ): ImageBitmap? {
+        val isAvatar = version.entry.isAvatar
+        // 头像统一解码 256px 并按规范作者键去重，任意显示尺寸（18dp~84dp）共享同一份位图，零重复解码
+        val effectiveDim = if (isAvatar) 256 else maxDim
         val memKey = bitmapKey(version.key, maxDim, fitWidth)
-        val decodeKey = DecodeKey(version, maxDim, fitWidth)
+        val decodeKey = if (isAvatar) DecodeKey(version, 0, false) else DecodeKey(version, maxDim, fitWidth)
         while (true) {
             val mine = CompletableDeferred<Decoded?>()
             val running = version.ifCurrent {
@@ -174,37 +194,45 @@ object Images {
                 val shared = running.await() ?: continue // The loader left composition; another occurrence can take over.
                 return version.ifCurrent { shared.bitmap }
             }
-            var result: Decoded? = null
-            try {
-                fun publishDecoded(bitmap: ImageBitmap): ImageBitmap? = version.ifCurrent {
-                    if (version.replaceDecoded) {
-                        // Replace all old sizes only after the new bytes have produced a bitmap.
-                        clearSizes(version.key)
-                        version.replaceDecoded = false
-                    }
-                    mem.put(memKey, bitmap)
-                    bitmap
+            fun publishDecoded(bitmap: ImageBitmap): ImageBitmap? = version.ifCurrent {
+                if (version.replaceDecoded) {
+                    // Replace all old sizes only after the new bytes have produced a bitmap.
+                    clearSizes(version.key)
+                    version.replaceDecoded = false
                 }
-                // 已命中内存/磁盘字节缓存的图片（含预取完成的徽章）直接本地解码，不与慢速网络大图抢信号量
+                if (isAvatar) {
+                    avatarMem.put(version.key, bitmap)
+                    // 用户名头像 302 重定向到数字 ID 后，同步写入规范 ID 键，避免同作者另一处入口再次解码
+                    val resolved = ImageContent.resolveAvatarCanonical(version.entry.target)
+                    if (resolved != null && resolved != version.entry.canonicalAvatar) {
+                        avatarMem.put(ImageFetch.cacheKey(resolved), bitmap)
+                    }
+                } else {
+                    mem.put(memKey, bitmap)
+                }
+                bitmap
+            }
+            suspend fun executeFetchAndDecode(): ImageBitmap? {
+                // 已命中内存/磁盘字节缓存的图片（含预取完成的徽章与磁盘头像）直接本地解码，不与慢速网络大图抢信号量
                 val checkCache = !force && version.ifCurrent { !version.refreshPending } == true
                 val cached = if (checkCache) {
                     runInterruptible(Dispatchers.IO) { ImageFetch.cached(version) }
                 } else null
                 val fastCached = cached?.let {
                     kotlinx.coroutines.withContext(Dispatchers.Default) {
-                        decode(it.bytes, maxDim, fitWidth)?.let(::publishDecoded)
+                        decode(it.bytes, effectiveDim, fitWidth)?.let(::publishDecoded)
                     }
                 }
-                val bmp = fastCached ?: globalLoads.withPermit {
+                return fastCached ?: globalLoads.withPermit {
                     hostPermit(version.entry.target).withPermit {
                         runInterruptible(Dispatchers.IO) {
                             val first = ImageFetch.fetchResilient(version, force, readme, diskChecked = checkCache)
                                 ?: return@runInterruptible null
-                            val decoded = first.takeUnless { it === cached }?.let { decode(it.bytes, maxDim, fitWidth) } ?: run {
+                            val decoded = first.takeUnless { it === cached }?.let { decode(it.bytes, effectiveDim, fitWidth) } ?: run {
                                 // A valid image signature does not guarantee the whole response can be decoded.
                                 if (version.ifCurrent { !version.replaceDecoded } != true) return@runInterruptible null
                                 val fresh = ImageFetch.fetchResilient(version, force = true)
-                                fresh?.let { decode(it.bytes, maxDim, fitWidth) }.also {
+                                fresh?.let { decode(it.bytes, effectiveDim, fitWidth) }.also {
                                     if (it == null && fresh != null) {
                                         com.mobilegh.data.AppLog.warn("image", "Image decode failed (${fresh.mime ?: "unknown"})")
                                     }
@@ -214,6 +242,26 @@ object Images {
                         }
                     }
                 }
+            }
+            // 头像加载脱离单条列表项生命周期：某一条滑出屏幕不会中断同一作者的共享下载任务
+            if (isAvatar && !force) {
+                avatarLoadScope.launch {
+                    var result: Decoded? = null
+                    try {
+                        result = Decoded(executeFetchAndDecode())
+                    } catch (_: Throwable) {
+                        result = Decoded(null)
+                    } finally {
+                        synchronized(decoding) { decoding.remove(decodeKey) }
+                        mine.complete(result)
+                    }
+                }
+                val shared = mine.await() ?: continue
+                return version.ifCurrent { shared.bitmap }
+            }
+            var result: Decoded? = null
+            try {
+                val bmp = executeFetchAndDecode()
                 result = Decoded(bmp)
                 return version.ifCurrent { bmp }
             } catch (error: CancellationException) {
@@ -229,6 +277,7 @@ object Images {
     }
 
     private fun clearSizes(raw: String) {
+        avatarMem.remove(raw)
         mem.snapshot().keys.filter { it.substringBeforeLast('#') == raw }.forEach { mem.remove(it) }
     }
 
@@ -629,7 +678,9 @@ fun NetImage(
     val initialDim = targetDim?.coerceIn(64, 2048)
     val maxDim = initialDim ?: maxOf(size.width, size.height).takeIf { it > 0 }?.coerceIn(64, 2048)
     val requestUrl = url?.takeIf { it.isNotBlank() }
-    val requestKey = remember(requestUrl, Session.generation, Session.login) { requestUrl?.let { ImageFetch.cacheKey(it) } }
+    val sessionGen = Session.generation
+    val sessionLogin = Session.login
+    val requestKey = remember(requestUrl, sessionGen, sessionLogin) { requestUrl?.let { ImageFetch.cacheKey(it) } }
     val refresh = LocalReadmeImageRefresh.current
     val (bitmap, cachedAtStart) = remember(requestKey, maxDim) {
         val initial = if (requestKey != null && maxDim != null) Images.cachedByKey(requestKey, maxDim) else null
@@ -640,7 +691,7 @@ fun NetImage(
         if (startLoading && requestUrl != null && maxDim != null) {
             val loaded = if (refresh != null) Images.refreshReadme(requestUrl, maxDim, refresh)
             else if (bmp == null) Images.loadWithRecovery(requestUrl, maxDim) else null
-            if (loaded != null && requestKey == ImageFetch.cacheKey(requestUrl)) bmp = loaded
+            if (loaded != null && sessionGen == Session.generation && sessionLogin == Session.login) bmp = loaded
         }
     }
     val imageAlpha by androidx.compose.animation.core.animateFloatAsState(

@@ -311,7 +311,7 @@ fun GistDetailScreen(id: String) {
                 item {
                     SelectionContainer {
                         Column(Modifier.padding(16.dp)) {
-                            if (!d.description.isNullOrBlank()) Text(d.description, fontSize = 16.sp, color = g.fg)
+                            if (!d.description.isNullOrBlank()) com.mobilegh.ui.components.TranslatableText(d.description, fontSize = 16.sp, color = g.fg)
                             MetadataRow(Modifier.padding(top = 4.dp)) {
                                 Text(trf("创建于 {0}", fmtDateTime(d.createdAt)))
                                 Text(if (d.public) tr("公开") else tr("私密"))

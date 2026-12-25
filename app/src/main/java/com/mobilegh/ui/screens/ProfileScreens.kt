@@ -128,6 +128,7 @@ import com.mobilegh.ui.components.RefreshBox
 import com.mobilegh.ui.components.Pill
 import com.mobilegh.ui.components.RatioRow
 import com.mobilegh.ui.components.RegisterScrollTop
+import com.mobilegh.ui.components.fastScrollToTop
 import com.mobilegh.ui.components.RepoItem
 import com.mobilegh.ui.components.SectionTitle
 import com.mobilegh.ui.components.SectionActionChip
@@ -310,7 +311,7 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
     val profileReadme = rememberReadmeLoader(login, login)
     val achievements = rememberAchievements(login)
     val contrib = rememberContrib(login)
-    val pinned = rememberBrowseLoader("pinned:$login", RepoWrite.SOCIAL) { GitHub.pinned(login) }
+    val showcase = rememberBrowseLoader("showcase:$login", RepoWrite.SOCIAL) { GitHub.profileShowcase(login, force = it) }
     val orgs = rememberBrowseLoader("orgs:$login", RepoWrite.SOCIAL) { if (isSelf) GitHub.myOrgs(it) else GitHub.userOrgs(login, it) }
     val userStatus = rememberBrowseLoader("status:$login", RepoWrite.SOCIAL) { UserStatusApi.getStatus(login, isViewer = isSelf) }
     var showStatusDialog by remember { mutableStateOf(false) }
@@ -320,7 +321,7 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
     fun refreshProfile(fromPull: Boolean = false) {
         user.refresh(fromPull)
         contrib.refresh()
-        pinned.refresh()
+        showcase.refresh(fromPull)
         achievements.refreshSilently()
         orgs.refresh()
         profileReadme.refresh(fromPull)
@@ -334,7 +335,7 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
         OnRepoChanged(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.SOCIAL) { user.refreshSilently() }
         OnRepoChanged(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.REPOS) { user.refreshSilently() }
     }
-    if (me) com.mobilegh.nav.OnTabReselect(Tab.Me) { state.animateScrollToItem(0) }
+    if (me) com.mobilegh.nav.OnTabReselect(Tab.Me) { state.fastScrollToTop() }
 
     Page(
         if (me) tr("我的") else login,
@@ -413,9 +414,9 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
                             }
                         }
                     }
-                    val pins = pinned.data.orEmpty()
+                    val pins = showcase.data?.items.orEmpty()
                     if (pins.isNotEmpty()) {
-                        item { SectionTitle(tr("置顶")) }
+                        item { SectionTitle(tr("置顶仓库")) }
                         items(pins, key = { it.owner.login + "/" + it.name }) { PinnedCard(it) }
                     }
                     item(key = "profile-achievements") { AchievementsStrip(login, achievements.data.orEmpty()) }
@@ -842,6 +843,7 @@ fun OrgScreen(login: String) {
     val scope = rememberCoroutineScope()
     var showInvitations by remember { mutableStateOf(false) }
     val org = rememberBrowseLoader("org:$login", RepoWrite.REPOS) { GitHub.org(login, it) }
+    val orgShowcase = rememberBrowseLoader("org-showcase:$login", RepoWrite.SOCIAL) { GitHub.profileShowcase(login, force = it) }
     val membership = rememberLoader("org-membership:$login") { GitHub.orgMembership(login) }
     val isAdmin = membership.data?.let { it.role.equals("admin", true) && it.state.equals("active", true) } == true
     val publicMember = if (Session.login != null) rememberLoader("org-public-member:$login") { AccountExtras.isPublicMember(login, Session.login!!) } else null
@@ -873,7 +875,7 @@ fun OrgScreen(login: String) {
             })
         },
     ) { pad ->
-        PagedList(repos, Modifier.padding(pad), state = state, itemKey = { it.id }, empty = tr("没有可见的仓库"), onRefresh = { org.refresh() }, header = {
+        PagedList(repos, Modifier.padding(pad), state = state, itemKey = { it.id }, empty = tr("没有可见的仓库"), onRefresh = { org.refresh(); orgShowcase.refresh(fromPull = true) }, header = {
             item {
                 val o = org.data
                 Column(Modifier.padding(16.dp)) {
@@ -915,6 +917,12 @@ fun OrgScreen(login: String) {
                 MenuGroup(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
                     MenuRow(R.drawable.oc_people, tr("团队"), g.accent) { nav.push(Screen.OrgTeams(login)) }
                     if (canReadProjects(Session.grantedScopes)) MenuRow(R.drawable.oc_table, tr("项目"), g.success) { nav.push(Screen.Projects(ProjectOwnerKind.Org, login)) }
+                }
+                val orgPins = orgShowcase.data?.items.orEmpty()
+                if (orgPins.isNotEmpty()) {
+                    SectionTitle(tr("置顶仓库"))
+                    orgPins.forEach { PinnedCard(it) }
+                    Spacer(Modifier.height(6.dp))
                 }
                 HDivider()
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {

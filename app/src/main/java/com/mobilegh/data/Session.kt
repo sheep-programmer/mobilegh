@@ -102,10 +102,9 @@ object Session {
         private set
     var floatingNavigation by mutableStateOf(false)
         private set
+    /** 打开页面时是否自动开启翻译（关闭时仍可随时点击右上角按钮或长按划词翻译） */
     var translateDocuments by mutableStateOf(false)
         private set
-    private var translationRevision = 0
-    private var restoringTranslation = false
     internal var startupTab by mutableStateOf(Tab.Home)
         private set
     internal var accentStyle by mutableStateOf(AccentStyle.Default)
@@ -209,7 +208,7 @@ object Session {
         codeLineNumbers = prefs.getBoolean("code_line_numbers", true)
         scrollToTopButton = prefs.getBoolean("scroll_to_top", false)
         floatingNavigation = prefs.getBoolean("floating_navigation", false)
-        translateDocuments = false
+        translateDocuments = prefs.getBoolean("translate_documents", false)
         startupTab = startupTabs.firstOrNull { it.name == prefs.getString("startup_tab", null) } ?: Tab.Home
         accentStyle = AccentStyle.entries.firstOrNull { it.name == prefs.getString("accent_style", null) } ?: AccentStyle.Default
         forkSort = ForkSort.entries.firstOrNull { it.name == prefs.getString("fork_sort", null) } ?: ForkSort.Newest
@@ -260,6 +259,7 @@ object Session {
         saveAccounts()
         prefs.edit().putString("current", acc.login).apply()
         Api.clearCache()
+        TranslationEngine.clearMemoryCache()
         BrowseCache.clear()
         activate(acc)
         val live = runCatching { android.webkit.CookieManager.getInstance().getCookie("https://github.com") }.getOrNull()
@@ -281,6 +281,7 @@ object Session {
         }
         prefs.edit().putString("current", a.login).apply()
         Api.clearCache()
+        TranslationEngine.clearMemoryCache()
         activate(a)
         applyWebCookiesFor(a.login)
         generation++
@@ -308,6 +309,7 @@ object Session {
         login = null
         avatar = null
         Api.clearCache()
+        TranslationEngine.clearMemoryCache()
         BrowseCache.clear()
         File(Api.cacheDir, "star-lists").deleteRecursively()
         File(Api.cacheDir, "repo-feeds").deleteRecursively()
@@ -433,38 +435,14 @@ object Session {
         prefs.edit().putBoolean("floating_navigation", on).apply()
     }
 
-    fun disableDocumentTranslation() {
-        translationRevision++
-        translateDocuments = false
-        prefs.edit().putBoolean("translate_documents", false).apply()
+    fun chooseDocumentTranslation(on: Boolean) {
+        translateDocuments = on
+        if (::prefs.isInitialized) prefs.edit().putBoolean("translate_documents", on).apply()
     }
 
-    suspend fun enableDocumentTranslation() {
-        val revision = ++translationRevision
-        OfflineTranslation.prepare(download = true)
-        currentCoroutineContext().ensureActive()
-        if (revision == translationRevision) {
-            prefs.edit().putBoolean("translate_documents", true).apply()
-            translateDocuments = true
-        }
-    }
+    fun disableDocumentTranslation() = chooseDocumentTranslation(false)
 
-    suspend fun restoreDocumentTranslation() {
-        if (restoringTranslation || !prefs.getBoolean("translate_documents", false)) return
-        restoringTranslation = true
-        val revision = translationRevision
-        try {
-            OfflineTranslation.prepare(download = false)
-            currentCoroutineContext().ensureActive()
-            if (revision == translationRevision) translateDocuments = true
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            if (revision == translationRevision) disableDocumentTranslation()
-        } finally {
-            restoringTranslation = false
-        }
-    }
+    fun enableDocumentTranslation() = chooseDocumentTranslation(true)
 
     internal fun chooseStartupTab(tab: Tab) {
         if (tab !in startupTabs) return

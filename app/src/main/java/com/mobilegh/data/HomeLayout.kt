@@ -38,7 +38,15 @@ data class FavoriteRepo(val owner: String, val name: String, val nodeId: String?
 }
 
 @Serializable
-data class SavedSearch(val id: String, val name: String, val icon: String = "search", val query: IssueQuery = IssueQuery())
+data class SavedSearch(
+    val id: String,
+    val name: String,
+    val icon: String = "search",
+    val query: IssueQuery = IssueQuery(),
+    val cloudId: String? = null,
+    val rawQuery: String? = null,
+    val searchType: String? = null,
+)
 
 @Serializable
 data class ShortcutSlot(val id: String, val visible: Boolean = true)
@@ -50,6 +58,12 @@ data class HomeLayout(
     val shortcuts: List<ShortcutSlot>? = null,
     val searches: List<SavedSearch> = emptyList(),
     val pinnedSynced: Boolean = false,
+    /** 上一次从 GitHub 置顶仓库同步进来的仓库全名（小写），用于后续取消置顶时精确同步移除。 */
+    val syncedPinned: List<String> = emptyList(),
+    /** 是否已与 GitHub 官方客户端云端收藏（dashboardPinnedItems）完成过至少一次同步。 */
+    val cloudFavoritesSynced: Boolean = false,
+    /** 是否已与 GitHub 官方客户端首页配置（dashboard.navLinks / shortcuts）完成过至少一次同步。 */
+    val cloudDashboardSynced: Boolean = false,
 ) {
     /** 实际生效的入口顺序：未知 id 丢弃，新增的内置入口与保存的搜索追加在末尾 */
     fun slots(): List<ShortcutSlot> {
@@ -128,12 +142,12 @@ class HomeLayoutStore internal constructor(private val storage: LocalRecordStora
         return next
     }
 
-    fun toggleFavorite(login: String, owner: String, name: String): Boolean {
+    fun toggleFavorite(login: String, owner: String, name: String, nodeId: String? = null): Boolean {
         var added = false
         change(login) { l ->
             if (l.isFavorite(owner, name)) l.copy(favorites = l.favorites.filterNot { it.fullName.equals("$owner/$name", true) })
             else {
-                val f = FavoriteRepo(owner, name)
+                val f = FavoriteRepo(owner, name, nodeId?.takeIf { it.isNotBlank() })
                 require(repoName.matches(f.fullName)) { tr("无效的仓库名") }
                 require(l.favorites.size < HomeLayout.MAX_FAVORITES) { trf("首页最多收藏 {0} 个仓库", HomeLayout.MAX_FAVORITES) }
                 added = true
@@ -155,27 +169,44 @@ class HomeLayoutStore internal constructor(private val storage: LocalRecordStora
         it.copy(favorites = favorites.filter { f -> repoName.matches(f.fullName) }.distinctBy { f -> f.fullName.lowercase() }.take(HomeLayout.MAX_FAVORITES))
     }
 
+    /** 应用来自 GitHub 官方 `dashboardPinnedItems` 的云端收藏并标记已建立同步。 */
+    fun applyCloudFavorites(login: String, favorites: List<FavoriteRepo>): HomeLayout = change(login) {
+        it.copy(
+            favorites = favorites.filter { f -> repoName.matches(f.fullName) }.distinctBy { f -> f.fullName.lowercase() }.take(HomeLayout.MAX_FAVORITES),
+            cloudFavoritesSynced = true,
+        )
+    }
+
     fun markPinnedSynced(login: String): HomeLayout = change(login) { it.copy(pinnedSynced = true) }
 
-    /** 同步 GitHub 官方置顶仓库到收藏夹。merge=true 时保留本地已有收藏并追加新置顶，merge=false 时完全覆盖。 */
+    /**
+     * 同步 GitHub 置顶仓库到本地收藏：
+     * - `merge = false` 时完全以 GitHub 当前置顶为准（包括全部取消置顶时清空列表）。
+     * - `merge = true` 时保留手动收藏，同时移除曾经同步过但已在 GitHub 取消置顶的仓库，并追加新置顶。
+     */
     fun syncWithPinned(login: String, pinned: List<PinnedRepo>, merge: Boolean = true): HomeLayout = change(login) { l ->
         val pinnedFavs = pinned.mapNotNull { p ->
             val owner = p.owner.login
             val name = p.name
             if (owner.isNotBlank() && name.isNotBlank() && repoName.matches("$owner/$name")) {
-                FavoriteRepo(owner, name)
+                FavoriteRepo(owner, name, p.id.takeIf { it.isNotBlank() })
             } else null
-        }
-        val nextFavs = if (pinnedFavs.isEmpty() && merge) {
-            l.favorites
-        } else if (!merge || l.favorites.isEmpty()) {
-            pinnedFavs.distinctBy { it.fullName.lowercase() }.take(HomeLayout.MAX_FAVORITES)
+        }.distinctBy { it.fullName.lowercase() }.take(HomeLayout.MAX_FAVORITES)
+        val pinnedKeys = pinnedFavs.map { it.fullName.lowercase() }
+        val pinnedSet = pinnedKeys.toSet()
+        val previouslySynced = l.syncedPinned.map { it.lowercase() }.toSet()
+        val nextFavs = if (!merge) {
+            pinnedFavs
         } else {
-            val existing = l.favorites.map { it.fullName.lowercase() }.toSet()
-            val newFavs = pinnedFavs.filterNot { it.fullName.lowercase() in existing }
-            (l.favorites + newFavs).distinctBy { it.fullName.lowercase() }.take(HomeLayout.MAX_FAVORITES)
+            val kept = l.favorites.filterNot { fav ->
+                val key = fav.fullName.lowercase()
+                key in previouslySynced && key !in pinnedSet
+            }
+            val existing = kept.map { it.fullName.lowercase() }.toSet()
+            val added = pinnedFavs.filterNot { it.fullName.lowercase() in existing }
+            (kept + added).distinctBy { it.fullName.lowercase() }.take(HomeLayout.MAX_FAVORITES)
         }
-        l.copy(favorites = nextFavs, pinnedSynced = true)
+        l.copy(favorites = nextFavs, pinnedSynced = true, syncedPinned = pinnedKeys)
     }
 
     /** 撤销「移出收藏」：按原位放回；已经存在或已达上限时保持不变 */
@@ -217,6 +248,32 @@ class HomeLayoutStore internal constructor(private val storage: LocalRecordStora
 
     fun removeSearch(login: String, id: String) = change(login) { l ->
         l.copy(searches = l.searches.filterNot { it.id == id }, shortcuts = l.shortcuts?.filterNot { it.id == HomeLayout.searchSlotId(id) })
+    }
+
+    fun setSearchCloudId(login: String, id: String, cloudId: String, rawQuery: String? = null, searchType: String? = null) = change(login) { l ->
+        l.copy(
+            searches = l.searches.map { s ->
+                if (s.id == id) s.copy(cloudId = cloudId, rawQuery = rawQuery ?: s.rawQuery, searchType = searchType ?: s.searchType) else s
+            },
+        )
+    }
+
+    fun applyCloudDashboard(login: String, slots: List<ShortcutSlot>, searches: List<SavedSearch>): HomeLayout = change(login) { l ->
+        val cleanSearches = searches
+            .filter { it.id.isNotBlank() && it.name.isNotBlank() }
+            .distinctBy { it.id }
+            .take(HomeLayout.MAX_SEARCHES)
+            .map { it.copy(icon = it.icon.takeIf { i -> i in SAVED_SEARCH_ICONS } ?: "search", query = it.query.normalized()) }
+        val known = BuiltinShortcut.entries.map { it.id } + cleanSearches.map { HomeLayout.searchSlotId(it.id) }
+        val validSlots = slots.filter { it.id in known }.distinctBy { it.id }
+        val missing = known.filter { id -> validSlots.none { it.id == id } }.map { id ->
+            ShortcutSlot(id, visible = BuiltinShortcut.of(id)?.defaultVisible ?: true)
+        }
+        l.copy(
+            shortcuts = validSlots + missing,
+            searches = cleanSearches,
+            cloudDashboardSynced = true,
+        )
     }
 }
 
@@ -269,18 +326,15 @@ object HomePrefs {
         cachedLayout = HomeLayout()
     }
 
-    /** Refresh pinned repositories and prime metadata before Favorites is opened. */
+    /** 启动时同步官方云端收藏并预热常用收藏仓库元数据。 */
     fun warmFavoritesAsync() {
         val login = Session.login ?: return
         val now = System.currentTimeMillis()
         if (now - lastWarmupAt < 60_000L) return
         lastWarmupAt = now
-        val generation = Session.generation
         warmupScope.launch {
-            val pinned = runCatching { GitHub.pinned(login) }.getOrNull()
-            if (Session.login.equals(login, true) && Session.generation == generation && !pinned.isNullOrEmpty()) {
-                syncWithPinned(pinned, merge = true)
-            }
+            runCatching { OfficialFavorites.syncFromCloud(force = false) }
+            runCatching { OfficialDashboard.syncFromCloud(force = false) }
             layout().favorites.take(12).map { favorite ->
                 async { runCatching { GitHub.repo(favorite.owner, favorite.name) } }
             }.awaitAll()
@@ -313,19 +367,24 @@ object HomePrefs {
         Session.login?.let { WidgetStore.saveShortcuts(it, layout()) }
     }
 
-    fun toggleFavorite(owner: String, name: String): Boolean = change { toggleFavorite(it, owner, name) } ?: false
+    fun toggleFavorite(owner: String, name: String, nodeId: String? = null): Boolean = change { toggleFavorite(it, owner, name, nodeId) } ?: false
     fun setFavorites(favorites: List<FavoriteRepo>) = change { setFavorites(it, favorites) }
+    fun applyCloudFavorites(favorites: List<FavoriteRepo>): HomeLayout? = change { applyCloudFavorites(it, favorites) }
     fun syncWithPinned(pinned: List<PinnedRepo>, merge: Boolean = true): HomeLayout? = change { syncWithPinned(it, pinned, merge) }
     fun markPinnedSynced(): HomeLayout? = change { markPinnedSynced(it) }
     fun moveFavorite(index: Int, delta: Int) = change { moveFavorite(it, index, delta) }
     fun moveFavoriteTo(fromIndex: Int, toIndex: Int) = change { moveFavoriteTo(it, fromIndex, toIndex) }
     fun removeFavorite(repo: FavoriteRepo) = change { removeFavorite(it, repo) }
     fun restoreFavorite(index: Int, repo: FavoriteRepo) = change { restoreFavorite(it, index, repo) }
-    fun moveShortcut(index: Int, delta: Int) = change { moveShortcut(it, index, delta) }.also { syncShortcuts() }
-    fun moveShortcutTo(fromIndex: Int, toIndex: Int) = change { moveShortcutTo(it, fromIndex, toIndex) }.also { syncShortcuts() }
-    fun setShortcutVisible(id: String, visible: Boolean) = change { setShortcutVisible(it, id, visible) }.also { syncShortcuts() }
-    fun setShortcuts(slots: List<ShortcutSlot>) = change { setShortcuts(it, slots) }.also { syncShortcuts() }
-    fun resetShortcuts() = change { resetShortcuts(it) }.also { syncShortcuts() }
+    fun moveShortcut(index: Int, delta: Int) = change { moveShortcut(it, index, delta) }.also { syncShortcuts(); OfficialDashboard.syncNavLinksAsync() }
+    fun moveShortcutTo(fromIndex: Int, toIndex: Int) = change { moveShortcutTo(it, fromIndex, toIndex) }.also { syncShortcuts(); OfficialDashboard.syncNavLinksAsync() }
+    fun setShortcutVisible(id: String, visible: Boolean) = change { setShortcutVisible(it, id, visible) }.also { syncShortcuts(); OfficialDashboard.syncNavLinksAsync() }
+    fun setShortcuts(slots: List<ShortcutSlot>) = change { setShortcuts(it, slots) }.also { syncShortcuts(); OfficialDashboard.syncNavLinksAsync() }
+    fun resetShortcuts() = change { resetShortcuts(it) }.also { syncShortcuts(); OfficialDashboard.syncNavLinksAsync() }
     fun addSearch(name: String, icon: String, query: IssueQuery) = change { addSearch(it, name, icon, query) }.also { syncShortcuts() }
     fun removeSearch(id: String) = change { removeSearch(it, id) }.also { syncShortcuts() }
+    fun setSearchCloudId(id: String, cloudId: String, rawQuery: String? = null, searchType: String? = null) =
+        change { setSearchCloudId(it, id, cloudId, rawQuery, searchType) }
+    fun applyCloudDashboard(slots: List<ShortcutSlot>, searches: List<SavedSearch>) =
+        change { applyCloudDashboard(it, slots, searches) }.also { syncShortcuts() }
 }

@@ -2,6 +2,7 @@ package com.mobilegh.data
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -66,9 +67,10 @@ fun webhookPatchPayload(active: Boolean? = null, events: List<String>? = null, u
 }
 
 fun deployKeyPayload(title: String, key: String, readOnly: Boolean): JsonObject = buildJsonObject {
-    require(title.trim().isNotEmpty() && key.trim().startsWith("ssh-"))
+    val cleanKey = key.trim()
+    require(title.trim().isNotEmpty() && validSshPublicKey(cleanKey))
     put("title", title.trim())
-    put("key", key.trim())
+    put("key", cleanKey)
     put("read_only", readOnly)
 }
 
@@ -76,9 +78,15 @@ fun environmentPayload(waitTimer: Int, preventSelfReview: Boolean, protectedBran
     require(waitTimer >= 0)
     put("wait_timer", waitTimer)
     put("prevent_self_review", preventSelfReview)
-    if (protectedBranches != null) putJsonObject("deployment_branch_policy") {
-        put("protected_branches", protectedBranches.isNotEmpty())
-        put("custom_branch_policies", protectedBranches.isNotEmpty())
+    if (protectedBranches != null) {
+        if (protectedBranches.isEmpty()) {
+            put("deployment_branch_policy", JsonNull)
+        } else {
+            putJsonObject("deployment_branch_policy") {
+                put("protected_branches", true)
+                put("custom_branch_policies", false)
+            }
+        }
     }
 }
 
@@ -92,6 +100,7 @@ fun branchProtectionPayload(
     allowForcePushes: Boolean = false,
     allowDeletions: Boolean = false,
     conversationResolution: Boolean = false,
+    requiredLinearHistory: Boolean = false,
 ): JsonObject = buildJsonObject {
     putJsonObject("required_status_checks") { put("strict", strictStatusChecks); putJsonArray("contexts") { contexts.forEach { add(JsonPrimitive(it)) } } }
     putJsonObject("required_pull_request_reviews") {
@@ -99,12 +108,12 @@ fun branchProtectionPayload(
         put("dismiss_stale_reviews", dismissStaleReviews)
         put("require_code_owner_reviews", codeOwners)
     }
-    putJsonObject("enforce_admins") { put("enabled", enforceAdmins) }
-    putJsonObject("restrictions") { putJsonArray("users") {}; putJsonArray("teams") {}; putJsonArray("apps") {} }
-    putJsonObject("required_linear_history") { put("enabled", true) }
-    putJsonObject("allow_force_pushes") { put("enabled", allowForcePushes) }
-    putJsonObject("allow_deletions") { put("enabled", allowDeletions) }
-    putJsonObject("required_conversation_resolution") { put("enabled", conversationResolution) }
+    put("enforce_admins", enforceAdmins)
+    put("restrictions", JsonNull)
+    put("required_linear_history", requiredLinearHistory)
+    put("allow_force_pushes", allowForcePushes)
+    put("allow_deletions", allowDeletions)
+    put("required_conversation_resolution", conversationResolution)
 }
 
 fun rulesetPayload(name: String, target: String = "branch", enforcement: String = "active", conditions: JsonObject? = null, rules: List<JsonObject> = emptyList()): JsonObject = buildJsonObject {
@@ -131,24 +140,43 @@ fun generateFromTemplatePayload(owner: String, name: String, description: String
 object RepoOps {
     private fun r(o: String, n: String) = "/repos/$o/$n"
     suspend fun webhooks(o: String, n: String, force: Boolean = false) = Api.get<List<RepoWebhook>>("${r(o, n)}/hooks?per_page=100", force)
-    suspend fun createWebhook(o: String, n: String, payload: JsonObject) = Api.send<RepoWebhook>("POST", "${r(o, n)}/hooks", payload)
-    suspend fun updateWebhook(o: String, n: String, id: Long, payload: JsonObject) = Api.send<RepoWebhook>("PATCH", "${r(o, n)}/hooks/$id", payload)
-    suspend fun deleteWebhook(o: String, n: String, id: Long) = Api.exec("DELETE", "${r(o, n)}/hooks/$id")
+    suspend fun createWebhook(o: String, n: String, payload: JsonObject) =
+        Api.send<RepoWebhook>("POST", "${r(o, n)}/hooks", payload).also { RepoWrite.changed(o, n) }
+    suspend fun updateWebhook(o: String, n: String, id: Long, payload: JsonObject) =
+        Api.send<RepoWebhook>("PATCH", "${r(o, n)}/hooks/$id", payload).also { RepoWrite.changed(o, n) }
+    suspend fun deleteWebhook(o: String, n: String, id: Long) =
+        Api.exec("DELETE", "${r(o, n)}/hooks/$id").also { RepoWrite.changed(o, n) }
     suspend fun deliveries(o: String, n: String, id: Long, force: Boolean = false) = Api.get<List<WebhookDelivery>>("${r(o, n)}/hooks/$id/deliveries?per_page=100", force)
-    suspend fun redeliver(o: String, n: String, id: Long, delivery: Long) = Api.exec("POST", "${r(o, n)}/hooks/$id/deliveries/$delivery/attempts")
+    suspend fun redeliver(o: String, n: String, id: Long, delivery: Long) =
+        Api.exec("POST", "${r(o, n)}/hooks/$id/deliveries/$delivery/attempts").also { RepoWrite.changed(o, n) }
     suspend fun deployKeys(o: String, n: String, force: Boolean = false) = Api.get<List<RepoDeployKey>>("${r(o, n)}/keys?per_page=100", force)
-    suspend fun addDeployKey(o: String, n: String, payload: JsonObject) = Api.send<RepoDeployKey>("POST", "${r(o, n)}/keys", payload)
-    suspend fun deleteDeployKey(o: String, n: String, id: Long) = Api.exec("DELETE", "${r(o, n)}/keys/$id")
-    suspend fun environment(o: String, n: String, env: String, force: Boolean = false) = Api.get<RepoEnvironment>("${r(o, n)}/environments/${Api.encodePath(env)}", force)
-    suspend fun environments(o: String, n: String, force: Boolean = false): List<RepoEnvironment> =
-        Api.get<JsonObject>("${r(o, n)}/environments", force).get("environments")?.let { Api.json.decodeFromJsonElement(it) } ?: emptyList()
-    suspend fun saveEnvironment(o: String, n: String, env: String, payload: JsonObject) = Api.send<RepoEnvironment>("PUT", "${r(o, n)}/environments/${Api.encodePath(env)}", payload)
-    suspend fun deleteEnvironment(o: String, n: String, env: String) = Api.exec("DELETE", "${r(o, n)}/environments/${Api.encodePath(env)}")
-    suspend fun updateBranchProtection(o: String, n: String, branch: String, payload: JsonObject) = Api.send<JsonObject>("PUT", "${r(o, n)}/branches/${Api.encodePath(branch)}/protection", payload)
-    suspend fun deleteBranchProtection(o: String, n: String, branch: String) = Api.exec("DELETE", "${r(o, n)}/branches/${Api.encodePath(branch)}/protection")
-    suspend fun createRuleset(o: String, n: String, payload: JsonObject) = Api.send<Ruleset>("POST", "${r(o, n)}/rulesets", payload)
-    suspend fun updateRuleset(o: String, n: String, id: Long, payload: JsonObject) = Api.send<Ruleset>("PUT", "${r(o, n)}/rulesets/$id", payload)
-    suspend fun deleteRuleset(o: String, n: String, id: Long) = Api.exec("DELETE", "${r(o, n)}/rulesets/$id")
-    suspend fun transfer(o: String, n: String, payload: JsonObject) = Api.exec("POST", "${r(o, n)}/transfer", payload)
-    suspend fun generateFromTemplate(o: String, n: String, payload: JsonObject) = Api.send<Repo>("POST", "${r(o, n)}/generate", payload)
+    suspend fun addDeployKey(o: String, n: String, payload: JsonObject) =
+        Api.send<RepoDeployKey>("POST", "${r(o, n)}/keys", payload).also { RepoWrite.changed(o, n) }
+    suspend fun deleteDeployKey(o: String, n: String, id: Long) =
+        Api.exec("DELETE", "${r(o, n)}/keys/$id").also { RepoWrite.changed(o, n) }
+    suspend fun environment(o: String, n: String, env: String, force: Boolean = false) =
+        Api.get<RepoEnvironment>("${r(o, n)}/environments/${Api.encodeSegment(env)}", force)
+    suspend fun environments(o: String, n: String, force: Boolean = false, page: Int = 1): List<RepoEnvironment> =
+        Api.get<JsonObject>("${r(o, n)}/environments?per_page=100&page=$page", force).get("environments")?.let { Api.json.decodeFromJsonElement(it) } ?: emptyList()
+    suspend fun saveEnvironment(o: String, n: String, env: String, payload: JsonObject) =
+        Api.send<RepoEnvironment>("PUT", "${r(o, n)}/environments/${Api.encodeSegment(env)}", payload).also { RepoWrite.changed(o, n) }
+    suspend fun deleteEnvironment(o: String, n: String, env: String) =
+        Api.exec("DELETE", "${r(o, n)}/environments/${Api.encodeSegment(env)}").also { RepoWrite.changed(o, n) }
+    suspend fun updateBranchProtection(o: String, n: String, branch: String, payload: JsonObject) =
+        Api.send<JsonObject>("PUT", "${r(o, n)}/branches/${Api.encodeSegment(branch)}/protection", payload).also { RepoWrite.changed(o, n) }
+    suspend fun deleteBranchProtection(o: String, n: String, branch: String) =
+        Api.exec("DELETE", "${r(o, n)}/branches/${Api.encodeSegment(branch)}/protection").also { RepoWrite.changed(o, n) }
+    suspend fun createRuleset(o: String, n: String, payload: JsonObject) =
+        Api.send<Ruleset>("POST", "${r(o, n)}/rulesets", payload).also { RepoWrite.changed(o, n) }
+    suspend fun updateRuleset(o: String, n: String, id: Long, payload: JsonObject) =
+        Api.send<Ruleset>("PUT", "${r(o, n)}/rulesets/$id", payload).also { RepoWrite.changed(o, n) }
+    suspend fun deleteRuleset(o: String, n: String, id: Long) =
+        Api.exec("DELETE", "${r(o, n)}/rulesets/$id").also { RepoWrite.changed(o, n) }
+    suspend fun transfer(o: String, n: String, payload: JsonObject) =
+        Api.exec("POST", "${r(o, n)}/transfer", payload).also {
+            RepoWrite.changed(o, n)
+            RepoWrite.reposChanged()
+        }
+    suspend fun generateFromTemplate(o: String, n: String, payload: JsonObject) =
+        Api.send<Repo>("POST", "${r(o, n)}/generate", payload).also { RepoWrite.reposChanged() }
 }

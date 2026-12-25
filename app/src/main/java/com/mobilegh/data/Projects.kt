@@ -513,9 +513,13 @@ open class ProjectsClient(
     }
 
     suspend fun createProjectV2(ownerId: String, title: String, description: String? = null, public: Boolean = false): String {
-        val input = buildJsonObject { put("ownerId", ownerId); put("title", title.trim()); description?.let { put("shortDescription", it) }; put("public", public) }
+        val input = buildJsonObject { put("ownerId", ownerId); put("title", title.trim()) }
         val result = write(CREATE_PROJECT_MUTATION, mapOf("input" to input))
-        return result.data.obj("createProjectV2")?.obj("projectV2")?.str("id") ?: throw result.failure("GitHub 未确认项目已创建")
+        val id = result.data.obj("createProjectV2")?.obj("projectV2")?.str("id") ?: throw result.failure("GitHub 未确认项目已创建")
+        if (description != null || public) {
+            updateProjectV2(id, description = description, public = public.takeIf { it })
+        }
+        return id
     }
 
     suspend fun updateProjectV2(projectId: String, title: String? = null, description: String? = null, public: Boolean? = null, closed: Boolean? = null) {
@@ -526,28 +530,46 @@ open class ProjectsClient(
 
     suspend fun deleteProjectV2(projectId: String) {
         val result = write(DELETE_PROJECT_MUTATION, mapOf("input" to buildJsonObject { put("projectId", projectId) }))
-        if (result.data.obj("deleteProjectV2")?.str("deletedProjectId") != projectId) throw result.failure("GitHub 未确认项目已删除")
+        if (result.data.obj("deleteProjectV2")?.obj("projectV2")?.str("id") != projectId) throw result.failure("GitHub 未确认项目已删除")
     }
 
     suspend fun createProjectV2Field(projectId: String, name: String, dataType: String, options: List<String> = emptyList()): String {
         require(dataType.uppercase() in setOf("TEXT", "NUMBER", "DATE", "SINGLE_SELECT", "ITERATION"))
-        val input = buildJsonObject { put("projectId", projectId); put("dataType", dataType.uppercase()); put("name", name.trim()); if (options.isNotEmpty()) put("singleSelectOptions", JsonArray(options.map { JsonPrimitive(it) })) }
+        val input = buildJsonObject {
+            put("projectId", projectId)
+            put("dataType", dataType.uppercase())
+            put("name", name.trim())
+            if (options.isNotEmpty()) {
+                put("singleSelectOptions", JsonArray(options.map {
+                    buildJsonObject {
+                        put("name", it)
+                        put("color", "GRAY")
+                        put("description", "")
+                    }
+                }))
+            }
+        }
         val result = write(CREATE_FIELD_MUTATION, mapOf("input" to input))
         return result.data.obj("createProjectV2Field")?.obj("projectV2Field")?.str("id") ?: throw result.failure("GitHub 未确认字段已创建")
     }
 
     suspend fun deleteProjectV2Field(fieldId: String) {
         val result = write(DELETE_FIELD_MUTATION, mapOf("input" to buildJsonObject { put("fieldId", fieldId) }))
-        if (result.data.obj("deleteProjectV2Field")?.str("deletedFieldId") != fieldId) throw result.failure("GitHub 未确认字段已删除")
+        if (result.data.obj("deleteProjectV2Field")?.obj("projectV2Field")?.str("id") != fieldId) throw result.failure("GitHub 未确认字段已删除")
     }
 
     suspend fun convertProjectV2DraftIssueItemToIssue(itemId: String, repositoryId: String): String {
-        val result = write(CONVERT_DRAFT_MUTATION, mapOf("input" to buildJsonObject { put("draftIssueItemId", itemId); put("repositoryId", repositoryId) }))
-        return result.data.obj("convertProjectV2DraftIssueItemToIssue")?.obj("issue")?.str("id") ?: throw result.failure("GitHub 未确认草稿已转换")
+        val result = write(CONVERT_DRAFT_MUTATION, mapOf("input" to buildJsonObject { put("itemId", itemId); put("repositoryId", repositoryId) }))
+        val item = result.data.obj("convertProjectV2DraftIssueItemToIssue")?.obj("item")
+        return item?.obj("content")?.str("id") ?: item?.str("id") ?: throw result.failure("GitHub 未确认草稿已转换")
     }
 
     suspend fun setProjectIteration(projectId: String, itemId: String, fieldId: String, iterationId: String?) {
-        val input = buildJsonObject { put("projectId", projectId); put("itemId", itemId); put("fieldId", fieldId); put("value", buildJsonObject { if (iterationId == null) put("iterationId", JsonNull) else put("iterationId", iterationId) }) }
+        if (iterationId == null) {
+            clearFieldValue(projectId, itemId, fieldId)
+            return
+        }
+        val input = buildJsonObject { put("projectId", projectId); put("itemId", itemId); put("fieldId", fieldId); put("value", buildJsonObject { put("iterationId", iterationId) }) }
         write(UPDATE_MUTATION, mapOf("input" to input))
     }
 
@@ -769,16 +791,16 @@ open class ProjectsClient(
             mutation UpdateProject(${'$'}input: UpdateProjectV2Input!) { updateProjectV2(input: ${'$'}input) { projectV2 { id } } }
         """
         private const val DELETE_PROJECT_MUTATION = """
-            mutation DeleteProject(${'$'}input: DeleteProjectV2Input!) { deleteProjectV2(input: ${'$'}input) { deletedProjectId } }
+            mutation DeleteProject(${'$'}input: DeleteProjectV2Input!) { deleteProjectV2(input: ${'$'}input) { projectV2 { id } } }
         """
         private const val CREATE_FIELD_MUTATION = """
-            mutation CreateField(${'$'}input: CreateProjectV2FieldInput!) { createProjectV2Field(input: ${'$'}input) { projectV2Field { id } } }
+            mutation CreateField(${'$'}input: CreateProjectV2FieldInput!) { createProjectV2Field(input: ${'$'}input) { projectV2Field { ... on ProjectV2FieldCommon { id } } } }
         """
         private const val DELETE_FIELD_MUTATION = """
-            mutation DeleteField(${'$'}input: DeleteProjectV2FieldInput!) { deleteProjectV2Field(input: ${'$'}input) { deletedFieldId } }
+            mutation DeleteField(${'$'}input: DeleteProjectV2FieldInput!) { deleteProjectV2Field(input: ${'$'}input) { projectV2Field { ... on ProjectV2FieldCommon { id } } } }
         """
         private const val CONVERT_DRAFT_MUTATION = """
-            mutation ConvertDraft(${'$'}input: ConvertProjectV2DraftIssueItemToIssueInput!) { convertProjectV2DraftIssueItemToIssue(input: ${'$'}input) { issue { id } } }
+            mutation ConvertDraft(${'$'}input: ConvertProjectV2DraftIssueItemToIssueInput!) { convertProjectV2DraftIssueItemToIssue(input: ${'$'}input) { item { id content { ... on Issue { id } } } } }
         """
     }
 }

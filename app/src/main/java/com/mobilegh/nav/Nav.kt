@@ -144,6 +144,7 @@ sealed interface Screen {
     @Serializable data class Achievements(val login: String) : Screen
     @Serializable data object DeveloperKeys : Screen
     @Serializable data object Settings : Screen
+    @Serializable data object TranslationSettings : Screen
     @Serializable data object AccountEmails : Screen
     @Serializable data object BlockedUsers : Screen
     @Serializable data object InstalledApps : Screen
@@ -179,6 +180,66 @@ sealed interface Screen {
     @Serializable data object Trending : Screen
     /** 精选列表页面（Awesome 系列与技术合集） */
     @Serializable data object CuratedLists : Screen
+}
+
+/**
+ * 是否为仓库内页面（仓库主页、代码/文件、Issue/PR、提交、Release、Wiki、讨论、洞察与管理等）。
+ * - 仓库内页面：顶栏翻译按钮在关闭态单击自动开启翻译并展开控制菜单，已开启态单击展开菜单，长按快捷开关。
+ * - 仓库外页面（首页、仓库列表、Star、探索、搜索、通知、设置等）：顶栏翻译按钮用于全局翻译设置，
+ *   单击直接进入独立的翻译设置页面（与「设置 → 翻译」同步），长按可快捷开关全局翻译。
+ */
+internal fun Screen.isRepoScope(): Boolean = when (this) {
+    is Screen.Repo,
+    is Screen.Files,
+    is Screen.Wiki,
+    is Screen.FileView,
+    is Screen.Blob,
+    is Screen.FileFinder,
+    is Screen.CodeSearch,
+    is Screen.Blame,
+    is Screen.EditFile,
+    is Screen.UploadFiles,
+    is Screen.NewPull,
+    is Screen.EditRelease,
+    is Screen.RunWorkflow,
+    is Screen.Commits,
+    is Screen.CommitDetail,
+    is Screen.CommitConversation,
+    is Screen.IssueCatalog,
+    is Screen.Compare,
+    is Screen.Issues,
+    is Screen.IssueDetail,
+    is Screen.PullFiles,
+    is Screen.PullCommits,
+    is Screen.PullChecks,
+    is Screen.NewIssue,
+    is Screen.Actions,
+    is Screen.ActionsSettings,
+    is Screen.RunDetail,
+    is Screen.JobLog,
+    is Screen.Releases,
+    is Screen.Pushes,
+    is Screen.Branches,
+    is Screen.Insights,
+    is Screen.RepositoryActivity,
+    is Screen.Community,
+    is Screen.Deployments,
+    is Screen.SecurityAlerts,
+    is Screen.SecurityAdvisories,
+    is Screen.RepoWebhooks,
+    is Screen.RepoDeployKeys,
+    is Screen.RepoAutolinks,
+    is Screen.MergeQueue,
+    is Screen.BranchRules,
+    is Screen.Contributors,
+    is Screen.Discussions,
+    is Screen.DiscussionDetail,
+    is Screen.RepoSettings,
+    is Screen.Collaborators -> true
+    is Screen.Projects -> kind == ProjectOwnerKind.Repo
+    is Screen.Packages -> ownerKind == ProjectOwnerKind.Repo
+    is Screen.Codespaces -> !owner.isNullOrBlank() && !name.isNullOrBlank()
+    else -> false
 }
 
 @Serializable enum class ActionsSettingsSection { General, Secrets, Variables, Runners, Caches, Environments }
@@ -227,8 +288,19 @@ class Navigator {
     var lastWasPush = true
         private set
 
-    /** 同一 Tab 被重复点击时自增，页面据此滚动到顶部 */
+    /** 已在当前根标签页且被双击底部标签时自增，页面据此快速滚回顶部 */
     var reselect by mutableIntStateOf(0)
+    private var lastSameTabTap: Tab? = null
+    private var lastSameTabTapMs: Long = 0L
+
+    internal companion object {
+        internal const val DOUBLE_TAP_WINDOW_MS = 420L
+    }
+
+    private fun clearDoubleTap() {
+        lastSameTabTap = null
+        lastSameTabTapMs = 0L
+    }
 
     val top: Entry get() = stack.lastOrNull() ?: root
 
@@ -242,6 +314,7 @@ class Navigator {
     }
 
     private fun push(entry: Entry) {
+        clearDoubleTap()
         val s = entry.screen
         History.navigation(s)
         AppLog.trackScreen(s.toString())
@@ -250,6 +323,7 @@ class Navigator {
     }
 
     fun replace(s: Screen) {
+        clearDoubleTap()
         History.navigation(s)
         AppLog.trackScreen("replace -> $s")
         lastWasPush = true
@@ -259,6 +333,7 @@ class Navigator {
 
     fun pop(): Boolean {
         if (stack.isEmpty()) return false
+        clearDoubleTap()
         lastWasPush = false
         stack.removeAt(stack.lastIndex).dispose()
         val current = stack.lastOrNull()?.screen?.toString() ?: tab.title
@@ -267,6 +342,7 @@ class Navigator {
     }
 
     fun popToRoot() {
+        clearDoubleTap()
         lastWasPush = false
         stack.forEach { it.dispose() }
         stack.clear()
@@ -315,13 +391,23 @@ class Navigator {
         tabEntries.values.forEach { it.dispose() }
     }
 
-    fun select(t: Tab) {
-        if (tab == t) {
-            reselect++
-            AppLog.breadcrumb("nav", tr("重选标签页：") + t.title)
+    fun select(t: Tab, nowMs: Long = System.nanoTime() / 1_000_000L) {
+        if (tab == t && stack.isEmpty()) {
+            // 前提是已在当前标签页：连续双击才触发快速回到顶部，避免误触单击或刚切换页签就回顶
+            if (lastSameTabTap == t && nowMs - lastSameTabTapMs in 0L..DOUBLE_TAP_WINDOW_MS) {
+                clearDoubleTap()
+                reselect++
+                AppLog.breadcrumb("nav", tr("重选标签页：") + t.title)
+            } else {
+                lastSameTabTap = t
+                lastSameTabTapMs = nowMs
+            }
         } else {
-            tab = t
-            AppLog.trackScreen("Tab:" + t.title)
+            clearDoubleTap()
+            if (tab != t) {
+                tab = t
+                AppLog.trackScreen("Tab:" + t.title)
+            }
         }
     }
 }

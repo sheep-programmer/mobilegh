@@ -146,7 +146,6 @@ class MainActivity : FragmentActivity() {
         // OAuth is completed in the in-app WebView. Keep its GitHub cookie alive so
         // the browser-only attachment fallback never asks the user to log in again.
         com.mobilegh.data.WebAttachmentUploader.renewSessionAsync()
-        lifecycleScope.launch { Session.restoreDocumentTranslation() }
     }
 
     override fun onPause() {

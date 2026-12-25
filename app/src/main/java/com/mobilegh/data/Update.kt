@@ -80,7 +80,8 @@ object Update {
     private fun resolve(rel: Release): Info? {
         val version = rel.tagName.trimStart('v', 'V')
         if (!isNewer(version, BuildConfig.VERSION_NAME)) return null
-        val apk = rel.assets.filter { it.name.endsWith(".apk", ignoreCase = true) && it.name != OfflineTranslation.ASSET_NAME }
+        val allApks = rel.assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
+        val apk = allApks.filter { !it.name.contains("translation", ignoreCase = true) }.ifEmpty { allApks }
         val asset = apk.firstOrNull { it.name.contains(abi, ignoreCase = true) }
             ?: apk.firstOrNull { it.name.contains("universal", ignoreCase = true) }
             ?: apk.firstOrNull()

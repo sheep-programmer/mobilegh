@@ -13,6 +13,7 @@ class RichFileFormatTest {
         assertEquals(RichFileFormat.Video, classifyFileFormat("clip.mp4"))
         assertEquals(RichFileFormat.Audio, classifyFileFormat("clip.mp3"))
         assertEquals(RichFileFormat.GeoJson, classifyFileFormat("map.geojson"))
+        assertEquals(RichFileFormat.TopoJson, classifyFileFormat("map.topojson"))
         assertEquals(RichFileFormat.Stl, classifyFileFormat("model.stl"))
         assertEquals(RichFileFormat.Mermaid, classifyFileFormat("graph.mmd"))
         assertEquals(RichFileFormat.Html, classifyFileFormat("index.html"))

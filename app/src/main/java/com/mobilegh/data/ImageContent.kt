@@ -218,17 +218,26 @@ internal object ImageContent {
     private val SVG_WIDTH = Regex("""\bwidth\s*=\s*["']\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*["']""", RegexOption.IGNORE_CASE)
     private val SVG_HEIGHT = Regex("""\bheight\s*=\s*["']\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*["']""", RegexOption.IGNORE_CASE)
 
-    /**
-     * 是否是包含动画（SMIL `<animate>` / CSS `@keyframes`）或现代 CSS 变量（`var(--...)`）的 SVG。
-     * AndroidSVG 1.4 无法播放 SMIL/CSS 动画且不支持 `var(--...)`（如个人主页的像素动图和贡献贪吃蛇），
-     * 命中此类特征时交由沙盒化无脚本 WebView 流畅 60fps 渲染。
-     */
-    fun isAnimatedSvg(bytes: ByteArray): Boolean {
-        if (bytes.isEmpty() || bytes.size > 4 * 1024 * 1024) return false
-        if (mimeOf("", bytes) != "image/svg+xml") return false
-        val text = runCatching { String(bytes, Charsets.UTF_8) }.getOrNull() ?: return false
-        return SVG_ANIM_MARKERS.containsMatchIn(text)
+    // CSS-dependent images use the same isolated renderer as animations, but static
+    // thumbnails must still open their linked high-resolution image.
+    private val SVG_LAYOUT_CSS = Regex("""@media\b|:target\b|\btransform\s*:\s*(?:translate|scale|rotate)""", RegexOption.IGNORE_CASE)
+    internal enum class SvgRendering { Static, Responsive, Animated }
+
+    internal fun svgRendering(bytes: ByteArray): SvgRendering {
+        if (bytes.isEmpty() || bytes.size > 4 * 1024 * 1024 || mimeOf("", bytes) != "image/svg+xml") {
+            return SvgRendering.Static
+        }
+        val svg = bytes.toString(Charsets.UTF_8)
+        return when {
+            SVG_ANIM_MARKERS.containsMatchIn(svg) -> SvgRendering.Animated
+            SVG_LAYOUT_CSS.containsMatchIn(svg) -> SvgRendering.Responsive
+            else -> SvgRendering.Static
+        }
     }
+
+    fun isAnimatedSvg(bytes: ByteArray) = svgRendering(bytes) == SvgRendering.Animated
+
+    internal fun requiresSvgWebView(bytes: ByteArray) = svgRendering(bytes) != SvgRendering.Static
 
     /** 从 `<svg>` 的 `viewBox` 或 `width`/`height` 提取宽高比，供动图 SVG 精确占位。 */
     fun svgAspectRatio(bytes: ByteArray): Float? {

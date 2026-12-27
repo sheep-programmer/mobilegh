@@ -714,6 +714,8 @@ fun DropdownButton(
             contentAlignment = Alignment.Center,
         ) {
             Row(
+                // Horizontal filter strips give a weighted label no finite space to divide.
+                modifier = Modifier.widthIn(max = 240.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {

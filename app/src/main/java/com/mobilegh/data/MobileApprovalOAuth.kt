@@ -54,11 +54,17 @@ internal object ApprovalOAuthProtocol {
 data class ApprovalSetupState(
     val busy: Boolean = false, val error: String? = null, val waitingForBrowser: Boolean = false,
     val notice: String? = null, val canRetry: Boolean = false,
+    val registration: Boolean = false,
 )
 
 enum class ApprovalOAuthPurpose { SignIn, Reauthorize, ApprovalOnly }
 
-/** A single browser authorization automatically provisions a native device on this installation. */
+internal typealias ApprovalActivator = suspend (Context, String, String?, () -> Unit) -> MobileApprovalDevice
+
+internal fun Exception.canRetryApproval(): Boolean =
+    this is java.io.IOException || this is ApiException && (code == -1 || code == 408 || code == 429 || code in 500..599)
+
+/** 浏览器授权完成后先保存登录状态。数字审批只在用户选择启用时单独注册。 */
 object MobileApprovalOAuth {
     private const val PREFS = "mobile_approval_oauth"
     private const val EXCHANGE_ATTEMPTS = 3
@@ -72,16 +78,26 @@ object MobileApprovalOAuth {
     private var lastCallback: String? = null
     private var issued: Triple<String, String, Set<String>?>? = null
     private var initiatingGeneration: Int? = null
-    private var operation = 0
-    private val client = OkHttpClient.Builder().proxySelector(AppNetwork.proxySelector()).connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS).followRedirects(false).build()
+    @Volatile private var operation = 0
+    private var retryRegistration: (() -> Unit)? = null
+    // 登录页只观察授权状态。兑换授权码时再在 IO 线程创建客户端。
+    private val client by lazy {
+        OkHttpClient.Builder().proxySelector(AppNetwork.proxySelector()).connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS).followRedirects(false).build()
+    }
 
-    fun begin(context: Context, purpose: ApprovalOAuthPurpose = ApprovalOAuthPurpose.ApprovalOnly, codespaces: Boolean = false): String {
+    fun begin(
+        context: Context,
+        purpose: ApprovalOAuthPurpose = ApprovalOAuthPurpose.ApprovalOnly,
+        codespaces: Boolean = false,
+        enableApproval: Boolean = false,
+    ): String {
         if (state.value.busy) {
             cancel(context)
         }
         lastCallback = null
         issued = null
+        retryRegistration = null
         operation++
         initiatingGeneration = Session.generation
         val verifier = ApprovalOAuthProtocol.randomString()
@@ -90,6 +106,7 @@ object MobileApprovalOAuth {
         val base = ApprovalOAuthProtocol.GITHUB_BASE
         val pending = buildJsonObject { put("state", state); put("verifier", verifier)
             put("createdAt", System.currentTimeMillis()); put("login", Session.login.orEmpty()); put("purpose", purpose.name)
+            put("enableApproval", enableApproval)
             put("loginBase", base) }
         check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("pending", Crypto.encrypt(pending.toString())).commit()) { tr("无法保存授权请求") }
@@ -125,7 +142,7 @@ object MobileApprovalOAuth {
                 val base = pending["loginBase"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: ApprovalOAuthProtocol.GITHUB_BASE
                 val code = ApprovalOAuthProtocol.callback(url, pending.getValue("state").jsonPrimitive.content, base)
                 val purpose = pending["purpose"]?.jsonPrimitive?.content?.let { value -> ApprovalOAuthPurpose.entries.firstOrNull { it.name == value } }
-                    ?: ApprovalOAuthPurpose.ApprovalOnly
+                    ?: error(tr("授权请求已结束，请重新开始"))
                 val startingLogin = pending.getValue("login").jsonPrimitive.content.takeIf { it.isNotBlank() }
                 val generation = initiatingGeneration ?: Session.generation.also { initiatingGeneration = it }
                 fun checkSession() {
@@ -139,44 +156,108 @@ object MobileApprovalOAuth {
                 checkSession()
                 val user = MobileApproval.user(token)
                 checkSession()
-                val expectedLogin = if (purpose == ApprovalOAuthPurpose.SignIn) null else startingLogin
-                check(expectedLogin == null || expectedLogin.equals(user.login, true)) { trf("请用当前账号 @{0} 完成授权", expectedLogin) }
-                stage = "registration"
-                AppLog.info("2fa_setup", tr("开始自动注册本机验证设备"))
-                MobileApproval.activate(app, token, expectedLogin, ::checkSession)
-                checkSession()
-                if (purpose != ApprovalOAuthPurpose.ApprovalOnly || Session.token == null) {
-                    Session.signIn(token, user, clientId = ApprovalOAuthProtocol.CLIENT_ID, scopes = grantedScopes)
-                }
-                // The OAuth page was opened by the app WebView. Its cookie is now
-                // available to the legacy attachment endpoint, so refresh it once
-                // without presenting another login page.
-                WebAttachmentUploader.renewSessionAsync(force = true)
-                check(prefs.edit().remove("pending").commit()) { tr("无法更新授权请求") }
-                lastCallback = null
-                issued = null
-                MobileApprovalMonitor.reload(app)
-                MobileApprovalMonitor.ensureStarted(app)
-                mutableState.value = ApprovalSetupState()
-                AppLog.info("2fa_setup", tr("数字审批已自动启用"))
+                finishVerified(
+                    app, purpose, pending["enableApproval"]?.jsonPrimitive?.booleanOrNull == true,
+                    startingLogin, token, user, grantedScopes,
+                )
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
-                val raw = e.networkHint() ?: (e as? ApiException)?.takeIf { it.code == -1 }?.message
-                // 注册推送设备阶段连接的是 Google 的服务而非 GitHub，提示要如实反映
-                val hint = if (raw != null && stage == "registration") raw.replace("GitHub", tr("Google 推送服务")) else raw
-                AppLog.warn("2fa_setup", trf("数字审批自动启用失败：{0}，{1}", stage, e.javaClass.simpleName))
+                val hint = e.networkHint() ?: (e as? ApiException)?.takeIf { it.canRetryApproval() }?.message
+                AppLog.warn("auth", trf("GitHub 授权失败：{0}，{1}", stage, e.javaClass.simpleName))
                 if (hint == null) {
                     prefs.edit().remove("pending").apply()
                     lastCallback = null
                     issued = null
                 }
-                mutableState.value = ApprovalSetupState(error = hint ?: e.message ?: tr("数字审批启用失败"), canRetry = hint != null)
+                mutableState.value = ApprovalSetupState(error = hint ?: e.message ?: tr("无法完成 GitHub 授权"), canRetry = hint != null)
             }
         }
     }
 
+    /** 只接收已通过回调校验、兑换并向 GitHub 核实过账号的结果。 */
+    internal fun finishVerified(
+        context: Context, purpose: ApprovalOAuthPurpose, enableApproval: Boolean,
+        startingLogin: String?, token: String, user: User, grantedScopes: Set<String>?,
+        activate: ApprovalActivator = MobileApproval::activate,
+    ) {
+        val app = context.applicationContext
+        check(startingLogin.equals(Session.login, true)) { tr("账号已切换，请重新授权") }
+        if (purpose != ApprovalOAuthPurpose.SignIn && startingLogin != null) {
+            check(startingLogin.equals(user.login, true)) { trf("请用当前账号 @{0} 完成授权", startingLogin) }
+        }
+        if (purpose != ApprovalOAuthPurpose.ApprovalOnly || Session.token == null) {
+            Session.signIn(token, user, clientId = ApprovalOAuthProtocol.CLIENT_ID, scopes = grantedScopes)
+        }
+        // 授权码已消费。后续的设备注册失败不能要求用户重新登录或再次兑换授权码。
+        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("pending").apply()
+        lastCallback = null
+        issued = null
+        initiatingGeneration = null
+        mutableState.value = ApprovalSetupState()
+        WebAttachmentUploader.renewSessionAsync(force = true)
+        if (purpose == ApprovalOAuthPurpose.ApprovalOnly || enableApproval) {
+            register(app, user.login, token, activate)
+        }
+    }
+
+    /** 已用 GitHub 移动端授权登录的当前账号可直接启用。其他登录方式仍走单独授权。 */
+    internal fun enableForCurrentSession(context: Context, activate: ApprovalActivator = MobileApproval::activate): Boolean {
+        val login = Session.login ?: return false
+        val token = Session.token ?: return false
+        if (!MobileGraphQL.isFirstPartySessionToken(login) || Session.authExpired || state.value.busy) return false
+        register(context.applicationContext, login, token, activate)
+        return true
+    }
+
+    private fun register(
+        app: Context, login: String, token: String,
+        activate: ApprovalActivator,
+    ) {
+        val generation = Session.generation
+        val id = ++operation
+        fun current() = operation == id && Session.generation == generation && login.equals(Session.login, true)
+        retryRegistration = null
+        mutableState.value = ApprovalSetupState(busy = true, registration = true)
+        job = scope.launch {
+            try {
+                fun checkSession() {
+                    if (!current()) throw CancellationException("Registration cancelled")
+                }
+                checkSession()
+                activate(app, token, login, ::checkSession)
+                checkSession()
+                MobileApprovalMonitor.ensureStarted(app)
+                mutableState.value = ApprovalSetupState()
+                AppLog.info("2fa_setup", tr("数字审批已启用"))
+            } catch (e: CancellationException) {
+                if (current()) mutableState.value = ApprovalSetupState()
+                throw e
+            } catch (e: Exception) {
+                if (!current()) return@launch
+                val retryable = e.canRetryApproval()
+                if (retryable) retryRegistration = {
+                    if (current()) register(app, login, token, activate)
+                }
+                val message = if (e is java.io.IOException) tr("无法连接验证服务，请检查网络或代理后重试。")
+                    else e.message ?: tr("数字审批启用失败")
+                mutableState.value = ApprovalSetupState(error = message, canRetry = retryable, registration = true)
+                AppLog.warn("2fa_setup", tr("数字审批启用失败"), context = e.javaClass.simpleName)
+            }
+        }
+    }
+
+    /** 切换账号、退出或重新登录后，旧账号的注册与重试均失效。 */
+    internal fun onSessionChanged() {
+        if (!state.value.registration) return
+        operation++
+        job?.cancel()
+        retryRegistration = null
+        mutableState.value = ApprovalSetupState()
+    }
+
     /** 网络失败后用同一次浏览器授权重新完成登录 */
     fun retry(context: Context) {
+        retryRegistration?.let { it(); return }
         val url = lastCallback ?: return
         complete(context, url)
     }
@@ -210,6 +291,7 @@ object MobileApprovalOAuth {
     fun cancel(context: Context) {
         operation++
         job?.cancel()
+        retryRegistration = null
         lastCallback = null
         issued = null
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("pending").apply()

@@ -51,7 +51,7 @@ private suspend fun verify(token: String): Verified = withContext(Dispatchers.IO
     }
 }
 
-/** Native UI; account authentication takes place in the system browser. */
+/** 账号登录与本机数字审批分开处理。 */
 @Composable
 fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
     val g = Gh.c
@@ -61,7 +61,9 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
     var token by remember { mutableStateOf("") }
     var visible by remember { mutableStateOf(false) }
     var method by rememberSaveable { mutableIntStateOf(1) }
-    val approvalSetup by MobileApprovalOAuth.state.collectAsState()
+    val setup by MobileApprovalOAuth.state.collectAsState()
+    val approvalSetup = if (setup.registration) ApprovalSetupState() else setup
+    var enableApproval by rememberSaveable(Session.generation) { mutableStateOf(false) }
     var help by remember { mutableStateOf(false) }
     var networkSettings by remember { mutableStateOf(false) }
     var authenticator by remember { mutableStateOf(false) }
@@ -113,7 +115,7 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
         }
     }
 
-    BackHandler(device != null) {
+    BackHandler(device != null && GitHubWebLogin.url == null) {
         flow.cancel()
         GitHubWebLogin.close()
     }
@@ -197,8 +199,16 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
             } else {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Card {
-                        SwitchRow(tr("允许管理 Codespaces"), tr("创建或运行工作区可能产生费用。"),
-                            checked = codespaces, enabled = !busy && !approvalSetup.busy && !isStartingAuth) { codespaces = it }
+                        val editable = !busy && !approvalSetup.busy && !isStartingAuth
+                        Column {
+                            SwitchRow(tr("登录后启用数字审批"),
+                                if (enableApproval) tr("用这台设备确认 GitHub 登录请求。") else tr("可稍后在设置中开启，不影响登录。"),
+                                checked = enableApproval, enabled = editable) { enableApproval = it }
+                            if (enableApproval) NetworkSettingsRow()
+                            HDivider()
+                            SwitchRow(tr("允许管理 Codespaces"), tr("创建或运行工作区可能产生费用。"),
+                                checked = codespaces, enabled = editable) { codespaces = it }
+                        }
                     }
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         GhButton(
@@ -215,7 +225,8 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
                             }
                             if (adding && !reauthorizing) Session.prepareWebCookiesForNewLogin()
                             runCatching {
-                                MobileApprovalOAuth.begin(ctx, if (reauthorizing) ApprovalOAuthPurpose.Reauthorize else ApprovalOAuthPurpose.SignIn, codespaces)
+                                MobileApprovalOAuth.begin(ctx, if (reauthorizing) ApprovalOAuthPurpose.Reauthorize else ApprovalOAuthPurpose.SignIn,
+                                    codespaces = codespaces, enableApproval = enableApproval)
                             }.onSuccess { authUrl ->
                                 isStartingAuth = false
                                 GitHubWebLogin.request(
@@ -231,10 +242,6 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
                                 approvalStartError = err.message?.takeIf { m -> m.isNotBlank() } ?: tr("无法打开 GitHub 授权页，请重试")
                             }
                         }
-                        Text(
-                            tr("授权后会开启数字审批。收到登录请求时，请核对浏览器上的数字。"),
-                            color = g.fgMuted, fontSize = 13.sp, lineHeight = 19.sp,
-                        )
                         if (approvalSetup.busy) {
                             Row(
                                 modifier = Modifier
@@ -248,7 +255,7 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
                             ) {
                                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = g.accent)
                                 Text(
-                                    approvalSetup.notice ?: if (approvalSetup.waitingForBrowser) tr("正在等待 GitHub 授权…") else tr("正在自动启用数字审批…"),
+                                    approvalSetup.notice ?: if (approvalSetup.waitingForBrowser) tr("正在等待 GitHub 授权…") else tr("正在确认账号"),
                                     modifier = Modifier.weight(1f),
                                     color = g.fg,
                                     fontSize = 13.sp,

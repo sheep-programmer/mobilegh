@@ -10,7 +10,12 @@ import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.FileProvider
+import com.mobilegh.R
+import com.mobilegh.ui.theme.langColor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.mobilegh.data.Repo
 import com.mobilegh.i18n.tr
 import java.io.File
@@ -65,6 +70,7 @@ object ShareCardRenderer {
         lines: List<String>,
         startLine: Int,
         dark: Boolean,
+        codeTypeface: Typeface = Typeface.MONOSPACE,
     ): Bitmap {
         val p = palette(dark)
         val width = 1080
@@ -108,7 +114,7 @@ object ShareCardRenderer {
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = p.fg
             textSize = 26f
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            typeface = Typeface.create(codeTypeface, Typeface.BOLD)
         }
         val titleText = "$owner/$name/$path (L$startLine-$endLine)"
         val maxTitleW = cardW - 160f
@@ -118,13 +124,13 @@ object ShareCardRenderer {
         val numPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = p.lineNo
             textSize = 24f
-            typeface = Typeface.MONOSPACE
+            typeface = codeTypeface
             textAlign = Paint.Align.RIGHT
         }
         val codePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = p.fg
             textSize = 24f
-            typeface = Typeface.MONOSPACE
+            typeface = codeTypeface
         }
         val numColX = outerPad + innerPad + 54f
         val codeX = numColX + 24f
@@ -149,84 +155,196 @@ object ShareCardRenderer {
         return bmp
     }
 
-    fun renderRepoCard(repo: Repo, dark: Boolean): Bitmap {
+    internal fun repoStats(repo: Repo): List<Pair<Int?, String>> {
+        val format = java.text.NumberFormat.getIntegerInstance(java.util.Locale.US)
+        return buildList {
+            add(R.drawable.oc_star to "${format.format(repo.stargazersCount)} Star")
+            add(R.drawable.oc_repo_forked to "${format.format(repo.forksCount)} Fork")
+            repo.language?.takeIf { it.isNotBlank() }?.let { add(null to it) }
+            repo.license?.let { license ->
+                val spdx = license.spdxId?.takeUnless { it.isBlank() || it == "NOASSERTION" }
+                val label = spdx ?: license.name.takeUnless { it.isBlank() || it == "Other" }
+                if (label != null) add(R.drawable.oc_law to label)
+            }
+        }
+    }
+
+    /** 输出完整项目名和链接。长名称换行，统计项按实际文字宽度排版。 */
+    fun renderRepoCard(ctx: Context, repo: Repo, dark: Boolean, avatar: Bitmap?): Bitmap {
         val p = palette(dark)
         val width = 1080
-        val outerPad = 48f
-        val innerPad = 44f
-        val cardW = width - outerPad * 2
-        val textW = (cardW - innerPad * 2).toInt()
-
-        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = p.accent
-            textSize = 40f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        val left = 84f
+        val right = width - left
+        val textWidth = (right - left).toInt()
+        val owner = repo.owner.login.ifBlank { repo.fullName.substringBefore('/') }
+        val name = repo.name.ifBlank { repo.fullName.substringAfter('/') }
+        val link = "github.com/$owner/$name"
+        fun paint(size: Float, ink: Int, bold: Boolean = false) = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ink
+            textSize = size
+            if (bold) typeface = Typeface.DEFAULT_BOLD
         }
-        val descPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = p.fg
-            textSize = 28f
+        fun layout(value: String, style: TextPaint, maxWidth: Int, lines: Int = Int.MAX_VALUE) =
+            StaticLayout.Builder.obtain(value, 0, value.length, style, maxWidth)
+                .setIncludePad(false)
+                .apply { if (lines < Int.MAX_VALUE) setMaxLines(lines).setEllipsize(android.text.TextUtils.TruncateAt.END) }
+                .build()
+
+        // 先在项目名已有的分隔符处换行，不截掉路径的后半段。
+        fun identifier(value: String, style: TextPaint, available: Int): StaticLayout {
+            val lines = mutableListOf<String>()
+            var start = 0
+            while (start < value.length) {
+                var end = start + 1
+                while (end < value.length && style.measureText(value, start, end + 1) <= available) end++
+                if (end < value.length) {
+                    val split = value.lastIndexOfAny(charArrayOf('-', '_', '.', '/'), end - 1)
+                    if (split >= start + (end - start) / 2) end = split + 1
+                }
+                lines.add(value.substring(start, end))
+                start = end
+            }
+            return layout(lines.joinToString("\n"), style, available)
         }
-        val desc = repo.description?.takeIf { it.isNotBlank() } ?: tr("暂无仓库简介")
-        val descLayout = StaticLayout.Builder.obtain(desc, 0, desc.length, descPaint, textW)
-            .setMaxLines(4)
-            .setEllipsize(android.text.TextUtils.TruncateAt.END)
-            .build()
 
-        val cardH = innerPad * 2 + 64f + descLayout.height + 36f + 64f + 48f
-        val height = (cardH + outerPad * 2).toInt().coerceAtLeast(360)
-
+        val avatarSize = 126f
+        val textX = left + avatarSize + 32f
+        val flags = listOfNotNull(
+            when {
+                repo.isPrivate -> tr("私有")
+                repo.visibility == "internal" -> tr("内部")
+                else -> tr("公开")
+            },
+            tr("已归档").takeIf { repo.archived },
+        ).joinToString(" · ")
+        val flagPaint = paint(23f, p.fgMuted, true)
+        val flagW = flagPaint.measureText(flags) + 36f
+        val ownerLayout = layout("@$owner", paint(31f, p.fgMuted), (right - textX - flagW - 18).toInt())
+        val titleStyle = paint(52f, p.fg, true)
+        val nameWidth = (right - textX).toInt()
+        if (titleStyle.measureText(name) > nameWidth) {
+            titleStyle.textSize = (52f * nameWidth / titleStyle.measureText(name)).coerceAtLeast(38f)
+        }
+        val nameLayout = identifier(name, titleStyle, nameWidth)
+        val headerHeight = maxOf(avatarSize, ownerLayout.height + 8f + nameLayout.height)
+        val description = repo.description?.trim()?.takeIf(String::isNotEmpty)?.let {
+            layout(it, paint(32f, p.fg), textWidth, 5)
+        }
+        val stats = repoStats(repo)
+        val labelPaint = paint(28f, p.fg, true)
+        val available = textWidth - stats.size * 44f - (stats.size - 1) * 44f
+        val total = stats.sumOf { labelPaint.measureText(it.second).toDouble() }.toFloat()
+        if (total > available) labelPaint.textSize = (28f * (available - stats.size) / total).coerceAtLeast(24f)
+        val labels = stats.map { (icon, value) ->
+            val maxWidth = textWidth - 44
+            val w = kotlin.math.ceil(labelPaint.measureText(value)).toInt().coerceIn(1, maxWidth)
+            icon to layout(value, labelPaint, w)
+        }
+        val descriptionY = left + headerHeight + 34f
+        val statsY = descriptionY + (description?.let { it.height + 40f } ?: 8f)
+        val brand = paint(26f, p.accent, true)
+        val brandX = right - brand.measureText("MobileGH")
+        val address = identifier(link, paint(25f, p.fgMuted), (brandX - left - 76f).toInt())
+        fun placeStats(draw: ((Int?, StaticLayout, Float, Float) -> Unit)?): Float {
+            var x = left
+            var y = statsY
+            var rowHeight = 0f
+            for ((icon, text) in labels) {
+                val itemWidth = text.width + 44f
+                if (x > left && x + itemWidth > right) {
+                    y += rowHeight + 20f
+                    x = left
+                    rowHeight = 0f
+                }
+                draw?.invoke(icon, text, x, y)
+                rowHeight = maxOf(rowHeight, text.height.toFloat(), 32f)
+                x += itemWidth + 44f
+            }
+            return y + rowHeight
+        }
+        val dividerY = placeStats(null) + 40f
+        val footerY = dividerY + 30f
+        val height = (footerY + maxOf(32, address.height) + 70f).toInt()
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
+        fun drawText(text: StaticLayout, x: Float, y: Float) {
+            canvas.save()
+            canvas.translate(x, y)
+            text.draw(canvas)
+            canvas.restore()
+        }
+        fun icon(res: Int, x: Float, y: Float, tint: Int) {
+            ctx.getDrawable(res)?.mutate()?.apply {
+                setTint(tint)
+                setBounds(x.toInt(), y.toInt(), x.toInt() + 32, y.toInt() + 32)
+                draw(canvas)
+            }
+        }
         canvas.drawColor(p.outerBg)
-
-        val cardRect = RectF(outerPad, outerPad, width - outerPad, outerPad + cardH)
-        canvas.drawRoundRect(cardRect, 28f, 28f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.cardBg })
-        canvas.drawRoundRect(cardRect, 28f, 28f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = p.border
-            style = Paint.Style.STROKE
-            strokeWidth = 2f
-        })
-
-        var y = outerPad + innerPad + 36f
-        val fullName = repo.fullName.ifBlank { "${repo.owner.login}/${repo.name}" }
-        val clippedName = android.text.TextUtils.ellipsize(fullName, titlePaint, textW.toFloat(), android.text.TextUtils.TruncateAt.END).toString()
-        canvas.drawText(clippedName, outerPad + innerPad, y, titlePaint)
-
-        y += 28f
-        canvas.save()
-        canvas.translate(outerPad + innerPad, y)
-        descLayout.draw(canvas)
-        canvas.restore()
-        y += descLayout.height + 42f
-
-        val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.badgeBg }
-        val statPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = p.fg
-            textSize = 24f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        val card = RectF(32f, 32f, width - 32f, height - 32f)
+        val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = p.border; style = Paint.Style.STROKE; strokeWidth = 2f }
+        canvas.drawRoundRect(card, 34f, 34f, paint(1f, p.cardBg))
+        canvas.drawRoundRect(card, 34f, 34f, edge)
+        val face = RectF(left, left, left + avatarSize, left + avatarSize)
+        val radius = if (repo.owner.type == "Organization") 26f else avatarSize / 2
+        val avatarPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        if (avatar != null) {
+            val scale = avatarSize / minOf(avatar.width, avatar.height)
+            val transform = android.graphics.Matrix().apply {
+                setScale(scale, scale)
+                postTranslate(face.centerX() - avatar.width * scale / 2, face.centerY() - avatar.height * scale / 2)
+            }
+            avatarPaint.shader = android.graphics.BitmapShader(avatar, android.graphics.Shader.TileMode.CLAMP,
+                android.graphics.Shader.TileMode.CLAMP).apply { setLocalMatrix(transform) }
+        } else {
+            avatarPaint.color = p.badgeBg
         }
-        val pills = buildList {
-            repo.language?.takeIf { it.isNotBlank() }?.let { add(it) }
-            add("★ ${fmtCount(repo.stargazersCount)}")
-            add("⑂ ${fmtCount(repo.forksCount)}")
-            repo.license?.spdxId?.takeIf { it.isNotBlank() && it != "NOASSERTION" }?.let { add(it) }
+        canvas.drawRoundRect(face, radius, radius, avatarPaint)
+        if (avatar == null) {
+            val initial = paint(58f, p.accent, true).apply { textAlign = Paint.Align.CENTER }
+            canvas.drawText(owner.take(1).uppercase(), face.centerX(), face.centerY() - (initial.ascent() + initial.descent()) / 2, initial)
         }
-        var pillX = outerPad + innerPad
-        for (pill in pills) {
-            val w = statPaint.measureText(pill) + 32f
-            if (pillX + w > width - outerPad - innerPad) break
-            canvas.drawRoundRect(RectF(pillX, y, pillX + w, y + 46f), 14f, 14f, badgePaint)
-            canvas.drawText(pill, pillX + 16f, y + 31f, statPaint)
-            pillX += w + 14f
+        canvas.drawRoundRect(face, radius, radius, edge)
+        val ownerY = left + (headerHeight - ownerLayout.height - nameLayout.height - 8f) / 2
+        drawText(ownerLayout, textX, ownerY)
+        drawText(nameLayout, textX, ownerY + ownerLayout.height + 8)
+        val badge = RectF(right - flagW, ownerY - 3f, right, ownerY + 39f)
+        canvas.drawRoundRect(badge, 21f, 21f, paint(1f, p.badgeBg))
+        canvas.drawText(flags, badge.left + 18f, badge.centerY() - (flagPaint.ascent() + flagPaint.descent()) / 2, flagPaint)
+        description?.let { drawText(it, left, descriptionY) }
+        placeStats { res, label, x, y ->
+            if (res == null) {
+                canvas.drawCircle(x + 16f, y + 16f, 12f, paint(1f, langColor(repo.language).toArgb()))
+            } else icon(res, x, y, p.fgMuted)
+            drawText(label, x + 44f, y)
         }
-
-        val footerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = p.fgMuted
-            textSize = 22f
-        }
-        canvas.drawText("github.com/$fullName  MobileGH", outerPad + innerPad, outerPad + cardH - 28f, footerPaint)
+        canvas.drawLine(left, dividerY, right, dividerY, edge)
+        icon(R.drawable.oc_mark_github, left, footerY, p.fg)
+        drawText(address, left + 46f, footerY)
+        canvas.drawText("MobileGH", brandX, footerY + address.getLineBaseline(0), brand)
         return bmp
     }
+
+    /** 独立缓存文件，避免同一仓库的下一次分享覆盖已经交给分享面板的卡片。 */
+    internal suspend fun prepareRepoShare(ctx: Context, repo: Repo, dark: Boolean, avatar: Bitmap?) =
+        withContext(Dispatchers.IO) {
+            val dir = File(ctx.cacheDir, "share_cards").apply { mkdirs() }
+            val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+            dir.listFiles()?.filter { it.name.startsWith("repo-") && it.lastModified() < cutoff }?.forEach { it.delete() }
+            val file = File.createTempFile("repo-", ".png", dir)
+            try {
+                val bitmap = renderRepoCard(ctx, repo, dark, avatar)
+                try {
+                    file.outputStream().buffered().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                } finally {
+                    bitmap.recycle()
+                }
+                FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+            } catch (e: Exception) {
+                file.delete()
+                throw e
+            }
+        }
 
     fun shareBitmap(ctx: Context, bitmap: Bitmap, fileName: String, chooserTitle: String) {
         val dir = File(ctx.cacheDir, "share_cards").apply { mkdirs() }
@@ -235,6 +353,10 @@ object ShareCardRenderer {
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
         }
         val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+        shareUri(ctx, uri, chooserTitle)
+    }
+
+    internal fun shareUri(ctx: Context, uri: android.net.Uri, chooserTitle: String) {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "image/png"
             putExtra(Intent.EXTRA_STREAM, uri)

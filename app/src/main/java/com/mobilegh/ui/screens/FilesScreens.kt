@@ -1,5 +1,6 @@
 package com.mobilegh.ui.screens
 
+import com.mobilegh.ui.theme.Mono
 import androidx.compose.foundation.layout.Arrangement
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
@@ -17,7 +18,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -117,6 +117,7 @@ import com.mobilegh.ui.components.Pill
 import com.mobilegh.ui.components.ReadmeZoomResetPill
 import com.mobilegh.ui.components.ZoomImage
 import com.mobilegh.ui.components.copy
+import com.mobilegh.ui.components.copySource
 import com.mobilegh.ui.components.fmtDateTime
 import com.mobilegh.ui.components.fmtSize
 import com.mobilegh.ui.components.highlightLines
@@ -665,7 +666,14 @@ private fun FileViewContent(owner: String, name: String, path: String, ref: Stri
             val b = body.data
             val editable = canPush && ((b is FileBody.Code && b.text.length <= RepoWrite.MAX_EDIT_BYTES) || b is FileBody.Html)
 
-            if (b is FileBody.Table || b is FileBody.Notebook || b is FileBody.Svg || b is FileBody.Rich) {
+            val previewSource = when (b) {
+                is FileBody.Table -> b.text
+                is FileBody.Notebook -> b.text
+                is FileBody.Svg -> b.text
+                is FileBody.Rich -> b.text.takeIf { it.isNotEmpty() }
+                else -> null
+            }
+            if (previewSource != null) {
                 OcButton(if (richRaw) R.drawable.oc_book else R.drawable.oc_code, { richRaw = !richRaw }, tint = if (richRaw) g.accent else g.fg, description = if (richRaw) tr("预览文件") else tr("查看源码"))
             }
 
@@ -738,21 +746,26 @@ private fun FileViewContent(owner: String, name: String, path: String, ref: Stri
                     })
                 }
                 if (editable) add(MenuAction(tr("编辑文件"), icon = R.drawable.oc_pencil) { nav.push(Screen.EditFile(owner, name, ref, path)) })
+                if (previewSource != null) {
+                    add(MenuAction(tr("复制全部源码"), icon = R.drawable.oc_copy) { ctx.copySource(previewSource) })
+                }
                 if (b is FileBody.Code) {
-                    add(MenuAction(tr("复制全部内容"), icon = R.drawable.oc_copy) { ctx.copy(b.text) })
+                    add(MenuAction(tr("复制全部内容"), icon = R.drawable.oc_copy) { ctx.copySource(b.text) })
                     add(MenuAction(tr("生成代码分享卡片"), icon = R.drawable.oc_share_android) {
                         val allLines = b.text.lines()
                         val range = focus?.range ?: (1..minOf(24, allLines.size.coerceAtLeast(1)))
                         val start = range.first.coerceIn(1, allLines.size.coerceAtLeast(1))
                         val end = range.last.coerceIn(start, minOf(start + 27, allLines.size.coerceAtLeast(start)))
                         val snippet = allLines.subList(start - 1, end)
-                        val bmp = com.mobilegh.ui.components.ShareCardRenderer.renderCodeCard(owner, name, path, snippet, start, g.dark)
+                        val face = com.mobilegh.ui.theme.AppFonts.current?.codeFont?.typeface
+                            ?: ctx.resources.getFont(R.font.jetbrains_mono_nl_regular)
+                        val bmp = com.mobilegh.ui.components.ShareCardRenderer.renderCodeCard(owner, name, path, snippet, start, g.dark, face)
                         com.mobilegh.ui.components.ShareCardRenderer.shareBitmap(ctx, bmp, "code-${name}-${start}-${end}", tr("分享代码卡片"))
                     })
                     add(MenuAction(tr("符号大纲…"), icon = R.drawable.oc_list_unordered) { outlineOpen = true })
                     add(MenuAction(tr("跳到行…"), icon = R.drawable.oc_arrow_down) { jumpOpen = true })
                 } else if (b is FileBody.Html && source.data != null) {
-                    add(MenuAction(tr("复制全部源码"), icon = R.drawable.oc_copy) { ctx.copy(source.data!!.first) })
+                    add(MenuAction(tr("复制全部源码"), icon = R.drawable.oc_copy) { ctx.copySource(source.data!!.first) })
                 }
                 if (downloadReady) add(MenuAction(tr("下载"), icon = R.drawable.oc_download) {
                     ctx.downloadFile(repoFileDownloadUrl(owner, name, downloadRef, path, downloadPrivate), fileName, downloadPrivate)
@@ -964,9 +977,9 @@ private fun LfsPointerCard(
         Text(tr("Git LFS 文件"), fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Gh.c.fg)
         Text(filename, color = Gh.c.fgMuted)
         Text(trf("大小：{0}", fmtSize(pointer.size)), color = Gh.c.fgMuted)
-        Text(trf("SHA-256：{0}", pointer.oid), color = Gh.c.fgMuted, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+        Text(trf("SHA-256：{0}", pointer.oid), color = Gh.c.fgMuted, fontFamily = Mono, fontSize = 12.sp)
         GhButton(if (showPointer) tr("隐藏指针原文") else tr("查看指针原文"), Modifier.fillMaxWidth()) { showPointer = !showPointer }
-        if (showPointer) Text(source, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Gh.c.fgMuted)
+        if (showPointer) Text(source, fontFamily = Mono, fontSize = 12.sp, color = Gh.c.fgMuted)
         Text(tr("原文件通过 GitHub 提供的 LFS 签名链接下载。"), color = Gh.c.fgMuted, fontSize = 12.sp)
         // A pointer itself is safe to download even if the object resolution is
         // unavailable. The real-object action is resolved on image preview.
@@ -999,12 +1012,12 @@ private fun CodeOutlineDialog(path: String, text: String, onDismiss: () -> Unit,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                sym.kind, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = g.accent,
+                                sym.kind, fontSize = 11.sp, fontFamily = Mono, color = g.accent,
                                 modifier = Modifier.background(g.accentSubtle, RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp),
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(sym.name, Modifier.weight(1f), fontSize = 13.sp, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("L${sym.line}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = g.fgMuted)
+                            Text("L${sym.line}", fontSize = 12.sp, fontFamily = Mono, color = g.fgMuted)
                         }
                     }
                     if (filtered.isEmpty()) {
@@ -1104,7 +1117,7 @@ fun BranchesScreen(owner: String, name: String) {
                             }
                         }
                         Spacer(Modifier.width(6.dp))
-                        Text(b.commit.sha.take(7), fontSize = 12.sp, color = g.fgMuted, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        Text(b.commit.sha.take(7), fontSize = 12.sp, color = g.fgMuted, fontFamily = Mono,
                             modifier = Modifier.clickable { nav.push(Screen.CommitDetail(owner, name, b.commit.sha)) })
                         MoreMenu(buildList {
                             add(MenuAction(tr("浏览代码")) { nav.push(Screen.Files(owner, name, "", b.name)) })
@@ -1132,7 +1145,7 @@ fun BranchesScreen(owner: String, name: String) {
                         Oc(R.drawable.oc_tag, g.fgMuted)
                         Spacer(Modifier.width(10.dp))
                         Text(t.name, color = g.fg, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(t.commit.sha.take(7), fontSize = 12.sp, color = g.fgMuted, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                        Text(t.commit.sha.take(7), fontSize = 12.sp, color = g.fgMuted, fontFamily = Mono)
                         MoreMenu(buildList {
                             add(MenuAction(tr("浏览代码")) { nav.push(Screen.Files(owner, name, "", t.name)) })
                             if (canPush) add(MenuAction(tr("从此标签新建分支")) { creatingFrom = t.name })

@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.data.BrowseCache
+import com.mobilegh.data.ImageFetch
 import com.mobilegh.data.Net
 import com.mobilegh.data.Repo
 import com.mobilegh.data.User
@@ -33,6 +35,7 @@ import com.mobilegh.nav.Screen
 import com.mobilegh.nav.Tab
 import com.mobilegh.ui.screens.ExploreScreen
 import com.mobilegh.ui.screens.ExploreReads
+import com.mobilegh.ui.screens.ExploreRecommendations
 import com.mobilegh.ui.screens.ExplorePreview
 import com.mobilegh.ui.screens.explorePreviewSlot
 import com.mobilegh.ui.screens.loadExplorePreview
@@ -185,8 +188,8 @@ class ExploreWaterfallDeviceTest {
                     val body = when {
                         !path.startsWith("/search/repositories?") -> return MockResponse.Builder().code(404).build()
                         "android" in path -> results(110..110)
-                        "&page=2" in path -> results(30..31, 31)
-                        else -> results(1..30, 31)
+                        "&page=2" in path -> results(20..21, 21)
+                        else -> results(1..20, 21)
                     }
                     return MockResponse.Builder().body(body).build()
                 }
@@ -196,18 +199,97 @@ class ExploreWaterfallDeviceTest {
             compose.waitUntil(15_000) { compose.onAllNodesWithText("项目说明", substring = true).fetchSemanticsNodes().isNotEmpty() }
             compose.waitForIdle()
             assertEquals(1, requests.count { it.startsWith("/search/repositories?") })
-            grid.performScrollToIndex(29)
-            compose.waitUntil(15_000) { compose.onNodeWithText("paper-31").isDisplayed() }
+            grid.performScrollToIndex(19)
+            compose.waitUntil(15_000) { compose.onNodeWithText("paper-21").isDisplayed() }
             compose.onNodeWithText("安卓").performClick()
             awaitText("paper-110")
             compose.onNodeWithText("安卓").assertIsSelected()
             compose.onNodeWithText("推荐").performClick()
-            compose.onNodeWithText("paper-31").assertIsDisplayed()
+            compose.onNodeWithText("paper-21").assertIsDisplayed()
             toList.performClick()
             toGrid.performClick()
-            compose.onNodeWithText("paper-31").assertIsDisplayed()
+            compose.onNodeWithText("paper-21").assertIsDisplayed()
             assertEquals(3, requests.count { it.startsWith("/search/repositories?") })
+            assertTrue(requests.filter { it.startsWith("/search/repositories?") }.all { "&per_page=20&" in it })
             assertFalse(requests.any { it.contains("/received_events") })
+        }
+    }
+
+    @Test fun leavingWhileRecommendationsArePendingResumesOnReturn() {
+        val gate = CountDownLatch(1)
+        val requests = AtomicInteger()
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (!request.target.startsWith("/search/repositories?")) return MockResponse.Builder().code(404).build()
+                    if (requests.incrementAndGet() == 1) gate.await(15, TimeUnit.SECONDS)
+                    return MockResponse.Builder().body(results(700..700)).build()
+                }
+            }
+            server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+            compose.runOnUiThread { Net.apiProxy = "http://127.0.0.1:${server.port}" }
+            val entry = nav.tabEntries.getValue(Tab.Explore)
+            try {
+                compose.setContent {
+                    CompositionLocalProvider(LocalNav provides nav, LocalEntry provides entry) {
+                        MobileGhTheme { if (nav.tab == Tab.Explore) ExploreScreen() }
+                    }
+                }
+                compose.waitUntil(10_000) { requests.get() == 1 }
+                val pager = compose.runOnIdle {
+                    nav.tab = Tab.Star
+                    entry.bag.values.filterIsInstance<ExploreRecommendations>().single().pager
+                }
+                compose.waitUntil(5_000) { !pager.loading }
+                assertFalse(pager.loadedOnce)
+                compose.runOnIdle { nav.tab = Tab.Explore }
+                awaitText("paper-700")
+                assertEquals(2, requests.get())
+            } finally {
+                gate.countDown()
+            }
+        }
+    }
+
+    @Test fun jumpingDownTheGridDropsTheOldCoversEvenWhileTheyAreStalled() {
+        val gate = CountDownLatch(1)
+        val downloads = ConcurrentLinkedQueue<String>()
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.target
+                    if (path.startsWith("/search/repositories?")) return MockResponse.Builder().body(results(1..20)).build()
+                    if (path.startsWith("/slow/")) {
+                        downloads.add(path)
+                        gate.await(15, TimeUnit.SECONDS)
+                    }
+                    return MockResponse.Builder().code(404).build()
+                }
+            }
+            server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+            val base = "http://127.0.0.1:${server.port}"
+            try {
+                compose.runOnUiThread {
+                    Net.apiProxy = base
+                    for (id in 1..20) {
+                        val repo = Repo(id = id.toLong(), owner = User(login = "fixture"), name = "paper-$id")
+                        explorePreviewSlot(repo)!!.save(ExplorePreview(cover = "$base/slow/$id.png"))
+                    }
+                }
+                mount(base)
+                compose.waitUntil(10_000) { downloads.size >= 2 }
+                val old = downloads.toList()
+                grid.performScrollToIndex(17)
+                compose.waitUntil(5_000) {
+                    downloads.any { it !in old } && old.none { path ->
+                        val version = ImageFetch.version(base + path)
+                        synchronized(version.entry) { version.flight != null }
+                    }
+                }
+                assertTrue(old.size <= 4)
+            } finally {
+                gate.countDown()
+            }
         }
     }
 
@@ -357,6 +439,35 @@ class ExploreWaterfallDeviceTest {
                 assertEquals(html, readmeSlot("fixture", repo.name, null)!!.read()!!.data!!.html)
             }
             assertEquals(1, server.requests.size)
+        }
+    }
+
+    @Test fun visibleCoverRecoversFromATemporaryFailureAndSurvivesLayoutChanges() {
+        val downloads = AtomicInteger()
+        val svg = """<svg xmlns="http://www.w3.org/2000/svg" width="400" height="320">
+            <rect width="400" height="320" fill="navy"/><circle cx="200" cy="160" r="80" fill="gold"/></svg>"""
+        LoopbackApi.media { path ->
+            when {
+                path.startsWith("/search/repositories?") -> LoopbackApi.Response(200, "application/json", results(618..618).toByteArray())
+                path == "/sample.svg" && downloads.incrementAndGet() == 1 -> LoopbackApi.Response(503, "text/plain")
+                path == "/sample.svg" -> LoopbackApi.Response(200, "image/svg+xml", svg.toByteArray())
+                else -> LoopbackApi.Response(404, "application/json")
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                val repo = Repo(id = 618, owner = User(login = "fixture"), name = "paper-618")
+                explorePreviewSlot(repo)!!.save(ExplorePreview(cover = "${server.base}/sample.svg"))
+            }
+            mount(server.base)
+            fun awaitCover() = compose.waitUntil(12_000) {
+                compose.onAllNodesWithContentDescription("查看大图", useUnmergedTree = true).fetchSemanticsNodes().size == 1
+            }
+            awaitCover()
+            toList.performClick()
+            toGrid.performClick()
+            awaitCover()
+            assertEquals(2, downloads.get())
         }
     }
 

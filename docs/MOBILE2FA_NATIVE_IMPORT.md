@@ -1,10 +1,12 @@
-# 自动注册、全局数字批准与系统通知
+# 数字审批与系统通知
 
-当前入口已取消设备文件导入。首次打开申请通知权限及后台运行授权；默认 GitHub 登录完成后，App 自动注册本机、
-生成 Android Keystore P-256 私钥并开启监听。前台任意页面收到请求时弹出数字确认框，
-后台发系统通知，点击通知进入对应请求。设置 → 两步验证提供监听开关与系统通知设置入口。
+从 v0.46.1 起，登录时可自行选择是否在本机启用数字审批，默认关闭。登录后可在「设置」→「两步验证与数字审批」中启用。注册超时或失败时，可以先继续使用账号，检查应用网络代理后再重试。
 
-## 当前实现与实测
+只有选择启用后，应用才会为数字审批申请通知权限。收到登录请求时，前台显示数字确认框，后台通过系统通知提醒。请只批准自己发起的登录请求。
+
+## 旧版自动注册流程实测
+
+以下记录来自默认自动注册的旧版本，保留当时的权限提示与测试结果。
 
 - 清空 App 数据后，首次打开出现 `POST_NOTIFICATIONS` 权限提示，允许后正常登录。
 - App 发起带 PKCE S256 和随机 state 的授权，GitHub 返回回调；原生代码校验 state、回调地址和 issuer 后交换凭据。
@@ -29,7 +31,7 @@
 数字审批使用具有 Mobile Auth 资格的原生客户端授权上下文；普通 MobileGH 自有 OAuth 的公开接口限制仍存在。
 以下保留前期脚本及导入方式的验证历史，当前用户无需执行这些步骤。
 
-当前证据：[首次通知权限提示](../screens/2fa-first-notification-permission.png)、[全局弹窗](../screens/2fa-global-dialog.png)、
+旧版截图见[首次通知权限提示](../screens/2fa-first-notification-permission.png)、[全局弹窗](../screens/2fa-global-dialog.png)、
 [后台通知打开弹窗](../screens/2fa-background-notification-dialog.png)、[设置权限及监听开关](../screens/2fa-settings.png)、
 [息屏 Doze 推送后批准](../screens/2fa-doze-push-dialog.png)。
 

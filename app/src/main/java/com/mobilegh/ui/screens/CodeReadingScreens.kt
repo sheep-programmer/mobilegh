@@ -1,5 +1,6 @@
 package com.mobilegh.ui.screens
 
+import com.mobilegh.ui.theme.Mono
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -14,7 +15,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -188,7 +188,7 @@ private fun SearchResults(
                 Text(
                     SearchText.annotated(fragment.take(1200), highlight, mark),
                     Modifier.padding(top = 8.dp).fillMaxWidth().background(Gh.c.canvasSubtle, RoundedCornerShape(Dimens.radiusSmall)).padding(10.dp),
-                    fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Gh.c.fg,
+                    fontFamily = Mono, fontSize = 12.sp, color = Gh.c.fg,
                     maxLines = 7, overflow = TextOverflow.Ellipsis,
                 )
             }

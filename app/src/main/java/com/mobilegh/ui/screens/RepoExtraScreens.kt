@@ -184,6 +184,7 @@ fun ReleasesScreen(owner: String, name: String, tag: String? = null, releaseId: 
         if (r.htmlUrl.isNotEmpty()) addLinkActions(ctx, r.htmlUrl)
         if (canPush) add(MenuAction(tr("删除"), danger = true) { deleting = r })
     }
+    val showTarget = tag != null || releaseId != null
     val targetRelease = target.data
     Page(
         "Releases", subtitle = "$owner/$name", onSubtitleClick = { nav.toRepoHome(owner, name) },
@@ -201,7 +202,8 @@ fun ReleasesScreen(owner: String, name: String, tag: String? = null, releaseId: 
                 latest.refresh()
                 target.refresh()
             },
-            // 指定版本已经放在顶部，列表里不再重复出现
+            // 顶部的指定版本也算列表内容，去重后只剩这一张卡片时不显示空状态。
+            hasHeaderResults = targetRelease != null || (showTarget && target.loading),
             itemFilter = targetRelease?.let { t -> { r: Release -> r.id != t.id } },
             header = {
                 item {
@@ -209,7 +211,7 @@ fun ReleasesScreen(owner: String, name: String, tag: String? = null, releaseId: 
                         Dropdown(tr(platform.label), ReleasePlatform.entries.map { tr(it.label) }, { platformIndex = it }, active = platform != ReleasePlatform.All)
                     }
                 }
-                if (tag != null || releaseId != null) item {
+                if (showTarget) item {
                     when {
                         targetRelease != null -> ReleaseCard(
                             owner, name, targetRelease, latest.data == targetRelease.id, expanded[targetRelease.id] != false,

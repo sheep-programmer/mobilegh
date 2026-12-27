@@ -11,7 +11,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.font.FontFamily
+import com.mobilegh.ui.theme.Mono
 import androidx.compose.ui.unit.Density
 import com.mobilegh.i18n.tr
 import com.mobilegh.nav.LocalNav
@@ -82,7 +82,7 @@ iiiiWWWW</pre></div>"""
     private fun checkCode(node: SemanticsNodeInteraction, expectHighlight: Boolean) {
         val result = layout(node)
         val text = result.layoutInput.text
-        assertEquals(FontFamily.Monospace, result.layoutInput.style.fontFamily)
+        assertEquals(Mono, result.layoutInput.style.fontFamily)
         if (expectHighlight) assertTrue(text.spanStyles.size >= 2)
         val start = text.text.indexOf("iiiiWWWW")
         assertEquals(result.getBoundingBox(start).width, result.getBoundingBox(start + 4).width, 1f)

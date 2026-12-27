@@ -1,6 +1,8 @@
 package com.mobilegh.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -114,5 +116,12 @@ class ImageContentTest {
         assertEquals(423f / 170f, ImageContent.svgAspectRatio(smilSvg)!!, 0.01f)
         assertEquals(880f / 192f, ImageContent.svgAspectRatio(snakeSvg)!!, 0.01f)
         assertEquals(4f, ImageContent.svgAspectRatio(staticSvg)!!, 0.01f)
+    }
+
+    @Test fun responsiveSvgNeedsCssLayoutEvenWithoutAnimation() {
+        val css = """<svg width="100%" height="76"><style>g {transform: translate(50%, 38px)} @media(max-width:90px) { text {font-size:11px} }</style></svg>""".toByteArray()
+        assertTrue(ImageContent.requiresSvgWebView(css))
+        assertFalse(ImageContent.isAnimatedSvg(css))
+        assertFalse(ImageContent.requiresSvgWebView("""<svg width="80" height="20"><rect width="80" height="20"/></svg>""".toByteArray()))
     }
 }

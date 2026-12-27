@@ -1,5 +1,6 @@
 package com.mobilegh.ui.components
 
+import com.mobilegh.ui.theme.Mono
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -20,7 +21,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -66,7 +66,7 @@ fun mdInline(text: String, g: GhColors): AnnotatedString {
 }
 
 private fun codeStyle(g: GhColors) = SpanStyle(
-    fontFamily = FontFamily.Monospace,
+    fontFamily = Mono,
     background = if (g.dark) Color(0x33656C76) else Color(0x1F818B98),
     fontSize = 0.88.em,
 )
@@ -182,7 +182,7 @@ fun MdText(
     val showTranslationOnly = mode == com.mobilegh.data.TranslationDisplayMode.Translated && !translated.isNullOrBlank()
     val displayText = if (showTranslationOnly) translated else text
     val g = Gh.c
-    val annotated = remember(displayText, g, trailingInlineId) {
+    val annotated = remember(displayText, g, trailingInlineId, Mono) {
         val base = mdInline(limitCombiningMarks(displayText), g)
         if (trailingInlineId != null) {
             buildAnnotatedString {

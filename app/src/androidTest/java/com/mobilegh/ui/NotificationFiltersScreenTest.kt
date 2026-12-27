@@ -3,6 +3,9 @@ package com.mobilegh.ui
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
@@ -80,6 +83,13 @@ class NotificationFiltersScreenTest {
             }
         }
 
+        // A zero-width Text still exposes its full semantics and its parent remains clickable.
+        for (label in listOf("类型", "原因", "组织", "仓库")) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(label, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val layout = layouts.single()
+            org.junit.Assert.assertTrue(label, layout.size.width > 0 && !layout.isLineEllipsized(0))
+        }
         compose.onNodeWithText("组织").performScrollTo().performClick()
         val inDialog = hasAnyAncestor(isDialog()) and hasClickAction()
         compose.onNode(inDialog and hasText("Acme")).performClick()

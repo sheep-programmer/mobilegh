@@ -43,4 +43,29 @@ class ExplorePageCacheTest {
         assertEquals(previous, cache.read("scope", now = 2_000)?.result)
         assertEquals(listOf(file.name), folder.root.list()?.toList())
     }
+
+    @Test fun weekRolloverOnlyReusesThePreviousQueryAndAlwaysRevalidatesIt() {
+        val cache = ExplorePageCache(folder.newFile("explore.json"))
+        val previous = "is:public created:>2026-11-06 stars:>30"
+        val current = "is:public created:>2026-11-13 stars:>30"
+        val result = SearchResult(totalCount = 90, items = listOf(Repo(fullName = "org/project")))
+        cache.write(previous, result, now = 1_000, seed = 42)
+        val page = checkNotNull(cache.read(current, now = 2_000, previousQuery = previous))
+        assertTrue(page.stale)
+        assertEquals(previous, page.query)
+        assertEquals(42, page.seed)
+        assertEquals(result.items, page.result.items)
+        assertNull(cache.read(current, now = 2_000, previousQuery = "topic:android"))
+        assertNull(cache.read(current, now = 1_001 + 7 * 86_400_000L, previousQuery = previous))
+    }
+
+    @Test fun paginationKeepsTheOriginalPageSizeAcrossAppUpdates() {
+        val file = folder.newFile("page.json")
+        val cache = ExplorePageCache(file)
+        file.writeText("""{"query":"q","at":1000,"result":{"totalCount":45,"items":[{"name":"old"}]}}""")
+        val old = checkNotNull(cache.read("q", now = 1_001))
+        assertEquals(30, old.perPage)
+        cache.write("q", old.result, now = 2_000, perPage = 20)
+        assertEquals(20, cache.read("q", now = 2_001)?.perPage)
+    }
 }

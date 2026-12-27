@@ -83,6 +83,17 @@ class ImageNodeSelectionTest {
         assertEquals(Net.DIRECT.id, prioritized[1].first)
     }
 
+    @Test fun exploreKeepsThePreferredRouteAndAnAlternativeWithinTwoSlots() {
+        val direct = Net.DIRECT.id to raw
+        val api = Net.GITHUB_API_ID to "https://api.github.com/repos/o/r/contents/photo.png"
+        val cdn = "cdn" to "https://cdn.example.com/photo.png"
+        val other = "other" to "https://other.example.com/photo.png"
+        assertEquals(listOf(direct, cdn, api, other), ImageFetch.exploreCandidates(listOf(direct, api, cdn, other)))
+        assertEquals(listOf(cdn, direct, other, api), ImageFetch.exploreCandidates(listOf(cdn, other, direct, api)))
+        assertEquals(listOf(api, direct), ImageFetch.exploreCandidates(listOf(api, direct)))
+        assertEquals(listOf(direct), ImageFetch.exploreCandidates(listOf(direct)))
+    }
+
     @Test fun githubApiCandidateIsInInitialRaceWindow() {
         val candidates = listOf(
             "cdn1" to "https://cdn1.example.com/img.png",

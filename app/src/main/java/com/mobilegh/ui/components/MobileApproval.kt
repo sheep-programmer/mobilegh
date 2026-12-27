@@ -38,6 +38,14 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.delay
 
+/** 只有用户主动点启用才注册设备。已有合适的授权就直接使用，其他账号仍需网页确认。 */
+private fun enableApproval(ctx: android.content.Context, reauthorize: Boolean = false) {
+    if (!reauthorize && MobileApprovalOAuth.enableForCurrentSession(ctx)) return
+    runCatching { MobileApprovalOAuth.begin(ctx) }.onSuccess { authUrl ->
+        GitHubWebLogin.request(tr("GitHub 授权登录"), authUrl, onDismiss = { MobileApprovalOAuth.cancel(ctx) })
+    }.onFailure { ctx.toast(it.message ?: tr("无法开始授权")) }
+}
+
 @Composable
 fun MobileApprovalCard(modifier: Modifier = Modifier) {
     val ctx = rememberCtx()
@@ -49,14 +57,16 @@ fun MobileApprovalCard(modifier: Modifier = Modifier) {
             Text(tr("GitHub 数字审批"), color = g.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             val device = state.device
             if (device == null) {
-                Text(if (Session.token == null) tr("登录后自动开启数字审批。请在手机上输入浏览器显示的数字。")
+                Text(if (Session.token == null) tr("登录并启用后，就能在这台设备上确认 GitHub 登录请求。")
                     else tr("这台设备还收不到验证请求。授权后，登录时会弹出确认提示。"), color = g.fgMuted, fontSize = 13.sp)
-                GhButton(if (setup.busy) tr("正在启用…") else if (Session.token == null) tr("登录并启用") else tr("授权启用"), primary = true, enabled = !setup.busy) {
-                    runCatching { MobileApprovalOAuth.begin(ctx) }.onSuccess { authUrl ->
-                        GitHubWebLogin.request(tr("GitHub 授权登录"), authUrl, onDismiss = { MobileApprovalOAuth.cancel(ctx) })
-                    }.onFailure { ctx.toast(it.message ?: tr("无法开始授权")) }
+                if (setup.busy) {
+                    GhButton(tr("取消")) { MobileApprovalOAuth.cancel(ctx) }
+                } else if (!setup.canRetry) {
+                    GhButton(if (Session.token == null) tr("登录并启用") else tr("授权启用"), primary = true) {
+                        enableApproval(ctx, reauthorize = setup.error != null)
+                    }
                 }
-                if (setup.waitingForBrowser) SectionActionChip(tr("取消授权")) { MobileApprovalOAuth.cancel(ctx) }
+                NetworkSettingsRow()
             } else {
                 Text("@${device.login}", color = g.fg, fontWeight = FontWeight.Medium)
                 SwitchRow(tr("自动检测 2FA 请求"), tr("收到请求时会弹窗。应用在后台时改用通知提醒。"), state.enabled) { MobileApprovalMonitor.setEnabled(ctx, it) }
@@ -79,9 +89,7 @@ fun MobileApprovalCard(modifier: Modifier = Modifier) {
                     fontSize = 13.sp)
                 if (pendingReq != null) GhButton(tr("输入数字并批准"), primary = true) { MobileApprovalMonitor.show() }
                 if (state.error != null && !state.connected) SectionActionChip(tr("重新授权")) {
-                    runCatching { MobileApprovalOAuth.begin(ctx) }.onSuccess { authUrl ->
-                        GitHubWebLogin.request(tr("GitHub 授权登录"), authUrl, onDismiss = { MobileApprovalOAuth.cancel(ctx) })
-                    }.onFailure { ctx.toast(it.message ?: tr("无法开始授权")) }
+                    enableApproval(ctx, reauthorize = true)
                 }
             }
             setup.notice?.let { Text(it, color = g.fgMuted, fontSize = 13.sp) }
@@ -112,7 +120,10 @@ fun MobileApprovalHost() {
     }
     LaunchedEffect(state.approvedId) { if (state.approvedId != null) ctx.toast(tr("GitHub 验证已批准")) }
     LaunchedEffect(state.rejectedId) { if (state.rejectedId != null) ctx.toast(tr("GitHub 验证已拒绝")) }
-    ApprovalSetupPrompt()
+    val setup by MobileApprovalOAuth.state.collectAsStateWithLifecycle()
+    LaunchedEffect(setup.registration, setup.error) {
+        if (setup.registration && setup.error != null) ctx.toast(tr("数字审批未启用。你仍可正常使用账号，稍后可在设置中重试。"))
+    }
 }
 
 @Composable
@@ -312,26 +323,6 @@ internal fun formatApprovalElapsed(epochMs: Long, nowMs: Long = System.currentTi
     }
 }
 
-/** 已登录但本机未注册验证设备时（旧版本升级、设备码或 Token 登录），监听不会运行；提示一次去授权 */
-@Composable
-private fun ApprovalSetupPrompt() {
-    val ctx = rememberCtx()
-    val state by MobileApprovalMonitor.state.collectAsStateWithLifecycle()
-    val setup by MobileApprovalOAuth.state.collectAsStateWithLifecycle()
-    val prefs = remember { ctx.getSharedPreferences("permissions", android.content.Context.MODE_PRIVATE) }
-    var prompted by remember { mutableStateOf(prefs.getBoolean("approval_setup_prompted", false)) }
-    if (prompted || Session.token == null || state.device != null || setup.busy) return
-    fun done() { prefs.edit().putBoolean("approval_setup_prompted", true).apply(); prompted = true }
-    GhDialog(tr("启用 GitHub 数字审批"), ::done, confirm = tr("授权启用"), onConfirm = {
-        done()
-        runCatching { MobileApprovalOAuth.begin(ctx) }.onSuccess { authUrl ->
-            GitHubWebLogin.request(tr("GitHub 授权登录"), authUrl, onDismiss = { MobileApprovalOAuth.cancel(ctx) })
-        }.onFailure { ctx.toast(it.message ?: tr("无法开始授权")) }
-    }) {
-        Text(tr("这台设备还收不到 GitHub 验证请求。授权后，可在「设置」的「两步验证与数字审批」中管理。"), color = Gh.c.fgMuted, fontSize = 14.sp)
-    }
-}
-
 private fun approvalRequestLabel(type: String) = when (type) {
     "TWO_FACTOR_LOGIN" -> tr("登录验证")
     "TWO_FACTOR_SUDO_CHALLENGE" -> tr("敏感操作验证")
@@ -348,8 +339,8 @@ fun NotificationPermissionHost() {
     val prefs = remember { ctx.getSharedPreferences("permissions", android.content.Context.MODE_PRIVATE) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     // 只有用户已开启数字审批时才请求通知权限；启动应用不再主动弹系统授权或电池白名单。
-    LaunchedEffect(lifecycle, state.enabled) {
-        if (state.enabled && Build.VERSION.SDK_INT >= 33 && lifecycle.isAtLeast(Lifecycle.State.RESUMED) && !prefs.getBoolean("notification_requested", false)) {
+    LaunchedEffect(lifecycle, state.device, state.enabled, Session.login) {
+        if (state.device != null && state.device?.login.equals(Session.login, true) && state.enabled && Build.VERSION.SDK_INT >= 33 && lifecycle.isAtLeast(Lifecycle.State.RESUMED) && !prefs.getBoolean("notification_requested", false)) {
             prefs.edit().putBoolean("notification_requested", true).apply()
             permission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
@@ -369,8 +360,10 @@ fun ApprovalSettingsRows() {
     }
     val setup by MobileApprovalOAuth.state.collectAsStateWithLifecycle()
     val device = state.device
-    if (device == null) ApprovalSetupRow(setup)
-    else {
+    if (device == null) {
+        ApprovalSetupRow(setup)
+        NetworkSettingsRow()
+    } else {
         val status = when {
             !state.enabled -> tr("已关闭，验证请求不会弹窗")
             state.request != null -> trf("@{0} 有一条登录请求待确认", device.login)
@@ -379,7 +372,10 @@ fun ApprovalSettingsRows() {
             else -> trf("正在连接 @{0} 的 GitHub 账号…", device.login)
         }
         SwitchRow(tr("自动检测 2FA 请求"), status, state.enabled) { MobileApprovalMonitor.setEnabled(ctx, it) }
-        if (state.enabled && !state.connected && state.error != null) ApprovalSetupRow(setup, tr("连接失败，请重新授权"), tr("重新授权"))
+        if (state.enabled && !state.connected && state.error != null) {
+            ApprovalSetupRow(setup, reauthorize = true)
+            NetworkSettingsRow()
+        }
     }
     SwitchRow(tr("系统通知"), if (notificationsAllowed) tr("应用在后台时，通过通知提醒你验证登录。") else tr("开启后可在后台收到验证提醒"), notificationsAllowed) {
         runCatching { ctx.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)) }
@@ -394,22 +390,22 @@ fun ApprovalSettingsRows() {
 
 /** 未注册本机验证设备（或需重新授权）时显示真实状态和授权入口，而不是一个不起作用的开关 */
 @Composable
-private fun ApprovalSetupRow(setup: ApprovalSetupState, idle: String = tr("授权后，这台设备就能收到登录验证请求。"), action: String = tr("授权启用")) {
+private fun ApprovalSetupRow(setup: ApprovalSetupState, reauthorize: Boolean = false) {
+    val idle = if (reauthorize) tr("连接失败，请重新授权") else tr("授权后，这台设备就能收到登录验证请求。")
+    val action = if (reauthorize) tr("重新授权") else tr("授权启用")
     val ctx = rememberCtx()
     val g = Gh.c
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(if (action == tr("授权启用")) tr("数字审批未启用") else tr("数字审批"), fontSize = 15.sp, color = g.fg)
+            Text(if (reauthorize) tr("数字审批") else tr("数字审批未启用"), fontSize = 15.sp, color = g.fg)
             Text(setup.error ?: setup.notice ?: if (setup.waitingForBrowser) tr("正在等待 GitHub 授权") else if (setup.busy) tr("正在注册本机验证设备…") else idle,
                 fontSize = 12.sp, color = if (setup.error != null) g.danger else g.fgMuted)
         }
         Spacer(Modifier.width(12.dp))
-        if (setup.waitingForBrowser) GhButton(tr("取消")) { MobileApprovalOAuth.cancel(ctx) }
+        if (setup.busy) GhButton(tr("取消")) { MobileApprovalOAuth.cancel(ctx) }
         else if (setup.canRetry) GhButton(tr("重试"), primary = true) { MobileApprovalOAuth.retry(ctx) }
-        else GhButton(if (setup.busy) tr("启用中…") else action, primary = true, enabled = !setup.busy) {
-            runCatching { MobileApprovalOAuth.begin(ctx) }.onSuccess { authUrl ->
-                GitHubWebLogin.request(tr("GitHub 授权登录"), authUrl, onDismiss = { MobileApprovalOAuth.cancel(ctx) })
-            }.onFailure { ctx.toast(it.message ?: tr("无法开始授权")) }
+        else GhButton(action, primary = true) {
+            enableApproval(ctx, reauthorize = reauthorize || setup.error != null)
         }
     }
 }

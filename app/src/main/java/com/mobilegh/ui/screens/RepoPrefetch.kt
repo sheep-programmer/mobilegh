@@ -37,8 +37,14 @@ internal object RepoPrefetch {
     private var account = Session.generation
     private var endpoint = Api.BASE
 
-    fun allowNetwork(context: Context, directory: Boolean): Boolean {
+    fun canPrefetch(context: Context): Boolean {
         if (Session.token == null || Api.prefetchLimited()) return false
+        val connectivity = context.getSystemService(ConnectivityManager::class.java) ?: return false
+        return connectivity.activeNetwork != null && !connectivity.isActiveNetworkMetered
+    }
+
+    fun allowNetwork(context: Context, directory: Boolean): Boolean {
+        if (!canPrefetch(context)) return false
         if (account != Session.generation || endpoint != Api.BASE) {
             recent.clear()
             prepared.clear()
@@ -49,8 +55,6 @@ internal object RepoPrefetch {
         while (recent.isNotEmpty() && now - recent.first() >= 60_000) recent.removeFirst()
         val limit = if (directory) 8 else 6
         if (recent.size >= limit) return false
-        val connectivity = context.getSystemService(ConnectivityManager::class.java) ?: return false
-        if (connectivity.activeNetwork == null || connectivity.isActiveNetworkMetered) return false
         recent.addLast(now)
         return true
     }
@@ -160,8 +164,11 @@ internal fun WarmBrowseTabs(nav: Navigator) {
         rememberWarmPage(feed.pager, warming = true)
     }
     if (warmExplore.value) CompositionLocalProvider(LocalEntry provides explore) {
-        val (pager, _) = rememberRecommendations(ExploreChannel.Recommended)
-        rememberWarmPage(pager, warming = true)
+        val feed = rememberRecommendations(ExploreChannel.Recommended)
+        rememberWarmPage(feed.pager, warming = true)
+        if (Session.exploreWaterfall) {
+            PrepareExploreCovers(feed) { nav.tab == Tab.Home && nav.top === nav.root }
+        }
     }
 }
 

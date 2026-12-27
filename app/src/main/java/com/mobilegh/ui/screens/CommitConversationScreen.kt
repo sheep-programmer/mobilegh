@@ -1,5 +1,6 @@
 package com.mobilegh.ui.screens
 
+import com.mobilegh.ui.theme.Mono
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,7 +17,6 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -154,7 +154,7 @@ private fun CommitLinePicker(
                     ScrollbarLazyColumn(state = fileState) {
                         items(visible) { candidate ->
                             Text(candidate.filename, Modifier.fillMaxWidth().clickable { selected = candidate }.padding(vertical = 12.dp),
-                                fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = Gh.c.accent)
+                                fontSize = 13.sp, fontFamily = Mono, color = Gh.c.accent)
                             HDivider()
                         }
                     }
@@ -164,7 +164,7 @@ private fun CommitLinePicker(
                     value = withContext(Dispatchers.Default) { CommitCommentLine.parse(commit, file) }
                 }
                 Column {
-                    Text(file.filename, Modifier.padding(bottom = 8.dp), fontFamily = FontFamily.Monospace,
+                    Text(file.filename, Modifier.padding(bottom = 8.dp), fontFamily = Mono,
                         fontSize = 12.sp, color = Gh.c.fgMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     when {
                         rows == null -> Loading()

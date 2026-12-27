@@ -560,9 +560,6 @@ class ReadmeScreenshotsTest {
         n.tab = Tab.Repos
         compose.setContent { MobileGhTheme { AppRoot(n) } }
         Thread.sleep(2500)
-        // 首次进入仓库页可能弹出「启用 GitHub 数字审批」提示，先关掉，否则会挡住筛选面板
-        val cancel = compose.onAllNodesWithText(if (lang == "en") "Cancel" else "取消").fetchSemanticsNodes()
-        if (cancel.isNotEmpty()) { compose.onAllNodesWithText(if (lang == "en") "Cancel" else "取消")[0].performClick(); Thread.sleep(800) }
         compose.onNodeWithContentDescription(if (lang == "en") "Filter" else "筛选").performClick()
         Thread.sleep(1500)
         saveScreen("13-repos-filter")

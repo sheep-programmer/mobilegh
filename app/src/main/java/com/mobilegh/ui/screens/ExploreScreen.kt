@@ -47,74 +47,11 @@ import com.mobilegh.ui.theme.Dimens
 import com.mobilegh.ui.theme.Gh
 import com.mobilegh.ui.theme.GhColors
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.JsonArray
-import java.io.File
-import java.time.DayOfWeek
 import java.time.LocalDate
-import java.time.temporal.TemporalAdjusters
-import kotlin.random.Random
-
-private data class RecommendationSearch(val query: String, val seed: Int)
-
-/** 「活动」的列表和瀑布流共用每个分类的分页数据，滚动位置各自保留。「动态」独立加载。 */
-private fun recommendationKey(channel: ExploreChannel) =
-    "explore-activity-stream:${Net.apiBase}:${channel.name}:${Session.generation}"
-
-@Composable
-internal fun rememberRecommendations(channel: ExploreChannel): Pair<Pager<Repo>, () -> Unit> {
-    val apiBase = Net.apiBase
-    val generation = Session.generation
-    val refreshClaim = "explore-activity-stream:$apiBase:${channel.name}"
-    val pagerKey = recommendationKey(channel)
-    var refreshSeed by retain("$pagerKey:shuffle") { mutableIntStateOf(Random.nextInt()) }
-    var refreshCached by retain("$pagerKey:refresh-cache") { mutableStateOf(false) }
-    var committedSearch by retain("$pagerKey:search") { mutableStateOf<RecommendationSearch?>(null) }
-    val isCurrent = { Net.apiBase == apiBase && Session.generation == generation }
-    val hotPager = rememberPager(pagerKey, GitHub.PER, fetchPage = { page, force ->
-        val search = if (page == 1) {
-            // 按周取整，同一周内可复用磁盘缓存。
-            val monday = LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-            RecommendationSearch(channel.query(monday), refreshSeed)
-        } else checkNotNull(committedSearch)
-        val q = search.query
-        val cache = if (page == 1 && apiBase == "https://api.github.com") {
-            ExplorePageCache(File(Api.cacheDir, channel.cacheFile))
-        } else null
-        val cached = if (force || cache == null) null else withContext(Dispatchers.IO) { cache.read(q) }
-        if (!isCurrent()) throw CancellationException("Explore source changed")
-        val order = cached?.seed ?: search.seed
-        val result = cached?.result ?: GitHub.searchRepos(q, "stars", page, force)
-        if (!isCurrent()) throw CancellationException("Explore source changed")
-        PagerPage(
-            result.items.shuffled(Random(order + page * 41L)),
-            hasMore = result.items.isNotEmpty() && searchHasNextPage(page, GitHub.PER, result.totalCount),
-            onCommit = {
-                if (page == 1) {
-                    refreshSeed = order
-                    committedSearch = search.copy(seed = order)
-                    refreshCached = cached?.stale == true && ProcessRefreshClaims.claim(refreshClaim)
-                    if (cached == null) cache?.writeAfterCommit(q, result, order, isCurrent)
-                }
-            },
-        )
-    })
-    LaunchedEffect(hotPager, refreshCached, hotPager.loading) {
-        if (refreshCached && !hotPager.loading) {
-            refreshCached = false
-            hotPager.refreshSilently()
-        }
-    }
-    val shuffle = {
-        refreshCached = false
-        refreshSeed = Random.nextInt()
-    }
-    return hotPager to shuffle
-}
 
 @Composable
 fun ExploreScreen() {
@@ -131,6 +68,12 @@ fun ExploreScreen() {
     val activityState = rememberEntryLazyListState("$pagerKey:list")
     val gridState = retain("$pagerKey:grid") { LazyStaggeredGridState() }
     val feedState = rememberEntryLazyListState("explore-feed:$login:${cat.name}")
+    // 首排的图片请求和页面布局并行，不等卡片完成首次测量。
+    if (waterfall && recommendations != null) {
+        PrepareExploreCovers(recommendations, onScreen = true) {
+            nav.top === nav.root && gridState.firstVisibleItemIndex == 0 && !gridState.isScrollInProgress
+        }
+    }
 
     com.mobilegh.nav.OnTabReselect(Tab.Explore) {
         when {
@@ -175,7 +118,8 @@ fun ExploreScreen() {
             // 两个标签的列表状态都已保留（retain / 外提的 LazyListState），切换无需动画。
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (recommendations != null) {
-                    val (hotPager, shuffle) = recommendations
+                    val hotPager = recommendations.pager
+                    val shuffle = recommendations::shuffle
                     if (channel == ExploreChannel.Recommended) rememberWarmPage(hotPager)
                     val changeBatch = {
                         shuffle()
@@ -433,6 +377,7 @@ private fun RecommendedRepoCard(repo: Repo, visible: Boolean) {
                     repo.owner.avatarUrl,
                     size = 20.dp,
                     square = repo.owner.type == "Organization",
+                    exploreVisible = visible,
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
@@ -625,6 +570,7 @@ internal fun ExploreActivityCard(e: Event) {
                 Avatar(
                     e.actor.avatarUrl,
                     size = 32.dp,
+                    exploreVisible = nav.top === nav.root,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .clickable { nav.push(Screen.Profile(e.actor.login)) },
@@ -678,7 +624,7 @@ internal fun ExploreActivityCard(e: Event) {
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).clickable { nav.push(repo) },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Avatar(repoAvatarUrl, size = 16.dp)
+                    Avatar(repoAvatarUrl, size = 16.dp, exploreVisible = nav.top === nav.root)
                     Spacer(Modifier.width(6.dp))
                     Text(
                         "$o / $r",

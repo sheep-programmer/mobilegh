@@ -33,8 +33,12 @@ import com.mobilegh.ui.components.NetImage
 import com.mobilegh.ui.theme.MobileGhTheme
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
@@ -189,6 +193,58 @@ class BusyImageLoadingTest {
                 }
                 compose.mainClock.advanceTimeByFrame()
             }
+        }
+    }
+
+    @Test fun aReaderOutsideExploreKeepsTheSharedImageAlive() = runBlocking {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        LoopbackApi.media {
+            started.countDown()
+            check(release.await(10, TimeUnit.SECONDS))
+            LoopbackApi.Response(200, "image/svg+xml", badge.toByteArray())
+        }.use { server ->
+            val url = "${server.base}/${UUID.randomUUID()}.svg"
+            val preview = async(Dispatchers.IO) { Images.prepareExploreCover(url, 256, firstRow = true) }
+            try {
+                assertTrue(started.await(5, TimeUnit.SECONDS))
+                val detail = async(start = CoroutineStart.UNDISPATCHED) { Images.load(url, 1024) }
+                preview.cancelAndJoin()
+                kotlinx.coroutines.delay(350)
+                release.countDown()
+                assertNotNull(withTimeout(5_000) { detail.await() })
+                assertEquals(1, server.requests.size)
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    @Test fun aForegroundImageCanUseTheSameHostWhileExploreIsBusy() = runBlocking {
+        val slow = CountDownLatch(3)
+        val release = CountDownLatch(1)
+        val batch = UUID.randomUUID()
+        LoopbackApi.media { path ->
+            if (path.contains("/slow/")) {
+                slow.countDown()
+                check(release.await(15, TimeUnit.SECONDS))
+            }
+            LoopbackApi.Response(200, "image/svg+xml", badge.toByteArray())
+        }.use { server ->
+            val covers = (1..9).map { index ->
+                async(Dispatchers.IO) {
+                    Images.loadWithRecovery("${server.base}/slow/$batch/$index.svg", 256, request = Images.ImageRequest.Cover)
+                }
+            }
+            try {
+                assertTrue(slow.await(5, TimeUnit.SECONDS))
+                val foreground = withTimeout(5_000) { Images.load("${server.base}/detail/$batch.svg", 256) }
+                assertNotNull(foreground)
+                assertEquals(3, server.requests.count { "/slow/" in it })
+            } finally {
+                release.countDown()
+            }
+            assertTrue(covers.awaitAll().all { it != null })
         }
     }
 

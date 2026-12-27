@@ -271,11 +271,10 @@ GitHub 授权已取消	GitHub authorization canceled
 授权请求已结束，请重新开始	The authorization request ended, please start again
 账号已切换，请重新授权	The account changed, please authorize again
 开始完成 GitHub 授权	Starting to complete GitHub authorization
-开始自动注册本机验证设备	Starting automatic registration of this verification device
 无法更新授权请求	Cannot update the authorization request
-数字审批已自动启用	Number matching was enabled automatically
+数字审批已启用	Number matching is enabled
 Google 推送服务	Google push service
-数字审批自动启用失败：{0}，{1}	Automatically enabling number matching failed: {0}, {1}
+GitHub 授权失败：{0}，{1}	GitHub authorization failed at {0} ({1})
 数字审批启用失败	Enabling number matching failed
 无法完成 GitHub 授权 ({0})	Cannot complete GitHub authorization ({0})
 GitHub 未完成授权，请重新开始	GitHub did not complete authorization, please start again
@@ -575,7 +574,6 @@ GitHub 数字审批	GitHub number matching
 浏览器显示的数字	Number shown in the browser
 请确认这是你发起的验证。	Make sure you started this verification.
 GitHub 验证已批准	GitHub verification approved
-启用 GitHub 数字审批	Enable GitHub number matching
 无法开始授权	Cannot start authorization
 当前登录方式没有注册本机验证设备，GitHub 两步验证请求不会弹窗。授权一次后自动启用，之后可在设置 → 两步验证中管理。	This sign-in method has no registered verification device, so GitHub two-factor requests will not pop up. Authorize once to enable it automatically, then manage it in Settings → Two-factor authentication.
 登录验证	Sign-in verification
@@ -1192,7 +1190,6 @@ GitHub 授权	GitHub authorization
 登录	Sign in
 生成 Token	Generate token
 继续	Continue
-正在自动启用数字审批…	Enabling number matching automatically…
 使用设备授权码登录	Sign in with a device code
 正在确认账号	Confirming the account
 浏览器授权码	Browser authorization code
@@ -3865,10 +3862,10 @@ GitHub 未提供提交总数	GitHub did not provide a commit count
 翻译球已关闭，可在「设置」里的「翻译」中重新开启	Floating button turned off. Turn it back on in Settings → Translation.
 请在浏览器里填入授权码。若 GitHub 提示确认数字，请在下方输入。	Enter the authorization code in your browser. If GitHub asks you to confirm a number, enter it below.
 已复制授权码 {0}，请粘贴到 GitHub 授权页	Code {0} copied. Paste it on the GitHub authorization page.
-登录、授权、API 请求、推送和私有仓库下载会使用此代理。公开文件由系统下载，使用系统网络设置。	This proxy handles sign-in, authorization, API requests, push notifications and private downloads. Public downloads use your system network settings.
+数字审批注册、推送、API 请求和私有仓库下载使用此代理。登录网页和系统下载器跟随系统代理或 VPN。	Number matching setup, push notifications, API requests and private downloads use this proxy. The sign-in page and system downloads use your system proxy or VPN.
 如果系统询问用哪个应用打开，选择 MobileGH，再点「始终」。部分手机还需在系统设置中点「添加链接」，勾选 github.com。	If prompted, choose MobileGH and tap Always. On some devices, tap Add link in system settings and select github.com.
 只使用可信的代理。本机代理填 127.0.0.1，电脑代理填电脑的局域网 IP，并允许局域网连接。不支持需要账号和密码的代理。	Use a trusted proxy. Enter 127.0.0.1 for this phone, or your computer’s local IP address with LAN access enabled. Proxies that require a username and password aren’t supported.
-检查连接时只访问 GitHub，不发送 Token，也不验证账号权限。浏览器和系统下载器使用系统代理或 VPN。	This check contacts GitHub without sending your token or testing account access. External browsers and system downloads use your system proxy or VPN.
+检查 GitHub 和 Google 推送服务能否连通，不会发送登录令牌。	Check connections to GitHub and Google push services without sending your sign-in token.
 只有 OAuth 应用所有者能修改。看到 Opt-in 表示已关闭固定到期时间。若显示 Opt-out，点它并验证身份即可关闭。	Only the OAuth app owner can change this. If you see Opt-in, fixed expiration is off. Otherwise, select Opt-out and verify your identity to turn it off.
 如果 VPN 只代理部分应用，请把 MobileGH 和登录用的浏览器都加进去。	If your VPN covers selected apps, include both MobileGH and the browser you use to sign in.
 备份会保存网络代理、API 反向代理地址、加速设置和自定义节点。应用锁状态仅供查看，导入时不会更改。	The backup includes your network proxy, API proxy address, mirror settings and custom mirrors. The app lock setting is shown for reference and won’t change on import.
@@ -3893,7 +3890,7 @@ GitHub 决定 OAuth 授权何时到期。已有授权不会自动延期。\n	Git
 也删除手机上的文件吗？删除后无法恢复。正在下载和排队的任务会保留。	Also delete the files on this device? This can’t be undone. Active and queued downloads will stay in the list.
 将从手机上删除「{0}」，无法恢复。GitHub 上的文件会保留。	“{0}” will be permanently deleted from this device. The file on GitHub won’t change.
 只保留最近 {1} 条记录。已移除 {0} 条旧记录，文件仍在手机上。	Only the most recent {1} entries are kept. Removed {0} older entries. The files are still on your device.
-登录后自动开启数字审批。请在手机上输入浏览器显示的数字。	Number matching turns on after sign-in. Enter the number from your browser on this device.
+登录并启用后，就能在这台设备上确认 GitHub 登录请求。	Sign in and enable number matching to confirm GitHub sign-in requests on this device.
 远程服务请用 HTTPS。只有本机或局域网地址可以用 HTTP。	Use HTTPS for remote services. HTTP is allowed only on this device or on a local network.
 这台设备还收不到验证请求。授权后，登录时会弹出确认提示。	This device can’t receive sign-in requests yet. Authorize it to get a prompt when you sign in.
 在 GitHub 选择「验证器应用」，再填入这里的六位验证码。	Select Authenticator app on GitHub, then enter the six-digit code shown here.
@@ -3963,7 +3960,7 @@ GitHub 计入贡献的提交	Commits that GitHub counts as contributions
 正在连接 @{0} 的 GitHub 账号…	Connecting to GitHub for @{0}…
 授权后，这台设备就能收到登录验证请求。	Authorize this device to receive sign-in requests.
 已拒绝这次登录请求。	Sign-in request denied.
-网络设置已保存。请重新登录或刷新页面。	Network settings saved. Try signing in again or refresh the page.
+代理已保存，可重试刚才的操作。	Proxy saved. You can try again now.
 无法打开 GitHub 授权页，请重试	Can’t open the GitHub authorization page. Try again.
 已授权，正在登录 GitHub…	Authorized. Signing in to GitHub…
 检查更新失败，以下是上次的结果。{0}	Couldn’t check for updates. Showing the last result. {0}
@@ -5114,7 +5111,6 @@ Git 分支	Git branch
 从 GitHub 账号移除 {0}？	Remove {0} from your GitHub account?
 只在本机生效。应用在后台时，至少每 15 分钟检查一次未读通知。	This setting applies only to this device. The app checks for unread notifications at least once every 15 minutes in the background.
 两步验证与数字审批	Two-factor authentication and number matching
-这台设备还收不到 GitHub 验证请求。授权后，可在「设置」的「两步验证与数字审批」中管理。	Authorize this device to receive GitHub sign-in requests. You can manage them under Two-factor authentication and number matching in Settings.
 这次请求没有附带设备或 IP 地址。请核对浏览器里的操作和数字，只批准自己发起的登录。	No device or IP address was provided. Check the action and number in your browser. Only approve your own sign-in.
 贡献类型	Contribution types
 贡献分布	Contribution breakdown
@@ -5137,7 +5133,7 @@ Git 分支	Git branch
 自动模式按测速结果选择节点。手动指定的节点不可用时会直连 GitHub。	Automatic mode uses speed test results. If a manually selected mirror fails, the app connects directly to GitHub.
 代理与登录	Proxy and sign-in
 使用设备码登录	Sign in with a device code
-授权后会开启数字审批。收到登录请求时，请核对浏览器上的数字。	This enables number matching. When you get a sign-in request, check the number in your browser.
+登录后启用数字审批	Enable number matching after sign-in
 前往 GitHub 授权	Continue to GitHub
 允许管理 Codespaces	Manage Codespaces
 创建或运行工作区可能产生费用。	Creating or running a codespace may cost money.
@@ -5152,3 +5148,30 @@ Git LFS 占用仓库所有者的存储额度。超出套餐额度后，可能收
 剪切	Cut
 粘贴	Paste
 翻译链接文字	Translate link text
+查看图表	View diagram
+复制源码	Copy source
+TopoJSON 无法渲染	Couldn’t render TopoJSON
+源码太长，无法全部复制。请分段选择。	The source is too long to copy at once. Select smaller sections.
+无法复制源码，请重试	Couldn’t copy the source. Try again.
+字体	Fonts
+界面字体	Interface font
+代码字体	Code font
+选择字体文件	Choose font file
+无法读取这个字体，请选择 TTF 或 OTF 文件。	Couldn’t load this font. Choose a TTF or OTF file.
+这款字体的字符宽度不一致，请为代码选择等宽字体。	This font has variable character widths. Choose a monospaced font for code.
+请选择不超过 32 MB 的字体文件。	Choose a font file up to 32 MB.
+无法保存字体，请检查可用空间。	Couldn’t save the font. Check available storage.
+无法恢复默认字体，请重试。	Couldn’t restore the default font. Try again.
+在手机上浏览仓库，阅读代码和评论。	Browse repositories, code and comments on your phone.
+请选择等宽的 TTF 或 OTF 字体。文件只保存在本机，最大 32 MB。	Choose a monospaced TTF or OTF file up to 32 MB. It stays on this device.
+支持 TTF 和 OTF 字体。文件只保存在本机，最大 32 MB。	Choose a TTF or OTF file up to 32 MB. It stays on this device.
+可稍后在设置中开启，不影响登录。	You can sign in now and turn this on later in Settings.
+用这台设备确认 GitHub 登录请求。	Confirm GitHub sign-in requests on this device.
+无法连接验证服务，请检查网络或代理后重试。	Couldn’t reach the verification service. Check your network or proxy and try again.
+数字审批未启用。你仍可正常使用账号，稍后可在设置中重试。	Number matching is off. You’re still signed in. Try again later in Settings.
+无法完成 GitHub 授权	Couldn’t complete GitHub authorization
+头像没加载出来	Couldn’t load the avatar
+可以再试一次，或用仓库所有者的首字母代替头像。	Try again or use the repository owner’s initial instead.
+用首字母分享	Share with initial
+正在生成名片…	Creating card…
+仓库信息有变动，请重新分享	Repository details changed. Please share again.

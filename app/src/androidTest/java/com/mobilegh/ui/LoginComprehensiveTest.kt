@@ -48,7 +48,12 @@ class LoginComprehensiveTest {
 
         compose.onNodeWithText("登录 GitHub").assertIsDisplayed()
         compose.onNodeWithText("允许管理 Codespaces").assertExists()
-        compose.onNodeWithText("授权后会开启数字审批。收到登录请求时，请核对浏览器上的数字。").assertExists()
+        val approval = compose.onNodeWithText("登录后启用数字审批")
+        approval.assertIsOff()
+        compose.onNodeWithText("应用网络代理").assertDoesNotExist()
+        approval.performClick().assertIsOn()
+        compose.onNodeWithText("应用网络代理").assertIsDisplayed()
+        approval.performClick().assertIsOff()
 
         // Primary "前往 GitHub 授权" button is present and enabled
         val continueBtn = compose.onNodeWithText("前往 GitHub 授权")

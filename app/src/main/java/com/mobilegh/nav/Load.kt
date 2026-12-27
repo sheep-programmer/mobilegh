@@ -481,6 +481,16 @@ class Pager<T>(
         refreshing = false
     }
 
+    /** 停止无人查看的自动翻页，不清空游标，也不打断用户手动刷新。 */
+    internal fun cancelPageRead() {
+        if (!loading || active != Request.More) return
+        operation++
+        job?.cancel()
+        job = null
+        active = null
+        loading = false
+    }
+
     fun retry() {
         if (loading || silentRefreshing) return
         when (val kind = failed) {

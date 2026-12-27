@@ -12,7 +12,7 @@ import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
-import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -25,6 +25,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
@@ -107,7 +108,8 @@ internal fun ExploreChannelBar(
 @Composable
 internal fun ExploreWaterfall(pager: Pager<Repo>, state: LazyStaggeredGridState, onRefresh: () -> Unit) {
     RegisterScrollTop(state)
-    val visible = rememberExploreViewport(pager, state) {
+    val nav = LocalNav.current
+    val visible = rememberExploreViewport(pager, state, covers = true) {
         if (state.isScrollInProgress) null else state.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Long }
     }
     val repos by remember(pager) { derivedStateOf { pager.items.distinctBy { it.id } } }
@@ -115,7 +117,7 @@ internal fun ExploreWaterfall(pager: Pager<Repo>, state: LazyStaggeredGridState,
         snapshotFlow {
             val info = state.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()
-            pager.canLoadMore && pager.error == null && last != null &&
+            nav.top === nav.root && pager.canLoadMore && pager.error == null && last != null &&
                 info.totalItemsCount > repos.size && last.index >= info.totalItemsCount - 10
         }.collect { if (it) pager.loadMore() }
     }
@@ -138,8 +140,12 @@ internal fun ExploreWaterfall(pager: Pager<Repo>, state: LazyStaggeredGridState,
                     verticalItemSpacing = 12.dp,
                     flingBehavior = rememberDampedFlingBehavior(),
                 ) {
-                    items(repos, key = { it.id }, contentType = { "repository" }) { repo ->
-                        ExploreTile(repo, repo.id in visible.value)
+                    itemsIndexed(repos, key = { _, repo -> repo.id }, contentType = { _, _ -> "repository" }) { index, repo ->
+                        // 首次布局时视口还没有上报，首排可直接开始读图。恢复滚动位置时只加载当前视口。
+                        val ids = visible.value
+                        val firstRow = ids.isEmpty() && index < columns && nav.top === nav.root &&
+                            !state.isScrollInProgress && state.firstVisibleItemIndex == 0
+                        ExploreTile(repo, firstRow || repo.id in ids)
                     }
                     item(key = if (repos.isEmpty()) "empty" else "footer", span = StaggeredGridItemSpan.FullLine) {
                         val fill = Modifier.fillMaxWidth().heightIn(min = if (repos.isEmpty()) emptyHeight else 0.dp)
@@ -216,7 +222,7 @@ private fun ExploreTile(repo: Repo, visible: Boolean) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Avatar(repo.owner.avatarUrl, 19.dp, square = repo.owner.type == "Organization")
+                Avatar(repo.owner.avatarUrl, 19.dp, square = repo.owner.type == "Organization", exploreVisible = visible)
                 Text(owner, color = g.fgMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             val id = "repo:$fullName"
@@ -239,23 +245,38 @@ private fun ExploreTile(repo: Repo, visible: Boolean) {
     }
 }
 
-private fun androidx.compose.ui.graphics.ImageBitmap.usableCover() = takeIf {
-    width >= 100 && height >= 60 && width.toFloat() / height in 0.35f..3.2f && !asAndroidBitmap().isUniform()
+// 读像素只在后台执行一次。回滚到看过的封面时直接复用检查结果。
+private val checkedCovers = java.util.WeakHashMap<ImageBitmap, Boolean>()
+
+private fun ImageBitmap.usableCover(): ImageBitmap? {
+    val checked = synchronized(checkedCovers) { checkedCovers[this] }
+    if (checked != null) return takeIf { checked }
+    val valid = width >= 100 && height >= 60 && width.toFloat() / height in 0.35f..3.2f && !asAndroidBitmap().isUniform()
+    synchronized(checkedCovers) { checkedCovers[this] = valid }
+    return takeIf { valid }
 }
 
 private val coverRatios = listOf(1.04f, 1.37f, 1.19f, 1.48f, 0.98f)
+
+@Composable
+internal fun exploreCoverPixels() = Images.previewWidth(with(LocalDensity.current) { 192.dp.roundToPx() })
 
 @Composable
 private fun ExploreCover(repo: Repo, url: String?, visible: Boolean) {
     // 图片到达前就确定封面高度，避免整列卡片在滑动时重排。
     val ratio = coverRatios[repo.id.mod(coverRatios.size)]
     val generation = Session.generation
-    val pixels = Images.previewWidth(with(LocalDensity.current) { 192.dp.roundToPx() })
+    val pixels = exploreCoverPixels()
     val scrolling = LocalListScrolling.current
-    var photo by remember(url, generation, pixels) { mutableStateOf(url?.let { Images.cached(it, pixels) }?.usableCover()) }
+    var photo by remember(url, generation, pixels) {
+        val cached = url?.let { Images.cached(it, pixels) }
+        mutableStateOf(cached?.takeIf { synchronized(checkedCovers) { checkedCovers[it] == true } })
+    }
     if (visible && url != null && photo == null) {
         LaunchedEffect(url, generation, pixels) {
-            val loaded = withContext(Dispatchers.Default) { Images.load(url, pixels)?.usableCover() }
+            val loaded = withContext(Dispatchers.Default) {
+                Images.loadWithRecovery(url, pixels, request = Images.ImageRequest.Cover)?.usableCover()
+            }
             awaitScrollSettle(scrolling)
             if (generation == Session.generation) photo = loaded
         }

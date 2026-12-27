@@ -215,8 +215,13 @@ object ImageFetch {
         http.newBuilder().readTimeout(10, TimeUnit.SECONDS).callTimeout(12, TimeUnit.SECONDS).build()
     }
 
+    // 大批 README 图片与评论区预取不能占满头像的网络队列。
+    private val avatarDispatcher by lazy { Dispatcher().apply { maxRequests = 12; maxRequestsPerHost = 12 } }
+    private val avatarPrefetch = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(3))
+
     private val avatarHttp by lazy {
         http.newBuilder()
+            .dispatcher(avatarDispatcher)
             .connectTimeout(3, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
             .callTimeout(6, TimeUnit.SECONDS)
@@ -225,6 +230,7 @@ object ImageFetch {
 
     private val avatarMirrorHttp by lazy {
         mirrorHttp.newBuilder()
+            .dispatcher(avatarDispatcher)
             .connectTimeout(3, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
             .callTimeout(6, TimeUnit.SECONDS)
@@ -410,7 +416,9 @@ object ImageFetch {
         force: Boolean = false,
         readme: Boolean = false,
         diskChecked: Boolean = false,
-    ): Result? = fetch(version, force, background = false, readme = readme, diskChecked = diskChecked)
+        background: Boolean = false,
+        limitedRace: Boolean = false,
+    ): Result? = fetch(version, force, background, readme, diskChecked, limitedRace)
 
     private fun fetch(
         version: Version,
@@ -418,6 +426,7 @@ object ImageFetch {
         background: Boolean,
         readme: Boolean = false,
         diskChecked: Boolean = false,
+        limitedRace: Boolean = false,
     ): Result? {
         val target = version.entry.target
         val key = version.key
@@ -437,7 +446,7 @@ object ImageFetch {
             running.await()
             if (version.ifCurrent { true } != true) return null
             return if (running.interrupted || (!background && running.background && running.result == null)) {
-                fetch(version, force = false, background = background, readme = readme)
+                fetch(version, force = false, background = background, readme = readme, limitedRace = limitedRace)
             } else running.result
         }
         try {
@@ -453,12 +462,14 @@ object ImageFetch {
                 if (Thread.currentThread().isInterrupted) return null
                 if (recentFailure(key) != null) return null
             }
+            // 大量卡片并排加载时，每张封面不必同时占用四条线路。失败后仍可顺序补位。
+            val window = if (limitedRace) 2 else RACE_WINDOW
             var route = AppNetwork.routeChange
-            var network = fetchNetwork(version, force || refresh, background && !refresh, route)
+            var network = fetchNetwork(version, force || refresh, background && !refresh, route, window)
             if (route.isCompleted && network.result == null && !network.missing && (!background || refresh)) {
                 runBlocking { AppNetwork.awaitReconnect() }
                 route = AppNetwork.routeChange
-                network = fetchNetwork(version, force || refresh, background && !refresh, route)
+                network = fetchNetwork(version, force || refresh, background && !refresh, route, window)
             }
             val r = network.result
             val accepted = version.ifCurrent {
@@ -543,13 +554,14 @@ object ImageFetch {
         return if (extra.isEmpty()) base else base + extra
     }
 
-    private fun fetchNetwork(version: Version, force: Boolean, background: Boolean, route: Deferred<Unit>): Outcome {
+    private fun fetchNetwork(version: Version, force: Boolean, background: Boolean, route: Deferred<Unit>, window: Int): Outcome {
         val target = version.entry.target
         val key = version.key
         val token = Session.token
         if (version.ifCurrent { true } != true) return Outcome(null, false)
         val mirrorGeneration = Net.mirrorGeneration
-        val candidates = raceCandidatesForTarget(target, key)
+        val routes = raceCandidatesForTarget(target, key)
+        val candidates = if (window < RACE_WINDOW) exploreCandidates(routes) else routes
         val outcomes = ConcurrentHashMap<String, Outcome>()
         val official = candidates.filter { isOfficialCandidate(it.first) }
         fun sourceMissing() = official.isNotEmpty() && official.all { outcomes[it.first]?.missing == true }
@@ -559,7 +571,7 @@ object ImageFetch {
             isMissing = { route.isCompleted || sourceMissing() || version.ifCurrent { true } != true },
         ) { attempt ->
             val remaining = if (attempt == 0) candidates else candidates.filter { outcomes[it.first]?.missing != true }
-            race(target, remaining, force || attempt != 0, outcomes, mirrorGeneration, route)
+            race(target, remaining, force || attempt != 0, outcomes, mirrorGeneration, route, window)
         }
         if (token != Session.token || version.ifCurrent { true } != true) return Outcome(null, false)
         if (winner == null) {
@@ -576,6 +588,16 @@ object ImageFetch {
             if (winningNode != Net.DIRECT.id) nodeMemo.put(key, mirrorGeneration to winningNode)
         }
         return outcome
+    }
+
+    // 缩小并发窗口后，首轮仍给官方源和已选的加速线路各留一个位置。
+    // 只调整现有候选的次序，私有仓库和直连模式不会增加任何线路。
+    internal fun exploreCandidates(routes: List<Pair<String, String>>): List<Pair<String, String>> {
+        if (routes.size <= 2) return routes
+        val officialFirst = isOfficialCandidate(routes.first().first)
+        val alternate = routes.indexOfFirst { isOfficialCandidate(it.first) != officialFirst }
+        if (alternate <= 1) return routes
+        return routes.toMutableList().apply { add(1, removeAt(alternate)) }
     }
 
     private fun isOfficialCandidate(node: String): Boolean = node == Net.DIRECT.id || node == Net.GITHUB_API_ID
@@ -623,7 +645,7 @@ object ImageFetch {
         val account = Session.login
         val targets = canonicalAvatarPrefetchUrls(urls, maxCount)
         targets.forEach { target ->
-            scope.launch {
+            avatarPrefetch.launch {
                 if (!sessionMatches(generation, account)) return@launch
                 runCatching {
                     val version = version(target, generation, account)
@@ -697,6 +719,7 @@ object ImageFetch {
         outcomes: ConcurrentHashMap<String, Outcome>,
         mirrorGeneration: Long,
         route: Deferred<Unit>,
+        window: Int,
     ): Pair<String, Outcome>? {
         if (candidates.isEmpty()) return null
         val winner = java.util.concurrent.atomic.AtomicReference<Pair<String, Outcome>?>(null)
@@ -775,7 +798,7 @@ object ImageFetch {
 
         val registration = route.invokeOnCompletion { done.countDown() }
         try {
-            repeat(minOf(RACE_WINDOW, candidates.size)) { launch.run() }
+            repeat(minOf(window, candidates.size)) { launch.run() }
             done.await(25, TimeUnit.SECONDS)
             return winner.get()
         } finally {

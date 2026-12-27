@@ -1,5 +1,6 @@
 package com.mobilegh.ui.components
 
+import com.mobilegh.ui.theme.Mono
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.Image
@@ -57,7 +58,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -245,6 +246,7 @@ internal fun WebHtmlView(
      * 为 false 时高度仍受父级约束（Modifier.height），其他调用方行为不变。
      */
     fullHeight: Boolean = false,
+    standalone: Boolean = false,
 ) {
     val nav = LocalNav.current
     val dark = Gh.c.dark
@@ -261,7 +263,7 @@ internal fun WebHtmlView(
     val cacheKey = remember(doc, baseUrl, screenWidthDp, textZoom) { htmlHeightKey(doc, baseUrl, screenWidthDp, textZoom) }
     val cacheKeyState = rememberUpdatedState(cacheKey)
     // 之前滚出屏幕时留下的快照：有的话先显示它，WebView 重新排版好之后再覆盖
-    val snapshot = remember(cacheKey) { HtmlSnapshotCache.get(cacheKey) }
+    val snapshot = remember(cacheKey, standalone) { if (standalone) null else HtmlSnapshotCache.get(cacheKey) }
     // 高度先取缓存；没有缓存时用估算值占位。列表项滚出再滚回时 WebView 会重建，若从小高度重新长高，内容就会跳动
     val estimatedDp = remember(html, screenWidthDp, maxHeight) { htmlEstimateHeightDp(html, screenWidthDp, maxHeight) }
     var height by remember { mutableIntStateOf(HtmlHeightCache.get(cacheKey) ?: estimatedDp) }
@@ -288,7 +290,11 @@ internal fun WebHtmlView(
                 // Modifier.height 会把高度夹进父级的最大约束；fullHeight 时改用 requiredHeight，由外层裁剪。
                 .then(
                     htmlContentHeightDp(height, maxHeight).dp.let { h ->
-                        if (fullHeight) Modifier.requiredHeight(h) else Modifier.height(h)
+                        when {
+                            standalone -> Modifier.fillMaxSize()
+                            fullHeight -> Modifier.requiredHeight(h)
+                            else -> Modifier.height(h)
+                        }
                     },
                 ),
         ) {
@@ -312,7 +318,7 @@ internal fun WebHtmlView(
                     overScrollMode = WebView.OVER_SCROLL_NEVER
                     // 页面高度跟随内容（ResizeObserver 上报），WebView 本身不该滚动。若上报的高度偶尔比内容矮，
                     // 手指在正文上拖动会让它内部滚动，顶部就被裁掉；这里把内部滚动位置钉在 0。
-                    setOnScrollChangeListener { _, _, y, _, _ -> if (y != 0) scrollTo(0, 0) }
+                    if (!standalone) setOnScrollChangeListener { _, _, y, _, _ -> if (y != 0) scrollTo(0, 0) }
                     settings.javaScriptEnabled = true
                     settings.mediaPlaybackRequiresUserGesture = true
                     settings.allowFileAccess = false
@@ -350,7 +356,7 @@ internal fun WebHtmlView(
                             this@apply.revealHtml()
                             webReady.value = true
                             // 排版完成后在主线程上把网页画进位图，供再次滚入时作为占位（只画 WebView 自己，不带屏幕上的其它控件）
-                            this@apply.postDelayed({ this@apply.captureSnapshot(cacheKeyState.value) }, 300)
+                            if (!standalone) this@apply.postDelayed({ this@apply.captureSnapshot(cacheKeyState.value) }, 300)
                         }
 
                         @JavascriptInterface
@@ -369,7 +375,7 @@ internal fun WebHtmlView(
 
                         /** 代码块「复制」：代码文本作为参数传入，不拼进 JS 源码 */
                         @JavascriptInterface
-                        fun copyCode(text: String) = post { if (webRef[0] === this@apply) c.copy(text) }
+                        fun copyCode(text: String) = post { if (webRef[0] === this@apply) c.copySource(text) }
 
                         /** 代码块「放大」：全屏查看，横向、纵向都能滚动 */
                         @JavascriptInterface
@@ -377,7 +383,7 @@ internal fun WebHtmlView(
 
                         /** 图表「放大」：全屏查看，可缩放、拖动或旋转，并能切换到源码 */
                         @JavascriptInterface
-                        fun diagram(kind: String, src: String) = post { if (webRef[0] === this@apply) diagramZoom.value = DiagramRequest(kind, src) }
+                        fun diagram(kind: String, src: String) = post { if (webRef[0] === this@apply && kind in diagramKinds) diagramZoom.value = DiagramRequest(kind, src) }
                     }, "Bridge")
                     webViewClient = GhWebClient(c, nav) { if (renderEpoch < MAX_RENDER_RETRIES) renderEpoch++ }
                 }
@@ -406,6 +412,19 @@ internal fun WebHtmlView(
     diagramZoom.value?.let { req -> DiagramZoomDialog(req.kind, req.src, dark) { diagramZoom.value = null } }
 }
 
+internal fun Context.copySource(source: String) {
+    // Avoid sending oversized text through the system clipboard's Binder transaction.
+    if (source.length > 400_000) {
+        toast(tr("源码太长，无法全部复制。请分段选择。"))
+        return
+    }
+    try {
+        copy(source)
+    } catch (_: Exception) {
+        toast(tr("无法复制源码，请重试"))
+    }
+}
+
 /** 代码块全屏查看：默认自动换行；右上角三个点可切换换行、调整字号，设置会记住。 */
 @Composable
 internal fun CodeZoomDialog(code: String, language: String? = null, onDismiss: () -> Unit) {
@@ -419,15 +438,18 @@ internal fun CodeZoomDialog(code: String, language: String? = null, onDismiss: (
     val vertical = rememberScrollState()
     val horizontal = rememberScrollState()
     val sc = syntaxColors(g)
+    // Large SVGs often contain thousands of path elements. Keep them out of the eager column.
+    val useLazyLines = remember(code) { code.length > 32_768 || code.count { it == '\n' } >= 500 }
     val highlightedLines = remember(code, language, g.dark) {
-        if (!language.isNullOrBlank() && language != "text") {
+        if (useLazyLines) emptyList()
+        else if (!language.isNullOrBlank() && language != "text") {
             highlightLines(code, language, sc)
         } else {
             code.split('\n').map { AnnotatedString(it) }
         }
     }
     val codeTextStyle = TextStyle(
-        fontFamily = FontFamily.Monospace,
+        fontFamily = Mono,
         fontSize = fontSp.sp,
         // 同一逻辑行内部折行更紧凑，与行间分隔拉开对比，一眼分清哪几行属于同一行代码
         lineHeight = (fontSp * 1.24f).sp,
@@ -478,7 +500,7 @@ internal fun CodeZoomDialog(code: String, language: String? = null, onDismiss: (
                         )
                     }
                 }
-                OcButton(R.drawable.oc_copy, { ctx.copy(code) }, g.fg, description = tr("复制"))
+                OcButton(R.drawable.oc_copy, { ctx.copySource(code) }, g.fg, description = tr("复制"))
                 Box {
                     OcButton(R.drawable.oc_kebab_horizontal, { menu = true }, g.fg, description = tr("更多"))
                     CardDropdownMenu(
@@ -500,6 +522,16 @@ internal fun CodeZoomDialog(code: String, language: String? = null, onDismiss: (
                 }
             }
             HDivider()
+            if (useLazyLines) {
+                val lines by androidx.compose.runtime.produceState<List<AnnotatedString>?>(null, code, language, g.dark) {
+                    value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        highlightLines(code, language.orEmpty(), sc)
+                    }
+                }
+                lines?.let { CodeView(it, wrap, Modifier.weight(1f), showLineNumbers, fontSizeSp = fontSp) }
+                    ?: Loading(Modifier.fillMaxSize())
+                return@Column
+            }
             val vFling = rememberDampedFlingBehavior()
             val scroll = if (wrap) {
                 Modifier.columnScrollbar(vertical).verticalScroll(vertical, flingBehavior = vFling)
@@ -591,12 +623,13 @@ internal fun CodeZoomDialog(code: String, language: String? = null, onDismiss: (
     }
 }
 
-/** 全屏图表的请求：类型（mermaid、geojson、topojson、stl）与源码。 */
+/** 全屏预览只接受已支持的图表和公式类型。 */
+private val diagramKinds = setOf("mermaid", "stl", "geojson", "topojson", "math")
 internal data class DiagramRequest(val kind: String, val src: String)
 
 /**
  * 图表全屏查看：mermaid、GeoJSON、TopoJSON 支持拖动平移、双指或滚轮缩放；STL 支持拖动旋转、缩放。
- * 底部按钮：+ / 重置 / −；右上角可切换到源码。
+ * 顶栏可缩放、重置、查看或复制源码。
  */
 @Composable
 internal fun DiagramZoomDialog(kind: String, source: String, dark: Boolean, onDismiss: () -> Unit) {
@@ -605,6 +638,7 @@ internal fun DiagramZoomDialog(kind: String, source: String, dark: Boolean, onDi
     val g = Gh.c
     var showSource by remember { mutableStateOf(false) }
     val viewer = remember { arrayOfNulls<WebView>(1) }
+    var zoomReady by remember(kind, source, showSource) { mutableStateOf(false) }
     val sourceVertical = rememberScrollState()
     val sourceHorizontal = rememberScrollState()
     fun js(script: String) {
@@ -619,18 +653,26 @@ internal fun DiagramZoomDialog(kind: String, source: String, dark: Boolean, onDi
                 Modifier.fillMaxWidth().background(g.canvasSubtle).padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                OcButton(R.drawable.oc_x, onDismiss, g.fg)
+                OcButton(R.drawable.oc_x, onDismiss, g.fg, description = tr("关闭"))
                 Text(
-                    tr("图表"), color = g.fg, fontSize = 15.sp,
+                    when (kind) {
+                        "mermaid" -> "Mermaid"
+                        "geojson" -> "GeoJSON"
+                        "topojson" -> "TopoJSON"
+                        "math" -> "LaTeX"
+                        "stl" -> "STL"
+                        else -> tr("图表")
+                    }, color = g.fg, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
                 )
                 if (!showSource) {
-                    ZoomStep("+") { js("zoomIn()") }
-                    ZoomStep(tr("重置")) { js("resetView()") }
-                    ZoomStep("−") { js("zoomOut()") }
+                    ZoomStep("+", zoomReady) { js("zoomIn()") }
+                    ZoomStep(tr("重置"), zoomReady) { js("resetView()") }
+                    ZoomStep("−", zoomReady) { js("zoomOut()") }
                 }
-                OcButton(R.drawable.oc_code, { showSource = !showSource }, if (showSource) g.accent else g.fg)
-                if (showSource) OcButton(R.drawable.oc_copy, { ctx.copy(source) }, g.fg)
+                OcButton(if (showSource) R.drawable.oc_book else R.drawable.oc_code, { showSource = !showSource },
+                    if (showSource) g.accent else g.fg, description = if (showSource) tr("查看图表") else tr("查看源码"))
+                OcButton(R.drawable.oc_copy, { ctx.copySource(source) }, g.fg, description = tr("复制源码"))
             }
             HDivider()
             if (showSource) {
@@ -643,7 +685,7 @@ internal fun DiagramZoomDialog(kind: String, source: String, dark: Boolean, onDi
                             .padding(16.dp),
                     ) {
                         Text(
-                            source, color = g.fg, fontFamily = FontFamily.Monospace,
+                            source, color = g.fg, fontFamily = Mono,
                             fontSize = 13.sp, lineHeight = 19.sp, softWrap = false,
                         )
                     }
@@ -660,12 +702,18 @@ internal fun DiagramZoomDialog(kind: String, source: String, dark: Boolean, onDi
                             settings.javaScriptEnabled = true
                             settings.allowFileAccess = false
                             settings.allowContentAccess = false
+                            addJavascriptInterface(object {
+                                @JavascriptInterface fun ready() = post {
+                                    if (viewer[0] === this@apply) zoomReady = true
+                                }
+                            }, "DiagramViewer")
                             webViewClient = GhWebClient(c, nav)
                             loadDataWithBaseURL("https://github.com/", diagramViewerHtml(kind, source, dark), "text/html", "utf-8", null)
                         }.also { viewer[0] = it }
                     },
                     onRelease = { wv ->
-                        viewer[0] = null
+                        if (viewer[0] === wv) viewer[0] = null
+                        wv.removeJavascriptInterface("DiagramViewer")
                         wv.stopLoading()
                         wv.destroy()
                     },
@@ -677,18 +725,19 @@ internal fun DiagramZoomDialog(kind: String, source: String, dark: Boolean, onDi
 }
 
 @Composable
-private fun ZoomStep(label: String, onClick: () -> Unit) {
+private fun ZoomStep(label: String, enabled: Boolean, onClick: () -> Unit) {
     Box(
-        Modifier.defaultMinSize(minWidth = 40.dp, minHeight = 40.dp).clickable(onClick = onClick),
+        Modifier.defaultMinSize(minWidth = 40.dp, minHeight = 40.dp).clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = Gh.c.fg, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = if (enabled) Gh.c.fg else Gh.c.fgMuted.copy(alpha = 0.55f), fontSize = 15.sp, fontWeight = FontWeight.Medium)
     }
 }
 
 /** 全屏查看页：按类型加载对应的库。STL 用三维轨道视角；其余是 SVG，可拖动和缩放。 */
 internal fun diagramViewerHtml(kind: String, source: String, dark: Boolean): String {
     val script = when (kind) {
+        "math" -> KATEX_JS_URL
         "stl" -> STL_SCRIPT_URL
         "geojson", "topojson" -> GEO_SCRIPT_URL
         else -> MERMAID_SCRIPT_URL
@@ -703,6 +752,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:transparent;}
 #box svg{display:block;}
 #msg{padding:16px;font:14px/1.5 sans-serif;color:#d1242f;}
 </style>
+${if (kind == "math") "<link rel='stylesheet' href='$KATEX_CSS_URL'>" else ""}
 <script src='$script'></script></head>
 <body><div id="stage"><div id="box"></div></div>
 <script>
@@ -719,6 +769,7 @@ ${DIAGRAM_JS}
       window.zoomIn=function(){h.zoom(1.25);};
       window.zoomOut=function(){h.zoom(0.8);};
       window.resetView=function(){h.reset();};
+      DiagramViewer.ready();
     }catch(e){showError(e);}
     return;
   }
@@ -727,7 +778,8 @@ ${DIAGRAM_JS}
   function fit(){
     var vw=stage.clientWidth, vh=stage.clientHeight;
     if(!W||!H||!vw||!vh) return;
-    var k=Math.max(MIN,Math.min(vw/W,2));
+    var k=Math.min(Math.max(1,vw-16)/W,Math.max(1,vh-16)/H,2);
+    MIN=Math.min(0.2,k);
     S.k=k; S.x=(vw-W*k)/2; S.y=Math.max(8,(vh-H*k)/2); apply();
   }
   function zoomAt(px,py,f){
@@ -764,15 +816,26 @@ ${DIAGRAM_JS}
   stage.addEventListener('pointercancel',up);
   stage.addEventListener('wheel',function(e){e.preventDefault();zoomAt(e.clientX,e.clientY,e.deltaY<0?1.1:0.9);},{passive:false});
   window.addEventListener('resize',fit);
+  if(KIND==='math'){
+    try{
+      box.style.color=DARK?'#f0f6fc':'#1f2328';
+      box.style.whiteSpace='nowrap';
+      katex.render(SRC,box,{displayMode:false,throwOnError:false});
+      function measureMath(){W=box.scrollWidth;H=box.scrollHeight;fit();}
+      measureMath();
+      document.fonts.ready.then(function(){measureMath();DiagramViewer.ready();});
+    }catch(e){showError(e);}
+    return;
+  }
   renderSvg(KIND,SRC,DARK).then(function(svg){
     box.innerHTML=svg;
     var s=box.querySelector('svg');
     if(!s) throw new Error('no svg');
     var vb=s.viewBox&&s.viewBox.baseVal;
     if(vb&&vb.width){W=vb.width;H=vb.height;}else{var bb=s.getBBox();W=bb.width;H=bb.height;}
-    s.setAttribute('width',W); s.setAttribute('height',H); s.style.maxWidth='none';
+    s.setAttribute('width',W); s.setAttribute('height',H); s.style.maxWidth='none';s.style.width=W+'px';s.style.height=H+'px';
     fit();
-    requestAnimationFrame(fit);
+    requestAnimationFrame(function(){fit();DiagramViewer.ready();});
   }).catch(showError);
 })();
 </script></body></html>
@@ -795,11 +858,18 @@ class GhWebClient(
     /** 应用内置的前端库与 KaTeX 字体：只放行白名单里的文件，读取失败或不在白名单时返回 404。 */
     private fun builtinAsset(path: String?): WebResourceResponse {
         val rel = path?.removePrefix("/").orEmpty()
-        val stream = if (BUILTIN_WEB_ASSET.matches(rel)) runCatching { ctx.assets.open("web/$rel") }.getOrNull() else null
+        val stream = runCatching {
+            when {
+                rel == "code.ttf" -> ctx.resources.openRawResource(R.font.jetbrains_mono_nl_regular)
+                BUILTIN_WEB_ASSET.matches(rel) -> ctx.assets.open("web/$rel")
+                else -> null
+            }
+        }.getOrNull()
         if (stream == null) return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), null)
         val mime = when {
             rel.endsWith(".css") -> "text/css"
             rel.endsWith(".woff2") -> "font/woff2"
+            rel.endsWith(".ttf") -> "font/ttf"
             else -> "application/javascript"
         }
         // 字体是跨域加载的，需要 CORS 头才能生效
@@ -886,7 +956,8 @@ private val DIAGRAM_JS = """
     var t=box.querySelector&&box.querySelector('.js-render-enrichment-target');
     if(t&&t.getAttribute('data-json')){try{var d=JSON.parse(t.getAttribute('data-json'));if(d&&typeof d.data==='string') return d.data;}catch(e){}}
     var pre=box.tagName==='PRE'?box:box.querySelector('pre');
-    return pre?pre.textContent.replace(/\n$/,''):'';
+    if(!pre) return '';
+    return box.hasAttribute('data-source-file')?pre.textContent:pre.textContent.replace(/\n$/,'');
   }
   // 返回 Promise<svg 字符串>。mermaid 用 mermaid.js；GeoJSON/TopoJSON 用 d3-geo 投影（不加载在线底图）。
   function renderSvg(kind,src,dark){
@@ -909,13 +980,36 @@ private val DIAGRAM_JS = """
     });
   }
   // 数学公式：<math-renderer> 里是原始 LaTeX（$...$ 或 $$...$$），交给 KaTeX 渲染。
+  function tapDiagram(node,open){
+    node.setAttribute('role','button');node.tabIndex=0;
+    node.style.cursor='zoom-in';
+    var start=null,moved=false;
+    node.addEventListener('pointerdown',function(e){
+      if(!e.isPrimary){moved=true;return;}
+      start=[e.clientX,e.clientY];moved=false;
+    });
+    node.addEventListener('pointermove',function(e){
+      if(start && Math.hypot(e.clientX-start[0],e.clientY-start[1])>8) moved=true;
+    });
+    node.addEventListener('pointercancel',function(){moved=true;});
+    node.addEventListener('click',function(e){
+      e.preventDefault();e.stopPropagation();
+      if(!moved || e.detail===0) open();
+    },true);
+    node.addEventListener('keydown',function(e){
+      if(e.key==='Enter'||e.key===' '){e.preventDefault();open();}
+    });
+  }
   function renderMath(){
     if(!window.katex) return;
     document.querySelectorAll('math-renderer').forEach(function(m){
       var t=m.textContent.trim(), display=m.classList.contains('js-display-math'), tex=t;
       if(/^\x24\x24[\s\S]*\x24\x24$/.test(t)){tex=t.slice(2,-2);display=true;}
       else if(/^\x24[\s\S]*\x24$/.test(t)){tex=t.slice(1,-1);}
-      try{katex.render(tex.trim(),m,{displayMode:display,throwOnError:false});}catch(e){m.textContent=tex;}
+      try{
+        katex.render(tex.trim(),m,{displayMode:display,throwOnError:false});
+        tapDiagram(m,function(){Bridge.diagram('math',tex.trim());});
+      }catch(e){m.textContent=tex;}
     });
   }
   function stlMount(el,src,dark){
@@ -943,8 +1037,8 @@ fun wrapHtml(body: String, dark: Boolean): String {
             append("<script src='$KATEX_JS_URL'></script>")
         }
         if (Regex("mermaid", RegexOption.IGNORE_CASE).containsMatchIn(body)) append("<script src='$MERMAID_SCRIPT_URL'></script>")
-        if (Regex("data-type=\"(geojson|topojson)\"").containsMatchIn(body)) append("<script src='$GEO_SCRIPT_URL'></script>")
-        if (body.contains("data-type=\"stl\"")) append("<script src='$STL_SCRIPT_URL'></script>")
+        if (Regex("""(?:data-type|lang)=["'](?:geojson|topojson)["']|(?:language-|highlight-source-)(?:geojson|topojson)""", RegexOption.IGNORE_CASE).containsMatchIn(body)) append("<script src='$GEO_SCRIPT_URL'></script>")
+        if (Regex("""(?:data-type|lang)=["']stl["']|(?:language-|highlight-source-)stl""", RegexOption.IGNORE_CASE).containsMatchIn(body)) append("<script src='$STL_SCRIPT_URL'></script>")
     }
     return wrapHtmlDocument(fixCjkAutolinks(body), dark, tags)
 }
@@ -986,8 +1080,19 @@ private fun wrapHtmlDocument(body: String, dark: Boolean, extraTags: String): St
   var tool=function(label,fn){var b=document.createElement('button');b.type='button';b.className='cb-btn';b.textContent=label;
     b.addEventListener('click',function(e){e.preventDefault();e.stopPropagation();fn();});return b;};
   // 代码块：工具栏放在代码上方、不覆盖代码，所以单行代码的末尾也不会被挡住。
+  function diagramKind(pre){
+    var section=pre.closest('section[data-type]');
+    var code=pre.querySelector('code');
+    var lang=(section&&section.getAttribute('data-type'))||pre.getAttribute('lang')||'';
+    var classes=pre.className+' '+(code?code.className:'')+' '+pre.parentElement.className;
+    var m=classes.match(/(?:^|\s)(?:language-|highlight-source-)(mermaid|geojson|topojson|stl)(?:\s|$)/i);
+    lang=(lang||(m&&m[1])||'').toLowerCase();
+    return ['mermaid','geojson','topojson','stl'].indexOf(lang)!==-1?lang:null;
+  }
+  var diagrams=new Map();
   document.querySelectorAll('pre').forEach(function(p){
-    if(p.closest('section[data-type="mermaid"]')||p.getAttribute('lang')==='mermaid'||p.classList.contains('language-mermaid')) return;
+    var kind=diagramKind(p);
+    if(kind){diagrams.set(p.closest('section[data-type]')||p,kind);return;}
     var w=document.createElement('div');w.className='cb-wrap';
     p.parentNode.insertBefore(w,p);
     var code=function(){return p.textContent.replace(/\n$/,'');};
@@ -1000,22 +1105,26 @@ private fun wrapHtmlDocument(body: String, dark: Boolean, extraTags: String): St
   // 源码保留在隐藏的 pre 里，「源码」按钮切换；「放大」交给原生全屏查看器。
   var DARK_MODE=${if (dark) "true" else "false"};
   ${DIAGRAM_JS}
-  function mountDiagram(box){
-    var kind=box.tagName==='SECTION'?box.getAttribute('data-type'):'mermaid';
+  function mountDiagram(kind,box){
     var pre=box.tagName==='PRE'?box:box.querySelector('pre');
-    if(!pre) return;
+    if(!pre) pre=document.createElement('pre');
     var src=srcOf(box);
+    if(!src) return;
+    pre.textContent=src;
     var w=document.createElement('div');w.className='cb-wrap mm-wrap';
     var t=document.createElement('div');t.className='cb-tools';
     var canvas=document.createElement('div');canvas.className='mm-canvas';
     if(kind==='stl') canvas.style.height='340px';
-    var handle=null, srcMode=false;
+    var handle=null, srcMode=false, drawn=false;
     var toggle=null;
     var fail=function(e){var m=document.createElement('div');m.className='mm-err';m.textContent=CB.error+String((e&&e.message)||e).slice(0,300);w.insertBefore(m,canvas);canvas.style.display='none';pre.style.display='block';if(toggle) toggle.style.display='none';r();};
     var draw=function(){
       try{
         if(kind==='stl'){ if(!handle) handle=stlMount(canvas,src,DARK_MODE); }
-        else renderSvg(kind,src,DARK_MODE).then(function(svg){canvas.innerHTML=svg;r();},fail);
+        else if(!drawn){
+          drawn=true;
+          renderSvg(kind,src,DARK_MODE).then(function(svg){canvas.innerHTML=svg;r();},fail);
+        }
       }catch(e){fail(e);}
     };
     toggle=tool(CB.source,function(){
@@ -1027,21 +1136,23 @@ private fun wrapHtmlDocument(body: String, dark: Boolean, extraTags: String): St
       if(!srcMode) draw();
       r();
     });
+    function openDiagram(){Bridge.diagram(kind,src);}
+    tapDiagram(canvas,openDiagram);
+    canvas.setAttribute('aria-label',CB.zoom+' '+kind);
+    t.appendChild(tool(CB.copy,function(){Bridge.copyCode(src);}));
     t.appendChild(toggle);
-    t.appendChild(tool(CB.zoom,function(){try{Bridge.diagram(kind,src);}catch(x){}}));
+    t.appendChild(tool(CB.zoom,openDiagram));
     pre.style.display='none';
     box.parentNode.replaceChild(w,box);
     w.appendChild(t); w.appendChild(canvas); w.appendChild(pre);
     draw();
   }
   renderMath();
-  var DG=[];
-  document.querySelectorAll('section[data-type="mermaid"], section[data-type="geojson"], section[data-type="topojson"], section[data-type="stl"], pre[lang="mermaid"], pre.language-mermaid, pre>code.language-mermaid').forEach(function(n){
-    var box=n.tagName==='SECTION'?n:(n.tagName==='CODE'?n.parentNode:n);
-    if(box.tagName==='PRE'&&box.closest('section[data-type]')) return;
-    if(DG.indexOf(box)<0) DG.push(box);
+  document.querySelectorAll('section[data-type] .js-render-enrichment-target[data-json]').forEach(function(target){
+    var section=target.closest('section[data-type]'),kind=section.getAttribute('data-type').toLowerCase();
+    if(['mermaid','geojson','topojson','stl'].indexOf(kind)!==-1) diagrams.set(section,kind);
   });
-  DG.forEach(mountDiagram);
+  diagrams.forEach(mountDiagram);
   // ResizeObserver 每次布局都会回调；高度没变就不往原生层报，否则每次重排都打一条日志
   var last=-1;
   // 内容高度 = 容器盒子与所有子元素底边的最大值：绝对定位、负边距等溢出的图片也要算进去，否则会被裁掉一半
@@ -1129,7 +1240,8 @@ p img[align=right]{margin-left:8px;}
 hr{height:.25em;padding:0;margin:24px 0;background:var(--border);border:0;}
 blockquote{margin-left:0;margin-right:0;padding:0 1em;color:var(--muted);border-left:.25em solid var(--border);}
 ul,ol{padding-left:2em;}li+li{margin-top:.25em;}
-code,tt,kbd,pre,samp{font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;}
+@font-face{font-family:MobileCode;src:url('https://$WEB_ASSET_HOST/code.ttf') format('truetype');}
+code,tt,kbd,pre,samp{font-family:MobileCode,ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;}
 code,tt{padding:.2em .4em;margin:0;font-size:85%;white-space:break-spaces;background:var(--code-bg);border-radius:6px;}
 pre{padding:14px;overflow:auto;font-size:85%;line-height:1.45;background:var(--subtle);border-radius:6px;word-wrap:normal;}
 pre code,pre tt{padding:0;margin:0;background:transparent;border:0;white-space:pre;font-size:100%;}

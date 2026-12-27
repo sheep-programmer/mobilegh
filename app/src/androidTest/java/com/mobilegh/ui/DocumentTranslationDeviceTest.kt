@@ -348,6 +348,16 @@ class DocumentTranslationDeviceTest {
         compose.onNode(hasText("关闭") and comparison).performClick()
     }
 
+    @Test fun longPressInCodeSelectsTextWithoutOpeningFullScreen() {
+        val line = "val project = settings"
+        showSelectionPage { HtmlView("""<pre lang="kotlin">$line</pre>""") }
+        selectWord(line, "project")
+        awaitText("翻译")
+        compose.onNodeWithTag("selection-toolbar").assertIsDisplayed()
+        compose.onNode(isDialog()).assertDoesNotExist()
+        assertEquals(0, requests.get())
+    }
+
     @Test fun readmeSelectionOpensTheInAppComparisonAndLeavesThePageOriginal() {
         reply = { """["设置"]""" }
         val line = "Open the project settings to change the default branch."

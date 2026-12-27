@@ -1,5 +1,6 @@
 package com.mobilegh.ui.components
 
+import com.mobilegh.ui.theme.Mono
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -90,7 +91,6 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.BaselineShift
@@ -507,7 +507,7 @@ private fun CodeBlock(code: String, language: String?) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(displayLang, Modifier.weight(1f), color = labelFg, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            CodeActionBtn(R.drawable.oc_copy, tr("复制")) { ctx.copy(code) }
+            CodeActionBtn(R.drawable.oc_copy, tr("复制")) { ctx.copySource(code) }
             Spacer(Modifier.width(6.dp))
             CodeActionBtn(R.drawable.oc_screen_full, tr("全屏")) { zoom = code }
         }
@@ -516,10 +516,11 @@ private fun CodeBlock(code: String, language: String?) {
             highlighted,
             Modifier
                 .fillMaxWidth()
+                .clickable(onClickLabel = tr("全屏")) { zoom = code }
                 .horizontalScrollWithBar(codeScroll)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             color = g.fg,
-            fontFamily = FontFamily.Monospace,
+            fontFamily = Mono,
             fontSize = 12.sp,
             lineHeight = 18.sp,
             softWrap = false,
@@ -716,7 +717,7 @@ private data class ReadmeImage(
     val missing: Boolean = false,
 ) {
     fun openPreview(src: String, viewSrc: String?, alt: String, link: String?) {
-        val srcIsAnimated = drawable != null || svg != null || ImageFetch.mimeOf(src) == "image/gif"
+        val srcIsAnimated = drawable != null || svg?.animated == true
         val viewIsGif = viewSrc != null && ImageFetch.mimeOf(viewSrc) == "image/gif"
         if (viewSrc != null && srcIsAnimated && !viewIsGif) {
             ImageViewer.open(src, alt, viewSrc)
@@ -730,7 +731,11 @@ private data class ReadmeImage(
 private fun rememberReadmeImage(src: String, requestKey: String, visible: Boolean, attempt: Int, width: Dp): ReadmeImage {
     val refresh = LocalReadmeImageRefresh.current
     val pixels = Images.previewWidth(with(LocalDensity.current) { width.roundToPx() })
-    var image by remember(requestKey, pixels) { mutableStateOf(ReadmeImage(Images.cached(src, pixels, fitWidth = true))) }
+    var image by remember(requestKey, pixels) {
+        val cached = Images.cached(src, pixels, fitWidth = true)
+        // A rasterized fallback cannot position responsive SVG labels correctly.
+        mutableStateOf(ReadmeImage(cached?.takeUnless { Images.animationKind(it) == Images.AnimationKind.Svg }))
+    }
     var everVisible by remember(requestKey) { mutableStateOf(false) }
     if (visible) everVisible = true
     LaunchedEffect(requestKey, pixels, attempt, everVisible, refresh) {
@@ -749,7 +754,6 @@ private fun rememberReadmeImage(src: String, requestKey: String, visible: Boolea
             else if (image.bitmap == null && image.svg == null) image = ReadmeImage(failed = true, missing = missing)
             return@LaunchedEffect
         }
-        if (image.bitmap == null && image.svg == null) image = ReadmeImage(bitmap)
         image = when (Images.animationKind(bitmap)) {
             Images.AnimationKind.Svg -> ReadmeImage(bitmap, svg = Images.loadAnimatedSvg(src))
             Images.AnimationKind.Raster -> ReadmeImage(bitmap, drawable = Images.loadAnimatedDrawable(src, pixels, fitWidth = true))
@@ -898,12 +902,14 @@ private fun ImageRowBlock(block: HtmlBlock.ImageRow) {
     val blockAlign = LocalBlockAlign.current
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val rowMaxW = maxWidth
+        // Percentage strips can use exactly 100% of a line. Extra spacing would wrap the last tile.
+        val gap = if (block.images.all { it.widthPercent != null }) 0.dp else 6.dp
         androidx.compose.foundation.layout.FlowRow(
             Modifier.fillMaxWidth(),
             horizontalArrangement = when (blockAlign) {
-                BlockAlign.Center -> Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
-                BlockAlign.End -> Arrangement.spacedBy(6.dp, Alignment.End)
-                null -> Arrangement.spacedBy(6.dp)
+                BlockAlign.Center -> Arrangement.spacedBy(gap, Alignment.CenterHorizontally)
+                BlockAlign.End -> Arrangement.spacedBy(gap, Alignment.End)
+                null -> Arrangement.spacedBy(gap)
             },
             verticalArrangement = Arrangement.spacedBy(6.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
@@ -919,9 +925,13 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp) {
     val effectiveSrc = if (g.dark && !img.darkSrc.isNullOrBlank()) img.darkSrc else img.src
     val requestKey = ImageFetch.cacheKey(effectiveSrc)
     var visible by remember { mutableStateOf(false) }
-    val viewport = Modifier.widthIn(max = maxWidth).onImageVisibilityChanged { visible = it }
+    val relativeWidth = img.widthPercent?.let { percent ->
+        with(LocalDensity.current) { (maxWidth.roundToPx() * percent / 100f).toInt().coerceAtLeast(1).toDp() }
+    }
+    val viewport = (relativeWidth?.let { Modifier.width(it) } ?: Modifier.widthIn(max = maxWidth))
+        .onImageVisibilityChanged { visible = it }
     var retry by remember(requestKey, LocalReadmeImageRefresh.current) { mutableIntStateOf(0) }
-    val width = img.width?.takeIf { it > 0 }?.dp?.coerceAtMost(maxWidth) ?: maxWidth
+    val width = relativeWidth ?: img.width?.takeIf { it > 0 }?.dp?.coerceAtMost(maxWidth) ?: maxWidth
     val image = rememberReadmeImage(effectiveSrc, requestKey, visible, retry, width)
     val (loaded, animDrawable, svgData, failed, missing) = image
     val link = img.link
@@ -929,7 +939,7 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp) {
     val openLink = htmlLinkOpener()
     val openOnTap = imageLinkOnTap(link, LocalLinkedImagesOpenLink.current, isBadge)
     val preview = { image.openPreview(effectiveSrc, img.viewSrc, img.alt, link) }
-    val click = Modifier.clip(RoundedCornerShape(3.dp))
+    val click = (if (relativeWidth == null) Modifier.clip(RoundedCornerShape(3.dp)) else Modifier)
         .combinedClickable(
             onClick = { if (openOnTap != null) openLink(openOnTap, img.alt) else preview() },
             onLongClick = if (link == null) null else if (openOnTap != null) preview else ({ openLink(link, img.alt) }),
@@ -944,6 +954,8 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp) {
     Box(viewport) {
         if (svgData != null) {
             val targetMod = when {
+                relativeWidth != null && img.height != null -> click.size(relativeWidth, img.height.dp)
+                relativeWidth != null -> click.width(relativeWidth).aspectRatio(svgData.aspectRatio)
                 img.width != null && img.height != null -> click.size(img.width.dp, img.height.dp)
                 img.width != null -> click.width(img.width.dp).aspectRatio(svgData.aspectRatio)
                 img.height != null -> click.height(img.height.dp).aspectRatio(svgData.aspectRatio)
@@ -1030,6 +1042,7 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp) {
             val naturalW = loaded.width / scale
             val aspect = loaded.width.toFloat() / loaded.height.coerceAtLeast(1)
             val w = when {
+                relativeWidth != null -> relativeWidth.value
                 img.width != null -> img.width.toFloat()
                 img.height != null -> img.height * aspect
                 else -> naturalW
@@ -1195,7 +1208,7 @@ private fun buildInlineText(inlines: List<Inline>, accent: Color, codeBg: Color,
                             fontWeight = if (s.bold) FontWeight.Bold else null,
                             fontStyle = if (s.italic) FontStyle.Italic else null,
                             textDecoration = if (s.strike) TextDecoration.LineThrough else null,
-                            fontFamily = if (s.code) FontFamily.Monospace else null,
+                            fontFamily = if (s.code) Mono else null,
                             background = if (s.code) codeBg else Color.Unspecified,
                             color = if (link != null) accent else Color.Unspecified,
                             fontSize = if (s.sub || s.superScript) 11.sp else TextUnit.Unspecified,
@@ -1267,7 +1280,7 @@ private fun HtmlText(
     val onTasklistToggle = LocalTasklistToggle.current
     val onLink by rememberUpdatedState(htmlLinkOpener())
     val blockAlign = LocalBlockAlign.current
-    val built = remember(inlines, g.accent, g.dark, onTasklistToggle) {
+    val built = remember(inlines, g.accent, g.dark, onTasklistToggle, Mono) {
         buildInlineText(inlines, g.accent, if (g.dark) Color(0x33656C76) else Color(0x1F818B98), onTasklistToggle)
     }
     val text = built.text

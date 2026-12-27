@@ -100,7 +100,6 @@ import com.mobilegh.nav.sameAccount
 import com.mobilegh.ui.screens.rememberEntryLazyListState
 import com.mobilegh.ui.screens.readingPositionKey
 import com.mobilegh.ui.components.addLinkActions
-import com.mobilegh.ui.components.Avatar
 import com.mobilegh.ui.components.Chips
 import com.mobilegh.ui.components.ErrorState
 import com.mobilegh.ui.components.FileInfo
@@ -282,6 +281,8 @@ fun RepoScreen(owner: String, name: String) {
     val ctx = rememberCtx()
     val g = Gh.c
     val repo = rememberRepoInfo(owner, name, verifyCached = true)
+    val ownerPhoto = rememberOwnerPhoto(repo.data, owner)
+    val cardAction = repoCardAction(repo, owner)
     val group = repoGroup(owner, name)
     val ref = retain("ref") { RepoRefSelection() }
     val requestedRef = ref.value
@@ -564,10 +565,7 @@ fun RepoScreen(owner: String, name: String) {
                         ctx.toast(if (synced) tr("已加入收藏，并同步到 GitHub") else tr("已加入收藏"))
                     }
                 })
-                if (r != null) add(MenuAction(tr("生成仓库名片"), icon = R.drawable.oc_share_android) {
-                    val bmp = com.mobilegh.ui.components.ShareCardRenderer.renderRepoCard(r, g.dark)
-                    com.mobilegh.ui.components.ShareCardRenderer.shareBitmap(ctx, bmp, "repo-${r.owner.login}-${r.name}", tr("分享仓库名片"))
-                })
+                if (r != null) add(cardAction)
                 if (admin) add(MenuAction(tr("仓库设置")) { openSettings() })
             })
         },
@@ -607,7 +605,7 @@ fun RepoScreen(owner: String, name: String) {
             }
             RepoReadmeLazyColumn(listState, zoom, document, headings, readmeIndex) { translationHeader, translate ->
                 item(key = "repo-header") {
-                    header?.let { RepoHeader(it) }
+                    header?.let { RepoHeader(it, ownerPhoto.value) }
                     if (r == null) {
                         val error = repo.error
                         if (error != null) {
@@ -1088,7 +1086,7 @@ internal fun repoWithStar(repo: Repo, on: Boolean): Repo =
 internal fun effectiveStarState(value: Boolean?): Boolean = value == true
 
 @Composable
-private fun RepoHeader(r: Repo) {
+private fun RepoHeader(r: Repo, photo: androidx.compose.ui.graphics.ImageBitmap?) {
     val g = Gh.c
     val nav = LocalNav.current
     val ctx = rememberCtx()
@@ -1129,7 +1127,7 @@ private fun RepoHeader(r: Repo) {
                 .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Avatar(r.owner.avatarUrl, 20.dp, square = r.owner.type == "Organization")
+            OwnerPhoto(r, photo)
             Spacer(Modifier.width(8.dp))
             Text(r.owner.login, color = g.fgMuted, fontSize = 14.sp)
         }

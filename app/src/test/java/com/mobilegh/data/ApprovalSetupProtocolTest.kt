@@ -6,6 +6,13 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class ApprovalSetupProtocolTest {
+    @Test fun deviceSetupRetriesTransportFailuresWithoutRepeatingAuthorization() {
+        assertTrue(java.io.IOException("offline").canRetryApproval())
+        for (code in listOf(-1, 408, 429, 500, 503, 504)) assertTrue(ApiException(code, "busy").canRetryApproval())
+        for (code in listOf(400, 401, 403, 404, 422)) assertFalse(ApiException(code, "denied").canRetryApproval())
+        assertFalse(IllegalStateException("account changed").canRetryApproval())
+    }
+
     @Test fun pkceMatchesRfc7636S256Vector() {
         assertEquals("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
             ApprovalOAuthProtocol.challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"))

@@ -1,10 +1,12 @@
 package com.mobilegh.ui
 
+import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.Modifier
@@ -13,11 +15,13 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.mobilegh.data.Net
 import com.mobilegh.data.Update
 import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Navigator
+import com.mobilegh.nav.Pager
 import com.mobilegh.nav.Screen
 import com.mobilegh.ui.screens.ReleasesScreen
 import com.mobilegh.ui.screens.UpdateDialog
@@ -26,6 +30,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -87,22 +94,119 @@ class ReleaseNotesUiTest {
     @Test fun releaseWithoutRenderedHtmlStillShowsItsFullMarkdown() {
         val end = "End of the release description"
         val notes = "# Changelog\n\nFirst section.\n\n$end"
-        val release = releaseBody(notes)
-        serve { path ->
-            when (path.substringBefore('?')) {
-                "/repos/fixture/notes" -> 200 to "{}"
-                "/repos/fixture/notes/releases" -> 200 to "[$release]"
-                "/repos/fixture/notes/releases/latest" -> 200 to release
-                else -> 404 to "{}"
-            }
-        }
-        show(Screen.Releases("fixture", "notes")) { ReleasesScreen("fixture", "notes") }
+        serveRelease(releaseBody(notes))
+        showReleases()
         val expand = compose.onNodeWithText("展开说明")
         compose.waitUntil(8_000) { expand.isDisplayed() }
         expand.performClick()
         val fullText = compose.onNodeWithText(notes, useUnmergedTree = true)
         compose.waitUntil(5_000) { fullText.isDisplayed() }
         compose.onNodeWithText("收起").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun onlyReleaseOpenedByTagEndsAfterItsAssets() {
+        val tag = "v1.0.0"
+        val release = releaseBody("首次发布，支持离线阅读和书签。", listOf("notes-1.0.0.apk"), id = 1)
+        serveRelease(release, tag)
+        showReleases(tag)
+        waitForReleaseList()
+        compose.waitUntil(8_000) { compose.onNodeWithText("收起").isDisplayed() }
+        compose.onAllNodesWithText("Notes 1.0").assertCountEquals(1)
+        compose.onNodeWithText("源代码 (tar.gz)").performScrollTo().assertIsDisplayed()
+        screenshot("single")
+        assertNoEmptyReleaseState()
+    }
+
+    @Test fun latestReleaseIsContentEvenIfTheListReturnsNoRows() {
+        val release = releaseBody("Release notes", emptyList())
+        val allowLatest = CountDownLatch(1)
+        serve { path ->
+            when (path.substringBefore('?')) {
+                "/repos/fixture/notes" -> 200 to "{}"
+                "/repos/fixture/notes/releases" -> 200 to "[]"
+                "/repos/fixture/notes/releases/latest" -> {
+                    check(allowLatest.await(20, TimeUnit.SECONDS))
+                    200 to release
+                }
+                else -> 404 to "{}"
+            }
+        }
+        try {
+            showReleases(tag = "latest")
+            waitForReleaseList()
+            assertNoEmptyReleaseState()
+        } finally {
+            allowLatest.countDown()
+        }
+        compose.waitUntil(8_000) { compose.onNodeWithText("收起").isDisplayed() }
+        compose.onNodeWithText("源代码 (zip)").assertIsDisplayed()
+        assertNoEmptyReleaseState()
+    }
+
+    @Test fun emptyRepositoryOffersRefreshUntilTheFirstReleaseAppears() {
+        val published = AtomicBoolean(false)
+        val release = releaseBody("", id = 1)
+        serve { path ->
+            when (path.substringBefore('?')) {
+                "/repos/fixture/notes" -> 200 to "{}"
+                "/repos/fixture/notes/releases" -> 200 to if (published.get()) "[$release]" else "[]"
+                "/repos/fixture/notes/releases/latest" -> if (published.get()) 200 to release else 404 to "{}"
+                else -> 404 to "{}"
+            }
+        }
+        showReleases()
+        compose.waitUntil(8_000) { compose.onNodeWithText("还没有发布版本").isDisplayed() }
+        screenshot("empty")
+        published.set(true)
+        compose.onNodeWithText("刷新").performClick()
+        compose.waitUntil(8_000) { compose.onNodeWithText("Notes 1.0").isDisplayed() }
+        assertNoEmptyReleaseState()
+    }
+
+    @Test fun releaseByIdKeepsOtherReleasesAndRetriesTheNextPage() {
+        val firstPage = (11 downTo 2).joinToString(prefix = "[", postfix = "]") { releaseBody("", emptyList(), it) }
+        val failOnce = AtomicBoolean(true)
+        serve { path ->
+            when (path.substringBefore('?')) {
+                "/repos/fixture/notes" -> 200 to "{}"
+                "/repos/fixture/notes/releases/latest" -> 200 to releaseBody("", emptyList(), 11)
+                "/repos/fixture/notes/releases/8" -> 200 to releaseBody("Selected release", emptyList(), 8)
+                "/repos/fixture/notes/releases" -> when {
+                    path.endsWith("&page=1") -> 200 to firstPage
+                    path.endsWith("&page=2") && failOnce.getAndSet(false) -> 400 to "{}"
+                    path.endsWith("&page=2") -> 200 to "[${releaseBody("", emptyList(), 1)}]"
+                    else -> 404 to "{}"
+                }
+                else -> 404 to "{}"
+            }
+        }
+        showReleases(releaseId = 8)
+        compose.waitUntil(8_000) { compose.onNodeWithText("收起").isDisplayed() && compose.onNodeWithText("Notes 11.0").isDisplayed() }
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performScrollToIndex(10)
+        val retry = compose.onNodeWithText("加载失败，点击重试")
+        compose.waitUntil(8_000) { retry.isDisplayed() }
+        retry.performClick()
+        waitForReleaseList()
+        list.performScrollToNode(hasText("Notes 1.0"))
+        compose.onNodeWithText("Notes 1.0").assertIsDisplayed()
+        assertNoEmptyReleaseState()
+    }
+
+    private fun waitForReleaseList() {
+        compose.waitUntil(8_000) { compose.runOnIdle { (nav?.top?.bag?.get("releases") as? Pager<*>)?.end == true } }
+    }
+
+    private fun assertNoEmptyReleaseState() {
+        compose.onNodeWithText("没有匹配的内容").assertDoesNotExist()
+        compose.onNodeWithText("还没有发布版本").assertDoesNotExist()
+        compose.onNodeWithText("刷新").assertDoesNotExist()
+    }
+
+    private fun screenshot(name: String) {
+        if (InstrumentationRegistry.getArguments().getString("screenshots") != "true") return
+        val image = compose.onRoot().captureToImage().asAndroidBitmap()
+        File(compose.activity.cacheDir, "release-$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     @Test fun narrowAssetRowKeepsSuffixAndPlacesDownloadCountBelowFilename() {
@@ -133,7 +237,7 @@ class ReleaseNotesUiTest {
     @Test fun releaseOpensTheDiscussionForTheSameRepository() {
         val json = releaseBody("").replaceFirst("{", """{"discussion_url":"https://github.com/fixture/notes/discussions/38",""")
         serveRelease(json)
-        show(Screen.Releases("fixture", "notes")) { ReleasesScreen("fixture", "notes") }
+        showReleases()
         compose.waitUntil(8_000) { compose.onNodeWithText("参与版本讨论").isDisplayed() }
         compose.onNodeWithText("参与版本讨论").performClick()
         compose.runOnIdle { assertEquals(Screen.DiscussionDetail("fixture", "notes", 38), nav?.top?.screen) }
@@ -147,7 +251,7 @@ class ReleaseNotesUiTest {
         val checksum = "$windows.sha256"
         val assets = listOf(android, windows, mac, linux, checksum)
         serveRelease(releaseBody("", assets))
-        show(Screen.Releases("fixture", "notes")) { ReleasesScreen("fixture", "notes") }
+        showReleases()
         compose.waitUntil(8_000) { compose.onNodeWithText(android).isDisplayed() }
         var selected = "全部平台"
         for ((platform, file) in listOf("Android" to android, "Windows" to windows, "macOS" to mac, "Linux" to linux)) {
@@ -162,19 +266,26 @@ class ReleaseNotesUiTest {
         compose.onNodeWithText(checksum).assertIsDisplayed()
     }
 
-    private fun serveRelease(release: String) = serve { path ->
+    private fun showReleases(tag: String? = null, releaseId: Long? = null) {
+        show(Screen.Releases("fixture", "notes", tag, releaseId)) {
+            ReleasesScreen("fixture", "notes", tag, releaseId)
+        }
+    }
+
+    private fun serveRelease(release: String, tag: String? = null) = serve { path ->
         when (path.substringBefore('?')) {
             "/repos/fixture/notes" -> 200 to "{}"
             "/repos/fixture/notes/releases" -> 200 to "[$release]"
-            "/repos/fixture/notes/releases/latest" -> 200 to release
+            "/repos/fixture/notes/releases/latest", tag?.let { "/repos/fixture/notes/releases/tags/$it" } -> 200 to release
             else -> 404 to "{}"
         }
     }
 
-    private fun releaseBody(body: String, assets: List<String> = listOf("mobilegh-universal.apk")): String = buildJsonObject {
-        put("id", 42)
-        put("tag_name", "v987.0.0")
-        put("name", "Test release")
+    private fun releaseBody(body: String, assets: List<String> = listOf("mobilegh-universal.apk"), id: Int = 987): String = buildJsonObject {
+        put("id", id)
+        put("tag_name", "v$id.0.0")
+        put("name", "Notes $id.0")
+        put("published_at", "2026-12-26T08:00:00Z")
         put("body", body)
         put("assets", buildJsonArray {
             for (file in assets) add(buildJsonObject {

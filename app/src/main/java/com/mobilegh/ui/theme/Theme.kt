@@ -15,10 +15,12 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mobilegh.R
 import com.mobilegh.data.ProjectColor
 import com.mobilegh.data.AccentStyle
 import com.mobilegh.data.Session
@@ -169,7 +171,13 @@ object Gh {
         @Composable @ReadOnlyComposable get() = LocalGh.current
 }
 
-val Mono = FontFamily.Monospace
+// Some vendor themes replace Android's monospace alias with the proportional UI face.
+private val bundledMono = FontFamily(
+    Font(R.font.jetbrains_mono_nl_regular, FontWeight.Normal),
+    Font(R.font.jetbrains_mono_nl_bold, FontWeight.Bold),
+)
+
+val Mono: FontFamily get() = AppFonts.current?.codeFont?.family ?: bundledMono
 
 object Dimens {
     val pagePadding = 16.dp
@@ -216,8 +224,30 @@ fun MobileGhTheme(content: @Composable () -> Unit) {
     val style = Session.accentStyle
     val palette = remember(dark, style) { withAccent(if (dark) DarkGh else LightGh, style) }
     val scheme = remember(palette) { palette.materialColors() }
+    val custom = AppFonts.current?.interfaceFont?.family
+    val typography = remember(custom) {
+        if (custom == null) appTypography else with(appTypography) {
+            copy(
+                displayLarge = displayLarge.copy(fontFamily = custom),
+                displayMedium = displayMedium.copy(fontFamily = custom),
+                displaySmall = displaySmall.copy(fontFamily = custom),
+                headlineLarge = headlineLarge.copy(fontFamily = custom),
+                headlineMedium = headlineMedium.copy(fontFamily = custom),
+                headlineSmall = headlineSmall.copy(fontFamily = custom),
+                titleLarge = titleLarge.copy(fontFamily = custom),
+                titleMedium = titleMedium.copy(fontFamily = custom),
+                titleSmall = titleSmall.copy(fontFamily = custom),
+                bodyLarge = bodyLarge.copy(fontFamily = custom),
+                bodyMedium = bodyMedium.copy(fontFamily = custom),
+                bodySmall = bodySmall.copy(fontFamily = custom),
+                labelLarge = labelLarge.copy(fontFamily = custom),
+                labelMedium = labelMedium.copy(fontFamily = custom),
+                labelSmall = labelSmall.copy(fontFamily = custom),
+            )
+        }
+    }
     CompositionLocalProvider(LocalGh provides palette) {
-        MaterialTheme(colorScheme = scheme, typography = appTypography, content = content)
+        MaterialTheme(colorScheme = scheme, typography = typography, content = content)
     }
 }
 
@@ -275,4 +305,5 @@ internal fun withAccent(colors: GhColors, style: AccentStyle): GhColors {
     return colors.copy(accent = accent, accentSubtle = accent.copy(alpha = if (colors.dark) 0.20f else 0.13f).compositeOver(colors.canvas))
 }
 
-val CodeStyle = TextStyle(fontFamily = Mono, fontSize = 12.5.sp, lineHeight = 19.sp)
+private val bundledCodeStyle = TextStyle(fontFamily = bundledMono, fontSize = 12.5.sp, lineHeight = 19.sp)
+val CodeStyle: TextStyle get() = AppFonts.current?.codeFont?.style ?: bundledCodeStyle

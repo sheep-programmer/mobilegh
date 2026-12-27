@@ -314,6 +314,20 @@ class NativeHtmlBadgeTest {
         assertEquals("https://x.io/page", page.link)
     }
 
+    @Test fun readmeHeaderPrioritizesBadgesAndUsesOnlyTheVisibleTheme() {
+        val html = """
+            <h1>Demo</h1>
+            <details><summary>Old status</summary><img src="hidden-badge.svg"></details>
+            <img src="animation.gif">
+            <picture><source media="(prefers-color-scheme: dark)" srcset="night.png"><img src="day.png"></picture>
+            <p><img src="badge.svg"><img src="badge.svg"></p>
+        """.trimIndent()
+        val blocks = parse(html).blocks
+        val root = "https://github.com/a/b/blob/main/"
+        assertEquals(listOf(root + "badge.svg", root + "day.png"), HtmlParser.readmeHeaderImages(blocks, false))
+        assertEquals(listOf(root + "badge.svg", root + "night.png"), HtmlParser.readmeHeaderImages(blocks, true))
+    }
+
     @Test fun extractImageUrlsFindsImagesInVariousBlocks() {
         val html = """
             <div align="center">
@@ -394,5 +408,16 @@ class YouTubeEmbedTest {
         val snake = blocks[1] as HtmlBlock.Image
         assertEquals("https://raw.githubusercontent.com/Crosery/Crosery/output/snake.svg", snake.src)
         assertEquals("https://raw.githubusercontent.com/Crosery/Crosery/output/snake-dark.svg", snake.darkSrc)
+    }
+
+    @Test fun responsiveLogosUseTheRequestedShareOfOneRow() {
+        val logos = listOf(24,19,19,19,19).mapIndexed { index, width ->
+            """<a href="https://example.org/$index"><themed-picture><picture><source media="(prefers-color-scheme: dark)" srcset="logo$index.svg#dark"><img src="logo$index.svg" width="$width%" height="76" alt="logo $index"></picture></themed-picture></a>"""
+        }.joinToString("")
+        val row = parse("<p>$logos</p>").blocks.single() as HtmlBlock.ImageRow
+        assertEquals(listOf(24f,19f,19f,19f,19f), row.images.map { it.widthPercent })
+        assertTrue(row.images.all { it.height == 76 && it.darkSrc?.endsWith("#dark") == true && it.link != null })
+        val single = parse("""<img src="a.png" width="37.5%">""").blocks.single() as HtmlBlock.ImageRow
+        assertEquals(37.5f, single.images.single().widthPercent)
     }
 }

@@ -143,11 +143,11 @@ private data class ViewerImage(
     val webAspect: Float? = null,
 )
 
-private fun decodeViewerImage(data: ImageFetch.Result): ViewerImage {
+private fun decodeViewerImage(data: ImageFetch.Result, url: String): ViewerImage {
     val bytes = data.bytes
     val mime = ImageContent.mimeOf("", bytes) ?: data.mime
     if (mime == "image/svg+xml") {
-        Images.animatedSvg(bytes)?.let { return ViewerImage(data, mime, animatedSvg = it) }
+        Images.animatedSvg(bytes, url)?.let { return ViewerImage(data, mime, animatedSvg = it) }
     }
     if (ImageContent.isAnimatedImage(bytes)) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -196,7 +196,7 @@ private fun ImageViewerContent(url: String, title: String) {
         produceState(ImageLoadState(), url) {
             val image = try {
                 val data = withContext(Dispatchers.IO) { ImageFetch.fetchResilient(url, force = reload > 0) }
-                if (data != null) withContext(Dispatchers.Default) { decodeViewerImage(data) } else remoteGif(url)
+                if (data != null) withContext(Dispatchers.Default) { decodeViewerImage(data, url) } else remoteGif(url)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -212,6 +212,13 @@ private fun ImageViewerContent(url: String, title: String) {
     val image = result.image
     val data = image?.data
     val mime = image?.mime
+    var showSource by remember { mutableStateOf(false) }
+    if (showSource && data != null) {
+        val source by produceState<String?>(null, data) {
+            value = withContext(Dispatchers.Default) { data.bytes.toString(Charsets.UTF_8) }
+        }
+        source?.let { CodeZoomDialog(it, "xml") { showSource = false } }
+    }
     val failed = (image == null && result.complete) || renderFailed
 
     fun save(request: ImageSaveRequest) {
@@ -284,6 +291,9 @@ private fun ImageViewerContent(url: String, title: String) {
                     title, color = Color.White, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
                 )
+                if (mime == "image/svg+xml" && data != null) {
+                    OcButton(R.drawable.oc_code, { showSource = true }, Color.White, description = tr("查看源码"))
+                }
                 if (!link.isNullOrBlank()) {
                     val nav = com.mobilegh.nav.LocalNav.current
                     Row(

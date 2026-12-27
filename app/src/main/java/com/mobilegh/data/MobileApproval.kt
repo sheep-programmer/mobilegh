@@ -162,6 +162,10 @@ object MobileApproval {
         checkSession()
         val suffix = MessageDigest.getInstance("SHA-256").digest(token.toByteArray()).take(12).joinToString("") { "%02x".format(it) }
         val alias = "mobilegh_2fa_${login.lowercase()}_$suffix"
+        // 先取得推送凭据。Google 暂时不可达时，不在 GitHub 留下只能完成一半的注册。
+        val previous = if (device(context)?.alias == alias) runCatching { credentials(context, MobileApprovalDevice(login, alias)) }.getOrNull() else null
+        val push = previous?.takeIf { it["fcmToken"] != null } ?: MobilePushRegistration.register()
+        checkSession()
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         if (!ks.containsAlias(alias)) {
             KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
@@ -184,8 +188,7 @@ object MobileApproval {
             put("name", "MobileGH · ${Build.MODEL}"); put("model", Build.MODEL); put("hardware", hardware)
         }).also { check(it["addMobileDevicePublicKey"] is JsonObject) { tr("GitHub 未确认这台设备已注册，请重试") } }
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val previous = if (device(context)?.alias == alias) runCatching { credentials(context, MobileApprovalDevice(login, alias)) }.getOrNull() else null
-        val push = previous?.takeIf { it["fcmToken"] != null } ?: MobilePushRegistration.register()
+        checkSession()
         refreshRouting(token, push)
         val stored = buildJsonObject { put("login", login); put("token", token)
             listOf("fcmToken", "encryptionKey", "hmacKey", "androidId", "securityToken").forEach { key -> push[key]?.let { put(key, it) } } }
@@ -361,7 +364,7 @@ object MobileApproval {
             .post(body.toString().toRequestBody("application/json".toMediaType())).build()
         return withContext(Dispatchers.IO) {
             client.routed().newCall(request).await().use { response ->
-                check(response.isSuccessful) { trf("GitHub 验证请求失败 ({0})", response.code) }
+                if (!response.isSuccessful) throw ApiException(response.code, trf("GitHub 验证请求失败 ({0})", response.code))
                 val data = Api.plain.parseToJsonElement(response.body.string()).jsonObject
                 val errors = data["errors"] as? JsonArray
                 if (!errors.isNullOrEmpty()) {

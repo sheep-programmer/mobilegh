@@ -351,6 +351,11 @@ internal fun RootAdaptiveLayout(nav: Navigator, content: @Composable BoxScope.(B
 
 private val rootTabs = listOf(Tab.Home, Tab.Repos, Tab.Star, Tab.Explore)
 
+private fun Navigator.selectRootTab(tab: Tab) {
+    select(tab)
+    if (tab == Tab.Explore) com.mobilegh.ui.screens.startExploreIfNew(this)
+}
+
 private fun Tab.icon(selected: Boolean) = when (this) {
     Tab.Home -> if (selected) R.drawable.oc_home_fill else R.drawable.oc_home
     Tab.Repos -> if (selected) R.drawable.oc_repo_fill else R.drawable.oc_repo
@@ -384,7 +389,7 @@ internal fun RootNavigationRail(nav: Navigator) {
                     val hadStack = nav.stack.isNotEmpty()
                     if (hadStack) nav.popToRoot()
                     // 若刚从子页面返回根页签，不计作原页双击起点
-                    if (!hadStack || nav.tab != tab) nav.select(tab)
+                    if (!hadStack || nav.tab != tab) nav.selectRootTab(tab)
                 },
                 icon = { Oc(tab.icon(selected), if (selected) palette.selectedTab else palette.fgMuted, 22.dp) },
                 label = { RootTabLabel(tab, selected) },
@@ -423,7 +428,7 @@ internal fun RootNavigationBar(nav: Navigator, floating: Boolean = Session.float
                 val selected = tab == selectedTab
                 Column(
                     Modifier.weight(1f).heightIn(min = 64.dp)
-                        .selectable(selected = selected, role = Role.Tab) { nav.select(tab) }
+                        .selectable(selected = selected, role = Role.Tab) { nav.selectRootTab(tab) }
                         .padding(vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),

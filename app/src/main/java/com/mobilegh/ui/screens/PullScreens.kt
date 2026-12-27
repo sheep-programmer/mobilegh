@@ -1,5 +1,6 @@
 package com.mobilegh.ui.screens
 
+import com.mobilegh.ui.theme.Mono
 import androidx.compose.foundation.background
 import com.mobilegh.ui.components.verticalScrollWithBar
 import com.mobilegh.ui.components.CardDropdownMenu
@@ -44,7 +45,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -514,7 +514,7 @@ private fun CommentComposer(
         onConfirm = { submit() },
     ) {
         Column(Modifier.heightIn(max = 480.dp).verticalScrollWithBar()) {
-            Text(target.path, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = g.fgMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(target.path, fontSize = 12.sp, fontFamily = Mono, color = g.fgMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (!isEdit && target.replyTo == null) {
                 Spacer(Modifier.height(8.dp))
                 Segmented(
@@ -536,7 +536,7 @@ private fun CommentComposer(
                     Modifier.fillMaxWidth().background(if (target.side == "LEFT") g.diffDel else g.canvasSubtle, RoundedCornerShape(4.dp))
                         .border(1.dp, g.borderMuted, RoundedCornerShape(4.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
                 ) {
-                    Text(p, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = g.fg, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    Text(p, fontFamily = Mono, fontSize = 12.sp, color = g.fg, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -1010,7 +1010,7 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                                         Modifier.fillMaxWidth().clickable { focusUnresolved(path) }.padding(vertical = 3.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text(path, Modifier.weight(1f), fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(path, Modifier.weight(1f), fontSize = 12.sp, fontFamily = Mono, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(trf("{0} 个", pathThreads.size), fontSize = 12.sp, color = g.fgMuted)
                                         Spacer(Modifier.width(4.dp))
                                         Oc(R.drawable.oc_chevron_right, g.fgMuted, 13.dp)
@@ -1204,7 +1204,7 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                     batchTargets.forEach { target ->
                         Text(
                             target.thread.path + (target.thread.line?.let { ":$it" } ?: ""),
-                            fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = g.fg,
+                            fontSize = 12.sp, fontFamily = Mono, color = g.fg,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(vertical = 2.dp),
                         )
@@ -1407,7 +1407,7 @@ fun PullChecksScreen(owner: String, name: String, number: Int?, sha: String) {
                         ChecksSummaryRow(c)
                         Spacer(Modifier.height(4.dp))
                     }
-                    Text(trf("提交 {0}", revision.take(7)), fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = g.fgMuted)
+                    Text(trf("提交 {0}", revision.take(7)), fontSize = 12.sp, fontFamily = Mono, color = g.fgMuted)
                 }
                 HDivider()
             }
@@ -1539,7 +1539,7 @@ private fun CheckRunRow(owner: String, name: String, sha: String, r: CheckRun, o
                         ) {
                             if (a.path.isNotBlank()) {
                                 val loc = if (a.startLine > 0) "${a.path}:${a.startLine}" else a.path
-                                Text(loc, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = levelColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(loc, fontSize = 12.sp, fontFamily = Mono, color = levelColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             a.title?.takeIf { it.isNotBlank() }?.let {
                                 Text(it, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = g.fg)

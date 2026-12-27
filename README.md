@@ -2,13 +2,13 @@
 
 MobileGH is an Android client for GitHub built with Kotlin and Jetpack Compose. Explore a project, trace a change through the commit graph, review a pull request and follow its build from your phone or tablet.
 
-[简体中文](README.zh-CN.md) · [Download v0.46.0](https://github.com/sheep-programmer/mobilegh/releases/tag/v0.46.0) · [Release notes](docs/RELEASE_v0.46.0.md) · [Report an issue](https://github.com/sheep-programmer/mobilegh/issues)
+[简体中文](README.zh-CN.md) · [Download v0.46.1](https://github.com/sheep-programmer/mobilegh/releases/tag/v0.46.1) · [Release notes](docs/RELEASE_v0.46.1.md) · [Report an issue](https://github.com/sheep-programmer/mobilegh/issues)
 
-## What's new in v0.46.0
+## What's new in v0.46.1
 
-- **Translation** stays on across pages until you switch it off. To look up a single phrase, select it and tap **Translate** to see both versions in MobileGH.
-- **Star lists** save in the background so you can keep browsing. Explore skips README previews for cards you scroll past quickly.
-- **Issues** now show code in a monospaced font with language-specific highlighting. Task checkboxes no longer lose their bottom edge. [Light theme](docs/screenshots/zh/issue-markdown.png) · [Dark theme with larger text](docs/screenshots/zh/issue-markdown-large-dark.png)
+- Leaving **Explore** stops unused cover downloads. Repository pages prioritize owner avatars and README badges. [Share cards](docs/screenshots/zh/repo-card.png) now show the owner's avatar, the full repository name and exact star and fork counts.
+- Tap a **Mermaid diagram, map or formula** to zoom in and inspect its source. Tap a code block to read it full screen or copy it. You can choose separate fonts for the interface and code.
+- You can set up **number matching** after signing in. Pressing Back from password recovery returns you to the sign-in page.
 
 ## Screenshots
 
@@ -62,12 +62,12 @@ Requires **Android 8.0 (API 26) or later**. Most phones use **ARM64**. Choose th
 
 | Device | Download |
 | --- | --- |
-| 64-bit ARM phones and tablets | [`app-arm64-v8a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.0/app-arm64-v8a-release.apk) |
-| 32-bit ARM devices | [`app-armeabi-v7a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.0/app-armeabi-v7a-release.apk) |
-| x86-64 devices and emulators | [`app-x86_64-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.0/app-x86_64-release.apk) |
-| Universal | [`app-universal-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.0/app-universal-release.apk) |
+| 64-bit ARM phones and tablets | [`app-arm64-v8a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.1/app-arm64-v8a-release.apk) |
+| 32-bit ARM devices | [`app-armeabi-v7a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.1/app-armeabi-v7a-release.apk) |
+| x86-64 devices and emulators | [`app-x86_64-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.1/app-x86_64-release.apk) |
+| Universal | [`app-universal-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.1/app-universal-release.apk) |
 
-Compare the SHA-256 digest of the downloaded file with [`SHA256SUMS.txt`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.0/SHA256SUMS.txt). Sign in with GitHub authorization or a personal access token (PAT). Available actions depend on account permissions, token scopes and organization policies. [Authentication and permissions](docs/AUTH_CAPABILITIES.md)
+Compare the SHA-256 digest of the downloaded file with [`SHA256SUMS.txt`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.1/SHA256SUMS.txt). Sign in with GitHub authorization or a personal access token (PAT). Available actions depend on account permissions, token scopes and organization policies. [Authentication and permissions](docs/AUTH_CAPABILITIES.md)
 
 ## Features
 

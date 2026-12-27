@@ -273,6 +273,7 @@ object Session {
             applyWebCookiesFor(acc.login)
         }
         generation++
+        MobileApprovalOAuth.onSessionChanged()
         com.mobilegh.service.NotificationPollingWorker.sync(appContext)
     }
 
@@ -288,6 +289,7 @@ object Session {
         activate(a)
         applyWebCookiesFor(a.login)
         generation++
+        MobileApprovalOAuth.onSessionChanged()
     }
 
     /** 移除指定已保存账号；若为当前账号则自动切到下一个（无其他账号时退出登录） */
@@ -321,6 +323,7 @@ object Session {
         next?.let { activate(it) }
         applyWebCookiesFor(next?.login)
         generation++
+        MobileApprovalOAuth.onSessionChanged()
         // 先使在途请求失效，再取消或按下一账号重建周期任务。
         com.mobilegh.service.NotificationPollingWorker.sync(appContext)
     }

@@ -651,6 +651,7 @@ private fun AppearanceSettings(openTranslation: () -> Unit) {
             Modifier.padding(top = 8.dp), fontSize = 12.sp, lineHeight = 18.sp, color = g.fgMuted,
         )
     }
+    ReaderFontSettings()
     SectionTitle(tr("启动页"))
     Column(Modifier.padding(horizontal = 16.dp)) {
         val tabs = com.mobilegh.data.startupTabs

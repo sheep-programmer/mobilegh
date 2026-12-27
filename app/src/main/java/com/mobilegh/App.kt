@@ -1,6 +1,8 @@
 package com.mobilegh
 
 import android.app.Application
+import com.mobilegh.ui.theme.AppFonts
+import kotlinx.coroutines.launch
 import com.mobilegh.data.Api
 import com.mobilegh.data.AppLock
 import com.mobilegh.data.WidgetStore
@@ -43,6 +45,8 @@ class App : Application() {
         com.mobilegh.data.AppNetwork.init(this)
         Net.init(this)
         Session.init(this)
+        val fonts = AppFonts.init(java.io.File(noBackupFilesDir, "reader-fonts"))
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { fonts.restore() }
         com.mobilegh.data.TranslationEngine.init(this)
         AppLock.init(this)
         WidgetStore.init(this)

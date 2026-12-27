@@ -47,7 +47,7 @@ fun NetworkSettingsDialog(onDismiss: () -> Unit) {
         scope.launch {
             try {
                 AppNetwork.save(value)
-                ctx.toast(tr("网络设置已保存。请重新登录或刷新页面。"))
+                ctx.toast(tr("代理已保存，可重试刚才的操作。"))
                 onDismiss()
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
@@ -57,7 +57,7 @@ fun NetworkSettingsDialog(onDismiss: () -> Unit) {
     }) {
         Column(Modifier.verticalScrollWithBar(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // 与「加速节点」是两件事：这里只改变 App 自己发出的请求走哪条线路
-            Text(tr("登录、授权、API 请求、推送和私有仓库下载会使用此代理。公开文件由系统下载，使用系统网络设置。"), color = g.fgMuted, fontSize = 12.sp)
+            Text(tr("数字审批注册、推送、API 请求和私有仓库下载使用此代理。登录网页和系统下载器跟随系统代理或 VPN。"), color = g.fgMuted, fontSize = 12.sp)
             ProxyMode.entries.forEach { option ->
                 RadioRow(mode == option, option.label, enabled = !checking && !saving) {
                     mode = option; changed()
@@ -95,7 +95,7 @@ fun NetworkSettingsDialog(onDismiss: () -> Unit) {
                 Text("${it.label}：${it.message}", color = if (it.reachable) g.success else g.danger, fontSize = 13.sp)
             }
             error?.let { InlineError(it) }
-            Text(tr("检查连接时只访问 GitHub，不发送 Token，也不验证账号权限。浏览器和系统下载器使用系统代理或 VPN。"), color = g.fgMuted, fontSize = 12.sp)
+            Text(tr("检查 GitHub 和 Google 推送服务能否连通，不会发送登录令牌。"), color = g.fgMuted, fontSize = 12.sp)
         }
     }
 }

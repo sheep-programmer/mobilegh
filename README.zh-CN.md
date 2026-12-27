@@ -2,13 +2,13 @@
 
 MobileGH 是用 Kotlin 和 Jetpack Compose 开发的 Android GitHub 客户端。在手机或平板上发现项目、沿提交树图追踪改动、审查 Pull Request，还能接着看这次改动的构建结果。
 
-[English](README.md) · [下载 v0.46.0](https://github.com/sheep-programmer/mobilegh/releases/tag/v0.46.0) · [更新说明](docs/RELEASE_v0.46.0.md) · [反馈问题](https://github.com/sheep-programmer/mobilegh/issues)
+[English](README.md) · [下载 v0.46.1](https://github.com/sheep-programmer/mobilegh/releases/tag/v0.46.1) · [更新说明](docs/RELEASE_v0.46.1.md) · [反馈问题](https://github.com/sheep-programmer/mobilegh/issues)
 
-## v0.46.0 新变化
+## v0.46.1 新变化
 
-- **翻译**有了全局开关。只想看一句话的意思，长按选中文字，再点「翻译」，就能在当前页面对照原文和译文。
-- **Star 列表**选好后会在后台保存，可以马上返回继续浏览。快速滚动探索页时，略过的仓库不再逐个加载 README 预览。
-- **Issue** 里的代码块会按语言高亮，并使用等宽字体。任务框的下边缘也能完整显示。[浅色示例](docs/screenshots/zh/issue-markdown.png) · [深色大字示例](docs/screenshots/zh/issue-markdown-large-dark.png)
+- 离开**探索页**后，应用会停止下载不再需要的封面。仓库页优先加载头像和 README 徽标。[仓库名片](docs/screenshots/zh/repo-card.png)现在会带上头像、完整项目名和准确的 Star、Fork 数量。
+- 轻点 **Mermaid 图、地图或公式**可放大并查看源码。轻点代码块可全屏阅读和复制。在「外观与语言」里可以分别设置界面字体和代码字体。
+- **数字审批**可以登录后再启用。从「忘记密码」返回时会回到登录页。
 
 ## 界面预览
 
@@ -67,12 +67,12 @@ MobileGH 是用 Kotlin 和 Jetpack Compose 开发的 Android GitHub 客户端。
 
 | 设备 | 下载 |
 | --- | --- |
-| 64 位 ARM 手机和平板 | [`app-arm64-v8a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.0/app-arm64-v8a-release.apk) |
-| 32 位 ARM 设备 | [`app-armeabi-v7a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.0/app-armeabi-v7a-release.apk) |
-| x86-64 设备和模拟器 | [`app-x86_64-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.0/app-x86_64-release.apk) |
-| 通用版 | [`app-universal-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.0/app-universal-release.apk) |
+| 64 位 ARM 手机和平板 | [`app-arm64-v8a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.1/app-arm64-v8a-release.apk) |
+| 32 位 ARM 设备 | [`app-armeabi-v7a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.1/app-armeabi-v7a-release.apk) |
+| x86-64 设备和模拟器 | [`app-x86_64-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.1/app-x86_64-release.apk) |
+| 通用版 | [`app-universal-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.1/app-universal-release.apk) |
 
-下载后可用 [`SHA256SUMS.txt`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.0/SHA256SUMS.txt) 核对安装包的 SHA-256。支持 GitHub 授权和个人访问令牌（PAT）登录。可用操作取决于账号权限、令牌授权范围和组织策略。[认证与权限说明](docs/AUTH_CAPABILITIES.md)
+下载后可用 [`SHA256SUMS.txt`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.1/SHA256SUMS.txt) 核对安装包的 SHA-256。支持 GitHub 授权和个人访问令牌（PAT）登录。可用操作取决于账号权限、令牌授权范围和组织策略。[认证与权限说明](docs/AUTH_CAPABILITIES.md)
 
 ## 主要功能
 

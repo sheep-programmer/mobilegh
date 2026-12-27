@@ -318,8 +318,8 @@ class NewFeaturesLiveTest {
         val codeBmp = ShareCardRenderer.renderCodeCard("mona", "repo", "src/Main.kt", listOf("fun main() {", "    println(\"hi\")", "}"), 1, dark = true)
         assertTrue(codeBmp.width == 1080 && codeBmp.height >= 360)
         val repoBmp = ShareCardRenderer.renderRepoCard(
-            Repo(name = "repo", fullName = "mona/repo", description = "Fast client", language = "Kotlin", stargazersCount = 1234, forksCount = 56, owner = User(login = "mona")),
-            dark = false,
+            ctx, Repo(name = "repo", fullName = "mona/repo", description = "Fast client", language = "Kotlin", stargazersCount = 1234, forksCount = 56, owner = User(login = "mona")),
+            dark = false, avatar = null,
         )
         assertTrue(repoBmp.width == 1080 && repoBmp.height >= 360)
 

@@ -148,7 +148,7 @@ internal object MobilePushRegistration {
 
     private suspend fun execute(request: Request): ByteArray = withContext(Dispatchers.IO) {
         client.routed().newCall(request).await().use { response ->
-            check(response.isSuccessful) { trf("注册验证设备时连接失败（{0}），请重试", response.code) }
+            if (!response.isSuccessful) throw ApiException(response.code, trf("注册验证设备时连接失败（{0}），请重试", response.code))
             response.body.bytes().also { require(it.size <= 65536) { tr("验证设备注册响应过大") } }
         }
     }

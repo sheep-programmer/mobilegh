@@ -86,6 +86,29 @@ class PagerLimitTest {
         assertTrue(pager.end)
     }
 
+    @Test fun cancellingPageReadCanResumeTheFirstOrAnUncommittedLaterPage() = runBlocking {
+        val requests = CopyOnWriteArrayList<Int>()
+        val blocked = CompletableDeferred<Unit>()
+        val pager = Pager(this, pageSize = 1) { page, _ ->
+            requests += page
+            if (requests.size % 2 == 1) blocked.await()
+            listOf(page)
+        }
+        for (page in 1..2) {
+            pager.loadMore()
+            withTimeout(5_000) { while (requests.size < 2 * page - 1) yield() }
+            pager.cancelPageRead()
+            assertFalse(pager.loading)
+            assertNull(pager.error)
+            assertEquals(page == 2, pager.loadedOnce)
+            assertEquals(page - 1, pager.committedPages)
+            pager.loadMore()
+            awaitIdle(pager)
+            assertEquals((1..page).toList(), pager.items.toList())
+        }
+        assertEquals(listOf(1, 1, 2, 2), requests.toList())
+    }
+
     @Test fun cancelLoadAllDoesNotCancelAPlainPageLoad() = runBlocking {
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()

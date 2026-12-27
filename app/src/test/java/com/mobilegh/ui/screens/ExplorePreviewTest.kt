@@ -24,6 +24,13 @@ class ExplorePreviewTest {
         assertEquals("Demo\nBrowse projects.", preview.text)
     }
 
+    @Test fun stillScreenshotWinsATieButAnOnlyDemoGifIsKept() {
+        val demo = """<img src="demo.GIF?raw=true">"""
+        val screenshot = """<img src="preview.webp">"""
+        assertEquals("https://raw.githubusercontent.com/octo/demo/trunk/preview.webp", explorePreview(repo, demo + screenshot).cover)
+        assertEquals("https://raw.githubusercontent.com/octo/demo/trunk/demo.GIF?raw=true", explorePreview(repo, demo).cover)
+    }
+
     @Test fun handlesGitHubAttachmentsAndFullRepositoryPaths() {
         val link = "https://github.com/user-attachments/assets/abcd"
         assertEquals(link, explorePreview(repo, """<img src="$link">""").cover)

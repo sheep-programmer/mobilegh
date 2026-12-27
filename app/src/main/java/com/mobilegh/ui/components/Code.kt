@@ -517,11 +517,16 @@ fun CodeView(
     searchQuery: String? = null,
     activeMatch: SearchMatch? = null,
     onLineLongPress: ((Int) -> Unit)? = null,
+    fontSizeSp: Int? = null,
 ) {
     val g = Gh.c
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val charW = remember(measurer) { measurer.measure("0", CodeStyle).size.width }
+    val compactCodeStyle = remember(fontSizeSp, CodeStyle) {
+        if (fontSizeSp == null) CodeStyle.copy(lineHeight = 16.5.sp)
+        else CodeStyle.copy(fontSize = fontSizeSp.sp, lineHeight = (fontSizeSp * 1.32f).sp)
+    }
+    val charW = remember(measurer, compactCodeStyle) { measurer.measure("0", compactCodeStyle).size.width }
     val gutterChars = lines.size.toString().length.coerceAtLeast(2)
     val gutter = if (showLineNumbers) with(density) { (charW * gutterChars).toDp() } + 20.dp else 0.dp
     val maxChars = remember(lines) { minOf(lines.maxOfOrNull { it.length } ?: 0, LONG_LINE_CHARS) }
@@ -537,8 +542,9 @@ fun CodeView(
     val gutterFg = codeLineNumberFg(g)
     val gutterBorder = g.borderMuted.copy(alpha = 0.8f)
     val rowDivider = g.borderMuted.copy(alpha = 0.42f)
-    val compactCodeStyle = remember { CodeStyle.copy(lineHeight = 16.5.sp) }
-    val estimatedRowHeightPx = remember(density) { with(density) { (16.5.sp.toPx() + 7.dp.toPx()).roundToInt() } }
+    val estimatedRowHeightPx = remember(density, compactCodeStyle) {
+        with(density) { (compactCodeStyle.lineHeight.toPx() + 7.dp.toPx()).roundToInt() }
+    }
     val chunkCount = codeSelectionChunkCount(lines.size)
     LaunchedEffect(focus, lines.size) {
         focus?.let {
@@ -825,7 +831,7 @@ private fun SplitCell(d: DiffLine?, old: Boolean, g: GhColors, file: String, wid
 }
 
 /** 分栏里每栏只有半屏宽，字号比整行代码小一档 */
-private val SplitStyle = CodeStyle.copy(fontSize = 11.sp, lineHeight = 16.sp)
+private val SplitStyle get() = CodeStyle.copy(fontSize = 11.sp, lineHeight = 16.sp)
 
 /** 统一 / 分栏 切换，选择会保存下来；各 diff 页面放在文件列表上方 */
 @Composable

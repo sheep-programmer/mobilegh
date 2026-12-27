@@ -18,6 +18,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.dp
 import com.mobilegh.nav.retain
+import kotlinx.coroutines.launch
 import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -55,7 +56,8 @@ internal fun rememberRepoReadme(
     // the previous document laid out until the replacement is ready.
     var rendered by remember(retained, html, ref) {
         val current = retained.value?.takeIf { it.html == html && it.ref == ref }
-        val instant = current ?: html?.let { raw ->
+        // 长文档即使命中 HTML 缓存，拆分列表和建立锚点索引也可能耗时。返回时仍直接用已排好的文档。
+        val instant = current ?: html?.takeIf { it.length <= 48 * 1024 }?.let { raw ->
             val baseUrl = resolveBaseUrl(raw)
             HtmlParser.cached(raw, baseUrl)?.let { RepoReadmeDocument(raw, ref, baseUrl, it) }
         }
@@ -73,15 +75,18 @@ internal fun rememberRepoReadme(
             }
             retained.value = result
             rendered = result
-            withContext(Dispatchers.Default) {
-                val headBlocks = result.chunks.firstOrNull() ?: result.parsed.blocks
-                HtmlParser.extractImageUrls(headBlocks, limit = 8).forEach(com.mobilegh.data.ImageFetch::prefetch)
-            }
         } else {
             retained.value = rendered
         }
     }
-    return rendered.takeIf { html != null }
+    val document = rendered.takeIf { html != null }
+    val dark = Gh.c.dark
+    LaunchedEffect(document, dark, ref, html) {
+        if (document == null || document.html != html || document.ref != ref) return@LaunchedEffect
+        val urls = withContext(Dispatchers.Default) { HtmlParser.readmeHeaderImages(document.renderedBlocks, dark) }
+        for (url in urls) launch { Images.prepareReadmeImage(url) }
+    }
+    return document
 }
 
 private val markdownExtensions = listOf(

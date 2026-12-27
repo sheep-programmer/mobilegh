@@ -1766,8 +1766,8 @@ object GitHub {
     }
 
     // ---------------- 搜索 ----------------
-    suspend fun searchRepos(q: String, sort: String?, page: Int, force: Boolean = false) = Api.get<SearchResult<Repo>>(
-        "/search/repositories?q=${Api.q(q)}&per_page=$PER&page=$page" + (sort?.let { "&sort=$it" } ?: ""),
+    suspend fun searchRepos(q: String, sort: String?, page: Int, force: Boolean = false, perPage: Int = PER) = Api.get<SearchResult<Repo>>(
+        "/search/repositories?q=${Api.q(q)}&per_page=$perPage&page=$page" + (sort?.let { "&sort=$it" } ?: ""),
         force,
     )
     private const val USER_NODES_QUERY = """

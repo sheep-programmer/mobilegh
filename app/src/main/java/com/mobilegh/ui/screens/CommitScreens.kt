@@ -1,5 +1,6 @@
 package com.mobilegh.ui.screens
 
+import com.mobilegh.ui.theme.Mono
 import androidx.compose.foundation.background
 import com.mobilegh.ui.components.ScrollbarLazyColumn
 import androidx.compose.foundation.border
@@ -39,7 +40,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -256,7 +256,7 @@ private fun CommitSha(sha: String) {
         sha.take(7),
         Modifier.clip(RoundedCornerShape(6.dp)).background(Gh.c.neutralMuted)
             .clickable(onClickLabel = tr("复制 SHA")) { context.copy(sha) }.padding(horizontal = 6.dp, vertical = 2.dp),
-        fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Gh.c.fg, maxLines = 1,
+        fontFamily = Mono, fontSize = 12.sp, color = Gh.c.fg, maxLines = 1,
     )
 }
 
@@ -331,7 +331,7 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
                                 val rest = msg.substringAfter('\n', "").trim()
                                 if (rest.isNotEmpty()) {
                                     Spacer(Modifier.height(8.dp))
-                                    com.mobilegh.ui.components.TranslatableText(rest, fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = g.fgMuted)
+                                    com.mobilegh.ui.components.TranslatableText(rest, fontSize = 13.sp, fontFamily = Mono, color = g.fgMuted)
                                 }
                             }
                         }
@@ -376,7 +376,7 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
                                 Text(
                                     sha,
                                     Modifier.weight(1f),
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = Mono,
                                     fontSize = 12.sp,
                                     color = g.fg,
                                     maxLines = 1,
@@ -414,7 +414,7 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
                                                 Oc(R.drawable.oc_git_commit, g.accent, 12.dp)
                                                 Text(
                                                     p.sha.take(7),
-                                                    fontFamily = FontFamily.Monospace,
+                                                    fontFamily = Mono,
                                                     fontSize = 12.sp,
                                                     fontWeight = FontWeight.Medium,
                                                     color = g.accent,
@@ -558,7 +558,7 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
             SelectionContainer {
                 Text(
                     patch,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = Mono,
                     fontSize = 11.sp,
                     color = g.fg,
                     modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScrollWithBar(rememberScrollState()).horizontalScroll(rememberScrollState()),
@@ -632,8 +632,8 @@ fun FileDiffHeader(
             Text(label, fontSize = 11.sp, color = color, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.width(6.dp))
             Column(Modifier.weight(1f)) {
-                Text(f.filename, fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = if (viewed == true) g.fgMuted else g.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                f.previousFilename?.let { Text(trf("重命名自 {0}", it), fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = g.fgMuted, maxLines = 1) }
+                Text(f.filename, fontSize = 13.sp, fontFamily = Mono, color = if (viewed == true) g.fgMuted else g.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                f.previousFilename?.let { Text(trf("重命名自 {0}", it), fontSize = 11.sp, fontFamily = Mono, color = g.fgMuted, maxLines = 1) }
                 if (viewed != null) Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("+${f.additions}", fontSize = 12.sp, color = g.success, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.width(4.dp))

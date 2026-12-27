@@ -1,5 +1,6 @@
 package com.mobilegh.ui.screens
 
+import com.mobilegh.ui.theme.Mono
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
@@ -52,7 +53,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,6 +87,7 @@ import com.mobilegh.ui.components.escapeHtml
 import com.mobilegh.ui.components.openHtmlLink
 import com.mobilegh.ui.components.rememberDocumentWebViewFactory
 import com.mobilegh.ui.components.wrapHtml
+import com.mobilegh.ui.components.WebHtmlView
 import com.mobilegh.ui.theme.Gh
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -96,7 +97,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
-enum class RichFileFormat { Pdf, Video, Audio, GeoJson, Stl, Mermaid, Html, Json, Diff, Archive, Markdown, Plain }
+enum class RichFileFormat { Pdf, Video, Audio, GeoJson, TopoJson, Stl, Mermaid, Html, Json, Diff, Archive, Markdown, Plain }
 
 fun classifyFileFormat(path: String): RichFileFormat {
     val name = path.substringAfterLast('/').lowercase()
@@ -105,7 +106,8 @@ fun classifyFileFormat(path: String): RichFileFormat {
         extension == "pdf" -> RichFileFormat.Pdf
         extension in setOf("mp4", "webm", "mov", "m4v", "mkv") -> RichFileFormat.Video
         extension in setOf("mp3", "wav", "m4a", "ogg", "flac", "aac") -> RichFileFormat.Audio
-        extension in setOf("geojson", "topojson") -> RichFileFormat.GeoJson
+        extension == "geojson" -> RichFileFormat.GeoJson
+        extension == "topojson" -> RichFileFormat.TopoJson
         extension == "stl" -> RichFileFormat.Stl
         extension in setOf("mmd", "mermaid") -> RichFileFormat.Mermaid
         extension in setOf("html", "htm") -> RichFileFormat.Html
@@ -153,7 +155,7 @@ fun RichFilePreview(
         RichFileFormat.Pdf -> PdfFilePreview(source, modifier, onDownload, loadBytes)
         RichFileFormat.Video -> MediaFilePreview(format, source, rawUrl, modifier, onDownload, loadBytes, isPrivate)
         RichFileFormat.Audio -> MediaFilePreview(format, source, rawUrl, modifier, onDownload, loadBytes, isPrivate)
-        RichFileFormat.GeoJson, RichFileFormat.Stl, RichFileFormat.Mermaid ->
+        RichFileFormat.GeoJson, RichFileFormat.TopoJson, RichFileFormat.Stl, RichFileFormat.Mermaid ->
             DiagramFilePreview(format, source, modifier, loadBytes)
         else -> FallbackPreview(format, modifier, onDownload)
     }
@@ -359,7 +361,7 @@ private fun TreeBadge(label: String) {
     val g = Gh.c
     Text(label, Modifier.background(g.canvasSubtle, RoundedCornerShape(6.dp))
         .border(1.dp, g.borderMuted, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp),
-        fontSize = 11.sp, lineHeight = 16.sp, color = g.fgMuted, fontFamily = FontFamily.Monospace, maxLines = 1)
+        fontSize = 11.sp, lineHeight = 16.sp, color = g.fgMuted, fontFamily = Mono, maxLines = 1)
 }
 
 @Composable
@@ -467,7 +469,7 @@ fun JsonTreePreview(source: String, modifier: Modifier = Modifier) {
                             Text(
                                 highlighted(keyText, query),
                                 Modifier.weight(1f, fill = false),
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = Mono,
                                 fontWeight = FontWeight.Medium,
                                 fontSize = 13.sp,
                                 lineHeight = 20.sp,
@@ -475,7 +477,7 @@ fun JsonTreePreview(source: String, modifier: Modifier = Modifier) {
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Text(": ", color = g.fgMuted, fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 20.sp)
+                            Text(": ", color = g.fgMuted, fontFamily = Mono, fontSize = 13.sp, lineHeight = 20.sp)
                             TreeBadge(node.valueSummary)
                         } else {
                             val keyAnnotated = highlighted(keyText, query)
@@ -503,7 +505,7 @@ fun JsonTreePreview(source: String, modifier: Modifier = Modifier) {
                                 Modifier.weight(1f),
                                 fontSize = 13.sp,
                                 lineHeight = 20.sp,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = Mono,
                             )
                         }
                     }
@@ -514,7 +516,7 @@ fun JsonTreePreview(source: String, modifier: Modifier = Modifier) {
     selected?.let { node ->
         GhDialog(tr("JSON 节点"), { selected = null }) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(node.jsonPath, fontFamily = FontFamily.Monospace, color = g.fg, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(node.jsonPath, fontFamily = Mono, color = g.fg, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 PreviewAction(R.drawable.oc_link, tr("复制 JSONPath")) {
                     context.copy(node.jsonPath, tr("已复制 JSONPath"))
                     selected = null
@@ -539,7 +541,7 @@ fun DiffPreview(source: String, modifier: Modifier = Modifier) {
                 DiffLineKind.Hunk -> Gh.c.accentSubtle
                 else -> Color.Transparent
             }
-            Text(line, Modifier.fillMaxWidth().background(color).padding(horizontal = 10.dp, vertical = 2.dp), fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Gh.c.fg)
+            Text(line, Modifier.fillMaxWidth().background(color).padding(horizontal = 10.dp, vertical = 2.dp), fontFamily = Mono, fontSize = 12.sp, color = Gh.c.fg)
         }
     }
 }
@@ -617,7 +619,7 @@ private fun ArchiveBrowser(tree: ArchiveTree, modifier: Modifier, onDownload: ((
                         Oc(if (node.directory) R.drawable.oc_file_directory_fill else archiveIcon(node.name),
                             if (node.directory) g.folder else g.fgMuted, 17.dp)
                         Text(highlighted(node.name, query), Modifier.weight(1f).padding(horizontal = 7.dp),
-                            color = g.fg, fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 18.sp,
+                            color = g.fg, fontFamily = Mono, fontSize = 13.sp, lineHeight = 18.sp,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (file == null) TreeBadge(trf("{0} 项", node.children.size))
                         else {
@@ -627,7 +629,7 @@ private fun ArchiveBrowser(tree: ArchiveTree, modifier: Modifier, onDownload: ((
                                 Spacer(Modifier.size(7.dp))
                             }
                             Text(fmtArchiveSize(file.uncompressedSize), color = g.fgMuted, fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace, maxLines = 1)
+                                fontFamily = Mono, maxLines = 1)
                         }
                     }
                     if (index < visible.lastIndex) HDivider()
@@ -736,6 +738,7 @@ private fun FallbackPreview(format: RichFileFormat, modifier: Modifier, onDownlo
             RichFileFormat.Video -> tr("视频文件无法播放")
             RichFileFormat.Audio -> tr("音频文件无法播放")
             RichFileFormat.GeoJson -> tr("GeoJSON 无法渲染")
+            RichFileFormat.TopoJson -> tr("TopoJSON 无法渲染")
             RichFileFormat.Stl -> tr("STL 模型无法渲染")
             RichFileFormat.Mermaid -> tr("Mermaid 图表无法渲染")
             else -> tr("暂无预览")
@@ -744,11 +747,11 @@ private fun FallbackPreview(format: RichFileFormat, modifier: Modifier, onDownlo
 }
 
 /** Builds the same local-asset-backed document used by README diagrams. */
-fun diagramHtmlWrapper(kind: String, source: String, dark: Boolean = false): String {
-    val normalized = kind.lowercase()
-    val escaped = com.mobilegh.ui.components.escapeHtml(source)
-    return wrapHtml("<section data-type=\"$normalized\"><pre>$escaped</pre></section>", dark)
-}
+private fun diagramSection(kind: String, source: String): String =
+    "<section data-type=\"${escapeHtml(kind.lowercase())}\" data-source-file><pre>${escapeHtml(source)}</pre></section>"
+
+fun diagramHtmlWrapper(kind: String, source: String, dark: Boolean = false): String =
+    wrapHtml(diagramSection(kind, source), dark)
 
 fun buildDiagramHtmlPreview(kind: String, source: String, dark: Boolean = false): String =
     diagramHtmlWrapper(kind, source, dark)
@@ -760,9 +763,8 @@ private fun DiagramFilePreview(
     modifier: Modifier,
     loadBytes: (suspend (Int) -> ByteArray)?,
 ) {
-    val nav = LocalNav.current
-    val dark = Gh.c.dark
     val kind = when (format) {
+        RichFileFormat.TopoJson -> "topojson"
         RichFileFormat.GeoJson -> "geojson"
         RichFileFormat.Stl -> "stl"
         RichFileFormat.Mermaid -> "mermaid"
@@ -775,28 +777,8 @@ private fun DiagramFilePreview(
                 .onSuccess { binarySource = it }
         }
     }
-    val html = remember(kind, binarySource, dark) { diagramHtmlWrapper(kind, binarySource, dark) }
-    val createWebView = rememberDocumentWebViewFactory()
-    AndroidView(
-        modifier = modifier.fillMaxSize(),
-        factory = { context ->
-            createWebView(context).apply {
-                setBackgroundColor(if (dark) android.graphics.Color.rgb(13, 17, 23) else android.graphics.Color.WHITE)
-                settings.javaScriptEnabled = true
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                settings.mediaPlaybackRequiresUserGesture = true
-                webViewClient = com.mobilegh.ui.components.GhWebClient(context, nav)
-            }
-        },
-        update = { view ->
-            if (view.tag != html) {
-                view.tag = html
-                view.loadDataWithBaseURL("https://$WEB_ASSET_HOST/", html, "text/html", "utf-8", null)
-            }
-        },
-        onRelease = { it.destroy() },
-    )
+    val section = remember(kind, binarySource) { diagramSection(kind, binarySource) }
+    WebHtmlView(section, modifier.fillMaxSize(), baseUrl = "https://$WEB_ASSET_HOST/", standalone = true)
 }
 
 @Composable

@@ -44,7 +44,7 @@ internal sealed interface Inline {
         val translated: Boolean = false,
     ) : Inline
     data class TaskCheckbox(val index: Int, val checked: Boolean) : Inline
-    data class Image(val src: String, val alt: String, val width: Int?, val height: Int?, val link: String?, val badge: Boolean = false, val viewSrc: String? = null, val darkSrc: String? = null, val fullWidth: Boolean = false) : Inline
+    data class Image(val src: String, val alt: String, val width: Int?, val height: Int?, val link: String?, val badge: Boolean = false, val viewSrc: String? = null, val darkSrc: String? = null, val widthPercent: Float? = null) : Inline
     data object Break : Inline
 }
 
@@ -66,7 +66,9 @@ internal class ParsedHtml(val blocks: List<HtmlBlock>)
 /** GitHub 渲染的 HTML 解析成块级模型，供原生 Compose 渲染使用。不依赖 Android，可在单元测试中直接运行。 */
 internal object HtmlParser {
     private const val WEB_ONLY =
-        "math-renderer, section[data-type], [class*=mermaid], [lang=mermaid], [data-type=geojson], [data-type=topojson], [data-type=stl]"
+        "math-renderer, section[data-type], [class*=mermaid], [lang=mermaid], " +
+            "[lang=geojson], [lang=topojson], [lang=stl], [class~=\\b(?:language|highlight-source)-(?:geojson|topojson|stl)\\b], " +
+            "[data-type=geojson], [data-type=topojson], [data-type=stl]"
     /** 含有图表或公式时整块交给 WebView 的元素：拆开会破坏排版（段落里的行内公式、表格、标题） */
     private val WEB_WHOLE = setOf("p", "pre", "table", "h1", "h2", "h3", "h4", "h5", "h6", "dl")
     private val SKIP = setOf("script", "style", "svg", "head", "template", "noscript", "button", "meta", "link")
@@ -135,22 +137,24 @@ internal object HtmlParser {
     private val prewarmDispatcher = kotlinx.coroutines.Dispatchers.Default.limitedParallelism(1)
 
     /** 提取前排关键图片地址，供后台预先拉取到本地缓存 */
-    fun extractImageUrls(blocks: List<HtmlBlock>, limit: Int = 16): List<String> {
+    fun extractImageUrls(blocks: List<HtmlBlock>, limit: Int = 16, dark: Boolean? = null): List<String> {
         val urls = LinkedHashSet<String>()
+        fun add(src: String, darkSrc: String?) {
+            val url = if (dark == true && !darkSrc.isNullOrBlank()) darkSrc else src
+            if (urls.size < limit && url.isNotBlank() && !url.startsWith("data:")) urls.add(url)
+        }
         fun scanInlines(inlines: List<Inline>) {
             for (i in inlines) {
                 if (urls.size >= limit) return
-                if (i is Inline.Image && i.src.isNotBlank() && !i.src.startsWith("data:")) {
-                    urls.add(i.src)
-                }
+                if (i is Inline.Image) add(i.src, i.darkSrc)
             }
         }
         fun scanBlocks(list: List<HtmlBlock>) {
             for (b in list) {
                 if (urls.size >= limit) return
                 when (b) {
-                    is HtmlBlock.Image -> if (b.src.isNotBlank() && !b.src.startsWith("data:")) urls.add(b.src)
-                    is HtmlBlock.ImageRow -> b.images.forEach { if (urls.size < limit && it.src.isNotBlank() && !it.src.startsWith("data:")) urls.add(it.src) }
+                    is HtmlBlock.Image -> add(b.src, b.darkSrc)
+                    is HtmlBlock.ImageRow -> scanInlines(b.images)
                     is HtmlBlock.Paragraph -> scanInlines(b.inlines)
                     is HtmlBlock.Heading -> scanInlines(b.inlines)
                     is HtmlBlock.Table -> {
@@ -158,7 +162,8 @@ internal object HtmlParser {
                         b.rows.forEach { row -> row.forEach { scanInlines(it) } }
                     }
                     is HtmlBlock.Aligned -> scanBlocks(b.blocks)
-                    is HtmlBlock.Details -> scanBlocks(b.blocks)
+                    is HtmlBlock.Details -> if (dark == null || b.open) scanBlocks(b.blocks)
+                    is HtmlBlock.Alert -> scanBlocks(b.children)
                     is HtmlBlock.ListBlock -> b.items.forEach { scanBlocks(it) }
                     is HtmlBlock.Quote -> scanBlocks(b.blocks)
                     else -> Unit
@@ -167,6 +172,19 @@ internal object HtmlParser {
         }
         scanBlocks(blocks)
         return urls.toList()
+    }
+
+    /** 标题、Logo 和徽章通常被拆成不同的滚动单元。只检查正文开头，不跨入折叠区。 */
+    internal fun readmeHeaderImages(blocks: List<HtmlBlock>, dark: Boolean): List<String> {
+        val candidates = extractImageUrls(blocks.take(10), limit = 20, dark = dark)
+        val (badges, others) = candidates.filterNot {
+            (ImageContent.decodeCamoCanonicalUrl(it) ?: it).substringBefore('?').substringBefore('#').endsWith(".gif", true)
+        }.partition {
+            val path = (ImageContent.decodeCamoCanonicalUrl(it) ?: it).lowercase()
+            "shields.io/" in path || "badge" in path
+        }
+        // 给项目 Logo 留一个位置，避免一长排状态图把正文大图也带进队列。
+        return (badges.take(4) + others.take(2)).take(6)
     }
 
     /** 预先解析：文档/评论加载完成后在后台逐条解析好，并静默预下载前排图片，滑到时秒开 */
@@ -391,13 +409,21 @@ internal object HtmlParser {
     internal fun isTaskListItem(el: Element): Boolean =
         el.classNames().any { it.equals("task-list-item", true) } || el.selectFirst("input[type=checkbox]") != null
 
+    private fun Element.widthPercent(): Float? {
+        val raw = attr("width").trim()
+        if (!raw.endsWith('%')) return null
+        return raw.dropLast(1).trim().toFloatOrNull()?.takeIf { it.isFinite() && it > 0f }?.coerceAtMost(100f)
+    }
+
     private fun flow(inl: List<Inline>): List<HtmlBlock> {
         val images = inl.filterIsInstance<Inline.Image>()
         if (images.isEmpty()) return listOf(HtmlBlock.Paragraph(inl))
         // 整段只有图片（徽章行、赞助商 logo、并排截图）：一排图片并排流式显示。
         // 这一步必须先于「行内图片」判断：带 height=36 的 logo 若塞进文字行，行高固定，会上下重叠
         val onlyImages = inl.all { it is Inline.Image || it is Inline.Break || (it is Inline.Text && it.text.isBlank()) }
-        if (onlyImages && images.none { it.fullWidth } && (images.size > 1 || images.single().badge || isInlineImage(images.single()))) {
+        if (onlyImages && images.none { it.widthPercent == 100f } &&
+            (images.size > 1 || images.single().widthPercent != null || images.single().badge || isInlineImage(images.single()))
+        ) {
             return listOf(HtmlBlock.ImageRow(images))
         }
         if (images.all { isInlineImage(it) }) return listOf(HtmlBlock.Paragraph(inl))
@@ -502,17 +528,17 @@ internal object HtmlParser {
                     if (src.isNotBlank()) {
                         val original = img.attr("data-canonical-src").ifBlank { src }
                         val imageLink = style.link?.takeIf { isImageFileUrl(it) }
-                        val fullWidth = img.attr("width").trim().endsWith("%")
+                        val percent = img.widthPercent()
                         out += Inline.Image(
                             src = src,
                             alt = img.attr("alt"),
                             width = img.attr("width").toIntOrNull(),
                             height = img.attr("height").toIntOrNull(),
                             link = if (imageLink != null) null else style.link,
-                            badge = !fullWidth && isBadgeUrl(original),
+                            badge = percent == null && isBadgeUrl(original),
                             viewSrc = imageLink?.let { rawImageUrl(it) }?.takeIf { it != rawImageUrl(src) },
                             darkSrc = darkSource?.takeIf { it.isNotBlank() && it != src },
-                            fullWidth = fullWidth,
+                            widthPercent = percent,
                         )
                     }
                 }
@@ -525,12 +551,12 @@ internal object HtmlParser {
                     // 外层链接指向的就是图片文件（点缩略图看大图）：直接进看图器，不再先跳到仓库的文件页
                     val imageLink = style.link?.takeIf { isImageFileUrl(it) }
                     // width="100%" 这类全宽横幅 SVG（如个人主页头图、贪吃蛇贡献图）不应被归类成小徽标
-                    val fullWidth = el.attr("width").trim().endsWith("%")
+                    val percent = el.widthPercent()
                     out += Inline.Image(
                         src, el.attr("alt"), el.attr("width").toIntOrNull(), el.attr("height").toIntOrNull(),
-                        if (imageLink != null) null else style.link, !fullWidth && isBadgeUrl(original),
+                        if (imageLink != null) null else style.link, percent == null && isBadgeUrl(original),
                         viewSrc = imageLink?.let { rawImageUrl(it) }?.takeIf { it != rawImageUrl(src) },
-                        fullWidth = fullWidth,
+                        widthPercent = percent,
                     )
                 }
             }

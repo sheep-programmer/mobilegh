@@ -68,6 +68,8 @@ internal fun explorePreview(repo: Repo, html: String): ExplorePreview {
     return ExplorePreview(text, cover, repo.pushedAt)
 }
 
+internal fun isExploreGif(url: String) = url.substringBefore('?').substringBefore('#').endsWith(".gif", ignoreCase = true)
+
 private fun coverCandidate(img: Element, base: String): Pair<String, Int>? {
     val src = img.attr("src").trim()
     if (src.isEmpty() || src.length > 4096 || src.startsWith('#')) return null
@@ -90,5 +92,7 @@ private fun coverCandidate(img: Element, base: String): Pair<String, Int>? {
     if (HtmlParser.isBadgeUrl(source) || smallArt.containsMatchIn(hint)) return null
     val score = (if (previewHint.containsMatchIn(hint)) 4 else 0) +
         (if (width != null && width >= 480 || img.attr("width") == "100%") 2 else 0)
-    return url.toString() to score
+    // 同样适合作封面时先用静态图，避免为了单帧预览下载整段 GIF。
+    val cover = url.toString()
+    return cover to (score * 2 - if (isExploreGif(cover)) 1 else 0)
 }

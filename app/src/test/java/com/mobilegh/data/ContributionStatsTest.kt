@@ -59,7 +59,7 @@ class ContributionStatsTest {
         name: String,
         force: Boolean = false,
         request: suspend (String, Boolean) -> Resp,
-    ): ContributionSnapshot = ContributionStats.load(owner, name, force = force, request = request, pause = {})
+    ): ContributionSnapshot = ContributionStats.load(owner, name, force = force, request = request)
 
     private fun commitsJson(vararg logins: String?) = "[" + logins.joinToString(",") {
         if (it == null) """{"author":null}""" else """{"author":{"login":"$it"}}"""
@@ -212,39 +212,28 @@ class ContributionStatsTest {
         assertNotNull(validateContributionDates(" 2026-10-06 ", "2026-10-06", today).dates)
     }
 
-    @Test fun smallRepositoryUsesWeeklyStatisticsAndNoListPaging() = runBlocking {
+    @Test fun smallRepositoryListsContributorsBeforeWeeklyStatistics() = runBlocking {
         val paths = mutableListOf<String>()
-        val result = loadStats("owner", "repo", request = { path, _ ->
+        val result = loadStats("owner", "repo") { path, _ ->
             paths += path
-            if (path.contains("/stats/contributors")) {
-                response(200, """[{"author":{"login":"alice"},"total":20,"weeks":[{"w":1791072000,"c":2}]}]""")
-            } else response(200, """[{"login":"alice","id":1,"contributions":20}]""")
-        })
-        assertEquals(2, paths.size)
-        assertTrue(paths.none { it.contains("per_page=100") })
-        assertEquals(ContributionSource.Statistics, result.source)
-        assertEquals(ContributionStatus.Ready, result.status)
+            response(200, """[{"login":"alice","id":1,"contributions":20}]""")
+        }
+        assertEquals(listOf("/repos/owner/repo/contributors?anon=1&per_page=100&page=1"), paths)
+        assertTrue(result.weeklyEligible)
+        assertEquals(1, result.totalAuthors)
         assertEquals(20L, result.records.single().total)
-        assertTrue(result.records.single().weeks.isNotEmpty())
         assertFalse(result.truncated)
     }
 
-    @Test fun statisticsStillPendingFallsBackToCommitListWithMessage() = runBlocking {
-        val paths = mutableListOf<String>()
-        val result = loadStats("owner", "repo", request = { path, _ ->
-            paths += path
-            when {
-                path.contains("/stats/contributors") -> response(202)
-                else -> response(200, """[{"login":"alice","id":1,"contributions":20}]""")
-            }
+    @Test fun knownOversizedRepositorySkipsRejectedEndpoint() = runBlocking {
+        val result = ContributionStats.load("owner", "repo", knownLarge = true, request = { path, _ ->
+            assertTrue(path.contains("/commits?"))
+            response(200, commitsJson("dev"))
         })
-        // 探测 + 4 次统计（含重试）+ 第 1 页列表
-        assertEquals(6, paths.size)
-        assertEquals(ContributionSource.ContributorList, result.source)
-        assertEquals(ContributionStatus.Pending, result.status)
-        assertEquals(20L, result.records.single().total)
-        assertNotNull(result.message)
+        assertTrue(result.oversized)
+        assertTrue(result.commitPaged)
     }
+
     @Test fun longListIsPagedAndNeverLoadsStatistics() = runBlocking {
         val paths = mutableListOf<String>()
         val result = loadStats("owner", "repo", request = { path, _ ->
@@ -258,7 +247,7 @@ class ContributionStatsTest {
         assertEquals(900L, result.records.single().total)
         assertTrue(result.truncated)
         assertEquals(2, result.nextPage)
-        assertNotNull(result.message)
+        assertFalse(result.weeklyEligible)
     }
 
     @Test fun unknownLastPageSkipsHeavyStatisticsAndKeepsPaging() = runBlocking {
@@ -268,10 +257,29 @@ class ContributionStatsTest {
             paths += path
             response(200, """[{"login":"alice","contributions":900}]""", links(next = 2))
         }
-        assertEquals(2, paths.size)
+        assertEquals(1, paths.size)
         assertTrue(paths.last().endsWith("per_page=100&page=1"))
         assertEquals(2, result.nextPage)
         assertEquals(900L, result.records.single().total)
+    }
+
+    @Test fun countResponseCanSeedThePreviewWithoutCallingTheListAgain() {
+        val body = """[{"login":"mona","id":7,"contributions":1234}]"""
+        val single = ContributionStats.contributorHeader(response(200, body))
+        assertEquals(1, single.totalAuthors)
+        assertEquals("mona", single.records.single().author?.login)
+        assertEquals(1234L, single.records.single().total)
+        assertFalse(single.truncated)
+        val multiple = ContributionStats.contributorHeader(response(200, body, links(next = 2, last = 987)))
+        assertEquals(987, multiple.totalAuthors)
+        assertEquals(single.records, multiple.records)
+        assertTrue(multiple.truncated)
+        for (empty in listOf(response(200, "[]"), response(204))) {
+            val header = ContributionStats.contributorHeader(empty)
+            assertEquals(0, header.totalAuthors)
+            assertEquals(ContributionStatus.Empty, header.status)
+            assertFalse(header.truncated)
+        }
     }
 
     @Test fun exactContributorCountsRequireAnUnambiguousResponse() {
@@ -288,42 +296,41 @@ class ContributionStatsTest {
         assertEquals(202, (pending.exceptionOrNull() as ApiException).code)
     }
 
-    @Test fun shortOrEmptyStatisticsCannotHideOtherContributors() = runBlocking {
+    @Test fun shortOrDuplicateStatisticsCannotHideOtherContributors() {
+        val first = ContributionSnapshot(records = listOf(record("alice", 5), record("bob", 3)), totalAuthors = 2)
         val alice = """{"author":{"login":"alice"},"total":2}"""
-        for (stats in listOf(response(204), response(200, "[]"), response(200, "[$alice]"), response(200, "[$alice,$alice]"))) {
-            val result = loadStats("owner", "repo") { path, _ ->
-                when {
-                    path.endsWith("per_page=1&page=1") -> response(200, "[{}]", links(next = 2, last = 2))
-                    path.endsWith("/stats/contributors") -> stats
-                    else -> response(200, """[{"login":"alice","contributions":5},{"name":"anonymous","contributions":3}]""")
-                }
-            }
-            assertEquals(ContributionStatus.Ready, result.status)
-            assertEquals(ContributionSource.ContributorList, result.source)
-            assertEquals(listOf(5L, 3L), result.records.map { it.total })
-            assertNotNull(result.message)
+        val bob = """{"author":{"login":"bob"},"total":4}"""
+        for (json in listOf("[$alice]", "[$alice,$alice]")) {
+            assertFalse(readContributorRanking(json.byteInputStream(), false).covers(first))
         }
+        val ranking = readContributorRanking("[$alice,$bob]".byteInputStream(), false)
+        assertTrue(ranking.covers(first))
+        assertFalse(ranking.covers(first.copy(totalAuthors = null, truncated = true)))
+        assertEquals("bob", ranking.records.first().author?.login)
+        assertTrue(runCatching { readContributorRanking("[]".byteInputStream(), false) }.isFailure)
     }
 
-    @Test fun firstFullListPageCanRefuseAfterASuccessfulProbe() = runBlocking {
-        val result = loadStats("owner", "linux") { path, _ ->
-            when {
-                path.endsWith("per_page=1&page=1") -> response(200, "[{}]", links(next = 2, last = 1000))
-                path.contains("/contributors?") -> response(403, """{"message":"too large"}""")
-                else -> response(200, commitsJson("dev"))
-            }
-        }
-        assertTrue(result.commitPaged)
-        assertEquals("dev", result.records.single().author?.login)
+    @Test fun compactRankingKeepsCumulativeCountsAndOnlyLatestYearOfWeeklyData() {
+        val weeks = (1L..1600L).joinToString { """{"w":${it * 604800L},"c":1}""" }
+        val json = """[{"total":1600,"author":{"login":"dev"},"weeks":[$weeks]}]"""
+        val compact = readContributorRanking(json.byteInputStream(), true)
+        assertEquals(1600L, compact.records.single().total)
+        assertEquals(52, compact.records.single().weeks.size)
+        assertEquals(1600 * 604800L, compact.records.single().weeks.last().start)
+        assertEquals(1600, readContributorRanking(json.byteInputStream(), false).records.single().weeks.size)
+        assertTrue(compact.partialRanking)
+        assertTrue(compact.previewRows().records.single().weeks.isEmpty())
+        assertEquals(1, compact.previewRows().rankedAuthors)
+        assertNull(compact.previewRows().totalAuthors)
+        assertEquals(compact, compact.withPreviewTotals(snapshot(record("dev", 1400))))
     }
 
     @Test fun commitPagingPinsTheHeadDeduplicatesShasAndIncludesUnlinkedIdentities() = runBlocking {
         val head = """{"sha":"abcd","author":{"login":"First"}}"""
         val unlinked = """{"sha":"ef01","author":null,"commit":{"author":{"name":"Dev","email":"dev@example.org"}}}"""
-        val result = loadStats("owner", "linux", force = true) { path, force ->
+        val result = ContributionStats.commitAuthorPage("owner", "linux", 1, force = true, request = { path, force ->
             assertTrue(force)
             when {
-                tooLarge(path) -> response(403, """{"message":"too large"}""")
                 path.endsWith("page=1") -> response(200, "[$head,$unlinked]", links(next = 2))
                 path.endsWith("page=2&sha=abcd") -> response(200, "[$head,${unlinked.replace("ef01", "ef02")}]", links(next = 3))
                 else -> {
@@ -331,12 +338,13 @@ class ContributionStatsTest {
                     response(200, commitsJson("First"), links(next = 4))
                 }
             }
-        }
+        })
         assertEquals("abcd", result.commitRef)
         assertEquals(listOf(2L, 2L), result.records.map { it.total })
         assertEquals("Dev", result.records.last().author?.name)
         assertEquals("", result.records.last().author?.login)
-        assertEquals(4, result.nextPage)
+        assertEquals(3, result.pagesRead)
+        assertTrue(result.hasNext)
         val next = ContributionStats.commitAuthorPage("owner", "linux", 4, commitRef = result.commitRef, request = { path, _ ->
             assertTrue(path.endsWith("page=4&sha=abcd"))
             response(200, "[${unlinked.replace("ef01", "ef03")}]")
@@ -392,18 +400,17 @@ class ContributionStatsTest {
         assertEquals(3L, result.records.first().total)
     }
 
-    @Test fun fewAuthorsMakeABatchReadMorePagesUpToALimit() = runBlocking {
+    @Test fun fewAuthorsNeverDelayTheFirstPage() = runBlocking {
         val paths = mutableListOf<String>()
         val result = loadStats("owner", "linux", request = { path, _ ->
             paths += path
             if (tooLarge(path)) response(403, """{"message":"too large"}""")
             else response(200, commitsJson(*Array(100) { if (it < 70) "Alice" else "bob" }))
         })
-        // 探测 + 最多 3 页提交，游标跳到第 4 页
-        assertEquals(1 + 3, paths.size)
-        assertEquals(4, result.nextPage)
+        assertEquals(2, paths.size)
+        assertEquals(2, result.nextPage)
         assertEquals(listOf("Alice", "bob"), result.records.map { it.author!!.login })
-        assertEquals(listOf(210L, 90L), result.records.map { it.total })
+        assertEquals(listOf(70L, 30L), result.records.map { it.total })
     }
 
     @Test fun authorsAlreadyListedDoNotCountTowardTheNextBatch() = runBlocking {
@@ -467,8 +474,7 @@ class ContributionStatsTest {
         })
         assertTrue(result.records.isEmpty())
         assertEquals(ContributionStatus.Ready, result.status)
-        // 一批读满 3 页仍没有可显示的作者，游标跳到第 4 页
-        assertEquals(4, result.nextPage)
+        assertEquals(2, result.nextPage)
     }
 
     @Test fun tooLargeListOfAnEmptyRepositoryIsEmpty() = runBlocking {
@@ -496,13 +502,45 @@ class ContributionStatsTest {
         assertTrue(result.records.isEmpty())
     }
 
-    @Test fun emptyAndPendingContributorListsAreReportedWithoutFallback() = runBlocking {
-        var calls = 0
-        val empty = loadStats("owner", "repo", request = { _, _ -> calls++; response(204) })
+    @Test fun transientListFailuresUseRecentHistoryWithoutMarkingRepoOversized() = runBlocking {
+        for (code in listOf(202, 502, 503, 504, -1)) {
+            val result = loadStats("owner", "repo") { path, _ ->
+                when {
+                    "/commits?" in path -> response(200, commitsJson("dev"))
+                    code == -1 -> throw ApiException(-1, "timeout")
+                    else -> response(code)
+                }
+            }
+            assertTrue(result.commitPaged)
+            assertFalse(result.oversized)
+            assertEquals("dev", result.records.single().author?.login)
+        }
+        val empty = loadStats("owner", "repo") { _, _ -> response(204) }
         assertEquals(ContributionStatus.Empty, empty.status)
-        val pending = loadStats("owner", "repo", request = { _, _ -> calls++; response(202) })
-        assertEquals(ContributionStatus.Pending, pending.status)
-        assertEquals(2, calls)
+    }
+
+    @Test fun accessErrorsAndRetryHeadersNeverTriggerFallback() = runBlocking {
+        for (failure in listOf(response(403, "forbidden"), response(403, "too large", Headers.Builder().add("X-RateLimit-Remaining", "0").build()),
+            response(503, "busy", Headers.Builder().add("Retry-After", "20").build()))) {
+            var calls = 0
+            val result = runCatching { loadStats("a", "b") { _, _ -> calls++; failure } }
+            assertEquals(1, calls)
+            assertEquals(failure.code, (result.exceptionOrNull() as ApiException).code)
+        }
+    }
+
+    @Test fun nextOnlyAuthorCountCanUseSearchWithoutInventingAZeroOrAnExactCount() = runBlocking {
+        for (complete in listOf(true, false)) {
+            val found = runCatching {
+                ContributionStats.lookupAuthor("owner", "repo", "dev", false) { path, _ ->
+                    if ("commits?author=" in path) response(200, "[{}]", links(next = 2)) else {
+                        assertEquals("/search/commits?q=repo%3Aowner%2Frepo+author%3Adev&per_page=1", path)
+                        response(200, """{"total_count":30000,"incomplete_results":${!complete}}""")
+                    }
+                }
+            }
+            if (complete) assertEquals(AuthorCount(30000, true), found.getOrThrow()) else assertTrue(found.isFailure)
+        }
     }
 
     @Test fun unexpectedSuccessCodeIsAnErrorNotAnEmptyRepository() = runBlocking {

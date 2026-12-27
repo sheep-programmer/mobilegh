@@ -90,7 +90,7 @@ fun ContributorListState.finishPage(page: ContributorPage): ContributorListState
     records = if (mergeByLogin) mergeAuthorCounts(records, page.records) else records + page.records,
     nextPage = nextPage?.takeIf { page.hasNext }?.plus(page.pagesRead),
     busy = false,
-    error = null,
+    error = if (page.rateLimited && page.hasNext) tr("API 调用次数已达上限，请稍后再试") else null,
 )
 
 internal fun User.commitAuthorKey(): String? =

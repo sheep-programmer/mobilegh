@@ -97,7 +97,9 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -109,6 +111,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import com.mobilegh.R
+import com.mobilegh.data.TranslationDisplayMode
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.isRepoScope
@@ -261,7 +264,7 @@ fun Page(
     val isRepoPage = currentEntry.screen.isRepoScope()
     // 页面内的主列表登记到这里（见 RegisterScrollTop），右下角的「回到顶部」按钮据此显示和回滚
     val scrollTop = remember { ScrollTopTarget() }
-    val translation = remember { PageTranslation() }
+    val translation = remember(currentEntry.id) { PageTranslation() }
     androidx.compose.runtime.DisposableEffect(registry, entryId, translation) {
         if (entryId != null && registry != null) {
             registry.register(entryId, translation)
@@ -327,14 +330,7 @@ fun Page(
     }
 }
 
-/**
- * 通用页面右上角翻译按钮（全局状态同步）：
- * - 视觉态：仅在翻译开启时呈蓝色药丸高亮（文A 双 / 文A 译），关闭时为中性图标。
- * - [settingsMode] = true（仓库外页面：首页、仓库列表、Star、探索、搜索、通知等）：
- *   单击直接打开翻译设置弹窗，长按一键开关全局翻译。
- * - [settingsMode] = false（仓库内页面：仓库主页、README、Issue、PR、Commit、Release、Wiki 等）：
- *   关闭态单击立即按默认样式开启全局翻译并同步展开控制菜单；已开启态单击直接展开菜单；长按一键开关全局翻译。
- */
+/** 仓库内轻触打开翻译菜单，仓库外进入设置。长按切换全局翻译。 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PageTranslationButton(
@@ -352,32 +348,23 @@ internal fun PageTranslationButton(
             nav.push(Screen.TranslationSettings)
         }
     }
-    val active = translation.active
-    // 仓库外作为全局翻译设置入口，样式与其他顶栏功能图标完全一致（同色纯图标、无胶囊与文字标签）；
-    // 仓库内作为页面翻译开关与菜单入口，开启时以蓝色胶囊标示当前模式。
-    val showActivePill = active && !settingsMode
-    val modeBadge = when (translation.mode) {
-        com.mobilegh.data.TranslationDisplayMode.Bilingual -> tr("双")
-        com.mobilegh.data.TranslationDisplayMode.Translated -> tr("译")
-        com.mobilegh.data.TranslationDisplayMode.Off -> null
-    }
-    val desc = if (settingsMode) {
-        tr("翻译设置")
-    } else {
-        when (translation.mode) {
-            com.mobilegh.data.TranslationDisplayMode.Off -> tr("双语翻译")
-            com.mobilegh.data.TranslationDisplayMode.Bilingual -> tr("双语对照中")
-            com.mobilegh.data.TranslationDisplayMode.Translated -> tr("仅译文中")
-        }
+    val displayedMode = translation.displayedMode
+    val showingTranslation = displayedMode != TranslationDisplayMode.Off
+    val desc = when (displayedMode) {
+        TranslationDisplayMode.Off -> if (settingsMode) tr("翻译设置") else tr("双语翻译")
+        TranslationDisplayMode.Bilingual -> if (settingsMode) tr("双语对照中 · 翻译设置") else tr("双语对照中")
+        TranslationDisplayMode.Translated -> if (settingsMode) tr("仅译文中 · 翻译设置") else tr("仅译文中")
     }
     Box {
-        val pillShape = RoundedCornerShape(50)
-        // 统一外层点击容器：避免开关态在 Box/Row 之间切换导致手势状态重置或触控区过小
         Box(
             Modifier
-                .heightIn(min = 40.dp)
-                .clip(if (showActivePill) pillShape else CircleShape)
+                .minimumInteractiveComponentSize()
+                .size(40.dp)
+                .clip(CircleShape)
+                .testTag("translation-topbar-button")
+                .semantics { selected = showingTranslation }
                 .combinedClickable(
+                    role = Role.Button,
                     onClickLabel = desc,
                     onClick = {
                         if (settingsMode) {
@@ -391,31 +378,10 @@ internal fun PageTranslationButton(
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         translation.toggleQuick()
                     },
-                )
-                .padding(horizontal = if (showActivePill) 2.dp else 0.dp),
+                ),
             contentAlignment = Alignment.Center,
         ) {
-            if (showActivePill) {
-                Row(
-                    Modifier
-                        .heightIn(min = 32.dp)
-                        .clip(pillShape)
-                        .background(g.accentSubtle)
-                        .border(1.dp, g.accent.copy(alpha = 0.45f), pillShape)
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Oc(R.drawable.oc_translate, g.accent, 15.dp, contentDescription = desc)
-                    if (modeBadge != null) {
-                        Text(modeBadge, color = g.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            } else {
-                Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                    Oc(R.drawable.oc_translate, g.fg, 20.dp, contentDescription = desc)
-                }
-            }
+            Oc(R.drawable.oc_translate, if (showingTranslation) g.accent else g.fg, 20.dp, contentDescription = desc)
         }
         if (menuOpen) {
             TranslationPopoverMenu(
@@ -475,7 +441,7 @@ private fun TranslationPopoverMenu(
     onOpenSettings: () -> Unit,
 ) {
     val g = Gh.c
-    val active = translation.active
+    val showingTranslation = translation.displayedMode != TranslationDisplayMode.Off
     val currentTarget = translation.effectiveTarget()
     val engineLabel = com.mobilegh.data.TranslationEngine.shortProviderLabel(com.mobilegh.data.TranslationEngine.provider)
     DropdownMenu(
@@ -497,7 +463,7 @@ private fun TranslationPopoverMenu(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Oc(R.drawable.oc_translate, if (active) g.accent else g.fgMuted, 16.dp)
+                Oc(R.drawable.oc_translate, if (showingTranslation) g.accent else g.fgMuted, 16.dp)
                 Text(
                     tr("翻译"),
                     fontSize = 14.sp,
@@ -536,27 +502,27 @@ private fun TranslationPopoverMenu(
                 TranslationModeMenuOption(
                     icon = R.drawable.oc_translate,
                     label = tr("双语对照"),
-                    selected = translation.mode == com.mobilegh.data.TranslationDisplayMode.Bilingual,
+                    selected = translation.mode == TranslationDisplayMode.Bilingual,
                     onClick = {
-                        translation.mode = com.mobilegh.data.TranslationDisplayMode.Bilingual
+                        translation.mode = TranslationDisplayMode.Bilingual
                         onDismiss()
                     },
                 )
                 TranslationModeMenuOption(
                     icon = R.drawable.oc_book,
                     label = tr("仅显示译文"),
-                    selected = translation.mode == com.mobilegh.data.TranslationDisplayMode.Translated,
+                    selected = translation.mode == TranslationDisplayMode.Translated,
                     onClick = {
-                        translation.mode = com.mobilegh.data.TranslationDisplayMode.Translated
+                        translation.mode = TranslationDisplayMode.Translated
                         onDismiss()
                     },
                 )
                 TranslationModeMenuOption(
                     icon = R.drawable.oc_file,
                     label = tr("显示原文"),
-                    selected = translation.mode == com.mobilegh.data.TranslationDisplayMode.Off,
+                    selected = translation.mode == TranslationDisplayMode.Off,
                     onClick = {
-                        translation.mode = com.mobilegh.data.TranslationDisplayMode.Off
+                        translation.mode = TranslationDisplayMode.Off
                         onDismiss()
                     },
                 )
@@ -609,6 +575,14 @@ private fun TranslationPopoverMenu(
                             onClick = onPickLanguage,
                         )
                     }
+                }
+                if (!showingTranslation && translation.active) {
+                    Text(
+                        trf("已是{0}的内容会保留原文", com.mobilegh.data.TranslationEngine.languageLabel(currentTarget)),
+                        Modifier.padding(horizontal = 4.dp),
+                        fontSize = 12.sp,
+                        color = g.fgMuted,
+                    )
                 }
             }
 

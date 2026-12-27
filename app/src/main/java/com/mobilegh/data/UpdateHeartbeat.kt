@@ -84,6 +84,7 @@ internal class UpdateChecks(
                 save(next)
                 snapshot = next
             }
+            error = null
             lastCheckAt = now()
             return next.available
         } catch (cancelled: CancellationException) {

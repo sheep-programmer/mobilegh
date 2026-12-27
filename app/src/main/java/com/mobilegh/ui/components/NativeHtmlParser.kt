@@ -36,7 +36,13 @@ internal enum class BlockAlign { Center, End }
 
 /** 行内内容：带样式的文字、行内图片（徽章等）、换行。 */
 internal sealed interface Inline {
-    data class Text(val text: String, val style: InlineStyle = InlineStyle(), val taskIndex: Int? = null, val taskChecked: Boolean = false) : Inline
+    data class Text(
+        val text: String,
+        val style: InlineStyle = InlineStyle(),
+        val taskIndex: Int? = null,
+        val taskChecked: Boolean = false,
+        val translated: Boolean = false,
+    ) : Inline
     data class TaskCheckbox(val index: Int, val checked: Boolean) : Inline
     data class Image(val src: String, val alt: String, val width: Int?, val height: Int?, val link: String?, val badge: Boolean = false, val viewSrc: String? = null, val darkSrc: String? = null, val fullWidth: Boolean = false) : Inline
     data object Break : Inline
@@ -183,25 +189,27 @@ internal object HtmlParser {
     private class Ctx(val baseUrl: String) {
         var taskIndex: Int = 0
         fun url(raw: String): String = safeResolve(baseUrl, raw)
-        fun imageUrl(raw: String): String {
-            val path = raw.trim()
-            val base = runCatching { URI(baseUrl) }.getOrNull()
-            // GitHub README /images/foo.png means the repository root, not github.com/images.
-            // Keep this image-only: /owner/repo/issues links are still website-relative.
-            if (path.startsWith("/") && !path.startsWith("//") && base?.host in setOf("github.com", "raw.githubusercontent.com")) {
-                val parts = base!!.rawPath.split('/').filter { it.isNotEmpty() }
-                val websitePath = path.removePrefix("/")
-                if (base.host == "github.com" && (websitePath.startsWith("user-attachments/") ||
-                        websitePath.startsWith("assets/") ||
-                        (parts.size >= 2 && websitePath.startsWith("${parts[0]}/${parts[1]}/")))) return url(raw)
-                val count = if (base.host == "github.com" && parts.getOrNull(2) in setOf("blob", "raw")) 4
-                    else if (base.host == "raw.githubusercontent.com") 3 else 0
-                if (count > 0 && parts.size >= count) {
-                    return safeResolve("${base.scheme}://${base.host}/${parts.take(count).joinToString("/")}/", path.removePrefix("/"))
-                }
+        fun imageUrl(raw: String): String = resolveImageUrl(baseUrl, raw)
+    }
+
+    internal fun resolveImageUrl(baseUrl: String, raw: String): String {
+        val path = raw.trim()
+        val base = runCatching { URI(baseUrl) }.getOrNull()
+        // GitHub README /images/foo.png means the repository root, not github.com/images.
+        // Keep this image-only: /owner/repo/issues links are still website-relative.
+        if (path.startsWith("/") && !path.startsWith("//") && base?.host in setOf("github.com", "raw.githubusercontent.com")) {
+            val parts = base!!.rawPath.split('/').filter { it.isNotEmpty() }
+            val websitePath = path.removePrefix("/")
+            if (base.host == "github.com" && (websitePath.startsWith("user-attachments/") ||
+                    websitePath.startsWith("assets/") ||
+                    (parts.size >= 2 && websitePath.startsWith("${parts[0]}/${parts[1]}/")))) return safeResolve(baseUrl, raw)
+            val count = if (base.host == "github.com" && parts.getOrNull(2) in setOf("blob", "raw")) 4
+                else if (base.host == "raw.githubusercontent.com") 3 else 0
+            if (count > 0 && parts.size >= count) {
+                return safeResolve("${base.scheme}://${base.host}/${parts.take(count).joinToString("/")}/", path.removePrefix("/"))
             }
-            return url(raw)
         }
+        return safeResolve(baseUrl, raw)
     }
 
     /** 安全解析相对 URL，对空格、特殊字符及非 ASCII/CJK 字符做分段编码，避免 URI.create 抛 IllegalArgumentException */

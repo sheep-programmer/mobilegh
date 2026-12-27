@@ -51,7 +51,7 @@ import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.theme.Gh
 import java.text.NumberFormat
 import java.time.LocalDate
-import java.util.Locale
+import androidx.compose.ui.platform.LocalLocale
 
 private fun weekAt(position: Float, width: Int, count: Int): Int =
     (position * count / width.coerceAtLeast(1)).toInt().coerceIn(0, count - 1)
@@ -68,7 +68,8 @@ internal fun WeeklyContributionGraph(
         val active = if (range.isEmpty()) points else points.subList(range.first, range.last + 1)
         active.takeLast(52)
     }
-    val formatter = remember(Locale.getDefault()) { NumberFormat.getIntegerInstance() }
+    val locale = LocalLocale.current.platformLocale
+    val formatter = remember(locale) { NumberFormat.getIntegerInstance(locale) }
     fun countText(point: ContributionPoint) = point.commits?.let { trf("{0} 次提交", formatter.format(it)) } ?: tr("数据缺失")
     if (visible.isEmpty()) {
         WeekCaption(tr("周趋势暂无可用数据"))

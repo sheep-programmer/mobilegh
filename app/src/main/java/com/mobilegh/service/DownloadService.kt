@@ -49,7 +49,16 @@ class DownloadService : Service() {
         private const val ONGOING_ID = 7101
         private const val CHANNEL_ONGOING = "downloads_progress"
         private const val CHANNEL_DONE = "downloads_done"
-        private var doneId = 7200
+        internal const val ACTION_OPEN = "com.mobilegh.OPEN_DOWNLOADS"
+        internal const val EXTRA_KEY = "downloadKey"
+
+        private fun destination(context: Context, key: String? = null): PendingIntent {
+            val intent = Intent(context, MainActivity::class.java)
+                .setAction(ACTION_OPEN).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            if (key != null) intent.putExtra(EXTRA_KEY, key)
+            return PendingIntent.getActivity(context, key?.hashCode() ?: 1, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        }
 
         /** 有进行中的下载时启动前台服务（并更新通知里的数量），没有时停止。 */
         @androidx.annotation.MainThread
@@ -68,12 +77,9 @@ class DownloadService : Service() {
 
         /** 下载完成或失败时的通知；没有通知权限时静默跳过，不影响下载结果本身。 */
         @SuppressLint("MissingPermission")
-        fun notifyFinished(context: Context, title: String, text: String) {
+        fun notifyFinished(context: Context, key: String, title: String, text: String) {
             createChannels(context)
-            val open = PendingIntent.getActivity(
-                context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
+            val open = destination(context, key)
             val notification = NotificationCompat.Builder(context, CHANNEL_DONE)
                 .setSmallIcon(R.drawable.oc_download)
                 .setContentTitle(title)
@@ -81,14 +87,11 @@ class DownloadService : Service() {
                 .setAutoCancel(true)
                 .setContentIntent(open)
                 .build()
-            runCatching { NotificationManagerCompat.from(context).notify(doneId++, notification) }
+            runCatching { NotificationManagerCompat.from(context).notify(key, 7200, notification) }
         }
 
         private fun ongoing(context: Context, running: Int): Notification {
-            val open = PendingIntent.getActivity(
-                context, 1, Intent(context, MainActivity::class.java),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
+            val open = destination(context)
             return NotificationCompat.Builder(context, CHANNEL_ONGOING)
                 .setSmallIcon(R.drawable.oc_download)
                 .setContentTitle(tr("正在下载"))

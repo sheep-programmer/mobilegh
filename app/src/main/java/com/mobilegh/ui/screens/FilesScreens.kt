@@ -4,7 +4,9 @@ import androidx.compose.foundation.layout.Arrangement
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -233,11 +235,14 @@ internal class DirectoryListing(
         val fallback: Map<String, Commit>,
     )
     data class Snapshot(
+        val allRows: List<Content>,
         val rows: List<Content>,
         val commits: Map<String, Commit>,
-        val hasMore: Boolean,
         val revision: Int,
-    )
+        val pending: Boolean,
+    ) {
+        val hasMore get() = !pending && rows.size < allRows.size
+    }
     private val pages = mutableMapOf<Int, CommitPage>()
     private var requestedPages by mutableIntStateOf(1)
     private var pullRevision by mutableIntStateOf(-1)
@@ -266,10 +271,16 @@ internal class DirectoryListing(
                 snapshotFlow {
                     if (batches.any { it.loader.loading || (prior != null && it.loader.silentRefreshing) }) null
                     else batches.map { it.loader.data ?: it.fallback }
-                }.filterNotNull().collect { results ->
-                    if (entry.generation != Session.generation || slot?.current() == false) return@collect
-                    val commits = buildMap { results.forEach { putAll(it) } }
-                    snapshot = Snapshot(visible, commits, visible.size < rows.size, revision)
+                }.collectLatest publish@{ results ->
+                    // 快速响应时一起展示。只让冷启动先行，翻页和刷新仍保留上一批完整内容。
+                    if (results == null) {
+                        if (snapshot != null && snapshot?.pending != true) return@publish
+                        delay(250)
+                    }
+                    if (entry.generation != Session.generation || slot?.current() == false ||
+                        items.successVersion != revision || items.data == null) return@publish
+                    val commits = buildMap { results?.forEach { putAll(it) } }
+                    snapshot = Snapshot(rows, visible, commits, revision, pending = results == null)
                 }
             }
         }
@@ -333,6 +344,7 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
         val listing = warm?.takeIf { it.reusable() } ?: DirectoryListing(entry, owner, name, path, ref)
         listing.apply { open() }
     }
+    var showSizes by remember(directory) { mutableStateOf(false) }
     val items = directory.items
     val repo = rememberRepoInfo(owner, name)
     fun refreshDirectory(fromPull: Boolean = false) {
@@ -344,6 +356,9 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
         if (path.isEmpty()) name else path.substringAfterLast('/'),
         subtitle = listOfNotNull(ref, path.takeIf { it.isNotEmpty() }?.let { "/$it" }).joinToString("  ").ifEmpty { "$owner/$name" },
         actions = {
+            if (directory.snapshot != null && items.data != null) {
+                OcButton(R.drawable.oc_graph, { showSizes = true }, description = tr("目录空间分布"))
+            }
             OcButton(R.drawable.oc_history, { nav.push(Screen.Commits(owner, name, ref, path.ifEmpty { null })) })
             MoreMenu(buildList {
                 add(MenuAction(tr("刷新")) { refreshDirectory() })
@@ -365,11 +380,15 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
             if (error == null) Loading(body) else ErrorState(error, body) { refreshDirectory() }
             return@Page
         }
+        if (showSizes) DirectorySizeSheet(snapshot.allRows, onDismiss = { showSizes = false }) { file ->
+            showSizes = false
+            nav.push(Screen.FileView(owner, name, file.path, ref))
+        }
         RefreshBox(directory.refreshing, { refreshDirectory(fromPull = true) }, body, items.error) {
             var details by remember { mutableStateOf<Content?>(null) }
             val list = snapshot.rows
             val last = snapshot.commits[path]
-            val hasLast = last != null
+            val hasLast = last != null || snapshot.pending
             val hasUp = path.isNotEmpty()
             val total = (if (hasLast) 1 else 0) + (if (hasUp) 1 else 0) + list.size
             val upIdx = if (hasLast) 1 else 0
@@ -391,7 +410,7 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                         }
                     }
             }
-            LaunchedEffect(directory, snapshot.revision, list.size, base) {
+            LaunchedEffect(directory, snapshot.revision, list.size, base, snapshot.hasMore) {
                 if (!snapshot.hasMore) return@LaunchedEffect
                 val ahead = if (Session.token == null) 0 else directory.pageSize * 2 / 5
                 snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
@@ -399,6 +418,13 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                 directory.loadMore()
             }
             ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)) {
+                if (snapshot.pending) item {
+                    Row(box(0).fillMaxWidth().height(40.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Oc(R.drawable.oc_history, g.fgMuted, 16.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(tr("正在加载提交记录…"), color = g.fgMuted, fontSize = 13.sp)
+                    }
+                }
                 last?.let { c ->
                     item {
                         Row(
@@ -463,6 +489,10 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                                         Spacer(Modifier.width(8.dp))
                                         Text(relTime(it), color = g.fgMuted, fontSize = 11.sp, maxLines = 1)
                                     }
+                                }
+                            } else if (snapshot.pending) {
+                                androidx.compose.foundation.layout.Box(Modifier.height(16.dp), contentAlignment = Alignment.CenterStart) {
+                                    Spacer(Modifier.fillMaxWidth(0.55f).height(6.dp).background(g.neutralMuted, RoundedCornerShape(3.dp)))
                                 }
                             } else Text(tr("暂时无法获取提交信息"), color = g.fgMuted, fontSize = 12.sp)
                         }
@@ -739,14 +769,17 @@ private fun FileViewContent(owner: String, name: String, path: String, ref: Stri
             body, Modifier.padding(pad).fillMaxSize(), { refreshFile(fromPull = true) },
             alsoRefreshing = mdSource && source.refreshing,
         ) { b ->
-            val searchMatches = remember(b, source.data, mdSource, searchQuery) {
-                if (searchQuery.isBlank()) emptyList<SearchMatch>()
-                else {
-                    when {
-                        b is FileBody.Code -> findSearchMatches(b.lines, searchQuery)
-                        b is FileBody.Html && mdSource -> source.data?.second?.let { findSearchMatches(it, searchQuery) }.orEmpty()
-                        else -> emptyList()
-                    }
+            val searchable = when {
+                b is FileBody.Code -> b.lines
+                b is FileBody.Html && mdSource -> source.data?.second
+                else -> null
+            }
+            val query = searchQuery.trim()
+            var searchMatches by remember(searchable, query) { mutableStateOf(emptyList<SearchMatch>()) }
+            LaunchedEffect(searchable, query) {
+                if (query.isEmpty() || searchable == null) return@LaunchedEffect
+                searchMatches = withContext(Dispatchers.Default) {
+                    findSearchMatches(searchable, query) { ensureActive() }
                 }
             }
             val activeMatch = remember(searchMatches, currentMatchIndex) {

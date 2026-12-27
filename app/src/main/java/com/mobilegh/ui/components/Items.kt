@@ -32,8 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
@@ -286,9 +285,8 @@ fun PullItem(pr: Pull, onClick: () -> Unit) {
     val (icon, color, statusText) = stateVisual(st)
     // 审查与 CI 状态由列表页加载时后台补充；未到达或读取失败时这里为 null，行上不显示
     val statusKey = PullRequestStatuses.key(Session.generation, pr.nodeId)
-    val status by remember(statusKey) {
-        PullRequestStatuses.flow.map { it[statusKey] }.distinctUntilChanged()
-    }.collectAsState(initial = PullRequestStatuses.flow.value[statusKey])
+    val statuses = PullRequestStatuses.flow.collectAsState()
+    val status by remember(statuses, statusKey) { derivedStateOf { statuses.value[statusKey] } }
     var menu by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().clipToBounds()

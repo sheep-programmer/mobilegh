@@ -13,6 +13,7 @@ A() { "$ADB" ${SERIAL_ARG[@]+"${SERIAL_ARG[@]}"} "$@"; }
 
 # 文件名 → 测试方法（全部手机端截图都会校验与自动重跑）
 declare -a SHOTS=(
+  "feed:feed" "commit-graph:commitViews" "commit-list:commitViews"
   "01-home:home" "01-home-profile-popup:homeProfilePopup" "01b-home-create-sheet:homeCreateSheet"
   "02-repos:repos" "03-repo:repo" "03-star-tab:starTab"
   "03b-branch-picker-sheet:branchPicker" "03c-readme-toc-sheet:readmeToc"
@@ -24,6 +25,7 @@ declare -a SHOTS=(
   "15-search-home:searchHome" "16-search-results:searchResults" "17-filter-components:filterComponents"
   "18-file-code:fileCode" "19-file-readme:fileReadme" "20-job-log:jobLog" "21-job-log-dark:jobLogDark"
   "22-issues:issues" "23-pushes:pushes" "24-push-detail:pushDetail"
+  "29-contributors:contributors" "30-actions:actionsOverview" "31-downloads:downloads"
   "25-achievements:achievementDetailFlow" "27-achievement-dialog:achievementDetailFlow" "28-explore:exploreTab"
 )
 
@@ -53,7 +55,7 @@ pull() { # $1 语言
 CLASS=com.mobilegh.ui.ReadmeScreenshotsTest
 for LANGUAGE in zh en; do
   mkdir -p "$OUT/$LANGUAGE"
-  rm -f "$OUT/$LANGUAGE"/*.png
+  for entry in "${SHOTS[@]}"; do rm -f "$OUT/$LANGUAGE/${entry%%:*}.png"; done
   A shell run-as com.mobilegh rm -r "cache/readme/$LANGUAGE" 2>/dev/null
   run_tests "$LANGUAGE" "$CLASS"
   pull "$LANGUAGE"
@@ -66,6 +68,21 @@ for LANGUAGE in zh en; do
       run_tests "$LANGUAGE" "$CLASS#$method"
       pull "$LANGUAGE"
     done
+    if [ ! -s "$OUT/$LANGUAGE/$name.png" ]; then
+      echo "未生成 $LANGUAGE/$name.png" >&2
+      exit 1
+    fi
+  done
+  mkdir -p "$OUT/$LANGUAGE/dark"
+  for method in home feed; do
+    file=$method
+    [ "$method" = home ] && file=01-home
+    A shell run-as com.mobilegh rm -f "cache/readme/$LANGUAGE/$file.png"
+    A shell am instrument -w -r -e readmeShots true -e lang "$LANGUAGE" -e dark true \
+      -e class "$CLASS#$method" com.mobilegh.test/androidx.test.runner.AndroidJUnitRunner > /dev/null
+    A exec-out run-as com.mobilegh cat "cache/readme/$LANGUAGE/$file.png" > "$OUT/$LANGUAGE/dark/$method.png"
+    [ -s "$OUT/$LANGUAGE/dark/$method.png" ] || exit 1
+    A shell run-as com.mobilegh rm -f "cache/readme/$LANGUAGE/$file.png"
   done
 done
 

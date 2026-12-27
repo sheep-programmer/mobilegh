@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 import com.mobilegh.data.AppLock
 import com.mobilegh.data.Session
 import com.mobilegh.data.Downloads
+import com.mobilegh.service.DownloadService
 import com.mobilegh.data.Update
 import com.mobilegh.nav.Links
 import com.mobilegh.nav.NavRestore
@@ -182,8 +183,8 @@ class MainActivity : FragmentActivity() {
             LaunchedEffect(AppLock.enabled, AppLock.locked) { updateSecureFlags() }
             MobileGhTheme {
                 CompositionLocalProvider(LocalTranslationCache provides vm.translationCache) { AppRoot(nav) }
-                // 锁定时不弹出询问，解锁后再问
-                if (!AppLock.locked) LinkDefaultPrompt()
+                // 从通知冷启动时优先展示下载记录，避免默认链接询问盖住任务。
+                if (!AppLock.locked && !Downloads.dialogVisible) LinkDefaultPrompt()
             }
         }
     }
@@ -204,6 +205,10 @@ class MainActivity : FragmentActivity() {
             val id = intent.getIntExtra(com.mobilegh.data.MobileApprovalNotifications.EXTRA_REQUEST, -1)
             if (id > 0) com.mobilegh.data.MobileApprovalMonitor.openNotification(this, id)
             else vm.navFor(Session.generation).push(com.mobilegh.nav.Screen.Authenticator)
+            return
+        }
+        if (intent?.action == DownloadService.ACTION_OPEN) {
+            Downloads.openTask(intent.getStringExtra(DownloadService.EXTRA_KEY))
             return
         }
         if (intent?.action == WidgetIntents.ACTION) {

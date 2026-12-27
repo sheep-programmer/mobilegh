@@ -219,6 +219,7 @@ data class HomeShortcut(
     /** 非空时在图标右上角显示角标（与 GitHub 标签页的计数一致），标签文字保持干净 */
     val count: Int? = null,
     val unavailable: String? = null,
+    val minimumCount: Int? = null,
 )
 
 /** 首页默认的入口；颜色取自 Primer，暗色模式用对应的亮色版本 */
@@ -272,6 +273,7 @@ fun HomeProfileDialog(
     user: User?,
     avatar: String?,
     status: UserStatus? = null,
+    loadingStatus: Boolean = false,
     onSetStatus: () -> Unit,
     onViewProfile: () -> Unit,
     onDismiss: () -> Unit,
@@ -296,7 +298,9 @@ fun HomeProfileDialog(
                 HomeIdentity(login, user, avatar) {
                     OcButton(R.drawable.oc_x, onDismiss, g.fgMuted, description = tr("关闭"))
                 }
-                HomeStatus(status) {
+                if (loadingStatus) {
+                    com.mobilegh.ui.components.Loading(Modifier.fillMaxWidth().heightIn(min = 48.dp, max = 48.dp))
+                } else HomeStatus(status) {
                     onDismiss()
                     onSetStatus()
                 }
@@ -438,6 +442,8 @@ private fun ShortcutCell(shortcut: HomeShortcut, badgeInset: Dp, labelLines: Int
     val colors = Gh.c
     val enabled = shortcut.unavailable == null
     val description = if (enabled) trf("打开{0}", shortcut.label) else shortcut.label
+    val minimum = shortcut.minimumCount?.takeIf { shortcut.count == null && it > 0 }
+    val badge = shortcut.count?.let(::fmtCount) ?: minimum?.let { "$it+" }
     val muted = colors.fgMuted.copy(alpha = 0.65f)
     Column(
         modifier.clip(homeCardShape)
@@ -445,7 +451,8 @@ private fun ShortcutCell(shortcut: HomeShortcut, badgeInset: Dp, labelLines: Int
             .semantics(mergeDescendants = true) {
                 contentDescription = description
                 if (!enabled) disabled()
-                (shortcut.unavailable ?: shortcut.count?.toString())?.let { stateDescription = it }
+                (shortcut.unavailable ?: shortcut.count?.toString() ?: minimum?.let { trf("至少 {0} 位贡献者", it) })
+                    ?.let { stateDescription = it }
             }
             .padding(bottom = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -457,9 +464,9 @@ private fun ShortcutCell(shortcut: HomeShortcut, badgeInset: Dp, labelLines: Int
             ) {
                 Oc(shortcut.icon, if (enabled) shortcut.color else muted, 20.dp)
             }
-            shortcut.count?.takeIf { enabled }?.let { count ->
+            badge?.takeIf { enabled }?.let { count ->
                 Text(
-                    fmtCount(count),
+                    count,
                     Modifier.align(Alignment.TopEnd).background(colors.btnBg, homeCardShape)
                         .border(1.dp, colors.borderMuted, homeCardShape).padding(horizontal = 5.dp, vertical = 1.dp),
                     fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.fg, maxLines = 1,

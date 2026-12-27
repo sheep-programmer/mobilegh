@@ -23,6 +23,11 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.data.Api
+import com.mobilegh.data.DownloadState
+import com.mobilegh.data.DownloadTask
+import com.mobilegh.data.Downloads
+import com.mobilegh.data.FavoriteRepo
+import com.mobilegh.data.HomePrefs
 import com.mobilegh.data.GitHubStarList
 import com.mobilegh.data.ListedRepository
 import com.mobilegh.data.Net
@@ -132,7 +137,67 @@ class ReadmeScreenshotsTest {
         "2026-10-31T03:00:07.0000000Z e: ActionsScreens.kt: unresolved reference",
         "2026-10-31T03:00:07.5000000Z ##[error]Process completed with exit code 1.",
     ).joinToString("\n")
-    private val sampleReadme = "# demo\n\nHello **world**, a [rendered](https://github.com) README.\n"
+    private val sampleReadme = """
+        # MobileGH
+
+        A native GitHub client for Android, built with Kotlin and Jetpack Compose.
+
+        ## Explore repositories
+
+        - Browse project previews and bookmark repositories.
+        - Follow branches and tags in the commit graph.
+        - Review changes side by side.
+
+        ## Build locally
+
+        Use JDK 17 and Android SDK 36.
+
+            ./gradlew :app:assembleDebug
+
+        ## License
+
+        See [LICENSE](https://github.com/sheep-programmer/mobilegh/blob/main/LICENSE) for the LGPL terms.
+    """.trimIndent()
+
+    private val recommended by lazy {
+        listOf(
+            repo("mona", "trail-map", "Offline trail maps for Android", "Kotlin", 4780),
+            repo("octocat", "orbit", "Track satellites from a browser", "TypeScript", 3190, ownerId = 2),
+            repo("hubot", "branch-kit", "Git shortcuts for the terminal", "Rust", 1250, ownerId = 3),
+            repo("luna", "color-lab", "Build accessible palettes from a photograph", "Swift", 782, ownerId = 4),
+            repo("kai", "field-notes", "A Markdown notebook for field work", "Kotlin", 3520, ownerId = 6),
+            repo("drew", "soundwave", "A small waveform renderer", "Python", 982, ownerId = 5),
+        ).mapIndexed { index, item ->
+            val topic = listOf("maps", "space", "git", "design", "notes", "audio")[index]
+            org.json.JSONObject(item).put("topics", org.json.JSONArray().put(topic)).toString()
+        }
+    }
+
+    private fun contributionData(weekly: Boolean): String {
+        val sunday = com.mobilegh.data.ContributionStats.weekStart(java.time.LocalDate.now(java.time.ZoneOffset.UTC))
+        return listOf("mona", "octocat", "hubot", "luna", "drew", "kai").mapIndexed { i, login ->
+            val author = user(login, id = i + 1)
+            val counts = List(26) { w -> ((w * 13 + 5 * i + w * w) % 31 + 2) / (i + 1) }
+            val weeks = counts.mapIndexed { w, c ->
+                val start = sunday.minusWeeks(25L - w).atStartOfDay(java.time.ZoneOffset.UTC).toEpochSecond()
+                """{"w":$start,"a":${c * 25},"d":${c * 8},"c":$c}"""
+            }
+            if (weekly) """{"author":$author,"total":${counts.sum()},"weeks":[${weeks.joinToString()}]}"""
+            else author.dropLast(1) + ""","contributions":${counts.sum()}}"""
+        }.joinToString(",", "[", "]")
+    }
+
+    private fun workflowRuns(): String {
+        val titles = listOf("Cache README previews", "Update translations", "Fix retry logic", "Release build",
+            "Check layout", "Test filters", "Sync icons", "Refactor queues", "Build APK", "Run unit tests")
+        val times = listOf(96L, 134L, 63L, 143L, 42L, 123L, 155L, 89L, 193L, 69L)
+        val runs = titles.mapIndexed { i, title ->
+            val start = Instant.now().minusSeconds(3600L * i + 900)
+            val result = if (i in listOf(2, 7)) "failure" else "success"
+            """{"id":${120-i},"run_number":${120-i},"name":"Android CI","event":"push","head_branch":"main","display_title":"$title","status":"completed","conclusion":"$result","run_started_at":"$start","created_at":"$start","updated_at":"${start.plusSeconds(times[i])}","actor":${user("mona")}}"""
+        }
+        return """{"total_count":${runs.size},"workflow_runs":[${runs.joinToString()}]}"""
+    }
 
     private fun commitHistory(wide: Boolean = false): String {
         fun change(sha: String, message: String, hours: Int, author: Int, vararg parents: String): String {
@@ -172,6 +237,10 @@ class ReadmeScreenshotsTest {
     private fun route(method: String, path: String, accept: String?, body: String): String {
         val p = path
         return when {
+            p == "/repos/mona/atlas/stats/contributors" -> contributionData(weekly = true)
+            p == "/repos/mona/atlas/contributors" -> contributionData(weekly = false)
+            p == "/repos/mona/atlas/actions/workflows" -> """{"workflows":[{"name":"Android CI","id":4,"state":"active"}]}"""
+            p == "/repos/mona/atlas/actions/runs" -> workflowRuns()
             p == "/repos/mona/atlas/commits" -> commitHistory()
             p == "/repos/mona/forest/commits" -> commitHistory(wide = true)
             p == "/repos/mona/forest/branches" -> """[{"name":"main","commit":{"sha":"ae27810"}}]"""
@@ -182,19 +251,20 @@ class ReadmeScreenshotsTest {
             // 原始地址可能经镜像（如 jsDelivr 的 /gh/owner/repo@ref/ 路径），所以只按文件名结尾匹配
             p.endsWith("/src/Main.kt") -> sampleCode
             p == "/repos/mona/mobilegh/contents/README.md" ->
-                if (accept?.contains("html") == true) "<h1><a id=\"user-content-demo\" class=\"anchor\" href=\"#demo\"></a>demo</h1><p>Hello <strong>world</strong>, a <a href=\"https://github.com\">rendered</a> README.</p><h2><a id=\"user-content-features\" class=\"anchor\" href=\"#features\"></a>Features</h2><p>Feature list</p><h2><a id=\"user-content-install\" class=\"anchor\" href=\"#install\"></a>Installation</h2><p>How to install</p>" else sampleReadme
+                if (accept?.contains("html") == true) com.mobilegh.ui.components.renderReadmePreview(sampleReadme) else sampleReadme
             p.endsWith("/README.md") -> sampleReadme
             p == "/repos/mona/mobilegh/contents/src/Main.kt" -> sampleCode
             // 作业日志：带时间戳的原始文本，页面里按分组、命令、警告、错误分别着色
             p.contains("/actions/jobs/") && p.endsWith("/logs") -> sampleJobLog
             p == "/repos/mona/mobilegh/actions/jobs/1" ->
-                """{"id":1,"run_id":1,"name":"build","status":"completed","conclusion":"failure","started_at":"${ago(3)}","completed_at":"${ago(3)}","steps":[{"name":"Build Android app","status":"completed","conclusion":"failure","number":1}]}"""
+                """{"id":1,"run_id":1,"name":"build","status":"completed","conclusion":"failure","started_at":"${ago(3)}","completed_at":"${Instant.parse(ago(3)).plusSeconds(97)}","steps":[{"name":"Build Android app","status":"completed","conclusion":"failure","number":1}]}"""
             p == "/repos/mona/mobilegh/events" -> """[{"id":"1","type":"PushEvent","actor":{"login":"mona","avatar_url":"https://avatars.githubusercontent.com/u/1?v=4"},"repo":{"name":"mona/mobilegh"},"payload":{"ref":"refs/heads/feature/login","head":"abcdef1234567","size":3,"commits":[{"sha":"111","message":"older change"},{"sha":"abcdef1234567","message":"Fix login redirect"}]},"created_at":"${ago(3)}"},{"id":"2","type":"PushEvent","actor":{"login":"hubot","avatar_url":"https://avatars.githubusercontent.com/u/2?v=4"},"repo":{"name":"mona/mobilegh"},"payload":{"ref":"refs/heads/main","head":"fedcba9876543","size":1,"commits":[{"sha":"fedcba9876543","message":"Bump version"}]},"created_at":"${ago(9)}"}]"""
             p == "/user" -> user("mona", "Mona Lisa")
             p == "/graphql" -> when {
                 body.contains("MobileGHStarFeed(") -> starFeedGraphql()
                 body.contains("MobileGHRepositoryLists(") -> repoListsGraphql()
                 body.contains("MobileGHLists(") -> listsGraphql()
+                body.contains("itemShowcase") -> pinnedGraphql()
                 body.contains("pinnedItems") && body.contains("repositoryOwner") -> pinnedGraphql()
                 else -> graphql()
             }
@@ -214,7 +284,7 @@ class ReadmeScreenshotsTest {
                 event(6, "ReleaseEvent", "mona", "mona/mobilegh", """{"release":{"tag_name":"v0.27.9","name":"MobileGH v0.27.9"}}"""),
             ).joinToString(",") + "]"
             p == "/search/issues" -> """{"total_count":3,"items":[${issue(42, "Crash when opening the repository list")},${issue(7, "feat: upload files and folders", pr = true)},${issue(5, "Add dark mode support", "closed", comments = 0)}]}"""
-            p == "/search/repositories" -> """{"total_count":5,"items":[${repos.joinToString(",")}]}"""
+            p == "/search/repositories" -> """{"total_count":${recommended.size},"items":[${recommended.joinToString()}]}"""
             p.matches(Regex("/repos/[^/]+/[^/]+")) -> repos[0]
             p.matches(Regex("/repos/[^/]+/[^/]+/issues/\\d+")) -> issue(42, "Crash when opening the repository list").replace("\"comments\":2", "\"comments\":2,\"body_html\":\"<p>Steps to reproduce:</p><ol><li>Open the app</li><li>Tap the list</li></ol><p>Expected: no crash.</p>\",\"author_association\":\"OWNER\"")
             p.matches(Regex("/repos/[^/]+/[^/]+/issues/\\d+/comments")) -> """[{"id":1,"user":${user("octocat", "The Octocat", 2)},"body":"I can reproduce this on v0.27.8.","body_html":"<p>I can reproduce this on v0.27.8.</p>","created_at":"${ago(4)}","author_association":"CONTRIBUTOR"},{"id":2,"user":${user("mona")},"body":"Fixed in main.","body_html":"<p>Fixed in <code>main</code>.</p>","created_at":"${ago(1)}","author_association":"OWNER"}]"""
@@ -281,7 +351,7 @@ class ReadmeScreenshotsTest {
             """{"name":"octokit.rb","owner":{"login":"octokit"},"description":"Ruby toolkit for the GitHub API","stargazerCount":3800,"forkCount":960,"isPrivate":false,"primaryLanguage":{"name":"Ruby","color":"#701516"}}""",
             """{"name":"private-notes","owner":{"login":"mona"},"description":"Personal notes and snippets","stargazerCount":5,"forkCount":0,"isPrivate":true,"primaryLanguage":{"name":"Markdown","color":"#083fa1"}}"""
         ).joinToString(",")
-        return """{"data":{"repositoryOwner":{"pinnedItems":{"nodes":[$pins]}}}}"""
+        return """{"data":{"repositoryOwner":{"pinnedItems":{"nodes":[$pins]},"itemShowcase":{"hasPinnedItems":true,"items":{"nodes":[$pins]}}}}}"""
     }
 
     private fun graphql(): String {
@@ -389,7 +459,7 @@ class ReadmeScreenshotsTest {
         File(dir, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
-    /** 底部弹层是单独的窗口，compose 的根节点截不到；整屏截图再裁掉状态栏 */
+    /** 弹层属于独立窗口。按应用实际的内容区域取景，避开状态栏和系统导航栏。 */
     private fun saveScreen(name: String) {
         compose.waitForIdle()
         // 模拟器负载高时 takeScreenshot 会返回 null，短暂等待后重试
@@ -398,14 +468,14 @@ class ReadmeScreenshotsTest {
             if (shot == null) shot = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
             if (shot == null) Thread.sleep(500)
         }
-        shot!!
-        val top = (24 * compose.activity.resources.displayMetrics.density).toInt()
-        val bmp = Bitmap.createBitmap(shot, 0, top, shot.width, shot.height - top)
+        val frame = checkNotNull(shot)
+        val bounds = compose.runOnIdle { compose.activity.findViewById<android.view.View>(android.R.id.content).screenBounds() }
+        val bmp = Bitmap.createBitmap(frame, bounds.left, bounds.top, bounds.width(), bounds.height())
         val dir = File(compose.activity.cacheDir, "readme/$lang").apply { mkdirs() }
         File(dir, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
-    private fun shot(name: String, wait: Long = 2500, prepare: (Navigator) -> Unit = {}, after: () -> Unit = {}, setup: (Navigator) -> Unit) {
+    private fun shot(name: String?, wait: Long = 2500, prepare: (Navigator) -> Unit = {}, after: () -> Unit = {}, setup: (Navigator) -> Unit) {
         val n = Navigator().also { nav = it }
         prepare(n)
         compose.setContent { MobileGhTheme { AppRoot(n) } }
@@ -413,8 +483,10 @@ class ReadmeScreenshotsTest {
         Thread.sleep(wait)
         compose.waitForIdle()
         after()
-        Thread.sleep(1000)
-        save(name)
+        if (name != null) {
+            Thread.sleep(1000)
+            save(name)
+        }
     }
 
     private fun tapCharts() {
@@ -425,6 +497,7 @@ class ReadmeScreenshotsTest {
     }
 
     @Test fun home() = shot("01-home", prepare = { n ->
+        compose.runOnUiThread { HomePrefs.setFavorites(listOf(FavoriteRepo("mona", "atlas"), FavoriteRepo("hubot", "chatops"))) }
         // 首页的「收藏列表」卡片读取的是这份目录；直接放进首页标签的页面作用域，避免展示读取失败
         val lists = listOf(
             GitHubStarList("list-1", "Learning Kotlin", "Resources and samples I am following", false, "learning", "mona", 8),
@@ -452,6 +525,31 @@ class ReadmeScreenshotsTest {
         saveScreen("01b-home-create-sheet")
     }
     @Test fun exploreTab() = shot("28-explore") { it.tab = Tab.Explore }
+    @Test fun contributors() = shot("29-contributors") { it.push(Screen.Contributors("mona", "atlas")) }
+    @Test fun actionsOverview() = shot("30-actions") { it.push(Screen.Actions("mona", "atlas")) }
+
+    @Test fun downloads() {
+        assumeTrue(Downloads.tasks.isEmpty())
+        val sample = DownloadTask(key = "readme", url = "https://example.invalid/atlas.zip", filename = "atlas-android.zip",
+            state = DownloadState.Running, total = 30_000_000L, downloaded = 21_000_000L, bytesPerSecond = 1_600_000L)
+        try {
+            shot(null, after = {
+                compose.runOnUiThread {
+                    Downloads.tasks.addAll(listOf(sample,
+                        sample.copy(key = "paused", filename = "field-notes.apk", state = DownloadState.Waiting,
+                            paused = true, downloaded = 4_100_000, total = 8_800_000),
+                        sample.copy(key = "failed", filename = "orbit-source.tar.gz", state = DownloadState.Failed,
+                            message = tr("网络中断，可以点击重试从断点继续"), downloaded = 5_000_000, total = 14_000_000)))
+                    Downloads.openHistory()
+                }
+                compose.waitForIdle()
+                Thread.sleep(500)
+                saveScreen("31-downloads")
+            }) { }
+        } finally {
+            compose.runOnUiThread { Downloads.closeOverlay(); Downloads.tasks.clear() }
+        }
+    }
     @Test fun feed() = shot("feed") { it.push(Screen.Feed) }
     @Test fun repos() = shot("02-repos") { it.tab = Tab.Repos }
     @Test fun profileOverview() = shot("profile-overview") { it.push(Screen.Profile("mona")) }

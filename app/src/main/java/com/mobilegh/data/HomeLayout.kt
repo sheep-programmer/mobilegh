@@ -10,12 +10,6 @@ import kotlinx.serialization.json.Json
 import java.util.UUID
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.launch
 
 /** 首页「我的工作」里的内置入口；顺序即默认布局 */
 enum class BuiltinShortcut(val id: String, val defaultVisible: Boolean = true) {
@@ -278,8 +272,8 @@ class HomeLayoutStore internal constructor(private val storage: LocalRecordStora
 }
 
 object HomePrefs {
-    private val warmupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    @Volatile private var lastWarmupAt = 0L
+    private var lastWarmupAt = 0L
+    private var lastWarmupGeneration = -1
     private var store: HomeLayoutStore? = null
     private var cachedLogin: String? = null
     private var cachedRevision = -1
@@ -326,19 +320,16 @@ object HomePrefs {
         cachedLayout = HomeLayout()
     }
 
-    /** 启动时同步官方云端收藏并预热常用收藏仓库元数据。 */
+    /** 仓库详情由可见行按需预取，启动时只同步首页的两组云端数据。 */
+    @Synchronized
     fun warmFavoritesAsync() {
-        val login = Session.login ?: return
+        if (Session.login == null) return
         val now = System.currentTimeMillis()
-        if (now - lastWarmupAt < 60_000L) return
+        if (lastWarmupGeneration == Session.generation && now - lastWarmupAt in 0L until 60_000L) return
+        lastWarmupGeneration = Session.generation
         lastWarmupAt = now
-        warmupScope.launch {
-            runCatching { OfficialFavorites.syncFromCloud(force = false) }
-            runCatching { OfficialDashboard.syncFromCloud(force = false) }
-            layout().favorites.take(12).map { favorite ->
-                async { runCatching { GitHub.repo(favorite.owner, favorite.name) } }
-            }.awaitAll()
-        }
+        OfficialFavorites.syncAsync()
+        OfficialDashboard.syncAsync()
     }
 
     /** 读取当前账号的布局；在 Composable 中调用会随修改自动刷新 */

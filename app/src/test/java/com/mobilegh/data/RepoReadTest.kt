@@ -122,17 +122,10 @@ class RepoReadTest {
         assertEquals(Api.friendly(404, null), missing.message)
     }
 
-    @Test fun insightsDistinguishOversizedListsFromDeniedAccess() = runTest {
-        suspend fun failure(message: String) = runCatching {
-            RepoInsights.contributors("octo", "large", true) { path, refresh ->
-                assertTrue(refresh)
-                assertEquals("/repos/octo/large/contributors?per_page=10&page=1", path)
-                response(403, """{"message":"$message"}""")
-            }
-        }.exceptionOrNull() as ApiException
-        val guidance = tr("仓库过大，GitHub 不提供贡献者列表；点「详细统计」可按最近的提交逐页查看。")
-        assertEquals(guidance, failure("The history or contributor list is too large").message)
-        assertEquals(Api.friendly(403, "Forbidden"), failure("Forbidden").message)
+    @Test fun insightsDistinguishOversizedListsFromDeniedAccess() {
+        assertTrue(response(403, """{"message":"The history or contributor list is too large"}""").contributorListTooLarge())
+        assertFalse(response(403, """{"message":"Forbidden"}""").contributorListTooLarge())
+        assertFalse(response(429, """{"message":"too large"}""").contributorListTooLarge())
     }
 
     @Test fun dailyLabelsTolerateMissingAndMalformedTimestamps() {

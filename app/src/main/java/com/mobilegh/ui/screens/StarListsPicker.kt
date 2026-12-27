@@ -110,15 +110,19 @@ internal fun rememberStarListCatalog(login: String): Loader<List<GitHubStarList>
                 if (Session.generation == account.generation) diskCache.write(active, login, lists)
             }
         }.also { l ->
-            if (snapshot.value == null) {
-                // 冷启动：磁盘上的上次结果先显示，版本记为 -1，必定视为过期并刷新一次
-                diskCache.read(active, login)?.let { cached ->
-                    snapshot.value = cached
-                    snapshot.loadedRevision = -1L
-                }
-            }
             val cached = snapshot.value
-            if (cached != null) l.accept(cached) else l.load()
+            if (cached != null) l.accept(cached) else l.loadInitial {
+                val revision = UserLists.changes.value
+                val saved = withContext(Dispatchers.IO) { diskCache.read(active, login) }
+                if (account.generation != Session.generation) throw CancellationException("Account changed")
+                // 读取期间可能已在另一页改过列表，不能以旧磁盘值覆盖内存。
+                if (saved != null && snapshot.value == null && revision == UserLists.changes.value) {
+                    snapshot.value = saved
+                    snapshot.loadedRevision = -1L
+                    StarListCache.takeEntryRefresh(snapshot, true, claimed = true, revision = revision)
+                }
+                snapshot.value
+            }
         }
     }
     val claimed = remember(key) { ProcessRefreshClaims.claim(key) }

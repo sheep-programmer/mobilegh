@@ -4,7 +4,6 @@ import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.provider.MediaStore
 import android.os.Environment
 import android.webkit.MimeTypeMap
@@ -166,6 +165,7 @@ internal class DownloadPace(initialBytes: Long, startedAt: Long) {
     private var totalBytes = 0L
 
     val speed: Long? get() = if (totalMs >= 1_000 && totalBytes > 0) totalBytes * 1000L / totalMs else null
+    val displaySpeed: Long? get() = speed?.takeIf { lastAt - lastProgress < 3_000L }
 
     fun sample(now: Long, downloaded: Long) {
         val elapsed = now - lastAt
@@ -234,13 +234,16 @@ data class DownloadTask(
     val expectedSha256: String? = null,
     val actionsArchive: Boolean = false,
     val requestedFilename: String? = null,
+    @kotlinx.serialization.Transient val bytesPerSecond: Long? = null,
+    @kotlinx.serialization.Transient val saving: Boolean = false,
 ) {
-    val active get() = state in setOf(DownloadState.Preparing, DownloadState.Queued, DownloadState.Running, DownloadState.Waiting)
+    val active get() = state == DownloadState.Preparing || state == DownloadState.Queued ||
+        state == DownloadState.Running || state == DownloadState.Waiting
+    val canCancel get() = active && !saving
     /** 还在应用内排队、尚未交给 DownloadManager 的任务（没有 managerId） */
     val waitingForSlot get() = state == DownloadState.Queued
     /** 能暂停或继续：排队中、传输中，或已暂停的任务 */
-    val canTogglePause get() = state == DownloadState.Queued || state == DownloadState.Running ||
-        state == DownloadState.Preparing || (state == DownloadState.Waiting && paused)
+    val canTogglePause get() = canCancel && (state != DownloadState.Waiting || paused)
     val progress: Float? get() = when {
         state == DownloadState.Complete -> 1f
         total > 0 -> (downloaded.toDouble() / total).toFloat().coerceIn(0f, 0.99f)
@@ -256,11 +259,12 @@ data class FileInfo(
     val details: List<Pair<String, String>>,
     val mimeType: String? = null,
     val digest: String? = null,
+    val shareUrl: String? = null,
 )
 
 /** 应用内下载：断点续传引擎（[ResumableTransfer]）负责传输，这里负责任务状态、排队、换节点、历史和文件操作；Token 不会保存。 */
 object Downloads {
-    private lateinit var context: Context
+    private lateinit var context: android.app.Application
     private lateinit var prefs: android.content.SharedPreferences
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     /** 每个任务正在运行的传输协程，按任务 key 索引 */
@@ -302,7 +306,19 @@ object Downloads {
     var overlayClosed by mutableStateOf(false)
         internal set
 
+    val dialogVisible get() = showHistory || selectedKey != null || inspectedFile != null
+
+    fun openTask(key: String?) {
+        inspectedFile = null
+        if (key == null || tasks.none { it.key == key }) return openHistory()
+        overlayClosed = false
+        showHistory = false
+        minimized = false
+        selectedKey = key
+    }
+
     fun openHistory() {
+        inspectedFile = null
         overlayClosed = false
         selectedKey = null
         showHistory = true
@@ -312,7 +328,7 @@ object Downloads {
     fun minimize() {
         overlayClosed = false
         minimized = true
-        tasks.firstOrNull { it.key == selectedKey && !it.active }?.let { finishedKey = it.key }
+        tasks.firstOrNull { it.key == selectedKey && it.state in listOf(DownloadState.Complete, DownloadState.Failed) }?.let { finishedKey = it.key }
         selectedKey = null
         showHistory = false
     }
@@ -329,13 +345,14 @@ object Downloads {
     var inspectedFile by mutableStateOf<FileInfo?>(null)
     /** 完成或失败的提示保留到用户明确关闭；点开查看不清除。 */
     var finishedKey by mutableStateOf<String?>(null)
-    val finishedTask get() = tasks.firstOrNull { it.key == finishedKey && !it.active }
+    val finishedTask get() = tasks.firstOrNull { it.key == finishedKey && (it.state == DownloadState.Complete || it.state == DownloadState.Failed) }
     val activeCount get() = tasks.count { it.active }
-    /** 正在传输的任务数；其余未完成的（排队、已暂停）计为排队 */
+    /** 暂停的任务不占用下载名额。 */
     val runningCount get() = tasks.count { it.state == DownloadState.Running || it.state == DownloadState.Preparing }
-    val queuedCount get() = activeCount - runningCount
+    val queuedCount get() = tasks.count { it.waitingForSlot && !it.paused }
+    val pausedCount get() = tasks.count { it.state == DownloadState.Waiting || it.waitingForSlot && it.paused }
     /** 因超出保留数量而从列表移出的历史记录条数（累计，清空历史时归零） */
-    var droppedRecords by mutableStateOf(0)
+    var droppedRecords by mutableIntStateOf(0)
         private set
     /** 仅 Wi-Fi 下载（默认关闭）：开启后计费网络下不开始新的下载，进行中的会继续 */
     var wifiOnly by mutableStateOf(false)
@@ -344,8 +361,8 @@ object Downloads {
     var threads by mutableIntStateOf(SegmentPlan.DEFAULT_SEGMENTS)
         private set
 
-    fun init(ctx: Context) {
-        context = ctx.applicationContext
+    fun init(ctx: android.app.Application) {
+        context = ctx
         prefs = context.getSharedPreferences("downloads", Context.MODE_PRIVATE)
         wifiOnly = prefs.getBoolean("wifiOnly", false)
         threads = prefs.getInt("threads", SegmentPlan.DEFAULT_SEGMENTS).takeIf { it in SegmentPlan.THREAD_CHOICES }
@@ -395,17 +412,20 @@ object Downloads {
         openDialog: Boolean = false,
         digest: String? = null,
         actionsArchive: Boolean = false,
-    ) {
+    ): String {
         overlayClosed = false
         val checksum = trustedSha256(digest)
-        tasks.firstOrNull { it.url == rawUrl && it.active && it.expectedSha256 == checksum && it.actionsArchive == actionsArchive }?.let {
+        tasks.firstOrNull {
+            it.url == rawUrl && it.active && it.expectedSha256 == checksum && it.actionsArchive == actionsArchive &&
+                it.isPrivate == isPrivate && it.isAppUpdate == isAppUpdate
+        }?.let {
             if (openDialog) {
                 selectedKey = it.key
                 showHistory = false
             } else {
                 if (::context.isInitialized) context.toast(trf("该任务正在下载中：{0}", it.filename))
             }
-            return
+            return it.key
         }
         val task = DownloadTask(
             url = rawUrl,
@@ -425,6 +445,7 @@ object Downloads {
         historyOverflow(tasks).takeIf { it.isNotEmpty() }?.let { overflow ->
             val dropKeys = overflow.map { it.key }.toSet()
             tasks.removeAll { it.key in dropKeys }
+            discardPartials(overflow)
             droppedRecords += overflow.size
             if (::prefs.isInitialized) prefs.edit().putInt("dropped", droppedRecords).apply()
         }
@@ -440,6 +461,7 @@ object Downloads {
         if (tasks.firstOrNull { it.key == task.key }?.waitingForSlot == true) {
             AppLog.info("download", tr("同时下载已满，已加入排队：") + task.filename)
         }
+        return task.key
     }
 
     /** 是否属于下载文件或附件地址（如 user-attachments、Release 资源、源码归档、直接二进制文件等） */
@@ -645,7 +667,7 @@ object Downloads {
             val keys = keysToPromote(queue.map { QueueEntry(it.key, it.paused) }, running)
             for (key in keys) {
                 val current = tasks.firstOrNull { it.key == key } ?: continue
-                val promoted = current.copy(state = DownloadState.Preparing, paused = false, message = null)
+                val promoted = current.copy(state = DownloadState.Preparing, paused = false, message = null, bytesPerSecond = null)
                 update(promoted)
                 launchTransfer(promoted)
             }
@@ -677,6 +699,9 @@ object Downloads {
             delay(MONITOR_TICK_MS)
             val current = tasks.firstOrNull { it.key == task.key } ?: throw CancellationException()
             pace.sample(nowMillis(), current.downloaded)
+            if (current.state == DownloadState.Running && current.bytesPerSecond != pace.displaySpeed) {
+                update(current.copy(bytesPerSecond = pace.displaySpeed))
+            }
             if (pace.stalled(hasNext, retried)) return TransferResult.Failed(tr("节点没有响应"), retryable = true)
             if (pace.slow(current.total, hasNext)) return TransferResult.Failed(tr("下载速度过慢"), retryable = true)
         }
@@ -690,7 +715,7 @@ object Downloads {
         val worker = async {
             val source = withContext(Dispatchers.IO) { resolveSource(started) }
             if (started.key in cleaning || started.key in pausing) throw CancellationException()
-            update(started.copy(state = DownloadState.Running, nodeId = source.nodeId, nodeName = source.nodeName, message = null))
+            update(started.copy(state = DownloadState.Running, bytesPerSecond = null, nodeId = source.nodeId, nodeName = source.nodeName, message = null))
             AppLog.info("download", started.filename + tr(" 使用节点：") + source.nodeName + tr("；地址主机：") + (Uri.parse(source.url).host ?: "unknown"))
             val transferHttp = this@Downloads.transferHttp
             ResumableTransfer(transferHttp).runParallel(
@@ -698,7 +723,7 @@ object Downloads {
                 onProgress = { done, total ->
                     launch {
                         pace.sample(nowMillis(), done)
-                        progress(started.key, done, total)
+                        progress(started.key, done, total, pace.displaySpeed)
                     }
                 },
                 segments = SegmentedTransfer(transferHttp, maxSegments = threads),
@@ -751,7 +776,7 @@ object Downloads {
                 val expected = started.expectedSha256
                 if (expected != null) {
                     val current = tasks.firstOrNull { it.key == key && it.state == DownloadState.Running } ?: return
-                    update(current.copy(message = tr("正在验证 SHA-256…")))
+                    update(current.copy(bytesPerSecond = null, message = tr("正在验证 SHA-256…")))
                     val valid = try {
                         withContext(Dispatchers.IO) { verifyDownload(partial, expected) }
                     } catch (error: CancellationException) {
@@ -769,7 +794,7 @@ object Downloads {
                         AppLog.warn("download", "${latest.filename}: $message")
                         if (!rotate(latest.copy(downloaded = 0), message)) {
                             update(latest.copy(state = DownloadState.Failed, downloaded = 0, message = message))
-                            DownloadService.notifyFinished(context, latest.filename, message)
+                            DownloadService.notifyFinished(context, latest.key, latest.filename, message)
                             save(); pump()
                         }
                         return
@@ -795,10 +820,10 @@ object Downloads {
         }
     }
 
-    private fun progress(key: String, done: Long, total: Long) {
+    private fun progress(key: String, done: Long, total: Long, speed: Long?) {
         val current = tasks.firstOrNull { it.key == key } ?: return
-        if (current.state != DownloadState.Running) return
-        update(current.copy(downloaded = done, total = total))
+        if (current.state != DownloadState.Running || current.saving) return
+        update(current.copy(downloaded = done, total = total, bytesPerSecond = speed))
     }
 
     private fun finishTransfer(key: String, partial: File, speed: Long?) {
@@ -806,7 +831,7 @@ object Downloads {
         val task = tasks.firstOrNull { it.key == key } ?: return
         update(task.copy(
             downloaded = if (task.total > 0) task.total else task.downloaded,
-            message = tr("正在保存文件…"),
+            saving = true, bytesPerSecond = null, message = tr("正在保存文件…"),
         ))
         scope.launch {
             val published = try {
@@ -825,7 +850,8 @@ object Downloads {
             partial.delete()
             val current = tasks.firstOrNull { it.key == key } ?: return@launch
             update(current.copy(
-                state = DownloadState.Complete, filename = published.name, filePath = published.filePath,
+                state = DownloadState.Complete, filename = published.name, filePath = published.filePath, saving = false,
+                appDirectory = published.appDirectory,
                 requestedFilename = task.filename.takeIf { it != published.name },
                 contentUri = published.contentUri, downloaded = if (current.total > 0) current.total else current.downloaded,
                 message = null, paused = false,
@@ -834,7 +860,7 @@ object Downloads {
                 Net.markDownloadOk(target, task.url)
                 if (speed != null) Net.recordDownloadSpeed(target.nodeId, speed)
             }
-            DownloadService.notifyFinished(context, published.name, tr("下载完成"))
+            DownloadService.notifyFinished(context, key, published.name, tr("下载完成"))
             save(); pump()
         }
     }
@@ -851,7 +877,7 @@ object Downloads {
         reportAllFailed(task)
         val message = failureText(result.httpCode, result.retryable)
         update(task.copy(state = DownloadState.Failed, message = message))
-        DownloadService.notifyFinished(context, task.filename, message)
+        DownloadService.notifyFinished(context, task.key, task.filename, message)
         save(); pump()
     }
 
@@ -932,6 +958,7 @@ object Downloads {
     /** 暂停或继续。排队中的：切换是否参与排队；传输中的：中断传输并保留部分文件；已暂停的：重新排队。 */
     fun togglePause(task: DownloadTask) {
         val current = tasks.firstOrNull { it.key == task.key } ?: return
+        if (!current.canTogglePause) return
         when {
             current.state == DownloadState.Queued -> {
                 update(current.copy(paused = !current.paused))
@@ -974,7 +1001,7 @@ object Downloads {
     fun cancel(task: DownloadTask) {
         // 以列表里的最新记录为准：界面拿到的副本可能已经被刷新或换过节点
         val current = tasks.firstOrNull { it.key == task.key } ?: return
-        if (!current.active) return
+        if (!current.canCancel) return
         pausing.remove(current.key)
         update(current.copy(state = DownloadState.Cancelled, message = null, paused = false))
         save()
@@ -997,13 +1024,14 @@ object Downloads {
 
     /** 重试：失败或取消的任务从断点继续（部分文件还在就接着下），已完成的记录则重新开始一条新任务。 */
     fun retry(task: DownloadTask) {
-        if (task.active) return
+        if (task.active || tasks.none { it.key == task.key && !it.active && it.state == task.state }) return
         autoInstalledKeys.remove(task.key)
         if (pendingAutoInstallKey == task.key) pendingAutoInstallKey = null
         if (task.state == DownloadState.Complete) {
             tasks.removeAll { it.key == task.key }
-            start(task.url, task.requestedFilename ?: task.filename, task.isPrivate, task.mimeType, isAppUpdate = task.isAppUpdate, openDialog = true,
+            val next = start(task.url, task.requestedFilename ?: task.filename, task.isPrivate, task.mimeType, isAppUpdate = task.isAppUpdate, openDialog = true,
                 digest = task.expectedSha256?.let { "sha256:$it" }, actionsArchive = task.actionsArchive)
+            if (task.isAppUpdate) Update.replacePending(task, next)
             return
         }
         tasks.firstOrNull { it.key == task.key }?.let { current ->
@@ -1028,7 +1056,7 @@ object Downloads {
             val uri = withContext(Dispatchers.IO) { readableUri(ctx, task) }
             AppLog.info("download", tr("打开文件：") + task.filename + " → " + (uri?.toString() ?: tr("无可用 URI")))
             if (uri == null) {
-                // 记录保留为「完成」，列表里会按 isFileMissing 显示「文件已不在」并提供重新下载
+                // 记录保留为「完成」，列表里会显示「文件已不在」并提供重新下载
                 ctx.toast(tr("文件已被移动或删除，请重新下载"))
                 return@launch
             }
@@ -1055,19 +1083,17 @@ object Downloads {
     }
 
     internal fun canInstallApk(ctx: Context): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val pm = ctx.packageManager
-            if (!pm.canRequestPackageInstalls()) {
-                runCatching {
-                    ctx.startActivity(
-                        Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
-                            .setData(Uri.parse("package:" + ctx.packageName))
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                }.onFailure { ctx.toast(tr("请先在系统设置中允许本应用安装应用")) }
-                ctx.toast(tr("请开启「允许安装未知应用」，然后回来再次点击更新"))
-                return false
-            }
+        val pm = ctx.packageManager
+        if (!pm.canRequestPackageInstalls()) {
+            runCatching {
+                ctx.startActivity(
+                    Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+                        .setData(Uri.parse("package:" + ctx.packageName))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }.onFailure { ctx.toast(tr("请先在系统设置中允许本应用安装应用")) }
+            ctx.toast(tr("请开启「允许安装未知应用」，然后回来再次点击更新"))
+            return false
         }
         return true
     }
@@ -1176,11 +1202,35 @@ object Downloads {
 
     /** 从下载记录中移除（不删除已完成的本地文件）；传输中的会被取消并删除部分文件 */
     fun forget(ctx: Context, task: DownloadTask) {
-        if (task.active) cancel(task)
+        val current = tasks.firstOrNull { it.key == task.key } ?: return
+        if (current.saving) return
+        if (current.active) cancel(current)
+        if (finishedKey == current.key) finishedKey = null
+        if (pendingAutoInstallKey == current.key) pendingAutoInstallKey = null
+        autoInstalledKeys.remove(current.key)
+        discardPartials(listOf(current))
         tasks.removeAll { it.key == task.key }
         if (selectedKey == task.key) selectedKey = null
         save()
         pump()
+    }
+
+    // 已失败任务的断点只在记录仍可重试时保留。已完成的文件和活动任务不在此处清理。
+    private fun discardPartials(removed: List<DownloadTask>) {
+        val failed = removed.filter { it.state == DownloadState.Failed && it.managerId == null &&
+            runCatching { UUID.fromString(it.key).toString() == it.key }.getOrDefault(false) }
+        if (failed.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            for (task in failed) {
+                try {
+                    val partial = partialFile(task)
+                    partial.delete()
+                    SegmentedTransfer.cleanup(partial)
+                } catch (error: SecurityException) {
+                    AppLog.warn("download", task.filename, error)
+                }
+            }
+        }
     }
 
     /** 清空下载历史；先移除任务，再在后台删除文件，避免查询/删除阻塞界面。 */
@@ -1189,6 +1239,10 @@ object Downloads {
         val snapshot = tasks.filterNot { it.active }
         val finishedKeys = snapshot.map { it.key }.toSet()
         tasks.removeAll { it.key in finishedKeys }
+        if (finishedKey in finishedKeys) finishedKey = null
+        if (pendingAutoInstallKey in finishedKeys) pendingAutoInstallKey = null
+        autoInstalledKeys.removeAll(finishedKeys)
+        discardPartials(snapshot)
         droppedRecords = 0
         prefs.edit().putInt("dropped", 0).apply()
         selectedKey = selectedKey?.takeIf { key -> tasks.any { it.key == key } }
@@ -1224,9 +1278,6 @@ object Downloads {
         }.getOrDefault(false)
     }
 
-    /** 下载已完成，但本地文件已经不在（被移动或删除）：记录还在，打开会失败 */
-    fun isFileMissing(task: DownloadTask): Boolean = task.state == DownloadState.Complete && !fileExists(task)
-
     private fun authority(ctx: Context) = ctx.packageName + ".fileprovider"
 
     private fun update(task: DownloadTask) {
@@ -1240,7 +1291,7 @@ object Downloads {
                     AppLog.info("download", task.filename + tr("：暂停（") + (task.message ?: tr("原因未知")) + "）")
                 }
                 if (old.state != task.state && task.state == DownloadState.Complete) {
-                    if ((task.isAppUpdate || Update.isPendingUpdate(task.filename)) && autoInstalledKeys.add(task.key)) {
+                    if (Update.isPendingUpdate(task) && autoInstalledKeys.add(task.key)) {
                         pendingAutoInstallKey = task.key
                     }
                 }

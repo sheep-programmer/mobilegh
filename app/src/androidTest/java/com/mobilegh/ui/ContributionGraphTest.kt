@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.data.ContributionPoint
 import com.mobilegh.data.ContributionRange
+import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Navigator
 import com.mobilegh.nav.Screen
@@ -41,9 +42,11 @@ class ContributionGraphTest {
         val nav = Navigator()
         val route = Screen.ContributionPie("octo", 30, 10, 5, 0, 0, 3, selected = 1)
         try {
+            compose.runOnUiThread { nav.push(route) }
             compose.setContent {
                 MobileGhTheme {
-                    CompositionLocalProvider(LocalNav provides nav, LocalDensity provides Density(LocalDensity.current.density, 1.8f)) {
+                    CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.top,
+                        LocalDensity provides Density(LocalDensity.current.density, 1.8f)) {
                         Column(Modifier.width(300.dp).height(550.dp)) { ContributionPieScreen(route) }
                     }
                 }

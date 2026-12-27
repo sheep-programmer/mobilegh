@@ -72,7 +72,18 @@ class Loader<T>(private val scope: CoroutineScope, private val block: suspend (f
         request(force, silent = cache != null && populated)
     }
 
-    private fun request(force: Boolean, silent: Boolean) {
+    internal val started get() = operation != 0
+
+    internal fun startIfNeeded() {
+        if (!started) load()
+    }
+
+    /** 专用磁盘缓存的初始值和后续网络校验共用一次请求，刷新或写入会取消两者。 */
+    internal fun loadInitial(initial: suspend () -> T?) {
+        if (!started) request(force = false, silent = false, initial = initial)
+    }
+
+    private fun request(force: Boolean, silent: Boolean, initial: (suspend () -> T?)? = null) {
         if (Session.generation != generation) return
         val slot = cache
         val restore = !force && !populated && slot != null && slot.mayHaveSnapshot()
@@ -89,6 +100,16 @@ class Loader<T>(private val scope: CoroutineScope, private val block: suspend (f
             fun current() = id == operation && Session.generation == generation
             fun canPublish() = current() && (!populated || slot?.version() == version)
             try {
+                if (initial != null) {
+                    val value = initial()
+                    if (!current()) return@launch
+                    if (value != null) {
+                        data = value
+                        populated = true
+                        loading = false
+                        silentRefreshing = true
+                    }
+                }
                 if (restore) {
                     val snapshot = memory ?: slot.read()
                     if (!current()) return@launch
@@ -623,9 +644,10 @@ internal inline fun <reified T> rememberBrowseLoader(
     cacheKey: String = key,
     freshMs: Long = BrowseCache.FRESH_MS,
     verifyCached: Boolean = false,
+    deferred: Boolean = false,
     noinline block: suspend (force: Boolean) -> T,
 ): Loader<T> = retain(key) { entry ->
-    Loader(entry.scope, block).cached(BrowseCache.slot<T>(group, cacheKey, freshMs), verifyCached).also { it.load() }
+    Loader(entry.scope, block).cached(BrowseCache.slot<T>(group, cacheKey, freshMs), verifyCached).also { if (!deferred) it.load() }
 }
 
 @Composable

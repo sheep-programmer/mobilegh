@@ -102,6 +102,8 @@ object Session {
         private set
     var floatingNavigation by mutableStateOf(false)
         private set
+    internal var exploreWaterfall by mutableStateOf(true)
+        private set
     /** 打开页面时是否自动开启翻译（关闭时仍可随时点击右上角按钮或长按划词翻译） */
     var translateDocuments by mutableStateOf(false)
         private set
@@ -208,6 +210,7 @@ object Session {
         codeLineNumbers = prefs.getBoolean("code_line_numbers", true)
         scrollToTopButton = prefs.getBoolean("scroll_to_top", false)
         floatingNavigation = prefs.getBoolean("floating_navigation", false)
+        exploreWaterfall = prefs.getBoolean("explore_waterfall", true)
         translateDocuments = prefs.getBoolean("translate_documents", false)
         startupTab = startupTabs.firstOrNull { it.name == prefs.getString("startup_tab", null) } ?: Tab.Home
         accentStyle = AccentStyle.entries.firstOrNull { it.name == prefs.getString("accent_style", null) } ?: AccentStyle.Default
@@ -433,6 +436,11 @@ object Session {
     fun chooseFloatingNavigation(on: Boolean) {
         floatingNavigation = on
         prefs.edit().putBoolean("floating_navigation", on).apply()
+    }
+
+    internal fun chooseExploreWaterfall(on: Boolean) {
+        exploreWaterfall = on
+        prefs.edit().putBoolean("explore_waterfall", on).apply()
     }
 
     fun chooseDocumentTranslation(on: Boolean) {

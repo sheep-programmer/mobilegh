@@ -1276,7 +1276,8 @@ private fun HtmlText(
     // 菜单关掉后撤掉高亮
     if (LinkMenu.url == null && forced != null) forced = null
     // 长按链接时整段链接高亮：自己画，避免 Compose 的选词只选中一个词、还弹出「全选 / 朗读」工具栏
-    val body = (if (blockAlign != null && textAlign == null) modifier.fillMaxWidth() else modifier)
+    val tracked = if (inlines.any { it is Inline.Text && it.translated }) modifier.trackTranslationVisibility() else modifier
+    val body = (if (blockAlign != null && textAlign == null) tracked.fillMaxWidth() else tracked)
         .drawWithContent {
             val range = forced
             val l = layoutRef.get()

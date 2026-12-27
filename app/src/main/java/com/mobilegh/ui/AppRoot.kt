@@ -179,7 +179,9 @@ fun AppRoot(nav: Navigator) = key(Session.login) {
                             com.mobilegh.ui.components.ImageViewerHost()
                             com.mobilegh.ui.components.VideoViewerHost()
                             com.mobilegh.ui.components.MobileApprovalHost()
-                            com.mobilegh.ui.components.NotificationPermissionHost()
+                            if (!com.mobilegh.data.Downloads.dialogVisible) {
+                                com.mobilegh.ui.components.NotificationPermissionHost()
+                            }
                             // 启动检查发现新版本时自动弹出更新提示
                             if (Session.token != null) UpdatePromptHost()
                             LinkMenuHost()

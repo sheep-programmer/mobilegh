@@ -848,6 +848,7 @@ private fun MediaFilePreview(
     }
 }
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 private fun InlineAudioPlayer(src: String, modifier: Modifier, onDownload: (() -> Unit)?) {
     val context = LocalContext.current

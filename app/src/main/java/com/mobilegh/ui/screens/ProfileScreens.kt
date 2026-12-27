@@ -957,7 +957,7 @@ fun UsersScreen(kind: UserKind, a: String, b: String) {
         UserKind.Following -> tr("关注中")
         UserKind.Stargazers -> tr("Star 用户")
         UserKind.Watchers -> tr("Watch 用户")
-        UserKind.Contributors -> tr("贡献者")
+        UserKind.Contributors -> return ContributorsScreen(a, b)
         UserKind.Members -> tr("成员")
     }
     val key = "users:$kind:$a:$b"
@@ -974,7 +974,7 @@ fun UsersScreen(kind: UserKind, a: String, b: String) {
             UserKind.Watchers -> error("Cursor required")
             UserKind.Followers -> PagerPage(GitHub.followers(a, page, force))
             UserKind.Following -> PagerPage(GitHub.following(a, page, force))
-            UserKind.Contributors -> PagerPage(GitHub.contributors(a, b, page, force))
+            UserKind.Contributors -> error("Dedicated contributor screen")
             UserKind.Members -> PagerPage(GitHub.orgMembers(a, page, force))
         }
     })

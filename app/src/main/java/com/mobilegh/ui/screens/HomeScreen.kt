@@ -75,9 +75,11 @@ fun HomeScreen() {
     RefreshProfileOnChange(me)
     com.mobilegh.nav.OnRepoChanged(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.SOCIAL) { me.refreshSilently() }
     com.mobilegh.nav.OnRepoChanged(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.REPOS) { me.refreshSilently() }
-    val userStatus = rememberBrowseLoader("home-status:$login", RepoWrite.SOCIAL, "status:$login") { UserStatusApi.getStatus(login, isViewer = true) }
     var showStatusSheet by remember { mutableStateOf(false) }
     var showProfilePopup by remember { mutableStateOf(false) }
+    val userStatus = rememberBrowseLoader("home-status:$login", RepoWrite.SOCIAL, "status:$login", deferred = true) {
+        UserStatusApi.getStatus(login, isViewer = true)
+    }
     val (repoInvites, orgInvites) = rememberInvitations()
     val hiddenInvites by InvitationChanges.hidden.collectAsState()
     val homeGeneration = Session.generation
@@ -95,8 +97,7 @@ fun HomeScreen() {
     val cloudFavs by OfficialFavorites.state.collectAsState()
     val cloudDash by com.mobilegh.data.OfficialDashboard.state.collectAsState()
     LaunchedEffect(login, homeGeneration) {
-        launch { OfficialFavorites.syncFromCloud(force = false) }
-        launch { com.mobilegh.data.OfficialDashboard.syncFromCloud(force = false) }
+        HomePrefs.warmFavoritesAsync()
     }
     val state = rememberLazyListState()
     val layout = HomePrefs.layout()
@@ -126,7 +127,7 @@ fun HomeScreen() {
             OcButton(R.drawable.oc_plus, { showCreateSheet = true }, description = tr("新建"))
             HomeDownloadsButton()
             HomeNotificationsButton { nav.push(Screen.Notifications) }
-            IconButton(onClick = { showProfilePopup = true }, modifier = Modifier.testTag("home_avatar_btn")) {
+            IconButton(onClick = { userStatus.startIfNeeded(); showProfilePopup = true }, modifier = Modifier.testTag("home_avatar_btn")) {
                 Avatar(me.data?.avatarUrl?.ifBlank { null } ?: Session.avatar, size = 28.dp, contentDescription = tr("我的"))
             }
         },
@@ -134,7 +135,7 @@ fun HomeScreen() {
         RefreshBox(
             isRefreshing = loaders.any { it.refreshing } || cloudFavs.syncing || cloudDash.syncing,
             onRefresh = {
-                loaders.forEach { it.refresh(fromPull = true) }
+                loaders.filter { it.started }.forEach { it.refresh(fromPull = true) }
                 OfficialFavorites.syncAsync(force = true)
                 com.mobilegh.data.OfficialDashboard.syncAsync(force = true)
             },
@@ -260,6 +261,7 @@ fun HomeScreen() {
             user = me.data,
             avatar = Session.avatar,
             status = userStatus.data,
+            loadingStatus = userStatus.loading && userStatus.data == null,
             onSetStatus = { showStatusSheet = true },
             onViewProfile = { nav.push(Screen.Me) },
             onDismiss = { showProfilePopup = false },

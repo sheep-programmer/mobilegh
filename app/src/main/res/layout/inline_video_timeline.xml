@@ -34,7 +34,7 @@
         android:layout_height="wrap_content"
         android:layout_marginHorizontal="3dp"
         android:importantForAccessibility="no"
-        android:text="/"
+        android:text="@string/video_time_separator"
         android:textColor="#CCFFFFFF"
         android:textSize="12sp" />
 

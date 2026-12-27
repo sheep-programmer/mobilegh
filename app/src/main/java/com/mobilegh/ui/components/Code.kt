@@ -367,17 +367,19 @@ class LineFocus(val range: IntRange)
 data class SearchMatch(val line: Int, val start: Int, val end: Int)
 
 /** 搜索文件中所有匹配项，精确统计每一个匹配词/字符 */
-fun findSearchMatches(lines: List<AnnotatedString>, query: String): List<SearchMatch> {
+fun findSearchMatches(lines: List<AnnotatedString>, query: String, checkActive: () -> Unit = {}): List<SearchMatch> {
     val q = query.trim()
     if (q.isEmpty()) return emptyList()
     val matches = mutableListOf<SearchMatch>()
     lines.forEachIndexed { lineIdx, line ->
+        if (lineIdx % 128 == 0) checkActive()
         val text = line.text
         var start = 0
         while (start <= text.length - q.length) {
             val idx = text.indexOf(q, start, ignoreCase = true)
             if (idx < 0) break
             matches.add(SearchMatch(line = lineIdx + 1, start = idx, end = idx + q.length))
+            if (matches.size % 1024 == 0) checkActive()
             start = idx + q.length.coerceAtLeast(1)
         }
     }

@@ -306,6 +306,7 @@ fun SettingsScreen() {
                     }
                 }
                 SettingsPage.About -> {
+                    val available = Update.available
                     SectionTitle("MobileGH")
                     MenuGroup {
                         MenuRow(
@@ -313,7 +314,7 @@ fun SettingsScreen() {
                             tr("检查更新"),
                             value = when {
                                 Update.checking -> tr("检查中…")
-                                Update.available != null -> trf("有新版 v{0}", Update.available!!.version)
+                                available != null -> trf("有新版 v{0}", available.version)
                                 else -> "v${BuildConfig.VERSION_NAME}"
                             },
                         ) { showUpdate = true }

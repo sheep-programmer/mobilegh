@@ -125,6 +125,7 @@ private fun rememberVideoPlayer(src: String): ExoPlayer {
     return player
 }
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 private fun VideoSurface(
     player: ExoPlayer,
@@ -156,6 +157,8 @@ private fun VideoSurface(
                     onExpand?.let { expand -> PlayerView.FullscreenButtonClickListener { expand() } },
                 )
                 view.player = player
+                view.findViewById<android.widget.ImageView>(androidx.media3.ui.R.id.exo_fullscreen)
+                    ?.setColorFilter(android.graphics.Color.WHITE)
                 view.findViewById<PlayerControlView>(R.id.inline_video_timeline)?.player = player
             },
             onRelease = { view ->

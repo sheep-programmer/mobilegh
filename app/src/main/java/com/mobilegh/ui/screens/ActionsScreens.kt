@@ -212,7 +212,14 @@ fun ActionsScreen(owner: String, name: String, workflow: String? = null) {
                     { event = events[it] }, active = event != null)
             }
             HDivider()
-            PagedList(runs, empty = tr("没有运行记录"), itemKey = { it.id }, onRefresh = { wfs.refresh() }) {
+            PagedList(runs, empty = tr("没有运行记录"), itemKey = { it.id }, onRefresh = { wfs.refresh() }, header = {
+                item(key = "run-trend") {
+                    val trend = remember(runs, runs.contentVersion) { recentRuns(runs.items) }
+                    if (trend.points.size >= 2) {
+                        RunTrendCard(trend) { nav.push(Screen.RunDetail(owner, name, it.id)) }
+                    }
+                }
+            }) {
                 RunRow(owner, name, it)
             }
         }

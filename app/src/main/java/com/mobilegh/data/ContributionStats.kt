@@ -62,6 +62,12 @@ data class ContributionSnapshot(
      */
     val commitPaged: Boolean = false,
     val commitRef: String? = null,
+    val partialRanking: Boolean = false,
+    val totalAuthors: Int? = null,
+    val rankedAuthors: Int? = null,
+    val weeklyEligible: Boolean = false,
+    val oversized: Boolean = false,
+    val rateLimited: Boolean = false,
 )
 
 /** One page of GET /contributors; [hasNext] comes from the Link header (or a full page when absent). */
@@ -71,6 +77,14 @@ data class ContributorPage(
     /** 这一步实际读取的上游页数（提交分页时一步可能读多页）；游标按它前进。 */
     val pagesRead: Int = 1,
     val commitRef: String? = null,
+    val rateLimited: Boolean = false,
+)
+
+@Serializable
+internal data class AuthorCount(val value: Long, val indexed: Boolean = false)
+
+internal fun ContributionSnapshot.previewRows() = copy(
+    records = records.take(3).map { it.copy(weeks = emptyList()) }, nextPage = null,
 )
 
 enum class ContributionRange(private val labelZh: String, val days: Long? = null) {
@@ -162,7 +176,7 @@ private fun User?.contributorKey(index: Int): String = when {
 }
 
 internal fun ContributionSnapshot.withPreviewTotals(preview: ContributionSnapshot?): ContributionSnapshot {
-    if (commitPaged || preview?.status != ContributionStatus.Ready || preview.commitPaged) return this
+    if (commitPaged || partialRanking || preview?.partialRanking == true || preview?.status != ContributionStatus.Ready || preview.commitPaged) return this
     val authors = preview.records.filter { !it.author?.login.isNullOrBlank() && it.total != null }
     if (authors.isEmpty()) return this
     val missing = authors.toMutableSet()
@@ -327,8 +341,11 @@ class PersonHistory {
     }
 }
 
+private val Resp.pauseRequests: Boolean
+    get() = headers["Retry-After"] != null || headers["X-RateLimit-Remaining"] == "0"
+
 internal fun Resp.contributorListTooLarge() = code == 403 && body.contains("too large", ignoreCase = true) &&
-    headers["Retry-After"] == null && headers["X-RateLimit-Remaining"] != "0" && !body.contains("rate limit", true)
+    !pauseRequests && !body.contains("rate limit", true)
 
 object ContributionStats {
     private val lastRelation = Regex(""";\s*rel\s*=\s*"?last"?(?=\s*[,;]|$)""", RegexOption.IGNORE_CASE)
@@ -337,9 +354,8 @@ object ContributionStats {
     private val Resp.links: String?
         get() = headers.values("Link").joinToString(",").trim().ifEmpty { null }
 
-    internal suspend fun currentPreview(owner: String, name: String): ContributionSnapshot {
-        val preview = preview(owner, name, force = true)
-        if (Session.token == null) return preview
+    internal suspend fun checkedTotals(owner: String, name: String, preview: ContributionSnapshot): ContributionSnapshot {
+        if (Session.token == null || preview.commitPaged || preview.partialRanking || preview.rateLimited) return preview
         return try {
             withTimeoutOrNull(4_000L) {
                 verifyTotals(preview) { declarations, fields, variables ->
@@ -379,7 +395,7 @@ object ContributionStats {
         return preview.copy(records = records.sortedByDescending { it.total })
     }
 
-    /** 仓库首页展示累计提交最多的三位贡献者，不读周统计，也不多取。 */
+    /** 仓库首页只取前三位，个人统计另行校验。 */
     suspend fun preview(
         owner: String,
         name: String,
@@ -387,10 +403,23 @@ object ContributionStats {
         request: suspend (String, Boolean) -> Resp = { path, refresh -> Api.call("GET", path, force = refresh) },
     ): ContributionSnapshot {
         val response = request("/repos/$owner/$name/contributors?anon=1&per_page=3&page=1", force)
+        return preview(response)
+    }
+
+    /** 人数请求已带回排名第一的作者。名单为空或只有一人时，这就是完整预览。 */
+    internal fun contributorHeader(response: Resp): ContributionSnapshot {
+        val count = contributorCount(response)
+        val first = preview(response)
+        return first.copy(totalAuthors = count, truncated = count > first.records.size,
+            rateLimited = response.pauseRequests)
+    }
+
+    private fun preview(response: Resp): ContributionSnapshot {
         if (response.code == 204) return ContributionSnapshot(source = ContributionSource.ContributorList, status = ContributionStatus.Empty)
         if (response.code == 202) return ContributionSnapshot(source = ContributionSource.ContributorList,
-            status = ContributionStatus.Pending, message = tr("GitHub 正在生成贡献者列表，请稍后重试"))
-        // 超大仓库拿不到贡献者列表（404/403 too large）：首页只给出入口，详细页会逐页读取最近的提交
+            status = ContributionStatus.Pending, message = tr("GitHub 正在生成贡献者列表，请稍后重试"),
+            rateLimited = response.pauseRequests)
+        // 仅当服务端明确拒绝列出大仓库的贡献者时切换数据源。
         if (response.contributorListTooLarge()) {
             return ContributionSnapshot(source = ContributionSource.ContributorList, status = ContributionStatus.Unavailable,
                 message = tr("仓库过大，GitHub 不提供贡献者列表；点「详细统计」可按最近的提交逐页查看。"))
@@ -407,108 +436,101 @@ object ContributionStats {
         }
         val records = ranked.take(3)
         return ContributionSnapshot(records, ContributionSource.ContributorList,
-            if (records.isEmpty()) ContributionStatus.Empty else ContributionStatus.Ready)
+            if (records.isEmpty()) ContributionStatus.Empty else ContributionStatus.Ready,
+            rateLimited = response.pauseRequests)
     }
 
-    /** 不超过这个人数的仓库读周统计（含增删行数与按时间筛选）；超过的只读分页的累计提交列表。 */
-    private const val LARGE_REPOSITORY = 200L
-
-    /**
-     * 贡献者列表。
-     * - 小仓库（不超过 [LARGE_REPOSITORY] 人）：读 /stats/contributors，有周数据、增删行数和时间筛选；统计仍在生成时退回累计提交列表。
-     * - 大仓库：只读分页的累计提交数，点开某一位贡献者时才由 [personActivity] 单独统计其最近一年的周趋势。
-     * - 超大仓库（/contributors 返回 403 too large）：GitHub 不提供任何完整名单，改为逐页读取默认分支最近的提交，
-     *   按作者汇总最近提交的数量；一次只读一页，滚到底再由界面请求下一页。
-     */
+    /** 列表先显示。周统计独立读取，202 和慢统计不再阻塞首屏。 */
     suspend fun load(
         owner: String,
         name: String,
         force: Boolean = false,
         request: suspend (String, Boolean) -> Resp = { path, refresh -> Api.call("GET", path, force = refresh) },
-        pause: suspend (Long) -> Unit = { delay(it) },
+        knownLarge: Boolean = false,
     ): ContributionSnapshot {
         val base = "/repos/$owner/$name"
-        val probe = request("$base/contributors?anon=1&per_page=1&page=1", force)
-        when {
-            // 超大仓库没有贡献者列表：改读最近提交，第 1 页立即返回，其余页由界面懒加载
-            probe.contributorListTooLarge() ->
-                return loadCommitPaged(base, force, request)
-            probe.code == 504 -> return ContributionSnapshot(
-                source = ContributionSource.ContributorList, status = ContributionStatus.Unavailable,
-                message = tr("GitHub 处理贡献者列表超时，请稍后重试"),
-            )
-            probe.code == 202 -> return ContributionSnapshot(
-                source = ContributionSource.ContributorList, status = ContributionStatus.Pending,
-                message = tr("GitHub 正在生成贡献者列表，请稍后重试"),
-            )
-            probe.code == 204 -> return ContributionSnapshot(source = ContributionSource.ContributorList, status = ContributionStatus.Empty)
-        }
-        Api.ensureOk(probe)
-        if (probe.code != 200) throw ApiException(probe.code, trf("贡献者列表尚未就绪 ({0})", probe.code))
-        val count = countFromFirstPage(probe)
-        if (count == 0L) return ContributionSnapshot(source = ContributionSource.ContributorList, status = ContributionStatus.Empty)
-        var status = ContributionStatus.Ready
-        var message: String? = null
-        if (count != null && count <= LARGE_REPOSITORY) {
-            val weekly = loadWeeklyStatistics(base, force, request, pause)
-            if (weekly.status == ContributionStatus.Ready && weekly.records.size >= count &&
-                weekly.records.mapIndexedTo(HashSet()) { index, record -> record.author.contributorKey(index) }.size >= count
-            ) return weekly
-            if (weekly.status == ContributionStatus.Pending || weekly.status == ContributionStatus.Unavailable) {
-                status = weekly.status
-                message = weekly.message
-            } else {
-                message = tr("GitHub 返回的周统计不完整，已改用贡献者列表。")
+        if (knownLarge) return loadCommitPaged(base, force, request).copy(oversized = true)
+        val response = try {
+            withTimeoutOrNull(5_000) {
+                request("$base/contributors?anon=1&per_page=$CONTRIBUTOR_PAGE_SIZE&page=1", force)
             }
+        } catch (error: ApiException) {
+            if (error.code != -1 && error.code !in 500..599) throw error
+            null
         }
-        val response = request("$base/contributors?anon=1&per_page=$CONTRIBUTOR_PAGE_SIZE&page=1", force)
-        if (response.contributorListTooLarge()) return loadCommitPaged(base, force, request)
+        val oversized = response?.contributorListTooLarge() == true
+        if (oversized || response == null || response.code == 202 || response.code in 500..599) {
+            if (response?.pauseRequests == true) {
+                Api.ensureOk(response)
+                throw ApiException(202, tr("GitHub 正在生成贡献者列表，请稍后重试"))
+            }
+            return loadCommitPaged(base, force, request).copy(oversized = oversized)
+        }
         val first = contributorPage(response)
-        val paging = if (first.hasNext) tr("贡献者很多，已按累计提交排名分页加载；向下滚动可加载更多，搜索时会继续检索其余贡献者。") else null
+        val exact = first.records.size.takeIf { !first.hasNext && it < CONTRIBUTOR_PAGE_SIZE }
+        val pages = response.links?.let { lastPage.find(it)?.groupValues?.get(1)?.toIntOrNull() }
         return ContributionSnapshot(
             first.records, ContributionSource.ContributorList,
-            if (first.records.isEmpty() && status == ContributionStatus.Ready) ContributionStatus.Empty else status,
-            listOfNotNull(message, paging).joinToString("\n").ifBlank { null },
+            if (first.records.isEmpty()) ContributionStatus.Empty else ContributionStatus.Ready,
             truncated = first.hasNext, nextPage = if (first.hasNext) 2 else null,
+            totalAuthors = exact, weeklyEligible = !first.hasNext || pages == 2,
+            rateLimited = response.pauseRequests,
         )
     }
 
-    /** 周统计（含增删行数）。GitHub 仍在计算时最多等待约 7 秒；结果的状态决定调用方是否退回累计列表。 */
-    private suspend fun loadWeeklyStatistics(
-        base: String,
-        force: Boolean,
-        request: suspend (String, Boolean) -> Resp,
-        pause: suspend (Long) -> Unit,
-    ): ContributionSnapshot {
-        for (attempt in 0 until 4) {
-            val response = request("$base/stats/contributors", force || attempt > 0)
-            when (response.code) {
-                200 -> {
-                    val records = withContext(Dispatchers.Default) {
-                        Api.json.decodeFromString(ListSerializer(ContributionRecord.serializer()), response.body)
-                    }
-                    return ContributionSnapshot(records, ContributionSource.Statistics,
-                        if (records.isEmpty()) ContributionStatus.Empty else ContributionStatus.Ready)
-                }
-                204 -> return ContributionSnapshot(source = ContributionSource.Statistics, status = ContributionStatus.Empty)
-                202 -> if (attempt < 3) {
-                    val retryAfter = response.headers["Retry-After"]?.toLongOrNull()?.coerceIn(1L, 8L)
-                    pause((retryAfter ?: (1L shl attempt)) * 1000L)
-                }
-                else -> {
-                    // 认证与限流失败不再尝试其他接口
-                    if (response.code in listOf(401, 403, 429)) Api.ensureOk(response)
-                    return ContributionSnapshot(source = ContributionSource.Statistics, status = ContributionStatus.Unavailable,
-                        message = trf("周统计暂不可用 ({0})", response.code))
-                }
-            }
+    internal suspend fun firstPage(owner: String, name: String, force: Boolean): ContributionSnapshot {
+        val recent = BrowseCache.slot<ContributionSnapshot>(repoGroup(owner, name), "contributor-recent-v1", 120_000L)
+        val version = recent?.version()
+        val large = oversizedContributors(owner, name)
+        if (large && !force && recent != null) {
+            val cached = recent.peek() ?: recent.takeIf { it.mayHaveSnapshot() }?.read()
+            if (cached != null && !recent.stale(cached)) return cached.data
         }
-        return ContributionSnapshot(source = ContributionSource.Statistics, status = ContributionStatus.Pending,
-            message = tr("GitHub 仍在生成周统计，请稍后刷新"))
+        val result = load(owner, name, force, request = { path, refresh ->
+            if (recent?.current() == false) throw CancellationException("Session changed")
+            if ("/contributors?" in path) contributorRequest(owner, name, path, refresh)
+            else Api.call("GET", path, force = refresh)
+        }, knownLarge = large)
+        if (result.status == ContributionStatus.Unavailable && recent != null && recent.current()) {
+            val cached = recent.peek() ?: recent.takeIf { it.mayHaveSnapshot() }?.read()
+            if (cached != null && cached.data.records.isNotEmpty()) throw ApiException(503, result.message ?: tr("贡献者暂不可用"))
+        }
+        if (result.oversized && result.commitPaged && version != null) recent.save(result, version)
+        return result
+    }
+
+    internal suspend fun currentPreview(owner: String, name: String, force: Boolean): ContributionSnapshot {
+        if (!oversizedContributors(owner, name)) {
+            val preview = try {
+                withTimeoutOrNull(5_000) {
+                    preview(owner, name, force) { path, refresh ->
+                        val response = contributorRequest(owner, name, path, refresh)
+                        if (response.code in 500..599 && response.pauseRequests) {
+                            throw ApiException(429, tr("API 调用次数已达上限，请稍后再试"))
+                        }
+                        response
+                    }
+                }
+            } catch (e: ApiException) {
+                if (e.code !in 500..599 && e.code != -1) throw e
+                null
+            }
+            if (preview?.rateLimited == true) return preview
+            if (preview == null || preview.status == ContributionStatus.Pending) {
+                return loadCommitPaged("/repos/$owner/$name", force) { path, refresh ->
+                    Api.call("GET", path, force = refresh)
+                }.previewRows()
+            }
+            if (preview.status != ContributionStatus.Unavailable) return preview
+        }
+        val slot = rankingSlot(owner, name, compact = true)
+        val ranking = slot?.peek() ?: slot?.takeIf { it.mayHaveSnapshot() }?.read()
+        if (!force && ranking != null && slot != null && !slot.stale(ranking)) return ranking.data.previewRows()
+        return firstPage(owner, name, force).previewRows()
     }
 
     /** 这些错误不再降级：鉴权失效或限流时换数据源也一样失败。 */
-    private val NO_FALLBACK_CODES = setOf(401, 403, 429, -1)
+    private val NO_FALLBACK_CODES = setOf(401, 403, 404, 429)
 
     @Serializable
     private data class CommitRow(val sha: String? = null, val author: User? = null, val commit: CommitDetails? = null) {
@@ -527,9 +549,8 @@ object ContributionStats {
     private data class CommitIdentity(val name: String? = null, val email: String? = null, val date: String? = null)
 
     /**
-     * 超大仓库（/contributors 返回 403 too large）：GitHub 不提供任何完整名单，统计接口又常常 504 或要读 28 MB。
-     * 这里从默认分支最近的提交读起，凑够 [AUTHORS_PER_STEP]（30）位作者就停（最多读 [MAX_COMMIT_PAGES_PER_STEP] 页）；
-     * 之后每一批也只在界面滚到底时才请求，所以第一次打开不会卡住，也不会一次拿完整个历史。
+     * 贡献者列表暂不可用时，从默认分支的最近提交按作者汇总。
+     * 首屏只读一页，后续按固定的分支头继续读取，作者集中时也不必等多页。
      */
     private suspend fun loadCommitPaged(
         base: String,
@@ -537,7 +558,7 @@ object ContributionStats {
         request: suspend (String, Boolean) -> Resp,
     ): ContributionSnapshot {
         val first = try {
-            fetchCommitAuthorPage(base, 1, force, request)
+            fetchCommitAuthorPage(base, 1, force, request, maxPages = 1)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: ApiException) {
@@ -550,12 +571,12 @@ object ContributionStats {
             return ContributionSnapshot(source = ContributionSource.ContributorList,
                 status = if (first.hasNext) ContributionStatus.Ready else ContributionStatus.Empty,
                 message = tr("最近提交里没有关联 GitHub 账号的作者。"),
-                truncated = first.hasNext, nextPage = next, commitPaged = true, commitRef = first.commitRef)
+                truncated = first.hasNext, nextPage = next, commitPaged = true, commitRef = first.commitRef, rateLimited = first.rateLimited)
         }
         return ContributionSnapshot(
             first.records, ContributionSource.ContributorList, ContributionStatus.Ready,
-            tr("仓库过大，GitHub 不提供完整名单，按最近的提交列出。"),
-            truncated = first.hasNext, nextPage = next, commitPaged = true, commitRef = first.commitRef,
+            null,
+            truncated = first.hasNext, nextPage = next, commitPaged = true, commitRef = first.commitRef, rateLimited = first.rateLimited,
         )
     }
 
@@ -576,6 +597,7 @@ object ContributionStats {
         request: suspend (String, Boolean) -> Resp,
         known: Set<String> = emptySet(),
         commitRef: String? = null,
+        maxPages: Int = MAX_COMMIT_PAGES_PER_STEP,
     ): ContributorPage {
         val counts = LinkedHashMap<String, Pair<User, Long>>()
         val seen = HashSet<String>()
@@ -583,8 +605,9 @@ object ContributionStats {
         var newAuthors = 0
         var read = 0
         var hasNext = true
+        var limited = false
         // 一批凑够 AUTHORS_PER_STEP 位新作者就停；提交集中在少数人时多读几页，但有上限
-        while (hasNext && read < MAX_COMMIT_PAGES_PER_STEP) {
+        while (hasNext && read < maxPages) {
             currentCoroutineContext().ensureActive()
             val branch = reference?.let { "&sha=${Api.q(it)}" }.orEmpty()
             val response = try {
@@ -617,12 +640,13 @@ object ContributionStats {
                 counts[key] = (previous?.first ?: author) to ((previous?.second ?: 0L) + 1L)
             }
             hasNext = hasNextContributorPage(response.links, rows.size, COMMIT_AUTHOR_PAGE_SIZE)
-            if (newAuthors >= AUTHORS_PER_STEP || response.headers["X-RateLimit-Remaining"] == "0") break
+            limited = response.pauseRequests
+            if (newAuthors >= AUTHORS_PER_STEP || limited) break
         }
         // 保持提交出现的先后顺序（最近活跃的在前），不按次数重排，列表只会往后追加
         return ContributorPage(
             counts.values.map { (user, count) -> ContributionRecord(author = user, total = count) },
-            hasNext = hasNext, pagesRead = read.coerceAtLeast(1), commitRef = reference,
+            hasNext = hasNext, pagesRead = read.coerceAtLeast(1), commitRef = reference, rateLimited = limited,
         )
     }
 
@@ -652,7 +676,7 @@ object ContributionStats {
         Api.ensureOk(response)
         if (response.code != 200) throw ApiException(response.code, trf("贡献者列表尚未就绪 ({0})", response.code))
         val records = withContext(Dispatchers.Default) { decodeContributors(response.body) }
-        return ContributorPage(records, hasNext = hasNextContributorPage(response.links, records.size))
+        return ContributorPage(records, hasNext = hasNextContributorPage(response.links, records.size), rateLimited = response.pauseRequests)
     }
 
     internal fun contributorCount(response: Resp): Int {
@@ -808,7 +832,14 @@ object ContributionStats {
         items.size
     }
 
-    /** 搜索框找不到已加载的人时使用：只用 per_page=1 的 Link 头算出该作者在默认分支上的提交总数。 */
+    internal suspend fun branchCommitCount(owner: String, name: String, force: Boolean): Long {
+        val response = Api.call("GET", "/repos/$owner/$name/commits?per_page=1&page=1", force = force)
+        if (response.code == 204) return 0L
+        Api.ensureOk(response)
+        return countFromFirstPage(response) ?: throw IllegalStateException(tr("GitHub 未提供提交总数"))
+    }
+
+    /** 只有 GitHub 给出明确末页或唯一一页时才返回精确计数。 */
     suspend fun authorCommits(
         owner: String,
         name: String,
@@ -820,9 +851,38 @@ object ContributionStats {
         if (response.code == 204) return 0L
         Api.ensureOk(response)
         if (response.code != 200) throw ApiException(response.code, trf("提交记录尚未就绪 ({0})", response.code))
-        return countFromFirstPage(response)
-            ?: throw IllegalStateException(tr("GitHub 没有提供该作者在这个仓库的提交总数"))
+        countFromFirstPage(response)?.let { return it }
+        if (hasNextContributorPage(response.links, 1) && !lastRelation.containsMatchIn(response.links.orEmpty()) &&
+            !response.pauseRequests) throw MissingLastPage()
+        throw IllegalStateException(tr("GitHub 没有提供该作者在这个仓库的提交总数"))
     }
+
+    internal suspend fun lookupAuthor(
+        owner: String, name: String, login: String, force: Boolean,
+        request: suspend (String, Boolean) -> Resp = { path, refresh -> Api.call("GET", path, force = refresh) },
+    ): AuthorCount {
+        require(Regex("[A-Za-z0-9-]{1,39}").matches(login))
+        val generation = Session.generation
+        val base = Api.BASE
+        val count = try {
+            authorCommits(owner, name, login, force, request)
+        } catch (_: MissingLastPage) {
+            null
+        }
+        if (count != null) return AuthorCount(count)
+        if (generation != Session.generation || base != Api.BASE) throw CancellationException("Session changed")
+        val query = Api.q("repo:$owner/$name author:$login")
+        val result = request("/search/commits?q=$query&per_page=1", force)
+        Api.ensureOk(result)
+        val root = Api.json.parseToJsonElement(result.body) as? JsonObject
+        val indexed = root.long("total_count")
+        if (result.code != 200 || root?.bool("incomplete_results") != false || indexed == null || indexed <= 0) {
+            throw IllegalStateException(tr("GitHub 没有提供该作者在这个仓库的提交总数"))
+        }
+        return AuthorCount(indexed, indexed = true)
+    }
+
+    private class MissingLastPage : IllegalStateException(tr("GitHub 没有提供该作者在这个仓库的提交总数"))
 
     internal fun weekStart(day: LocalDate): LocalDate = day.minusDays((day.dayOfWeek.value % 7).toLong())
 

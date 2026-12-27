@@ -9,6 +9,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.FloatingActionButtonDefaults
@@ -36,6 +37,7 @@ import kotlinx.coroutines.launch
 /** 页面里当前的主滚动列表，「回到顶部」按钮读取它的位置。 */
 class ScrollTopTarget {
     var list: LazyListState? by mutableStateOf(null)
+    internal var grid: LazyStaggeredGridState? by mutableStateOf(null)
 }
 
 val LocalScrollTopTarget = compositionLocalOf<ScrollTopTarget?> { null }
@@ -48,6 +50,21 @@ internal suspend fun LazyListState.fastScrollToTop() {
     if (firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset == 0) return
     if (firstVisibleItemIndex > 12) scrollToItem(8)
     animateScrollToItem(0)
+}
+
+internal suspend fun LazyStaggeredGridState.fastScrollToTop() {
+    if (!canScrollBackward) return
+    if (firstVisibleItemIndex > 24) scrollToItem(12)
+    animateScrollToItem(0)
+}
+
+@Composable
+internal fun RegisterScrollTop(state: LazyStaggeredGridState) {
+    val target = LocalScrollTopTarget.current ?: return
+    DisposableEffect(target, state) {
+        target.grid = state
+        onDispose { if (target.grid === state) target.grid = null }
+    }
 }
 
 /** 把页面的主列表登记给所在页面的「回到顶部」按钮；离开组合时自动撤销。 */
@@ -67,11 +84,17 @@ fun ScrollToTopButton(target: ScrollTopTarget) {
     if (!com.mobilegh.data.Session.scrollToTopButton) return
     val g = Gh.c
     val state = target.list
-    val scope = key(state) { rememberCoroutineScope() }
-    val away by remember(state) {
+    val grid = target.grid
+    val scope = key(state, grid) { rememberCoroutineScope() }
+    val away by remember(state, grid) {
         derivedStateOf {
-            state != null && (state.firstVisibleItemIndex > 0 ||
-                state.firstVisibleItemScrollOffset >= state.layoutInfo.viewportSize.height.coerceAtLeast(1))
+            when {
+                grid != null -> grid.firstVisibleItemIndex > 0 ||
+                    grid.firstVisibleItemScrollOffset >= grid.layoutInfo.viewportSize.height.coerceAtLeast(1)
+                state != null -> state.firstVisibleItemIndex > 0 ||
+                    state.firstVisibleItemScrollOffset >= state.layoutInfo.viewportSize.height.coerceAtLeast(1)
+                else -> false
+            }
         }
     }
     AnimatedVisibility(
@@ -94,8 +117,8 @@ fun ScrollToTopButton(target: ScrollTopTarget) {
         SmallFloatingActionButton(
             onClick = {
                 scope.launch {
-                    if (state == null || target.list !== state) return@launch
-                    state.fastScrollToTop()
+                    if (grid != null && target.grid === grid) grid.fastScrollToTop()
+                    else if (state != null && target.list === state) state.fastScrollToTop()
                 }
             },
             containerColor = g.canvas,

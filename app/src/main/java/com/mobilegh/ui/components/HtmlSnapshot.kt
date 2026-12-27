@@ -62,7 +62,7 @@ internal fun WebView.captureSnapshot(key: String) {
 }
 
 /** 抽样检查整张图是否只有一种颜色（空白页）。 */
-private fun Bitmap.isUniform(): Boolean {
+internal fun Bitmap.isUniform(): Boolean {
     val first = getPixel(0, 0)
     for (i in 1..16) {
         val x = (width * i / 17).coerceIn(0, width - 1)

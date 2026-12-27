@@ -9,7 +9,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsOff
@@ -36,6 +38,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -262,6 +265,55 @@ class BrowseLoadingOrderTest {
         }
     }
 
+    @Test fun homeRequestsStatusOnlyAfterOpeningProfile() {
+        LoopbackApi { _, path, body ->
+            when {
+                path == "/graphql" && "ViewerStatus" in body ->
+                    200 to """{"data":{"viewer":{"status":{"message":"Reading today"}}}}"""
+                path == "/user" -> 200 to """{"login":"$fixtureLogin"}"""
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+            }
+            mount { HomeScreen() }
+            compose.waitUntil(8000) { "GET /user" in server.requests }
+            compose.waitForIdle()
+            assertTrue(server.requestBodies.none { "ViewerStatus" in it })
+            compose.onNodeWithTag("home_avatar_btn").performClick()
+            compose.waitUntil(8000) { compose.onNodeWithText("Reading today").isDisplayed() }
+            assertEquals(1, server.requestBodies.count { "ViewerStatus" in it })
+        }
+    }
+
+    @Test fun feedReusesRepositoryMetadataAfterMemoryIsDropped() {
+        val root = "/repos/studio/reuse"
+        LoopbackApi { _, path, _ ->
+            if (path == root) 200 to """{"name":"reuse","owner":{"login":"studio"},"description":"Shared description"}"""
+            else 404 to "{}"
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base }
+            val visible = mutableStateOf(true)
+            mount {
+                if (visible.value) {
+                    val description = com.mobilegh.ui.screens.rememberRepoDesc("studio", "reuse")
+                    androidx.compose.material3.Text(description.orEmpty())
+                }
+            }
+            compose.waitUntil(8000) { compose.onNodeWithText("Shared description").isDisplayed() }
+            compose.runOnIdle { visible.value = false }
+            compose.waitForIdle()
+            compose.runOnIdle {
+                com.mobilegh.data.BrowseCache.dropMemory()
+                visible.value = true
+            }
+            compose.waitUntil(8000) { compose.onNodeWithText("Shared description").isDisplayed() }
+            assertEquals(1, server.requests.count { it == "GET $root" })
+        }
+    }
+
     @Test fun homeDisplaysInvitationsWhileTheOtherRequestIsStillPending() {
         val letRepositoryRespond = CountDownLatch(1)
         val letOrganizationRespond = CountDownLatch(1)
@@ -338,6 +390,9 @@ class BrowseLoadingOrderTest {
                     server.requests.any { it.startsWith("GET $repository/pulls?") }
             }
             assertEquals(1, server.requests.count { it.startsWith("GET $repository/pulls?") })
+            if (Session.token == null) {
+                assertFalse(server.requestBodies.any { "hasDiscussionsEnabled" in it || "mergeQueue" in it })
+            }
         }
     }
 
@@ -478,9 +533,9 @@ class BrowseLoadingOrderTest {
                 repository -> 200 to """{"id":7034,"name":"contributor-refresh","owner":{"login":"loading-fixture"}}"""
                 "$repository/readme" -> 200 to "<p>Small README</p>"
                 "$repository/languages" -> 200 to "{}"
-                "$repository/contributors" -> 200 to if ("per_page=3&" in path) {
-                    """[{"id":21,"login":"preview-author","contributions":${contributions.get()}}]"""
-                } else "[]"
+                "$repository/contributors" -> if ("per_page=3&" in path) {
+                    200 to """[{"id":21,"login":"preview-author","contributions":${contributions.get()}}]"""
+                } else 202 to "{}"
                 else -> 200 to "[]"
             }
         }.use { server ->
@@ -497,6 +552,7 @@ class BrowseLoadingOrderTest {
             list.performScrollToIndex(5)
             compose.waitUntil(10_000) { compose.onNodeWithText("32 次累计提交").isDisplayed() }
             compose.onNodeWithText("17 次累计提交").assertDoesNotExist()
+            assertTrue(server.requests.count { "/contributors?anon=1&per_page=3&" in it } >= 2)
         }
     }
 
@@ -823,13 +879,17 @@ class BrowseLoadingOrderTest {
         }
     }
 
-    @Test fun coldDirectoryCentersProgressUntilFileAndCommitAreBothReady() {
+    @Test fun coldDirectoryCentersProgressThenAllowsBrowsingWhileCommitsArePending() {
+        val contents = CountDownLatch(1)
         val release = CountDownLatch(1)
         val root = "/repos/ready/blocked"
         LoopbackApi { _, path, body ->
             when {
                 path == root -> 200 to """{"name":"blocked","owner":{"login":"ready"}}"""
-                path == "$root/contents/" -> 200 to """[{"name":"index.kt","path":"index.kt","sha":"a"}]"""
+                path == "$root/contents/" -> {
+                    check(contents.await(15, TimeUnit.SECONDS))
+                    200 to """[{"name":"index.kt","path":"index.kt","sha":"a"}]"""
+                }
                 path == "/graphql" && "DirectoryCommits" in body -> {
                     check(release.await(15, TimeUnit.SECONDS))
                     200 to """{"data":{"repository":{"object":{"oid":"head","message":"Current head","f1":{"nodes":[{"oid":"a","message":"Added index"}]}}}}}"""
@@ -844,19 +904,26 @@ class BrowseLoadingOrderTest {
             }
             mount { FilesScreen("ready", "blocked", "", null) }
             try {
-                compose.waitUntil(8_000) { "POST /graphql" in server.requests }
+                compose.waitUntil(8_000) { "GET $root/contents/" in server.requests }
                 compose.onNodeWithText("index.kt").assertDoesNotExist()
                 val screen = compose.onRoot().fetchSemanticsNode().boundsInRoot
                 val header = compose.onNodeWithText("ready/blocked").fetchSemanticsNode().boundsInRoot
                 val spinner = compose.onNode(progress).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
                 assertEquals(screen.center.x, spinner.center.x, 2f)
                 assertEquals((screen.bottom + header.bottom) / 2, spinner.center.y, screen.height * 0.035f)
+                contents.countDown()
+                compose.waitUntil(3_000) { compose.onNodeWithText("index.kt").isDisplayed() }
+                compose.onNodeWithText("正在加载提交记录…").assertIsDisplayed()
+                compose.onNodeWithText("暂时无法获取提交信息").assertDoesNotExist()
+                compose.onNodeWithText("index.kt").assertHasClickAction()
                 release.countDown()
-                compose.waitUntil(5_000) { compose.onNodeWithText("index.kt").isDisplayed() }
+                compose.waitUntil(5_000) { compose.onNodeWithText("Added index").isDisplayed() }
+                compose.onNodeWithText("正在加载提交记录…").assertDoesNotExist()
                 compose.onNodeWithText("Current head").assertIsDisplayed()
                 compose.onNodeWithText("Added index").assertIsDisplayed()
                 compose.onNode(progress).assertDoesNotExist()
             } finally {
+                contents.countDown()
                 release.countDown()
             }
         }
@@ -1743,11 +1810,21 @@ class BrowseLoadingOrderTest {
         }.use { server ->
             compose.runOnUiThread { Net.apiProxy = server.base }
             mount { ContributorsScreen("octocat", "design-tools") }
-            compose.waitUntil(15_000) { compose.onNodeWithText("自定义").isDisplayed() }
-            compose.onAllNodesWithText("最近 12 周共提交 154 次", substring = true).onFirst().assertIsDisplayed()
+            compose.waitUntil(15_000) {
+                compose.onAllNodesWithText("最近 12 周共提交 154 次", substring = true).onFirst().isDisplayed()
+            }
+            compose.onNodeWithText("自定义").assertIsDisplayed()
             compose.onNodeWithText("自定义").performClick()
-            compose.onNodeWithContentDescription("开始日期（UTC）").assertIsDisplayed()
+            val start = compose.onNodeWithContentDescription("开始日期（UTC）")
+            start.assertIsDisplayed()
             compose.onNodeWithContentDescription("结束日期（UTC，含当天）").assertIsDisplayed()
+            start.performClick().assertIsFocused()
+            start.performTextReplacement("")
+            start.assertIsFocused()
+            compose.onNodeWithText("请修正日期范围").assertExists()
+            start.performTextInput(firstWeek.toString())
+            compose.waitUntil(8_000) { compose.onNodeWithText("请求日期：$firstWeek", substring = true).isDisplayed() }
+            start.assertIsFocused()
             assertEquals(1, server.requests.count { it.endsWith("/stats/contributors") })
         }
     }
@@ -1875,7 +1952,10 @@ class BrowseLoadingOrderTest {
                 assertContent(1)
                 compose.runOnIdle { nav.pop() }
                 compose.waitForIdle()
-                compose.runOnIdle { nav.push(repository) }
+                compose.runOnIdle {
+                    BrowseCache.expire(repoGroup("cached", "docs"))
+                    nav.push(repository)
+                }
                 compose.waitUntil(5_000) { metadata.get() == 2 && documents.get() == 2 }
                 assertContent(1)
                 compose.onNode(progress).assertDoesNotExist()
@@ -1884,6 +1964,16 @@ class BrowseLoadingOrderTest {
                 compose.runOnIdle { nav.push(Screen.Commits("cached", "docs", null)) }
                 compose.waitForIdle()
                 compose.runOnIdle { nav.pop() }
+                // 立即从子页面返回时复用刚刷新的两份内容。
+                assertContent(2)
+                assertEquals(2, metadata.get())
+                assertEquals(2, documents.get())
+                compose.runOnIdle { nav.pop() }
+                compose.waitForIdle()
+                compose.runOnIdle {
+                    BrowseCache.expire(repoGroup("cached", "docs"))
+                    nav.push(repository)
+                }
                 assertContent(3)
                 assertEquals(3, metadata.get())
                 assertEquals(3, documents.get())

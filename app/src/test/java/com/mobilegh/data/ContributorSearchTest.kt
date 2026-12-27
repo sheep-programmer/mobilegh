@@ -82,6 +82,23 @@ class ContributorSearchTest {
         assertNull(last.beginPage())
     }
 
+    @Test fun quotaStopsTheScanAfterKeepingTheLastSuccessfulPage() = runBlocking {
+        var calls = 0
+        val pager = ContributorPager(this, ContributorListState(nextPage = 2), { number ->
+            calls++
+            ContributorPage(listOf(rec("user$number")), hasNext = number == 2, rateLimited = number == 2)
+        }, pauseMillis = 0L)
+        pager.setQuery("user")
+        val paused = withTimeout(5000) { pager.state.first { it.scanPhase == ContributorScanPhase.Failed } }
+        assertEquals(1, calls)
+        assertEquals("user2", paused.records.single().author?.login)
+        assertEquals(3, paused.nextPage)
+        pager.resume()
+        withTimeout(5000) { pager.state.first { it.scanPhase == ContributorScanPhase.Complete } }
+        assertEquals(2, calls)
+        pager.close()
+    }
+
     @Test fun recentAuthorMergesKeepFirstAppearanceAndDistinguishUnlinkedPeople() {
         val anonymous = ContributionRecord(User(name = "same", email = "first@example.org"), 2)
         val unknown = ContributionRecord(User(name = "same"), 3)

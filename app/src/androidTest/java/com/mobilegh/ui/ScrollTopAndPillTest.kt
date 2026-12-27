@@ -84,8 +84,9 @@ class ScrollTopAndPillTest {
 
     @Composable
     private fun LongPage() {
-        val nav = Navigator()
-        CompositionLocalProvider(LocalNav provides nav) {
+        val nav = androidx.compose.runtime.remember { Navigator() }
+        androidx.compose.runtime.DisposableEffect(nav) { onDispose { nav.dispose() } }
+        CompositionLocalProvider(LocalNav provides nav, com.mobilegh.nav.LocalEntry provides nav.root) {
             MobileGhTheme {
                 Page("测试长页", back = false) { pad ->
                     val state = rememberLazyListState()

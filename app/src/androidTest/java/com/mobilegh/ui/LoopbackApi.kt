@@ -59,7 +59,8 @@ internal class LoopbackApi private constructor(
                         synchronized(requestLog) { requestLog += "${parts[0]} ${parts[1]}" }
                         synchronized(requestBodyLog) { requestBodyLog += "${parts[0]} ${parts[1]} $body" }
                         val (code, mime, bytes) = handler.respond(parts[0], parts[1], body)
-                        it.getOutputStream().apply {
+                        // Coalesce the headers and small body into a single write when navigation cancels pending reads.
+                        it.getOutputStream().buffered().apply {
                             write("HTTP/1.1 $code Test\r\nContent-Type: $mime\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
                             write(bytes)
                             flush()

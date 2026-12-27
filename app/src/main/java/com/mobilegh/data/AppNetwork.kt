@@ -55,7 +55,7 @@ data class NetworkProxy(val mode: ProxyMode = ProxyMode.System, val host: String
 
 /** 只改变传输线路，不改请求域名，不继承 API 的 Token 拦截器或内容镜像设置。 */
 object AppNetwork {
-    private lateinit var context: Context
+    private lateinit var context: android.app.Application
     @Volatile private var current = NetworkProxy()
     var config by mutableStateOf(current)
         private set
@@ -70,8 +70,8 @@ object AppNetwork {
 
     val description: String get() = if (config.mode == ProxyMode.System) tr("跟随系统代理 / VPN") else "${config.mode.label} (${config.host}:${config.port})"
 
-    fun init(context: Context) {
-        this.context = context.applicationContext
+    fun init(context: android.app.Application) {
+        this.context = context
         val prefs = context.getSharedPreferences("network_transport", Context.MODE_PRIVATE)
         val stored = NetworkProxy(
             ProxyMode.entries.firstOrNull { it.name == prefs.getString("mode", null) } ?: ProxyMode.System,

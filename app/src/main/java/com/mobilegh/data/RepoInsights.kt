@@ -26,22 +26,15 @@ internal object RepoInsights {
         throw ApiException(202, tr("GitHub 正在计算统计数据，请稍后下拉刷新"))
     }
 
-    suspend fun contributors(
-        owner: String,
-        name: String,
-        force: Boolean,
-        request: suspend (String, Boolean) -> Resp = { path, refresh -> Api.call("GET", path, force = refresh) },
-    ): List<User> {
-        val path = "/repos/$owner/$name/contributors?per_page=10&page=1"
-        val response = request(path, force)
-        if (response.contributorListTooLarge()) {
-            throw ApiException(response.code, tr("仓库过大，GitHub 不提供贡献者列表；点「详细统计」可按最近的提交逐页查看。"), ApiException.Kind.Notice)
+    suspend fun contributors(owner: String, name: String, force: Boolean): ContributionSnapshot {
+        val ranking = rankingSlot(owner, name, compact = true)
+        val saved = ranking?.peek() ?: ranking?.takeIf { it.mayHaveSnapshot() }?.read()
+        if (saved != null && ranking != null && !ranking.stale(saved)) {
+            return saved.data.copy(records = saved.data.records.take(10).map { it.copy(weeks = emptyList()) })
         }
-        return when (response.code) {
-            202 -> throw ApiException(202, tr("GitHub 正在生成贡献者列表，请稍后重试"))
-            204 -> emptyList()
-            else -> Api.decodeJson<List<User>>(path, Api.ensureOk(response).body).take(10)
-        }
+        val page = ContributionStats.firstPage(owner, name, force)
+        if (page.status == ContributionStatus.Unavailable) throw ApiException(503, page.message ?: tr("贡献者暂不可用"))
+        return page.copy(records = page.records.take(10), nextPage = null)
     }
 
     fun trafficDate(timestamp: String): String = try {
@@ -68,6 +61,10 @@ internal object RepoInsights {
             val response = Api.call("GET", path, force = force || attempt > 0)
             if (response.code == 202) return@repeat
             if (response.code == 204) return empty()
+            if (response.code == 422 && path.endsWith("/stats/code_frequency") &&
+                response.body.contains("10000 commits", ignoreCase = true)) {
+                throw ApiException(422, tr("GitHub 不提供万次提交以上仓库的增删行数，可查看上方的提交活跃度。"), ApiException.Kind.Notice)
+            }
             return decode(Api.ensureOk(response).body)
         }
         throw ApiException(202, tr("GitHub 正在计算统计数据，请稍后下拉刷新"))

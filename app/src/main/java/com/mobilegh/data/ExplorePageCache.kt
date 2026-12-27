@@ -21,23 +21,23 @@ internal class ExplorePageCache(private val file: File) {
     }
 
     @Serializable
-    private data class Stored(val query: String, val at: Long, val result: SearchResult<Repo>)
+    private data class Stored(val query: String, val at: Long, val result: SearchResult<Repo>, val seed: Int? = null)
 
-    data class Page(val result: SearchResult<Repo>, val stale: Boolean)
+    data class Page(val result: SearchResult<Repo>, val stale: Boolean, val seed: Int?)
 
     fun read(query: String, now: Long = System.currentTimeMillis()): Page? {
         val stored = file.readSnapshot<Stored>(MAX_CACHE_BYTES) ?: return null
         val age = now - stored.at
         if (stored.query != query || age !in 0..MAX_AGE_MS) return null
-        return Page(stored.result, stale = age > FRESH_MS)
+        return Page(stored.result, stale = age > FRESH_MS, seed = stored.seed)
     }
 
-    fun writeAfterCommit(query: String, result: SearchResult<Repo>, isCurrent: () -> Boolean) {
+    fun writeAfterCommit(query: String, result: SearchResult<Repo>, seed: Int, isCurrent: () -> Boolean) {
         val now = System.currentTimeMillis()
         // Post back to Main so the pager can finish publishing this page before the write starts.
         writerScope.launch {
             writeLock.withLock {
-                withContext(Dispatchers.IO) { write(query, result, now, isCurrent) }
+                withContext(Dispatchers.IO) { write(query, result, now, seed, isCurrent) }
             }
         }
     }
@@ -46,11 +46,12 @@ internal class ExplorePageCache(private val file: File) {
         query: String,
         result: SearchResult<Repo>,
         now: Long = System.currentTimeMillis(),
+        seed: Int? = null,
         isCurrent: () -> Boolean = { true },
     ) {
         if (result.incompleteResults || !isCurrent()) return
         val publicRepos = result.items.filterNot { it.isPrivate }.map { it.copy(permissions = null, parent = null) }
         if (publicRepos.isEmpty()) return
-        file.writeSnapshot(Stored(query, now, result.copy(items = publicRepos)), MAX_CACHE_BYTES, isCurrent)
+        file.writeSnapshot(Stored(query, now, result.copy(items = publicRepos), seed), MAX_CACHE_BYTES, isCurrent)
     }
 }

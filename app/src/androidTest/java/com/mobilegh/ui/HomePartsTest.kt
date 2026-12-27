@@ -342,8 +342,13 @@ class HomePartsTest {
         val outDir = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
         File(outDir, "explore_screen.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
         compose.onNodeWithText("探索").assertIsDisplayed()
-        compose.onNodeWithText("热门仓库").assertIsDisplayed()
-        compose.onNodeWithText("精选列表").assertIsDisplayed()
+        if (Session.exploreWaterfall) {
+            compose.onNodeWithTag("explore-waterfall").assertIsDisplayed()
+            compose.onNodeWithText("推荐").assertIsSelected()
+        } else {
+            compose.onNodeWithText("热门仓库").assertIsDisplayed()
+            compose.onNodeWithText("精选列表").assertIsDisplayed()
+        }
         compose.onNodeWithText("搜索仓库、用户、Issue、PR 或代码").assertDoesNotExist()
     }
 

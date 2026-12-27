@@ -18,6 +18,43 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LoadTest {
+    @Test fun deferredLoaderStartsOnlyOnceAcrossRepeatedAppearances() = runBlocking {
+        val requests = AtomicInteger()
+        val loader = Loader(this) { requests.incrementAndGet() }
+        assertFalse(loader.started)
+        repeat(3) { loader.startIfNeeded() }
+        withTimeout(5000) { while (loader.loading) yield() }
+        loader.startIfNeeded()
+        assertEquals(1, requests.get())
+        assertEquals(1, loader.data)
+    }
+
+    @Test fun diskValueRemainsVisibleThroughNetworkFailure() = runBlocking {
+        val release = CompletableDeferred<Unit>()
+        val loader = Loader<String>(this) { release.await(); error("offline") }
+        loader.loadInitial { "cached" }
+        assertEquals("cached", loader.data)
+        assertTrue(loader.silentRefreshing)
+        release.complete(Unit)
+        withTimeout(5000) { while (loader.silentRefreshing) yield() }
+        assertEquals("cached", loader.data)
+        assertNull(loader.error)
+    }
+
+    @Test fun acceptingLocalChangeCancelsPendingDiskAndNetworkRead() = runBlocking {
+        val disk = CompletableDeferred<String>()
+        val requests = AtomicInteger()
+        val loader = Loader(this) { requests.incrementAndGet(); "network" }
+        loader.loadInitial { disk.await() }
+        assertTrue(loader.loading)
+        loader.accept("new")
+        disk.complete("old")
+        yield()
+        assertEquals("new", loader.data)
+        assertFalse(loader.loading)
+        assertEquals(0, requests.get())
+    }
+
     @Test fun cancellingBeforeDispatchClearsLoaderSpinner() = runBlocking {
         val owner = Job()
         val loader = Loader(CoroutineScope(coroutineContext + owner)) { "unused" }

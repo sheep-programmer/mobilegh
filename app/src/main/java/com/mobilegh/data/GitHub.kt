@@ -525,7 +525,6 @@ object GitHub {
     suspend fun tags(o: String, n: String, page: Int, force: Boolean, headers: Map<String, String> = emptyMap()) =
         Api.get<List<Tag>>("${r(o, n)}/tags?per_page=100&page=$page", force, headers = headers)
     suspend fun languages(o: String, n: String, force: Boolean = false) = Api.get<Map<String, Long>>("${r(o, n)}/languages", force)
-    suspend fun contributors(o: String, n: String, page: Int, force: Boolean) = Api.get<List<User>>("${r(o, n)}/contributors?per_page=$PER&page=$page", force)
     internal suspend fun stargazers(owner: String, name: String, page: Int, force: Boolean): StargazerPage {
         val users = try {
             Api.get<List<User>>("${r(owner, name)}/stargazers?per_page=$PER&page=$page", force)
@@ -664,9 +663,12 @@ object GitHub {
     suspend fun releaseCount(o: String, n: String, force: Boolean = false): Int =
         countList("${r(o, n)}/releases?per_page=1&page=1", force)
 
-    /** 贡献者数（含匿名贡献者，与网页 Contributors 计数一致）。 */
-    suspend fun contributorCount(o: String, n: String, force: Boolean = false): Int =
-        ContributionStats.contributorCount(Api.call("GET", "${r(o, n)}/contributors?anon=1&per_page=1&page=1", force = force))
+    /** 仅在名单可枚举时返回精确人数，含匿名贡献者。 */
+    internal suspend fun contributorHeader(o: String, n: String, force: Boolean = false): ContributionSnapshot? {
+        if (oversizedContributors(o, n)) return null
+        val response = contributorRequest(o, n, "${r(o, n)}/contributors?anon=1&per_page=1&page=1", force)
+        return if (response.contributorListTooLarge()) null else ContributionStats.contributorHeader(response)
+    }
 
     /** 讨论功能是否开启及开放中的讨论数。未开启讨论或未授权时返回 false 与 0。 */
     suspend fun discussionInfo(o: String, n: String, force: Boolean = false): Pair<Boolean, Int> {

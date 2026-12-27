@@ -189,7 +189,8 @@ private const val REPO_STAR_CHANGE = "repo-star"
 
 internal data class LoadedReadme(val source: ReadmeBody) {
     val html get() = source.html
-    val headings = readmeHeadings(html)
+    // 探索卡片只需要摘要和封面，不为每一篇 README 扫描全文目录。
+    val headings by lazy { readmeHeadings(html) }
     val path = readmePath(html)
 }
 
@@ -298,15 +299,25 @@ fun RepoScreen(owner: String, name: String) {
             detailsReady.complete(Unit)
         }
     }
-    val mergeQueue = rememberBrowseLoader("merge-queue", group, "merge-queue") { detailsReady.await(); MergeQueues.load(owner, name) }
+    val signedIn = entry.sameAccount()
+    val mergeQueue = if (signedIn) rememberBrowseLoader("merge-queue", group) {
+        detailsReady.await()
+        MergeQueues.load(owner, name)
+    } else null
     val langs = rememberBrowseLoader("langs", group) { detailsReady.await(); GitHub.languages(owner, name, it) }
     val openPulls = rememberBrowseLoader("open-pulls", repoGroup(owner, name, RepoWrite.ISSUES), verifyCached = true) {
         detailsReady.await(); GitHub.openPullCount(owner, name, it)
     }
     // 发布、讨论、贡献者的计数，显示在对应入口的角标上（0 不显示）
     val releaseCount = rememberBrowseLoader("release-count", group) { detailsReady.await(); GitHub.releaseCount(owner, name, it) }
-    val discussionInfo = rememberBrowseLoader("discussion-info", repoGroup(owner, name, RepoWrite.DISCUSSIONS)) { detailsReady.await(); GitHub.discussionInfo(owner, name, it) }
-    val contributorCount = rememberBrowseLoader("contributor-count", group, verifyCached = true) { detailsReady.await(); GitHub.contributorCount(owner, name, it) }
+    val discussionInfo = if (signedIn) rememberBrowseLoader("discussion-info", repoGroup(owner, name, RepoWrite.DISCUSSIONS)) {
+        detailsReady.await()
+        GitHub.discussionInfo(owner, name, it)
+    } else null
+    val contributorHeader = rememberBrowseLoader("contributor-header-v1", group, verifyCached = true) {
+        detailsReady.await()
+        GitHub.contributorHeader(owner, name, it)
+    }
     val deployments = if (r != null) rememberBrowseLoader("deployments:${r.hasPages}", group, verifyCached = true) {
         detailsReady.await()
         GitHub.hasDeployments(owner, name, r.hasPages, it)
@@ -319,26 +330,26 @@ fun RepoScreen(owner: String, name: String) {
             !contributorPreview.loading && !contributorPreview.silentRefreshing) contributorPreview.refresh()
         previousPush[0] = pushedAt
     }
-    val starStatus = rememberBrowseLoader("star-status", repoGroup(owner, name, RepoWrite.STARS)) { detailsReady.await(); entry.guarded { GitHub.isStarred(owner, name) } }
+    val starStatus = rememberBrowseLoader("star-status", repoGroup(owner, name, RepoWrite.STARS), deferred = !signedIn) { detailsReady.await(); entry.guarded { GitHub.isStarred(owner, name) } }
     val starBusyState = retain("star-busy") { mutableStateOf(false) }
     var starBusy by starBusyState
-    val watching = rememberBrowseLoader("watch-status", group) { detailsReady.await(); entry.guarded { SubscriptionSettings.current(owner, name) } }
+    val watching = rememberBrowseLoader("watch-status", group, deferred = !signedIn) { detailsReady.await(); entry.guarded { SubscriptionSettings.current(owner, name) } }
     fun refreshPage(fromPull: Boolean = false) {
         requestedImageRefresh = readme.successVersion + 1
         if (!starBusy) {
             repo.refresh(fromPull)
-            starStatus.refreshSilently()
+            if (signedIn) starStatus.refreshSilently()
         }
         readme.refresh(fromPull)
         directory?.refresh()
         langs.refresh()
-        watching.refreshSilently()
+        if (signedIn) watching.refreshSilently()
         openPulls.refresh()
         releaseCount.refresh()
-        discussionInfo.refresh()
-        contributorCount.refresh()
+        discussionInfo?.refresh()
+        contributorHeader.refresh()
         deployments?.refresh()
-        contributorPreview.refresh()
+        if (contributorPreview.started) contributorPreview.refresh()
     }
     fun canRefreshRepo() = nav.top === entry && !starBusy && !repo.loading && !repo.silentRefreshing
 
@@ -353,13 +364,13 @@ fun RepoScreen(owner: String, name: String) {
         readme.refreshSilently()
         directory?.refresh()
         releaseCount.refreshSilently()
-        contributorCount.refreshSilently()
+        contributorHeader.refreshSilently()
         if (contributorPreview.data != null || contributorPreview.loading) contributorPreview.refresh()
         openPulls.refreshSilently()
-        discussionInfo.refreshSilently()
+        discussionInfo?.refreshSilently()
     }
     OnRepoChanged(owner, name, RepoWrite.DISCUSSIONS, canRefresh = ::canRefreshRepo) {
-        discussionInfo.refreshSilently()
+        discussionInfo?.refreshSilently()
     }
     val ownStarWrite = retain("repo-own-star-write") { intArrayOf(0) }
     OnRepoChanged(owner, name, REPO_STAR_CHANGE, canRefresh = {
@@ -367,7 +378,7 @@ fun RepoScreen(owner: String, name: String) {
     }) {
         if (RepoChanges.version(owner, name, REPO_STAR_CHANGE) != ownStarWrite[0]) {
             repo.refreshSilently()
-            starStatus.refreshSilently()
+            if (signedIn) starStatus.refreshSilently()
         }
     }
 
@@ -441,7 +452,10 @@ fun RepoScreen(owner: String, name: String) {
         }
     }
     val loadedReadme = readme.data ?: preview?.takeIf { needsPreview }
-    val headings = loadedReadme?.headings.orEmpty()
+    var headings by remember(loadedReadme) { mutableStateOf(emptyList<ReadmeHeading>()) }
+    LaunchedEffect(loadedReadme) {
+        if (loadedReadme != null) headings = withContext(Dispatchers.Default) { loadedReadme.headings }
+    }
     var zipInfo by remember { mutableStateOf<FileInfo?>(null) }
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -677,26 +691,30 @@ fun RepoScreen(owner: String, name: String) {
                     HomeShortcuts(buildList {
                         // GitHub's repository count includes PRs. Reuse both results already loaded on this page.
                         val issueCount = openPulls.data?.let { (r.openIssuesCount - it).coerceAtLeast(0) }
-                        val visible = RepoShortcutVisibility(r, Session.token != null, discussionInfo.data, Session.grantedScopes)
+                        val visible = RepoShortcutVisibility(r, Session.token != null, discussionInfo?.data, Session.grantedScopes)
                         if (visible.issues) add(HomeShortcut(
                             R.drawable.oc_issue_opened, "Issues", g.success, { nav.push(Screen.Issues(owner, name, false)) },
                             id = "Issues", count = issueCount,
                         ))
                         add(HomeShortcut(R.drawable.oc_git_pull_request, "Pull Requests", g.accent, { nav.push(Screen.Issues(owner, name, true)) }, id = "Pulls", count = openPulls.data))
-                        if (mergeQueue.data?.enabled == true) add(HomeShortcut(
+                        if (mergeQueue?.data?.enabled == true) add(HomeShortcut(
                             R.drawable.oc_git_merge, tr("合并队列"), g.accent, { nav.push(Screen.MergeQueue(owner, name)) }, id = "MergeQueue",
                             count = mergeQueue.data?.entries?.size?.takeIf { it > 0 },
                         ))
                         if (visible.discussions) add(HomeShortcut(
                             R.drawable.oc_comment_discussion, tr("讨论"), g.done, { nav.push(Screen.Discussions(owner, name)) },
-                            count = discussionInfo.data?.second?.takeIf { it > 0 },
+                            count = discussionInfo?.data?.second?.takeIf { it > 0 },
                         ))
                         add(HomeShortcut(R.drawable.oc_play, "Actions", g.fgMuted, { nav.push(Screen.Actions(owner, name)) }))
                         if (visible.projects) add(HomeShortcut(R.drawable.oc_table, tr("项目"), g.success, { nav.push(Screen.Projects(ProjectOwnerKind.Repo, owner, name)) }))
                         if (visible.packages) add(HomeShortcut(R.drawable.oc_package, tr("软件包"), g.accent, { nav.push(Screen.Packages(ProjectOwnerKind.Repo, owner, name)) }))
                         if (visible.wiki) add(HomeShortcut(R.drawable.oc_book, "Wiki", g.sponsors, { nav.push(Screen.Wiki(owner, name)) }))
                         add(HomeShortcut(R.drawable.oc_tag, "Releases", g.success, { nav.push(Screen.Releases(owner, name)) }, count = releaseCount.data?.takeIf { it > 0 }))
-                        add(HomeShortcut(R.drawable.oc_people, tr("贡献者"), g.severe, { nav.push(Screen.Contributors(owner, name)) }, count = contributorCount.data?.takeIf { it > 0 }))
+                        add(HomeShortcut(
+                            R.drawable.oc_people, tr("贡献者"), g.severe, { nav.push(Screen.Contributors(owner, name)) },
+                            count = contributorHeader.data?.totalAuthors?.takeIf { it > 0 },
+                            minimumCount = contributorPreview.data?.takeIf { it.partialRanking }?.rankedAuthors,
+                        ))
                         if (deployments?.panelData() == true) add(HomeShortcut(R.drawable.oc_globe, tr("部署"), g.accent,
                             { nav.push(Screen.Deployments(owner, name)) }))
                         add(HomeShortcut(R.drawable.oc_graph, tr("洞察"), g.done, { nav.push(Screen.Insights(owner, name)) }))
@@ -811,7 +829,9 @@ fun RepoScreen(owner: String, name: String) {
                         }
                     }
                 }
-                item(key = "repo-contributors") { if (r != null) ContributorPreview(owner, name, contributorPreview) }
+                item(key = "repo-contributors") {
+                    if (r != null) ContributorPreview(owner, name, contributorPreview, contributorHeader.data)
+                }
                 item(key = "repo-footer") { Spacer(Modifier.height(32.dp)) }
             }
         }

@@ -179,9 +179,8 @@ fun MdText(
     translatable: Boolean = true,
 ) {
     val (mode, translated) = rememberInlineTranslation(text, enabled = translatable)
-    val displayText = if (mode == com.mobilegh.data.TranslationDisplayMode.Translated && !translated.isNullOrBlank()) {
-        translated
-    } else text
+    val showTranslationOnly = mode == com.mobilegh.data.TranslationDisplayMode.Translated && !translated.isNullOrBlank()
+    val displayText = if (showTranslationOnly) translated else text
     val g = Gh.c
     val annotated = remember(displayText, g, trailingInlineId) {
         val base = mdInline(limitCombiningMarks(displayText), g)
@@ -230,7 +229,7 @@ fun MdText(
     } else {
         Text(
             annotated,
-            modifier.then(linkModifier),
+            (if (showTranslationOnly) modifier.trackTranslationVisibility() else modifier).then(linkModifier),
             color = color, fontSize = fontSize, fontWeight = fontWeight, maxLines = maxLines, overflow = TextOverflow.Ellipsis, lineHeight = lineHeight,
             inlineContent = inlineContent,
             onTextLayout = if (layoutRef == null) ({}) else layoutRef::set,

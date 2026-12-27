@@ -446,8 +446,8 @@ object TranslationEngine {
         val clean = if (targetLanguageOptions.any { it.code == code }) code else "auto"
         if (targetLanguage == clean) return
         targetLanguage = clean
+        // 缓存键已包含目标语言，切回之前的语言时可复用组装好的段落。
         if (::prefs.isInitialized) prefs.edit().putString("target_lang", clean).apply()
-        configRevision++
     }
 
     fun chooseSelectionEnabled(on: Boolean) {
@@ -712,9 +712,10 @@ object TranslationEngine {
                 backgroundScope.launch {
                     delay(coalesceWindowMs)
                     val flushed = synchronized(coalesceLock) {
-                        val current = pendingBatches.remove(groupKey) ?: return@synchronized null
-                        if (current.items.isEmpty()) return@synchronized null
-                        current.items.mapValuesTo(LinkedHashMap(current.items.size)) { it.value.deferred }
+                        // 旧批次可能已满或被取消，定时器不能提前发出下一批。
+                        if (pendingBatches[groupKey] !== batch) return@synchronized null
+                        pendingBatches.remove(groupKey)
+                        batch.items.mapValuesTo(LinkedHashMap(batch.items.size)) { it.value.deferred }
                     } ?: return@launch
                     flushCoalescedBatch(groupKey, flushed)
                 }

@@ -1,5 +1,6 @@
 package com.mobilegh.ui.components
 
+import com.mobilegh.data.TranslationDisplayMode
 import com.mobilegh.data.TranslationEngine
 import com.mobilegh.data.TranslationProviderKind
 import kotlinx.coroutines.runBlocking
@@ -7,10 +8,63 @@ import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DocumentTranslationTest {
+    @Test fun onlyVisibleResultsOnTheCurrentPageActivateTheIndicator() {
+        val page = PageTranslation(TranslationDisplayMode.Bilingual, syncedToGlobal = false)
+        val other = PageTranslation(TranslationDisplayMode.Bilingual, syncedToGlobal = false)
+        val first = Any()
+        val second = Any()
+        assertTrue(page.active)
+        assertEquals(TranslationDisplayMode.Off, page.displayedMode)
+        page.setTranslationVisible(first, true)
+        page.setTranslationVisible(first, true)
+        page.setTranslationVisible(second, true)
+        assertEquals(TranslationDisplayMode.Bilingual, page.displayedMode)
+        assertEquals(TranslationDisplayMode.Off, other.displayedMode)
+        page.setTranslationVisible(first, false)
+        page.setTranslationVisible(first, false)
+        page.mode = TranslationDisplayMode.Translated
+        assertEquals(TranslationDisplayMode.Translated, page.displayedMode)
+        page.setTranslationVisible(second, false)
+        assertEquals(TranslationDisplayMode.Off, page.displayedMode)
+        page.mode = TranslationDisplayMode.Off
+        page.setTranslationVisible(second, true)
+        assertEquals(TranslationDisplayMode.Off, page.displayedMode)
+    }
+
+    @Test fun cosmeticChangesAndEmptyResponsesAreNotTranslations() {
+        assertFalse(hasTranslationChange("GitHub", "GitHub"))
+        assertFalse(hasTranslationChange("GitHub Actions", " github  actions. "))
+        assertFalse(hasTranslationChange("Install", " "))
+        assertTrue(hasTranslationChange("Install", "安装"))
+    }
+
+    @Test fun sameLanguageAndUnchangedResultsStayOriginalEvenOnCacheHits() = runBlocking {
+        val original = HtmlBlock.Paragraph(listOf(Inline.Text("已经是中文")))
+        val name = HtmlBlock.Paragraph(listOf(Inline.Text("GitHub")))
+        val guide = HtmlBlock.Paragraph(listOf(Inline.Text("Getting started")))
+        val parsed = ParsedHtml(listOf(original, name, guide))
+        val cache = TranslationParagraphCache()
+        cache.write(TranslationParagraphCache.Key("scope", "en", "zh", "GitHub"), "GitHub.")
+        cache.write(TranslationParagraphCache.Key("scope", "en", "zh", "Getting started"), "入门指南")
+        val engine = DocumentTranslation(parsed, "zh", cache, "scope")
+        try {
+            assertEquals(original, engine.translate(original))
+            assertEquals(name, engine.translate(name))
+            assertEquals(name, engine.tryTranslateCached(name))
+            val result = engine.translate(guide) as HtmlBlock.Paragraph
+            assertTrue((result.inlines.single() as Inline.Text).translated)
+            assertEquals(result, engine.tryTranslateCached(guide))
+        } finally {
+            engine.close()
+        }
+    }
+
     @Test fun preservesHeadingIdsLinksCodeAndMediaWhileTranslatingProse() = runBlocking {
         val heading = HtmlBlock.Heading(2, listOf("installation"), listOf(Inline.Text("Installation")))
         val style = InlineStyle(link = "https://example.org/doc", bold = true)
@@ -122,6 +176,32 @@ class DocumentTranslationTest {
             TranslationEngine.googleEndpointOverride = null
             TranslationEngine.invalidateCaches()
             server.close()
+        }
+    }
+
+    @Test fun prefetchDoesNotScanPastTheReadingWindowOrRefetchCachedBlocks() = runBlocking {
+        val blocks = (0 until 500).map { HtmlBlock.Paragraph(listOf(Inline.Text("Paragraph $it"))) }
+        val cache = TranslationParagraphCache()
+        for (i in blocks.indices) {
+            cache.write(TranslationParagraphCache.Key("window", "en", "zh", "Paragraph $i"), "段落 $i")
+        }
+        val engine = DocumentTranslation(ParsedHtml(blocks), "zh", cache, "window")
+        try {
+            repeat(8) { engine.launchPrefetchAhead(blocks[it]) }
+            kotlinx.coroutines.withTimeout(3000) {
+                while (engine.tryTranslateCached(blocks[15]) == null) kotlinx.coroutines.delay(10)
+            }
+            assertEquals(null, engine.tryTranslateCached(blocks[16]))
+            assertEquals(null, engine.tryTranslateCached(blocks[250]))
+            engine.launchPrefetchAhead(blocks[300])
+            kotlinx.coroutines.withTimeout(3000) {
+                while (engine.tryTranslateCached(blocks[308]) == null) kotlinx.coroutines.delay(10)
+            }
+            assertEquals(null, engine.tryTranslateCached(blocks[297]))
+            assertNotNull(engine.tryTranslateCached(blocks[298]))
+            assertEquals(null, engine.tryTranslateCached(blocks[309]))
+        } finally {
+            engine.close()
         }
     }
 

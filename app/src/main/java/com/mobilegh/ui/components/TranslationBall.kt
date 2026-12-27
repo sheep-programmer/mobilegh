@@ -171,7 +171,7 @@ internal fun TranslationBallHost(
 
     BackHandler(enabled = panelOpen) { panelOpen = false }
 
-    val active = pageTranslation.active
+    val active = pageTranslation.displayedMode != TranslationDisplayMode.Off
     LaunchedEffect(interactionTick, dragging, panelOpen, active, TranslationEngine.floatingBallAutoFade) {
         if (dragging || panelOpen || active || !TranslationEngine.floatingBallAutoFade) {
             idle = false
@@ -355,12 +355,7 @@ internal fun TranslationBallHost(
         }
 
         // 悬浮翻译球本体
-        val modeBadge = when (pageTranslation.mode) {
-            TranslationDisplayMode.Bilingual -> tr("双")
-            TranslationDisplayMode.Translated -> tr("译")
-            TranslationDisplayMode.Off -> null
-        }
-        val ballDesc = when (pageTranslation.mode) {
+        val ballDesc = when (pageTranslation.displayedMode) {
             TranslationDisplayMode.Off -> tr("悬浮翻译球：点击开启翻译并展开菜单，长按一键开关，拖动可移动或关闭")
             TranslationDisplayMode.Bilingual -> tr("悬浮翻译球：双语对照中，点击展开翻译菜单，长按一键关闭")
             TranslationDisplayMode.Translated -> tr("悬浮翻译球：仅译文中，点击展开翻译菜单，长按一键关闭")
@@ -480,26 +475,6 @@ internal fun TranslationBallHost(
                         R.drawable.oc_translate,
                         tint = if (active) Color.White else g.fg,
                         size = 21.dp,
-                    )
-                }
-            }
-            if (modeBadge != null) {
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = 2.dp, y = (-2).dp)
-                        .clip(CircleShape)
-                        .background(g.canvas)
-                        .border(1.dp, g.accent, CircleShape)
-                        .padding(horizontal = 4.dp, vertical = 1.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        modeBadge,
-                        color = g.accent,
-                        fontSize = 9.sp,
-                        lineHeight = 11.sp,
-                        fontWeight = FontWeight.Bold,
                     )
                 }
             }

@@ -1,87 +1,105 @@
 # MobileGH
 
-MobileGH 是一款使用 Kotlin 和 Jetpack Compose 开发的原生 Android GitHub 客户端。你可以在手机或平板上浏览仓库、阅读代码和提交历史、审查 Pull Request、查看 Actions 日志和下载 Release。
+MobileGH 是用 Kotlin 和 Jetpack Compose 开发的 Android GitHub 客户端。在手机或平板上发现项目、沿提交树图追踪改动、审查 Pull Request，还能接着看这次改动的构建结果。
 
-[English](README.md) | [下载最新版](https://github.com/sheep-programmer/mobilegh/releases/latest) | [反馈问题](https://github.com/sheep-programmer/mobilegh/issues)
+[English](README.md) · [下载 v0.45.0](https://github.com/sheep-programmer/mobilegh/releases/tag/v0.45.0) · [更新说明](docs/RELEASE_v0.45.0.md) · [反馈问题](https://github.com/sheep-programmer/mobilegh/issues)
+
+## v0.45.0 新变化
+
+- **探索**在常见手机尺寸上默认显示双列图文瀑布流。点顶栏图标即可切换列表，切回时保留阅读位置。已有缓存的 README 预览会先显示，再在后台检查更新。
+- **贡献者**页面打开大型仓库时先显示近期作者，累计排名在后台加载。可以按日期筛选，也能点按周趋势图查看某一周的提交量。
+- **下载记录**显示传输速度和预计剩余时间，能单独筛出失败任务。点下载通知可回到对应任务。
 
 ## 界面预览
 
-截图采集自运行 MobileGH v0.41.7 的 Android 模拟器，使用虚构账号和本地测试数据。
+以下截图来自运行 MobileGH v0.45.0 的 Android 14 模拟器，使用示例账号和本地数据。点击截图可查看原图。
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/zh/01-home.png" alt="首页工作台与快捷入口" width="240"><br>首页工作台</td>
-    <td align="center"><img src="docs/screenshots/zh/feed.png" alt="动态列表和分类筛选" width="240"><br>动态</td>
-    <td align="center"><img src="docs/screenshots/zh/commit-graph.png" alt="带分支、标签和合并连线的提交树图" width="240"><br>提交树图</td>
+    <td align="center" valign="top"><a href="docs/screenshots/zh/01-home.png"><img src="docs/screenshots/zh/01-home.png" alt="收藏仓库、主页置顶和工作快捷入口" width="240"></a><br>首页</td>
+    <td align="center" valign="top"><a href="docs/screenshots/zh/28-explore.png"><img src="docs/screenshots/zh/28-explore.png" alt="双列仓库卡片、语言、话题和稍后阅读入口" width="240"></a><br>图文探索</td>
+    <td align="center" valign="top"><a href="docs/screenshots/zh/commit-graph.png"><img src="docs/screenshots/zh/commit-graph.png" alt="分支、标签和合并路径" width="240"></a><br>提交树图</td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/zh/03-repo.png" alt="仓库详情与快捷操作" width="240"><br>仓库详情</td>
-    <td align="center"><img src="docs/screenshots/zh/03-star-tab.png" alt="已 Star 的仓库与列表入口" width="240"><br>Star</td>
-    <td align="center"><img src="docs/screenshots/zh/28-explore.png" alt="探索热门推荐与仓库预览" width="240"><br>探索</td>
+    <td align="center" valign="top"><a href="docs/screenshots/zh/29-contributors.png"><img src="docs/screenshots/zh/29-contributors.png" alt="作者人数、每周提交量和日期筛选" width="240"></a><br>贡献统计</td>
+    <td align="center" valign="top"><a href="docs/screenshots/zh/30-actions.png"><img src="docs/screenshots/zh/30-actions.png" alt="近期工作流的运行结果、耗时和成功率" width="240"></a><br>Actions 运行趋势</td>
+    <td align="center" valign="top"><a href="docs/screenshots/zh/31-downloads.png"><img src="docs/screenshots/zh/31-downloads.png" alt="传输速度、预计剩余时间、暂停和失败状态" width="240"></a><br>下载记录</td>
   </tr>
 </table>
 
 <details>
-<summary>更多截图（提交历史、阅读与审查、深色模式和平板）</summary>
+<summary>展开查看仓库浏览、代码审查、深色模式和平板布局</summary>
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/zh/02-repos.png" alt="仓库列表和搜索" width="240"><br>仓库列表</td>
-    <td align="center"><img src="docs/screenshots/zh/commit-list.png" alt="提交历史的列表视图" width="240"><br>提交列表</td>
-    <td align="center"><img src="docs/screenshots/zh/19-file-readme.png" alt="原生 README 渲染" width="240"><br>原生 README</td>
+    <td align="center" valign="top"><a href="docs/screenshots/zh/03-repo.png"><img src="docs/screenshots/zh/03-repo.png" alt="分支切换和仓库操作" width="240"></a><br>仓库详情</td>
+    <td align="center" valign="top"><a href="docs/screenshots/zh/02-repos.png"><img src="docs/screenshots/zh/02-repos.png" alt="按所有者筛选和搜索仓库" width="240"></a><br>仓库列表</td>
+    <td align="center" valign="top"><a href="docs/screenshots/zh/03-star-tab.png"><img src="docs/screenshots/zh/03-star-tab.png" alt="已加星的仓库和列表" width="240"></a><br>Star</td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/zh/04-issue.png" alt="Issue 正文与协作操作" width="240"><br>Issue 讨论</td>
-    <td align="center"><img src="docs/screenshots/zh/05-diff-split.png" alt="左右分栏代码对比" width="240"><br>分栏 Diff</td>
-    <td align="center"><img src="docs/screenshots/zh/21-job-log-dark.png" alt="深色模式 Actions 日志" width="240"><br>Actions 日志</td>
+    <td align="center" valign="top"><a href="docs/screenshots/zh/19-file-readme.png"><img src="docs/screenshots/zh/19-file-readme.png" alt="原生 Markdown 排版、链接和代码块" width="240"></a><br>阅读 README</td>
+    <td align="center" valign="top"><a href="docs/screenshots/zh/04-issue.png"><img src="docs/screenshots/zh/04-issue.png" alt="议题、标签和回复框" width="240"></a><br>Issue 讨论</td>
+    <td align="center" valign="top"><a href="docs/screenshots/zh/05-diff-split.png"><img src="docs/screenshots/zh/05-diff-split.png" alt="并排查看同一文件修改前后的代码" width="240"></a><br>分栏 Diff</td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/zh/dark/home.png" alt="深色模式首页" width="240"><br>深色首页</td>
-    <td align="center"><img src="docs/screenshots/zh/dark/feed.png" alt="深色模式动态页" width="240"><br>深色动态</td>
+    <td align="center" valign="top"><a href="docs/screenshots/zh/feed.png"><img src="docs/screenshots/zh/feed.png" alt="关注仓库的近期事件" width="240"></a><br>动态</td>
+    <td align="center" valign="top"><a href="docs/screenshots/zh/commit-list.png"><img src="docs/screenshots/zh/commit-list.png" alt="按时间排列的提交及分支标签" width="240"></a><br>提交列表</td>
+    <td align="center" valign="top"><a href="docs/screenshots/zh/21-job-log-dark.png"><img src="docs/screenshots/zh/21-job-log-dark.png" alt="深色模式下的失败步骤与日志" width="240"></a><br>任务日志</td>
+  </tr>
+  <tr>
+    <td align="center" valign="top"><a href="docs/screenshots/zh/dark/home.png"><img src="docs/screenshots/zh/dark/home.png" alt="深色模式下的快捷入口与置顶仓库" width="240"></a><br>深色首页</td>
+    <td align="center" valign="top"><a href="docs/screenshots/zh/dark/feed.png"><img src="docs/screenshots/zh/dark/feed.png" alt="深色模式下的动态列表" width="240"></a><br>深色动态</td>
   </tr>
 </table>
 
-<img src="docs/screenshots/zh/26-tablet-settings.png" alt="平板横屏左侧导航与全宽设置页" width="800">
+<a href="docs/screenshots/zh/26-tablet-settings.png"><img src="docs/screenshots/zh/26-tablet-settings.png" alt="横屏平板上的侧栏导航与设置页面" width="800"></a>
 
 </details>
 
 ## 下载与登录
 
-支持 **Android 8.0（API 26）及以上**。当前版本为 **v0.44.0**，各架构的安装包和校验值见最新 Release。 [Release 说明](docs/RELEASE_v0.44.0.md)
+支持 **Android 8.0（API 26）及以上**。大多数手机选 **ARM64**，不确定设备架构时选通用版。[全部版本](https://github.com/sheep-programmer/mobilegh/releases)
 
-| 设备 | 安装包 |
+| 设备 | 下载 |
 | --- | --- |
-| 大多数安卓手机和平板 | `app-arm64-v8a-release.apk` |
-| 旧款 32 位 ARM 设备 | `app-armeabi-v7a-release.apk` |
-| x86-64 设备或模拟器 | `app-x86_64-release.apk` |
-| 不确定架构 | `app-universal-release.apk` |
+| 64 位 ARM 手机和平板 | [`app-arm64-v8a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.45.0/app-arm64-v8a-release.apk) |
+| 32 位 ARM 设备 | [`app-armeabi-v7a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.45.0/app-armeabi-v7a-release.apk) |
+| x86-64 设备和模拟器 | [`app-x86_64-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.45.0/app-x86_64-release.apk) |
+| 通用版 | [`app-universal-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.45.0/app-universal-release.apk) |
 
-每个 Release 附有 `SHA256SUMS.txt`。安装后可用 GitHub 授权登录，也可以使用个人访问令牌（PAT）。仓库操作取决于账号权限、授权范围和组织策略。 [认证与权限说明](docs/AUTH_CAPABILITIES.md)
+下载后可用 [`SHA256SUMS.txt`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.45.0/SHA256SUMS.txt) 核对安装包的 SHA-256。支持 GitHub 授权和个人访问令牌（PAT）登录。可用操作取决于账号权限、令牌授权范围和组织策略。[认证与权限说明](docs/AUTH_CAPABILITIES.md)
 
 ## 主要功能
 
 | 场景 | 在 MobileGH 中可以做什么 |
 | --- | --- |
-| 浏览仓库 | 原生阅读 README，支持目录跳转、相对链接、图片与表格缩放、视频、公式和 SVG 图表。其他 Markdown 文件也可以缩放。可在仓库内搜索代码、浏览符号大纲、查看 Blame、比较分支和排列 Fork。提交树图和列表都显示分支与标签。 |
+| 发现项目 | 按主题浏览项目，查看已加载仓库的主语言分布，把感兴趣的项目加入稍后阅读。 |
+| 浏览仓库 | 原生阅读 README，支持目录跳转、相对链接、图片与表格缩放、视频、公式和 SVG 图表。其他 Markdown 文件也可以缩放。可在仓库内搜索代码、浏览符号大纲、查看 Blame、比较分支和对 Fork 排序。目录空间图按文件类型显示本层文件的大小。提交树图和列表都显示分支与标签。 |
 | 搜索与筛选 | 点选标签即可修改语言、最少 Star 数、Issue 状态或文件路径等条件。重新打开历史搜索时会恢复关键词和筛选条件。 |
 | 协作与审查 | 阅读和编辑 Issue、PR 与 Discussions，支持模板和 YAML 表单、Issue Type、父子 Issue、依赖关系、Saved Replies、草稿与附件预览。审查时可写行内评论和代码建议，按提交或分栏查看 Diff，并同步已阅状态。 |
-| GitHub Actions | 在应用内跟踪任务和每一步的进度，GitHub 提供日志后即可查看。可跳到失败步骤、搜索并导出日志，按权限触发、重跑或审批部署。管理权限、Secrets、Variables、Runners 和 Caches，查看 Actions 和存储配额。 |
+| GitHub Actions | 按耗时和结果对比最近的运行，点柱状图即可进入对应详情。GitHub 提供日志后即可查看。可跳到失败步骤、搜索并导出日志，按权限触发、重跑或审批部署。管理权限、Secrets、Variables、Runners 和 Caches，查看 Actions 和存储配额。 |
 | 上传与仓库维护 | 导入仓库、编辑文件、创建分支、管理 Release，修改组织资料和头像。可多选文件或文件夹一次提交，超出 GitHub 普通文件限制时使用 Git LFS（最高 2 GiB）。 |
 | 日常工作台 | 自定义首页快捷入口和收藏夹，管理 GitHub 和本机 Star 列表，按仓库批量处理通知，查看贡献热力图和成就。重新打开仓库时先显示缓存再后台更新，讨论和评论会恢复已加载的分页。 |
 | 账号与安全 | 多账号各自使用独立的 OAuth 和网页会话，支持应用锁、本机 TOTP 验证器、通知时段设置，以及导出诊断日志和崩溃记录。 |
 | 阅读、加速与更新 | 支持中英文、深色模式、悬浮底栏和平板、折叠屏布局。可分别配置文件和下载加速镜像，筛选 Release 附件，从 Actions 产物中提取 APK，并继续中断的下载。 |
 
+### 大型仓库的贡献统计
+
+「最近活跃」只统计已加载的提交，包含合并提交。「贡献排名」使用 GitHub 返回的统计数据，其中排除了合并提交和空提交。两处数值可能不同。若 GitHub 只返回部分作者，`500+` 表示已确认至少有 500 人参与贡献。
+
+对超大仓库，应用保留累计贡献数和最近最多 52 周的趋势数据。使用计费网络时，可以手动选择何时加载排名。
+
 ### 翻译
 
-内置原生翻译体系，开箱即用，无需安装独立组件或下载离线模型。全局翻译与悬浮翻译球默认关闭：在仓库内点击右上角翻译按钮即可自动开启双语或仅译文并展开快捷菜单，在仓库外点击则直接进入独立「翻译」设置页；同时支持长按划词翻译与快捷文本翻译。
+在仓库内点顶栏翻译图标，可切换双语对照或仅译文模式。只有屏幕上实际出现译文时图标才会高亮。代码和已是目标语言的段落保留原样。
 
-在「设置 → 翻译」可切换内置必应/Google 自动容灾或自定义 OpenAI 兼容 AI 模型，并可按需开启可拖拽的悬浮翻译球或调整顶栏入口。
+翻译默认关闭。可在「设置 → 翻译」中选择目标语言、翻译服务或开启悬浮球。在线翻译会把待翻译文本发送给所选服务，无需另装插件。
 
 ### 下载与更新
 
-从首页右上角可随时打开下载记录。下载详情和记录面板可用右上角横线图标最小化，也可彻底关闭面板，任务和文件仍可从下载记录找回。GitHub 提供 SHA-256 的附件会在保存前校验。
+从首页右上角打开「下载记录」，可筛选进行中或失败的任务，暂停、继续或转到后台下载。GitHub 提供 SHA-256 时，应用会在保存前校验文件。
 
-应用内在线更新使用独立于普通下载的更新提示与进度界面，更新安装包下载完成后会自动拉起系统安装器。网络设置支持分别配置「文件与图片」和「下载与克隆」加速镜像。
+在「设置 → 关于与更新」里可以查看更新说明，应用会匹配设备架构选择安装包，安装前由 Android 提示确认。仓库 Release 页面支持分享附件链接，有关联讨论时可以直接进入。
 
 ## 构建与贡献
 

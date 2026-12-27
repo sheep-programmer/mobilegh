@@ -55,7 +55,7 @@ import com.mobilegh.nav.rememberBrowsePager
 import com.mobilegh.ui.theme.Gh
 import com.mobilegh.ui.theme.GhColors
 import com.mobilegh.ui.theme.LightGh
-import java.util.Locale
+import androidx.compose.ui.platform.LocalLocale
 
 fun weekdayName(weekday: Int): String = when (weekday) {
     0 -> tr("周日")
@@ -322,8 +322,8 @@ fun ContributionWeekdayScreen(screen: Screen.ContributionWeekday) {
                 Text(trf("{0} 次贡献", total), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = g.fg)
                 Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                     StatCell(trf("{0} / {1} 周", active, rows.size), tr("活跃周数"), Modifier.weight(1f))
-                    StatCell(String.format(Locale.getDefault(), "%.1f", total.toFloat() / rows.size), tr("平均贡献/周"), Modifier.weight(1f))
-                    StatCell(String.format(Locale.getDefault(), "%.1f%%", percent), tr("贡献占比"), Modifier.weight(1f))
+                    StatCell(String.format(LocalLocale.current.platformLocale, "%.1f", total.toFloat() / rows.size), tr("平均贡献/周"), Modifier.weight(1f))
+                    StatCell(String.format(LocalLocale.current.platformLocale, "%.1f%%", percent), tr("贡献占比"), Modifier.weight(1f))
                     StatCell("$best", tr("最高单日"), Modifier.weight(1f))
                 }
                 Text(tr("点按任意一天可直接查看该日的具体构成"), fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.padding(bottom = 8.dp))
@@ -489,7 +489,7 @@ fun ContributionPieScreen(screen: Screen.ContributionPie) {
                                 maxLines = 1,
                             )
                             Text(
-                                if (sel != null) String.format(Locale.getDefault(), "%.1f%%", sel.value * 100f / total)
+                                if (sel != null) String.format(LocalLocale.current.platformLocale, "%.1f%%", sel.value * 100f / total)
                                 else tr("公开贡献"),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -568,7 +568,7 @@ fun ContributionPieScreen(screen: Screen.ContributionPie) {
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                String.format(Locale.getDefault(), "%.1f%%", pct),
+                                String.format(LocalLocale.current.platformLocale, "%.1f%%", pct),
                                 fontSize = 12.sp,
                                 color = g.fgMuted,
                             )

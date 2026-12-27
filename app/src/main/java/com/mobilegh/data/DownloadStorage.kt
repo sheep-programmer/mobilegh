@@ -18,7 +18,9 @@ import com.mobilegh.i18n.tr
 import java.io.File
 import java.io.IOException
 
-internal class PublishedDownload(val name: String, val filePath: String? = null, val contentUri: String? = null)
+internal class PublishedDownload(
+    val name: String, val filePath: String? = null, val contentUri: String? = null, val appDirectory: Boolean = false,
+)
 
 internal fun downloadStorageError(error: Throwable): Int {
     for (cause in generateSequence(error) { it.cause }) {
@@ -68,7 +70,7 @@ internal fun publishDownload(context: Context, partial: File, filename: String, 
         if (!partial.renameTo(target)) {
             partial.inputStream().use { input -> target.outputStream().use { output -> input.copyTo(output, 256 * 1024) } }
         }
-        return PublishedDownload(target.name, filePath = target.absolutePath)
+        return PublishedDownload(target.name, filePath = target.absolutePath, appDirectory = directory != publicDir)
     } catch (error: Exception) {
         target.delete()
         throw error

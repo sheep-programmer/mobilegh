@@ -130,6 +130,15 @@ class ReleaseNotesUiTest {
         compose.onNode(hasText(filename) and hasAnyAncestor(isDialog()), useUnmergedTree = true).assertIsDisplayed()
     }
 
+    @Test fun releaseOpensTheDiscussionForTheSameRepository() {
+        val json = releaseBody("").replaceFirst("{", """{"discussion_url":"https://github.com/fixture/notes/discussions/38",""")
+        serveRelease(json)
+        show(Screen.Releases("fixture", "notes")) { ReleasesScreen("fixture", "notes") }
+        compose.waitUntil(8_000) { compose.onNodeWithText("参与版本讨论").isDisplayed() }
+        compose.onNodeWithText("参与版本讨论").performClick()
+        compose.runOnIdle { assertEquals(Screen.DiscussionDetail("fixture", "notes", 38), nav?.top?.screen) }
+    }
+
     @Test fun platformPickerFiltersArchivesAndInstallersWithoutShowingChecksums() {
         val android = "client-linux-android.APKS"
         val windows = "client-windows11-x64.zip"

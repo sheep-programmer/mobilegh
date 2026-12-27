@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
@@ -33,7 +32,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -57,6 +55,14 @@ import com.mobilegh.data.ContributionRange
 import com.mobilegh.data.ContributionSnapshot
 import com.mobilegh.data.ContributionSource
 import com.mobilegh.data.ContributionStats
+import com.mobilegh.data.covers
+import com.mobilegh.data.previewRows
+import com.mobilegh.data.loadContributorRanking
+import com.mobilegh.data.rankingSlot
+import com.mobilegh.ui.components.Segmented
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 import com.mobilegh.data.ImageFetch
 import com.mobilegh.data.ContributionStatus
 import com.mobilegh.data.ContributionSummary
@@ -109,9 +115,31 @@ internal fun rememberContributorPreview(owner: String, name: String): Loader<Con
         val key = "contributor-preview"
         @Suppress("UNCHECKED_CAST")
         host.bag.getOrPut(key) {
-            Loader(host.scope) { ContributionStats.currentPreview(owner, name) }
-                .cached(BrowseCache.slot<ContributionSnapshot>(repoGroup(owner, name), key), verifyCached = true)
+            Loader(host.scope) { force -> ContributionStats.currentPreview(owner, name, force) }
+                .cached(BrowseCache.slot<ContributionSnapshot>(repoGroup(owner, name), "$key-v2"))
         } as Loader<ContributionSnapshot>
+    }
+}
+
+private class ContributorPages {
+    private var first: ContributionSnapshot? = null
+    private var retained: ContributorPager? = null
+
+    fun forSnapshot(current: ContributionSnapshot?, entry: com.mobilegh.nav.Entry, owner: String, name: String): ContributorPager {
+        if (first == current) retained?.let { return it }
+        first = current
+        val known = current?.records.orEmpty().mapNotNullTo(HashSet()) { it.author?.commitAuthorKey() }
+        return ContributorPager(
+            entry.scope,
+            ContributorListState(records = current?.records.orEmpty(), nextPage = current?.nextPage, mergeByLogin = current?.commitPaged == true),
+            fetchPage = { page ->
+                if (current?.commitPaged == true) {
+                    ContributionStats.commitAuthorPage(owner, name, page, known = known, commitRef = current.commitRef).also { result ->
+                        result.records.mapNotNullTo(known) { it.author?.commitAuthorKey() }
+                    }
+                } else ContributionStats.contributorPage(owner, name, page)
+            },
+        ).also { retained = it }
     }
 }
 
@@ -119,17 +147,56 @@ internal fun rememberContributorPreview(owner: String, name: String): Loader<Con
 fun ContributorsScreen(owner: String, name: String) {
     val g = Gh.c
     val preview = rememberContributorPreview(owner, name)
-    LaunchedEffect(preview) {
-        if (!preview.loading && !preview.silentRefreshing) preview.load(force = preview.data != null)
+    val entry = LocalEntry.current
+    val loader = rememberBrowseLoader("contribution-list-v2", repoGroup(owner, name)) { force ->
+        ContributionStats.firstPage(owner, name, force)
     }
-    val loader = rememberBrowseLoader("contributionDetails:$owner/$name", repoGroup(owner, name), verifyCached = true) {
-        ContributionStats.load(owner, name, force = true)
+    val current = loader.data
+    val compact = current?.weeklyEligible != true
+    val ranking = retain("contribution-ranking:$compact") { host ->
+        Loader(host.scope) { force -> loadContributorRanking(owner, name, compact, force) }
+            .cached(rankingSlot(owner, name, compact))
+    }
+    val branch = rememberBrowseLoader("branch-commit-count", repoGroup(owner, name), deferred = true) {
+        ContributionStats.branchCommitCount(owner, name, it)
+    }
+    val allowRanking = current != null && !current.rateLimited &&
+        (current.oversized || current.status == ContributionStatus.Ready && current.records.isNotEmpty() && !current.commitPaged)
+    val network = androidx.compose.ui.platform.LocalContext.current.getSystemService(android.net.ConnectivityManager::class.java)
+    var requestedRanking by retain("contributors-requested") { mutableStateOf(false) }
+    LaunchedEffect(current, ranking, requestedRanking) {
+        if (!allowRanking) return@LaunchedEffect
+        // 大响应仅在非计费网络自动读，用户仍可显式拉取。缓存不受网络类型限制。
+        val auto = current.weeklyEligible || current.oversized && network?.isActiveNetworkMetered == false
+        if (auto || requestedRanking) ranking.startIfNeeded()
+        else if (!ranking.started) {
+            val slot = rankingSlot(owner, name, compact)
+            val cached = slot?.peek() ?: slot?.takeIf { it.mayHaveSnapshot() }?.read()
+            if (cached != null && slot != null && !slot.stale(cached) && !ranking.started) ranking.accept(cached.data, persist = false)
+        }
+        if (current.oversized) branch.startIfNeeded()
+    }
+    // 直接从详情列表回填父页，不再为同一个仓库额外请求 per_page=3。
+    val rankingPreview = ranking.data.takeIf { current?.oversized == true && allowRanking }
+    LaunchedEffect(current, rankingPreview, loader.successVersion) {
+        val baseline = current ?: return@LaunchedEffect
+        val top = rankingPreview ?: baseline
+        if (top.status == ContributionStatus.Empty) {
+            preview.accept(top.previewRows())
+            return@LaunchedEffect
+        }
+        if (top.status != ContributionStatus.Ready || top.records.isEmpty()) return@LaunchedEffect
+        val rows = top.previewRows()
+        if (preview.data != rows) preview.accept(rows)
+        val checked = ContributionStats.checkedTotals(owner, name, rows)
+        if (preview.data == rows && checked != rows && !preview.loading && !preview.silentRefreshing) preview.accept(checked)
     }
     val weekRefresh = retain("week-refresh") { mutableIntStateOf(0) }
     fun refresh(fromPull: Boolean = false) {
         BrowseCache.expire(repoGroup(owner, name, "contributor-weeks"))
         weekRefresh.intValue++
-        preview.refresh()
+        if (allowRanking && ranking.started && !ranking.loading && !ranking.silentRefreshing) ranking.refresh()
+        if (branch.started) branch.refresh()
         loader.refresh(fromPull)
     }
     var selected by rememberSaveable(owner, name) { mutableIntStateOf(0) }
@@ -140,68 +207,73 @@ fun ContributorsScreen(owner: String, name: String) {
     // 搜索不到已加载的人时，只有用户点按才去仓库里查这个登录名，避免每敲一个字就发一次请求
     var lookup by rememberSaveable(owner, name) { mutableStateOf<String?>(null) }
     val dates = remember(startDate, endDate, today) { validateContributionDates(startDate, endDate, today) }
-    // Keep usable statistics visible if a later refresh finds the server rebuilding its cache.
-    var lastStatistics by remember(owner, name) { mutableStateOf<ContributionSnapshot?>(null) }
-    val current = loader.data
-    LaunchedEffect(current) {
-        if (current?.status == ContributionStatus.Ready && current.source == ContributionSource.Statistics) {
-            lastStatistics = current
+    val needle = normalizeContributorQuery(query)
+    val ranked = remember(current, ranking.data) {
+        ranking.data?.takeIf { data -> allowRanking && (compact || data.covers(current)) }
+    }
+    val rankedAuthors = remember(ranked) {
+        ranked?.records.orEmpty().filter { !it.author?.login.isNullOrBlank() }.associateBy { it.author!!.login.lowercase(Locale.ROOT) }
+    }
+    var choice by rememberSaveable(owner, name) { mutableStateOf<Boolean?>(null) }
+    val listState = rememberEntryLazyListState("contributors-list")
+    val rankState = rememberEntryLazyListState("contributors-ranking")
+    LaunchedEffect(ranked, compact) {
+        if (ranked != null && choice == null) {
+            choice = (!compact || current?.records.isNullOrEmpty()) && needle.isEmpty() && !listState.canScrollBackward
         }
     }
-    // The loader supplies page 1 of the contributor list; further pages are appended by the pager below.
-    val scope = rememberCoroutineScope()
-    // 超大仓库（commitPaged）没有贡献者列表：每页读一段最近的提交并按作者合并，只在滚到底时请求下一页
-    val commitPaged = current?.commitPaged == true
+    val useRanking = ranked != null && choice == true
+    val activeList = if (useRanking) rankState else listState
+    val commitPaged = (current ?: preview.data)?.commitPaged == true && !useRanking
+    // 同一份首页保留已翻过的页数，打开用户主页再返回不从头扫描。
+    val retained = retain("contributors-pager") { ContributorPages() }
     val pager = remember(current, owner, name) {
-        val known = current?.records.orEmpty().mapNotNullTo(HashSet()) { it.author?.commitAuthorKey() }
-        ContributorPager(
-            scope,
-            ContributorListState(records = current?.records.orEmpty(), nextPage = current?.nextPage, mergeByLogin = commitPaged),
-            if (commitPaged) { page ->
-                ContributionStats.commitAuthorPage(owner, name, page, known = known, commitRef = current.commitRef).also { result ->
-                    result.records.mapNotNullTo(known) { it.author?.commitAuthorKey() }
-                }
-            } else { page -> ContributionStats.contributorPage(owner, name, page) },
-        )
+        retained.forSnapshot(current, entry, owner, name)
     }
     DisposableEffect(pager) { onDispose { pager.close() } }
     val pagingState by pager.state.collectAsState()
-    val showingList = current?.source == ContributionSource.ContributorList &&
-        (lastStatistics == null || current.status == ContributionStatus.Ready || current.commitPaged)
-    val needle = normalizeContributorQuery(query)
-    // Searching scans the remaining pages in the background; the scan stops when the list is not on screen.
-    // 超大仓库不做后台全量检索（那等于把整个提交历史读一遍）：搜索只过滤已加载的作者，往下滚会继续加载更早的提交
-    LaunchedEffect(pager, needle, showingList) { pager.setQuery(if (showingList && !commitPaged) needle else "") }
-    val listState = rememberLazyListState()
-    // Load the next page only when the user scrolls within a few items of the loaded end.
-    LaunchedEffect(pager) {
+    LaunchedEffect(pager, needle, useRanking, lookup) {
+        pager.setQuery("")
+        if (!useRanking && !commitPaged && needle.isNotBlank() && lookup == null && current?.rateLimited != true) {
+            delay(350)
+            pager.setQuery(needle)
+        }
+    }
+    LaunchedEffect(pager, useRanking, needle) {
+        if (useRanking || needle.isNotEmpty() || current?.rateLimited == true) return@LaunchedEffect
         snapshotFlow {
             val info = listState.layoutInfo
-            info.totalItemsCount - (info.visibleItemsInfo.lastOrNull()?.index ?: 0)
-        }.collect { remaining -> if (remaining in 1..LOAD_AHEAD_ITEMS) pager.loadNext() }
+            val remaining = info.totalItemsCount - (info.visibleItemsInfo.lastOrNull()?.index ?: 0)
+            listState.canScrollBackward && remaining in 1..LOAD_AHEAD_ITEMS
+        }.collect { if (it) pager.loadNext() }
     }
-    val pagedList = remember(current, showingList, pagingState.records, pagingState.nextPage) {
-        if (showingList) current.copy(records = pagingState.records, truncated = pagingState.nextPage != null,
-            nextPage = pagingState.nextPage) else null
+    val pagedList = remember(current, pagingState.records, pagingState.nextPage) {
+        current?.copy(records = pagingState.records, truncated = pagingState.nextPage != null, nextPage = pagingState.nextPage)
     }
-    val baseSnapshot = when {
-        showingList -> pagedList
-        current?.source == ContributionSource.ContributorList && lastStatistics != null -> lastStatistics
-        else -> current
-    }
-    // A paged copy of the list is the current data, not a stale fallback.
-    val stale = (baseSnapshot !== current && !showingList) || loader.error != null
-    // 列表模式只有累计提交数：忽略之前在统计模式里选过的时间范围
+    val baseSnapshot = if (useRanking) ranked else pagedList ?: preview.data?.takeIf { loader.error == null }
+    val stale = loader.error != null || loader.silentErrorMessage != null
     val range = if (baseSnapshot?.source == ContributionSource.ContributorList) ContributionRange.All
         else ContributionRange.entries.getOrElse(selected) { ContributionRange.All }
-    val totals = if (range == ContributionRange.All) preview.data else null
+    val totals = if (range == ContributionRange.All && current?.status == ContributionStatus.Ready && !current.oversized) preview.data else null
     val snapshot = remember(baseSnapshot, totals) { baseSnapshot?.withPreviewTotals(totals) }
-    val avatarUrls = remember(snapshot) {
-        snapshot?.records.orEmpty().mapNotNull { it.author?.avatarUrl?.takeIf(String::isNotBlank) }.distinct()
+    LaunchedEffect(snapshot) {
+        val avatars = snapshot?.records.orEmpty().asSequence().mapNotNull { it.author?.avatarUrl?.takeIf(String::isNotBlank) }
+            .distinct().take(8).toList()
+        ImageFetch.prefetchAvatars(avatars, maxCount = 8)
     }
-    LaunchedEffect(avatarUrls) { ImageFetch.prefetchAvatars(avatarUrls) }
-    val summary = remember(snapshot, range, dates.dates, today) {
-        snapshot?.let { aggregateContributions(it, range, dates.dates, today.atStartOfDay(ZoneOffset.UTC).toInstant(), keepOrder = it.commitPaged) }
+    val requestedDates = dates.dates.takeIf { range == ContributionRange.Custom }
+    var summaryState by remember(range, requestedDates, today, useRanking, commitPaged, snapshot?.source) {
+        mutableStateOf<ContributionSummary?>(null)
+    }
+    LaunchedEffect(snapshot, range, requestedDates, today, useRanking, commitPaged) {
+        if (snapshot == null || (range == ContributionRange.Custom && requestedDates == null)) return@LaunchedEffect
+        summaryState = withContext(Dispatchers.Default) {
+            aggregateContributions(snapshot, range, requestedDates, today.atStartOfDay(ZoneOffset.UTC).toInstant(), keepOrder = snapshot.commitPaged)
+        }
+    }
+    val summary = summaryState
+    val visible = remember(summary, needle) {
+        summary?.contributors?.withIndex()?.filter { contributorMatches(it.value.author, needle) }.orEmpty()
     }
 
     Page(tr("贡献者"), subtitle = "$owner/$name", actions = {
@@ -212,7 +284,7 @@ fun ContributorsScreen(owner: String, name: String) {
     }) { pad ->
         when {
             snapshot == null && loader.error != null -> ErrorState(loader.error!!, Modifier.padding(pad).fillMaxSize()) { refresh() }
-            snapshot == null || summary == null -> Column(
+            snapshot == null -> Column(
                 Modifier.padding(pad).fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
@@ -224,8 +296,39 @@ fun ContributorsScreen(owner: String, name: String) {
                 isRefreshing = loader.refreshing, onRefresh = { refresh(fromPull = true) },
                 modifier = Modifier.padding(pad).fillMaxSize(),
             ) {
-                ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState) {
-                    if (snapshot.source == ContributionSource.Statistics) item {
+                ScrollbarLazyColumn(Modifier.fillMaxSize(), state = activeList) {
+                    if (allowRanking && (compact || current.truncated || ranking.error != null || ranked == null || !useRanking)) item {
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (current.oversized) {
+                                branch.data?.let { Text(trf("仓库默认分支 · {0} 次提交", contributionCount(it)), color = g.fg,
+                                    fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
+                            }
+                            if (ranked != null) Segmented(
+                                listOf(if (current.commitPaged) tr("最近活跃") else tr("贡献者列表"), tr("贡献排名")),
+                                if (useRanking) 1 else 0, Modifier.fillMaxWidth(),
+                            ) { choice = it == 1; lookup = null }
+                            if (!ranking.started && compact) {
+                                SectionActionChip(tr("加载贡献排名和周趋势")) { requestedRanking = true }
+                            } else if (!ranking.started || ranking.loading || ranking.silentRefreshing) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = g.accent)
+                                    Text(tr("正在后台加载贡献排名…"), color = g.fgMuted, fontSize = 12.sp)
+                                }
+                            } else if (ranking.error != null || ranking.silentErrorMessage != null || ranked == null) {
+                                Text(ranking.error ?: ranking.silentErrorMessage ?: tr("GitHub 返回的周统计不完整，已改用贡献者列表。"),
+                                    color = g.fgMuted, fontSize = 12.sp)
+                                SectionActionChip(tr("重新获取统计")) { ranking.refresh() }
+                            }
+                            if (commitPaged) Text(tr("仅统计已加载的最近提交，包含合并提交。"), color = g.fgMuted, fontSize = 12.sp)
+                            if (useRanking && compact) Text(trf("GitHub 返回 {0} 位作者，未覆盖完整名单。趋势显示最近 52 周。", snapshot.records.size),
+                                color = g.fgMuted, fontSize = 12.sp)
+                        }
+                    }
+                    if (snapshot.commitPaged && !allowRanking) item {
+                        MutedText(tr("仅统计已加载的最近提交，包含合并提交。"))
+                    }
+                    // 日期编辑时只更新下方统计，保留输入焦点和软键盘。
+                    if (snapshot.source == ContributionSource.Statistics) item(key = "contribution-range") {
                         ContributionRangeFilter(
                             range, startDate, endDate, today, dates.error,
                             onSelect = { selected = it.ordinal },
@@ -233,14 +336,21 @@ fun ContributorsScreen(owner: String, name: String) {
                             onEndChange = { endDate = it },
                         )
                     }
-                    if (stale || current?.message != null || snapshot.truncated) item {
+                    if (stale || (!useRanking && current?.message != null)) item {
                         ContributionNotice(
                             buildList {
-                                if (stale) add(trf("显示上次加载的统计。{0}", loader.error ?: current?.message.orEmpty()))
+                                if (stale) add(trf("显示上次加载的统计。{0}", loader.error ?: loader.silentErrorMessage ?: current?.message.orEmpty()))
                                 else current?.message?.let { add(it) }
-                                if (snapshot.truncated && !snapshot.commitPaged) add(tr("仅汇总已加载的贡献者；占比以此列表为分母"))
                             }.joinToString("\n"), loader.loading,
                         ) { refresh() }
+                    }
+                    if (range == ContributionRange.Custom && dates.error != null) {
+                        item { ContributionEmpty(tr("请修正日期范围"), tr("日期需要有效，且结束日期不能晚于今天（UTC）。")) }
+                        return@ScrollbarLazyColumn
+                    }
+                    if (summary == null) {
+                        item { Loading(Modifier.fillMaxWidth().height(48.dp)) }
+                        return@ScrollbarLazyColumn
                     }
                     // 大仓库的列表模式直接从排名开始，不展示统计汇总卡片
                     if (snapshot.source == ContributionSource.Statistics) item { ContributionOverview(summary, range, snapshot) }
@@ -266,9 +376,6 @@ fun ContributorsScreen(owner: String, name: String) {
                                 }
                             }
                         }
-                        range == ContributionRange.Custom && dates.error != null -> item {
-                            ContributionEmpty(tr("请修正日期范围"), tr("日期需要有效，且结束日期不能晚于今天（UTC）。"))
-                        }
                         summary.rangeUnavailable -> item {
                             ContributionEmpty(
                                 tr("该日期范围没有可用的周数据"),
@@ -281,11 +388,8 @@ fun ContributorsScreen(owner: String, name: String) {
                             ContributionEmpty(tr("该范围内没有贡献"), tr("所选整周没有记录到提交或行数变化。"))
                         }
                         else -> {
-                            val visible = summary.contributors.withIndex().filter { (_, contributor) ->
-                                contributorMatches(contributor.author, needle)
-                            }
                             contributorSearchField(query) { query = it; lookup = null }
-                            if (needle.isNotEmpty() && !commitPaged) item {
+                            if (needle.isNotEmpty() && !commitPaged && !useRanking && lookup == null) item {
                                 ContributorScanStatus(pagingState, visible.size,
                                     onStop = { pager.stopScan() }, onResume = { pager.resume() })
                             }
@@ -308,7 +412,7 @@ fun ContributorsScreen(owner: String, name: String) {
                                         else tr("可以输入完整登录名，在整个仓库中查找。"))
                                 }
                             }
-                            exactLoginLookup(owner, name, needle, lookup, showButton = commitPaged || visible.isEmpty()) { lookup = it }
+                            exactLoginLookup(owner, name, needle, lookup, showButton = commitPaged || snapshot.partialRanking || visible.isEmpty()) { lookup = it }
                             items(visible, key = { it.value.key }) { (index, contributor) ->
                                 val author = contributor.author?.login?.takeIf { it.isNotBlank() }
                                 val nav = LocalNav.current
@@ -317,6 +421,10 @@ fun ContributorsScreen(owner: String, name: String) {
                                     owner = owner, name = name,
                                     listOnly = snapshot.source == ContributionSource.ContributorList,
                                     commitPaged = commitPaged,
+                                    rankedTotal = if (commitPaged) rankedAuthors[author?.lowercase(Locale.ROOT)]?.takeIf {
+                                        val id = contributor.author?.id ?: 0L
+                                        id == 0L || it.author?.id == id
+                                    }?.total else null,
                                     onViewCommits = if (author != null && (range != ContributionRange.Custom || dates.error == null)) ({
                                         val requested = summary.requestedDates
                                         nav.push(Screen.Commits(owner, name, null, author = author,
@@ -325,7 +433,7 @@ fun ContributorsScreen(owner: String, name: String) {
                                     }) else null,
                                 )
                             }
-                            if ((needle.isEmpty() || commitPaged) && pagingState.nextPage != null) item {
+                            if (!useRanking && (needle.isEmpty() || commitPaged) && pagingState.nextPage != null) item {
                                 ContributorLoadMore(pagingState, onLoad = { pager.loadNext() }, onRetry = { pager.resume() })
                             }
                         }
@@ -365,7 +473,8 @@ private fun ContributionOverview(summary: ContributionSummary, range: Contributi
             summary.requestedDates?.let { MutedText(trf("请求日期：{0}（UTC）", dateLabel(it))) }
             summary.availableDates?.let { MutedText(trf("返回周数据：{0}（UTC）", dateLabel(it))) }
             if (range == ContributionRange.All) {
-                MutedText(tr("提交数使用 GitHub 的累计总数。周趋势与行数仅覆盖返回的周数据。"))
+                MutedText(if (snapshot.partialRanking) tr("仅汇总榜内作者，统计不含合并提交和空提交。")
+                    else tr("提交数使用 GitHub 的累计总数。周趋势与行数仅覆盖返回的周数据。"))
             } else if (!summary.rangeUnavailable) {
                 summary.includedDates?.let { MutedText(trf("计入整周：{0}（UTC）", dateLabel(it))) }
                 if (summary.includedDates != null && summary.includedDates == summary.availableDates) {
@@ -376,14 +485,16 @@ private fun ContributionOverview(summary: ContributionSummary, range: Contributi
             }
             HDivider()
             val linesLabel = if (range == ContributionRange.All && !summary.linesCoverAllCommits) tr("返回周数据") else tr("所选统计")
-            ContributionMetricGrid(listOf(
-                ContributionMetric(tr("贡献者"), if (summary.rangeUnavailable ||
-                    (snapshot.records.isEmpty() && snapshot.status != ContributionStatus.Empty)) null else summary.contributors.size.toLong(), g.fg),
-                ContributionMetric(if (range == ContributionRange.All) tr("累计提交") else tr("整周提交"), summary.commits, g.accent),
-                ContributionMetric(trf("新增行（{0}）", linesLabel), summary.additions, g.success, "+"),
-                ContributionMetric(trf("删除行（{0}）", linesLabel), summary.deletions, g.danger, "−"),
-            ))
-            if (summary.additions == null || summary.deletions == null) {
+            ContributionMetricGrid(buildList {
+                add(ContributionMetric(if (snapshot.partialRanking) tr("榜内作者") else tr("贡献者"), if (summary.rangeUnavailable ||
+                    (snapshot.records.isEmpty() && snapshot.status != ContributionStatus.Empty)) null else summary.contributors.size.toLong(), g.fg))
+                add(ContributionMetric(if (range == ContributionRange.All) tr("累计提交") else tr("整周提交"), summary.commits, g.accent))
+                if (summary.additions != null || summary.deletions != null) {
+                    add(ContributionMetric(trf("新增行（{0}）", linesLabel), summary.additions, g.success, "+"))
+                    add(ContributionMetric(trf("删除行（{0}）", linesLabel), summary.deletions, g.danger, "−"))
+                }
+            })
+            if ((summary.additions == null) != (summary.deletions == null)) {
                 MutedText(tr("— 表示数据不可用。大仓库可能不提供增删行数；未返回的指标不会显示为零。"))
             }
             if (snapshot.source == ContributionSource.Statistics && summary.weekly.isNotEmpty() && !summary.rangeUnavailable) {
@@ -432,6 +543,7 @@ private fun ContributorDetailCard(
     name: String,
     listOnly: Boolean,
     commitPaged: Boolean,
+    rankedTotal: Long?,
     onViewCommits: (() -> Unit)? = null,
 ) {
     val g = Gh.c
@@ -467,12 +579,17 @@ private fun ContributorDetailCard(
                 range == ContributionRange.All -> tr("累计提交")
                 else -> tr("整周提交")
             }, contributor.commits, g.fg)
-            ContributionMetricGrid(if (listOnly) listOf(commitsMetric) else listOf(
-                commitsMetric,
-                ContributionMetric(tr("活跃周（返回数据）"), contributor.activeWeeks?.toLong(), g.accent),
-                ContributionMetric(tr("新增行（返回周数据）"), contributor.additions, g.success, "+"),
-                ContributionMetric(tr("删除行（返回周数据）"), contributor.deletions, g.danger, "−"),
-            ))
+            ContributionMetricGrid(buildList {
+                add(commitsMetric)
+                if (rankedTotal != null) add(ContributionMetric(tr("累计非合并贡献"), rankedTotal, g.accent))
+                if (!listOnly) {
+                    add(ContributionMetric(tr("活跃周（返回数据）"), contributor.activeWeeks?.toLong(), g.accent))
+                    if (contributor.additions != null || contributor.deletions != null) {
+                        add(ContributionMetric(tr("新增行（返回周数据）"), contributor.additions, g.success, "+"))
+                        add(ContributionMetric(tr("删除行（返回周数据）"), contributor.deletions, g.danger, "−"))
+                    }
+                }
+            })
             val share = contributor.share
             MutedText("${if (truncated) tr("已加载列表提交占比") else tr("返回贡献者提交占比")}：${share?.let { String.format(Locale.getDefault(), "%.1f%%", it * 100) } ?: "—"}")
             Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)).background(g.borderMuted)) {
@@ -550,7 +667,8 @@ private fun PersonActivitySection(owner: String, name: String, login: String) {
                     activity = (if (force) PersonHistory() else history).restore(currentWeek, cached.data)
                 }
             }
-            val requested = if (weekRefresh.intValue > 0) maxOf(weeksCount, previous.orEmpty().size) else weeksCount
+            // 刷新只重新获取最近窗口。已缓存的历史周和新请求按日期合并。
+            val requested = if (previous != null && previous.size >= weeksCount) minOf(3, weeksCount) else weeksCount
             while (history.loadedWeeks < requested) {
                 val result = ContributionStats.personActivityMore(
                     owner, name, login, history,
@@ -622,15 +740,18 @@ private fun PersonActivitySection(owner: String, name: String, login: String) {
 private fun AuthorLookupCard(owner: String, name: String, login: String) {
     val g = Gh.c
     val nav = LocalNav.current
-    val loader = rememberBrowseLoader("authorLookup:$login", repoGroup(owner, name)) { ContributionStats.authorCommits(owner, name, login, it) }
-    val count = loader.data
+    val loader = rememberBrowseLoader("author-count-v2:$login", repoGroup(owner, name, "contributor-weeks")) {
+        ContributionStats.lookupAuthor(owner, name, login, it)
+    }
+    val count = loader.data?.value
     Card(Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("@$login", color = g.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             when {
                 count == 0L -> MutedText(tr("默认分支上没有这个作者的提交。"))
                 count != null -> {
-                    Text(trf("默认分支共 {0} 次提交", contributionCount(count)), color = g.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text(if (loader.data?.indexed == true) trf("搜索索引收录 {0} 次提交", contributionCount(count))
+                        else trf("默认分支共 {0} 次提交", contributionCount(count)), color = g.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     SectionActionChip(tr("查看逐笔提交")) { nav.push(Screen.Commits(owner, name, null, author = login)) }
                     PersonActivitySection(owner, name, login)
                 }
@@ -754,13 +875,23 @@ private fun contributionCount(value: Long) = NumberFormat.getIntegerInstance().f
 
 /** Small repository-homepage section; /contributors provides cumulative counts only. */
 @Composable
-internal fun ContributorPreview(owner: String, name: String, loader: Loader<ContributionSnapshot>) {
+internal fun ContributorPreview(
+    owner: String, name: String, loader: Loader<ContributionSnapshot>, header: ContributionSnapshot? = null,
+) {
     val g = Gh.c
     val nav = LocalNav.current
-    LaunchedEffect(loader) {
-        if (loader.data == null && loader.error == null && !loader.loading) loader.load()
+    val needsPreview = header == null || header.truncated && !header.rateLimited
+    LaunchedEffect(loader, needsPreview) {
+        if (needsPreview && loader.data == null && loader.error == null && !loader.loading) loader.load()
     }
-    val snapshot = loader.data
+    val snapshot = loader.data ?: header
+    LaunchedEffect(loader, loader.successVersion) {
+        val shown = loader.data ?: return@LaunchedEffect
+        if (loader.successVersion > 0) {
+            val checked = ContributionStats.checkedTotals(owner, name, shown)
+            if (loader.data === shown && checked != shown && !loader.loading && !loader.silentRefreshing) loader.accept(checked)
+        }
+    }
     Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // Keep title and action on separate lines so large fonts never squeeze the action out.
         Text(tr("贡献者"), color = g.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -780,7 +911,7 @@ internal fun ContributorPreview(owner: String, name: String, loader: Loader<Cont
             }
             snapshot.records.isEmpty() -> {
                 MutedText(snapshot.message ?: tr("GitHub 未返回贡献者数据"))
-                if (snapshot.status == ContributionStatus.Pending) {
+                if (snapshot.status == ContributionStatus.Pending || snapshot.status == ContributionStatus.Unavailable) {
                     SectionActionChip(tr("重试"), enabled = !loader.loading) { loader.load(true) }
                 }
             }
@@ -800,13 +931,17 @@ internal fun ContributorPreview(owner: String, name: String, loader: Loader<Cont
                                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Text("#${index + 1}", color = g.fgMuted, fontSize = 11.sp)
                             }
-                            Text(trf("{0} 次累计提交", record.total?.let { contributionCount(it) } ?: "—"), color = g.accent,
+                            val number = record.total?.let { contributionCount(it) } ?: "—"
+                            Text(if (snapshot.commitPaged) trf("最近提交中有 {0} 次", number) else trf("{0} 次累计提交", number), color = g.accent,
                                 fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
-                // 只说明数据来源，不写「最多」：展示的已是提交数最多的三位
-                MutedText(tr("按累计提交数排序。GitHub 缓存的数据可能有延迟。"))
+                MutedText(when {
+                    snapshot.commitPaged -> tr("仅统计已加载的最近提交，点「详细统计」可查看累计排名。")
+                    snapshot.partialRanking -> tr("仅汇总榜内作者，统计不含合并提交和空提交。")
+                    else -> tr("按累计提交数排序。GitHub 缓存的数据可能有延迟。")
+                })
             }
         }
     }

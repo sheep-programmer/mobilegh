@@ -1,87 +1,105 @@
 # MobileGH
 
-MobileGH is a native GitHub client for Android built with Kotlin and Jetpack Compose. Browse repositories, read code and commit history, review pull requests, follow Actions runs, and download releases from your phone or tablet.
+MobileGH is an Android client for GitHub built with Kotlin and Jetpack Compose. Explore a project, trace a change through the commit graph, review a pull request and follow its build from your phone or tablet.
 
-[简体中文](README.zh-CN.md) | [Download the latest release](https://github.com/sheep-programmer/mobilegh/releases/latest) | [Report an issue](https://github.com/sheep-programmer/mobilegh/issues)
+[简体中文](README.zh-CN.md) · [Download v0.45.0](https://github.com/sheep-programmer/mobilegh/releases/tag/v0.45.0) · [Release notes](docs/RELEASE_v0.45.0.md) · [Report an issue](https://github.com/sheep-programmer/mobilegh/issues)
+
+## What's new in v0.45.0
+
+- **Explore** opens in a two-column feed on most phones. Switch to a list from the toolbar and keep your place. Cached README previews appear while the app checks for changes.
+- **Contributors** shows recent authors while large repositories load their rankings. Weekly charts and date filters help you see when a project was active.
+- **Downloads** shows transfer speed, estimated time remaining and failed tasks. Tap a notification to return to the task.
 
 ## Screenshots
 
-Captured with MobileGH v0.41.7 on an Android emulator using sample accounts and local test data.
+Captured on an Android 14 emulator with MobileGH v0.45.0 and sample data. Tap a screenshot to view it at full size.
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/en/01-home.png" alt="Home workspace and shortcuts" width="240"><br>Home</td>
-    <td align="center"><img src="docs/screenshots/en/feed.png" alt="Activity feed with event filters" width="240"><br>Activity</td>
-    <td align="center"><img src="docs/screenshots/en/commit-graph.png" alt="Commit graph showing branches, tags, and merge paths" width="240"><br>Commit graph</td>
+    <td align="center" valign="top"><a href="docs/screenshots/en/01-home.png"><img src="docs/screenshots/en/01-home.png" alt="Favorite repositories, profile pins and shortcuts" width="240"></a><br>Home</td>
+    <td align="center" valign="top"><a href="docs/screenshots/en/28-explore.png"><img src="docs/screenshots/en/28-explore.png" alt="A two-column feed of projects with topics, languages and bookmarks" width="240"></a><br>Explore</td>
+    <td align="center" valign="top"><a href="docs/screenshots/en/commit-graph.png"><img src="docs/screenshots/en/commit-graph.png" alt="Branches, tags and merges in the commit history" width="240"></a><br>Commit graph</td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/en/03-repo.png" alt="Repository details and quick actions" width="240"><br>Repository</td>
-    <td align="center"><img src="docs/screenshots/en/03-star-tab.png" alt="Starred repositories and lists" width="240"><br>Stars</td>
-    <td align="center"><img src="docs/screenshots/en/28-explore.png" alt="Explore recommendations and repository previews" width="240"><br>Explore</td>
+    <td align="center" valign="top"><a href="docs/screenshots/en/29-contributors.png"><img src="docs/screenshots/en/29-contributors.png" alt="Author counts, weekly activity and date filters" width="240"></a><br>Contributors</td>
+    <td align="center" valign="top"><a href="docs/screenshots/en/30-actions.png"><img src="docs/screenshots/en/30-actions.png" alt="Recent runs, durations and success rate" width="240"></a><br>Actions</td>
+    <td align="center" valign="top"><a href="docs/screenshots/en/31-downloads.png"><img src="docs/screenshots/en/31-downloads.png" alt="Transfer speed, time remaining and paused or failed tasks" width="240"></a><br>Downloads</td>
   </tr>
 </table>
 
 <details>
-<summary>More screenshots (commit history, reading and review, dark mode, tablet)</summary>
+<summary>More screenshots of repositories, reviews, dark mode and tablet layouts</summary>
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/en/02-repos.png" alt="Repository list and search" width="240"><br>Repositories</td>
-    <td align="center"><img src="docs/screenshots/en/commit-list.png" alt="Commit history in list view" width="240"><br>Commit list</td>
-    <td align="center"><img src="docs/screenshots/en/19-file-readme.png" alt="Native README rendering" width="240"><br>Native README</td>
+    <td align="center" valign="top"><a href="docs/screenshots/en/03-repo.png"><img src="docs/screenshots/en/03-repo.png" alt="Project details, branch picker and repository actions" width="240"></a><br>Repository</td>
+    <td align="center" valign="top"><a href="docs/screenshots/en/02-repos.png"><img src="docs/screenshots/en/02-repos.png" alt="Search and filter repositories by owner" width="240"></a><br>Repository list</td>
+    <td align="center" valign="top"><a href="docs/screenshots/en/03-star-tab.png"><img src="docs/screenshots/en/03-star-tab.png" alt="Starred projects and lists" width="240"></a><br>Stars</td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/en/04-issue.png" alt="Issue description and collaboration actions" width="240"><br>Issue discussion</td>
-    <td align="center"><img src="docs/screenshots/en/05-diff-split.png" alt="Side-by-side code diff" width="240"><br>Split diff</td>
-    <td align="center"><img src="docs/screenshots/en/21-job-log-dark.png" alt="Actions logs in dark mode" width="240"><br>Actions logs</td>
+    <td align="center" valign="top"><a href="docs/screenshots/en/19-file-readme.png"><img src="docs/screenshots/en/19-file-readme.png" alt="Formatted Markdown, links and code blocks" width="240"></a><br>README</td>
+    <td align="center" valign="top"><a href="docs/screenshots/en/04-issue.png"><img src="docs/screenshots/en/04-issue.png" alt="Issue details, labels and replies" width="240"></a><br>Issues</td>
+    <td align="center" valign="top"><a href="docs/screenshots/en/05-diff-split.png"><img src="docs/screenshots/en/05-diff-split.png" alt="Compare a file before and after a commit" width="240"></a><br>Split diff</td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/en/dark/home.png" alt="Home shortcuts in dark mode" width="240"><br>Dark Home</td>
-    <td align="center"><img src="docs/screenshots/en/dark/feed.png" alt="Activity feed in dark mode" width="240"><br>Dark activity</td>
+    <td align="center" valign="top"><a href="docs/screenshots/en/feed.png"><img src="docs/screenshots/en/feed.png" alt="Events from repositories you follow" width="240"></a><br>Activity</td>
+    <td align="center" valign="top"><a href="docs/screenshots/en/commit-list.png"><img src="docs/screenshots/en/commit-list.png" alt="Commit history with branch and tag labels" width="240"></a><br>Commit list</td>
+    <td align="center" valign="top"><a href="docs/screenshots/en/21-job-log-dark.png"><img src="docs/screenshots/en/21-job-log-dark.png" alt="A failed build step and its log in dark mode" width="240"></a><br>Job log</td>
+  </tr>
+  <tr>
+    <td align="center" valign="top"><a href="docs/screenshots/en/dark/home.png"><img src="docs/screenshots/en/dark/home.png" alt="Shortcuts and pinned projects in dark mode" width="240"></a><br>Home in dark mode</td>
+    <td align="center" valign="top"><a href="docs/screenshots/en/dark/feed.png"><img src="docs/screenshots/en/dark/feed.png" alt="Activity and release events in dark mode" width="240"></a><br>Activity in dark mode</td>
   </tr>
 </table>
 
-<img src="docs/screenshots/en/26-tablet-settings.png" alt="Landscape tablet with left navigation and a full-width settings page" width="800">
+<a href="docs/screenshots/en/26-tablet-settings.png"><img src="docs/screenshots/en/26-tablet-settings.png" alt="Settings with a navigation rail on a landscape tablet" width="800"></a>
 
 </details>
 
 ## Download and sign in
 
-Requires **Android 8.0 (API 26) or later**. The current version is **v0.44.0**. See the latest release for APKs and checksums. [Release notes](docs/RELEASE_v0.44.0.md)
+Requires **Android 8.0 (API 26) or later**. Most phones use **ARM64**. Choose the universal APK if you are unsure. [All releases](https://github.com/sheep-programmer/mobilegh/releases)
 
-| Device | APK |
+| Device | Download |
 | --- | --- |
-| Most Android phones and tablets | `app-arm64-v8a-release.apk` |
-| Older 32-bit ARM devices | `app-armeabi-v7a-release.apk` |
-| x86-64 devices or emulators | `app-x86_64-release.apk` |
-| Unsure about your architecture | `app-universal-release.apk` |
+| 64-bit ARM phones and tablets | [`app-arm64-v8a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.45.0/app-arm64-v8a-release.apk) |
+| 32-bit ARM devices | [`app-armeabi-v7a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.45.0/app-armeabi-v7a-release.apk) |
+| x86-64 devices and emulators | [`app-x86_64-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.45.0/app-x86_64-release.apk) |
+| Universal | [`app-universal-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.45.0/app-universal-release.apk) |
 
-Each release includes `SHA256SUMS.txt`. Sign in with GitHub authorization or a personal access token (PAT). Repository actions depend on your account permissions, granted scopes, and organization policies. [Authentication and permissions](docs/AUTH_CAPABILITIES.md)
+Compare the SHA-256 digest of the downloaded file with [`SHA256SUMS.txt`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.45.0/SHA256SUMS.txt). Sign in with GitHub authorization or a personal access token (PAT). Available actions depend on account permissions, token scopes and organization policies. [Authentication and permissions](docs/AUTH_CAPABILITIES.md)
 
 ## Features
 
 | Area | What you can do |
 | --- | --- |
-| Browse repositories | Read native READMEs with a table of contents, relative links, zoomable images and tables, video, math, and SVG diagrams. Zoom in on other Markdown files, too. Search code within a repository, navigate symbols, view blame, compare branches, and sort forks. Both the commit graph and list show branches and tags. |
+| Explore | Filter projects by topic, inspect the language breakdown of loaded projects and bookmark a repository for later. |
+| Browse repositories | Read native READMEs with a table of contents, relative links, zoomable images and tables, video, math, and SVG diagrams. Zoom in on other Markdown files, too. Search code within a repository, navigate symbols, view blame, compare branches, and sort forks. Check which file types take up space in the current directory. The commit graph and list both show branches and tags. |
 | Search and filter | Tap a filter to edit the language, minimum star count, issue status, or file path. Reopen a recent search to restore its keywords and filters. |
 | Collaborate and review | Work with issues, pull requests, and discussions. Use templates and YAML forms, issue types, sub-issues, dependencies, saved replies, drafts, and attachment previews. Review code with inline comments, suggestions, per-commit and split diffs, and viewed-file sync. |
-| GitHub Actions | Follow job and step progress in the app and read log output as GitHub makes it available. Jump to failed steps, search and export logs, start or rerun workflows, and approve deployments. Manage permissions, secrets, variables, runners, and caches, and view Actions and storage quotas. |
+| GitHub Actions | Compare recent runs by duration and outcome, then tap a bar to open the run. Read job logs as GitHub makes them available. Jump to failed steps, search and export logs, start or rerun workflows, and approve deployments. Manage permissions, secrets, variables, runners, and caches, and view Actions and storage quotas. |
 | Upload and maintain | Import repositories, edit files, create branches, manage releases, and update organization profiles and avatars. Upload multiple files or folders in one commit. Git LFS handles files over GitHub’s regular limit (up to 2 GiB). |
 | Organize your work | Customize Home shortcuts and favorites, manage GitHub and local star lists, group notifications by repository for bulk actions, and view contribution heatmaps and achievements. Cached repository data appears during background refresh, and discussions and comments reopen with previously loaded pages. |
 | Accounts and security | Switch between accounts with separate OAuth and web sessions. Use app lock, on-device TOTP, notification schedules, and diagnostic log and crash report exports. |
 | Reading, mirrors and updates | Choose English or Chinese, use dark mode and an optional floating bottom bar, or read on a tablet or foldable. Configure mirrors independently for files and downloads, filter release assets, extract APKs from Actions artifacts, and resume interrupted downloads. |
 
+### Contributors in large repositories
+
+**Recent activity** counts the commits loaded so far, including merges. **Top contributors** uses GitHub's statistics, which exclude merge and empty commits. The two totals can differ. If GitHub only returns part of the author list, a count such as `500+` is a lower bound.
+
+For oversized repositories, the app keeps up to 52 weeks of chart data alongside the cumulative totals. On a metered network, you can choose when to load the ranking.
+
 ### Translation
 
-Native translation works out of the box with no extra components or model downloads. Global translation and the floating translation ball are off by default: tap the top-right translate button inside any repository to enable bilingual or translated-only view and open the quick menu immediately, or tap the button outside repositories to open **Translation** settings.
+Tap the translate icon in a repository to switch between bilingual and translated-only views. It lights up only when translated text is visible. Code and text already in the target language stay as they are.
 
-Select any text to translate it inline. Configure engines (Auto Bing/Google failover, Bing, Google, or a custom OpenAI-compatible AI endpoint), the optional draggable floating translation ball, and display preferences under **Settings → Translation**.
+Translation is off by default. Under **Settings → Translate**, choose a target language and a provider or enable the floating shortcut. Online translation sends the text to the chosen service. No separate plug-in is required.
 
 ### Downloads and updates
 
-Open download history from the top-right corner of Home. The dash in the top-right corner of a download panel minimizes it. Closing the panel leaves tasks and files accessible from download history. When GitHub supplies a SHA-256 digest, the app verifies the file before saving it.
+Open **Download history** from Home. Filter active or failed tasks, pause a transfer or resume it in the background. When GitHub provides a SHA-256 digest, MobileGH checks the file before saving it.
 
-In-app updates use a dedicated update UI distinct from regular file downloads and automatically launch the system package installer once the update APK finishes downloading. Network settings allow configuring acceleration mirrors independently for files/images and downloads/clones.
+**Settings → About and updates** shows release notes and selects the APK for your device. Android asks you to confirm installation. You can also share a release asset link or open its linked discussion when available.
 
 ## Build and contribute
 

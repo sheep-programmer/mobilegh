@@ -1430,7 +1430,7 @@ Gist 已创建	Gist created
 已删除「{0}」	Deleted "{0}"
 隐藏	Hide
 显示	Show
-收藏仓库	Pinned repositories
+收藏仓库	Favorite repositories
 在仓库页右上角菜单选择「加入首页收藏」，常用仓库就会出现在首页。	Choose "Pin to Home" in the top-right menu of a repository page and frequently used repositories appear on Home.
 也可以在首页长按收藏的仓库来调整。	You can also long-press a pinned repository on Home to adjust it.
 上移{0}	Move {0} up
@@ -3215,6 +3215,14 @@ Release 资源	Release asset
 {0} 贡献构成	{0} contribution breakdown
 第 {0} 周贡献构成	Week {0} contribution breakdown
 热门推荐	Trending now
+切换到列表视图	List view
+切换到瀑布流	Waterfall view
+推荐	For you
+安卓	Android
+效率	Productivity
+设计	Design
+游戏	Games
+查看大图	View full image
 同步	Sync
 同步 GitHub 置顶	Sync GitHub pins
 同步 GitHub 置顶仓库	Sync pinned GitHub repositories
@@ -4489,7 +4497,7 @@ GitHub 置顶	GitHub 置顶
 输入 owner/repo、owner/repo#123 或快捷入口	输入 owner/repo、owner/repo#123 或快捷入口
 查看原始补丁 (.patch)	查看原始补丁 (.patch)
 加载补丁失败	加载补丁失败
-关联 Pull Request	关联 Pull Request
+关联 Pull Request	Linked pull requests
 包含此提交的分支	包含此提交的分支
 原始补丁 (.patch)	原始补丁 (.patch)
 三点比较 (…)	三点比较 (…)
@@ -4698,8 +4706,7 @@ AI 翻译	AI Translate
 AI 接口地址格式无效	Invalid AI API endpoint URL
 远程 AI 接口仅支持 HTTPS，仅本机或局域网地址允许 HTTP	Remote AI endpoints require HTTPS. HTTP is only allowed for localhost or LAN addresses.
 请在翻译设置中填写 AI 模型名称	Enter an AI model name in Translation Settings
-双	Bi
-译	Tr
+已是{0}的内容会保留原文	Text already in {0} stays unchanged.
 双语翻译	Bilingual translation
 双语对照中	Bilingual active
 仅译文中	Translated only active
@@ -5060,3 +5067,69 @@ GitHub 网页通知设置	GitHub Web Notification Settings
 暂未启用云端互动同步	Cloud activity sync not enabled
 暂无跨设备最近互动	No cross-device recent interactions
 没有匹配的互动记录	No matching interactions
+项目语言分布	Project languages
+当前分类已加载 {0} 个仓库，按主语言统计	Primary languages of {0} repositories loaded in this category
+按 Star 数排序	Most starred
+未标注	Unspecified
+目录空间分布	Directory sizes
+本层已加载 {0} 个文件，不含子目录和链接	{0} files loaded here, excluding subfolders and links
+按文件大小排序	Largest files
+总大小	Total size
+无扩展名	No extension
+本层没有可统计的文件	No regular files in this directory
+最近 {0} 次运行	Last {0} runs
+成功率 {0}%	{0}% success
+{0} 成功 · {1} 失败	{0} passed · {1} failed
+尚无成功或失败记录	No passes or failures yet
+最长 {0}	Longest {0}
+最新 →	Latest →
+正在加载提交记录…	Loading commit history…
+GitHub 未提供提交总数	GitHub did not provide a commit count
+GitHub 不提供万次提交以上仓库的增删行数，可查看上方的提交活跃度。	GitHub omits line counts for repositories with 10,000 or more commits. See commit activity above.
+贡献者列表	Contributor list
+贡献排名	Top contributors
+正在后台加载贡献排名…	Loading contributor rankings in the background…
+仅统计已加载的最近提交，包含合并提交。	Counts cover loaded recent commits, including merges.
+GitHub 返回 {0} 位作者，未覆盖完整名单。趋势显示最近 52 周。	GitHub returned a partial list of {0} authors. Trends cover the last 52 weeks.
+仅汇总榜内作者，统计不含合并提交和空提交。	Totals cover ranked authors only, excluding merge and empty commits.
+榜内作者	Ranked authors
+搜索索引收录 {0} 次提交	{0} commits in the search index
+最近提交中有 {0} 次	{0} of the recent commits
+仅统计已加载的最近提交，点「详细统计」可查看累计排名。	Counts cover loaded recent commits. Open detailed statistics for overall rankings.
+仓库默认分支 · {0} 次提交	Repository default branch · {0} commits
+加载贡献排名和周趋势	Load rankings and weekly trends
+累计非合并贡献	Non-merge contributions
+至少 {0} 位贡献者	At least {0} contributors
+新版本暂时没有适合此设备的安装包，请稍后再试	No compatible installer is available for this device yet. Try again later.
+正在检查本地文件…	Checking local file…
+下载节点	Download source
+保存位置	Saved to
+应用下载目录	MobileGH downloads
+系统下载目录	Downloads folder
+下载时已校验	Verified on download
+下载后自动校验	Verified after download
+请在系统安装界面确认更新。	Confirm the update in the Android installer.
+下载完成后将打开系统安装界面。	Android will prompt you to install when the download finishes.
+已开始的下载不受影响	Downloads already in progress will continue
+进行中	Active
+没有进行中的下载	No active downloads
+没有失败的下载	No failed downloads
+查看全部下载	Show all downloads
+管理下载：{0}	Manage download for {0}
+约剩 {0} 秒	About {0} s left
+约剩 {0} 分钟	About {0} min left
+约剩 {0} 小时	About {0} h left
+分享附件链接	Share asset link
+此文件已下载	Already downloaded
+参与版本讨论	Join release discussion
+下载或分享附件	Download or share asset
+在浏览器查看发布页	Open release in browser
+继续下载	Resume download
+当前版本 v{0}	Installed v{0}
+通用版	Universal
+复制校验值	Copy checksum
+校验值已复制	Checksum copied
+检查失败，显示上次获取的版本。{0}	Showing the last known version. Update check failed. {0}
+发布于 {0}	Released {0}
+排队中 ({0})	Queued ({0})
+已暂停 ({0})	Paused ({0})

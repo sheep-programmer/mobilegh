@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -52,7 +53,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.JsonArray
-import org.jsoup.Jsoup
 import java.io.File
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -61,28 +61,30 @@ import kotlin.random.Random
 
 private data class RecommendationSearch(val query: String, val seed: Int)
 
-/**
- * 探索主页：对标官方 GitHub App 设计。
- * 顶部支持「活动」与「动态」双标签切换，默认展示「活动」。
- * 「活动」展示发现入口与最近热门推荐仓库（含简介与一半内容预览）；「动态」展示关注事件流。
- */
+/** 「活动」的列表和瀑布流共用每个分类的分页数据，滚动位置各自保留。「动态」独立加载。 */
 @Composable
 fun ExploreScreen() {
     val nav = LocalNav.current
-    val g = Gh.c
     val login = Session.login
     var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0: 活动 (默认), 1: 动态
     var cat by rememberSaveable { mutableStateOf(EventCat.All) }
-    var refreshSeed by retain("explore-shuffle") { mutableIntStateOf(Random.nextInt()) }
-
-    val activityState = rememberLazyListState()
+    val waterfall = Session.exploreWaterfall
+    var selectedChannel by rememberSaveable { mutableStateOf(ExploreChannel.Recommended) }
+    val channel = selectedChannel
+    val apiBase = Net.apiBase
+    val generation = Session.generation
+    val refreshClaim = "explore-activity-stream:$apiBase:${channel.name}"
+    val pagerKey = "$refreshClaim:$generation"
+    var refreshSeed by retain("$pagerKey:shuffle") { mutableIntStateOf(Random.nextInt()) }
+    val activityState = rememberEntryLazyListState("$pagerKey:list")
+    val gridState = retain("$pagerKey:grid") { LazyStaggeredGridState() }
     val feedState = rememberEntryLazyListState("explore-feed:$login:${cat.name}")
 
     com.mobilegh.nav.OnTabReselect(Tab.Explore) {
-        if (selectedTab == 0) {
-            activityState.fastScrollToTop()
-        } else {
-            feedState.fastScrollToTop()
+        when {
+            selectedTab != 0 -> feedState.fastScrollToTop()
+            waterfall -> gridState.fastScrollToTop()
+            else -> activityState.fastScrollToTop()
         }
     }
 
@@ -91,8 +93,15 @@ fun ExploreScreen() {
         back = false,
         contentWindowInsets = WindowInsets(0),
         actions = {
-            if (selectedTab == 0 || login != null) {
-                ExploreNextButton(if (selectedTab == 0) activityState else feedState, if (selectedTab == 0) 2 else 1)
+            if (selectedTab == 0) {
+                OcButton(
+                    if (waterfall) R.drawable.oc_list_unordered else R.drawable.oc_apps,
+                    onClick = { Session.chooseExploreWaterfall(!waterfall) },
+                    description = if (waterfall) tr("切换到列表视图") else tr("切换到瀑布流"),
+                )
+                if (waterfall) ExploreGridNextButton(gridState) else ExploreNextButton(activityState, 2)
+            } else if (login != null) {
+                ExploreNextButton(feedState, 1)
             }
             OcButton(R.drawable.oc_search, { nav.push(Screen.Search()) }, description = tr("搜索"))
         },
@@ -116,10 +125,6 @@ fun ExploreScreen() {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 val tab = selectedTab
                 if (tab == 0) {
-                    val apiBase = Net.apiBase
-                    val generation = Session.generation
-                    val refreshClaim = "explore-activity-stream:$apiBase"
-                    val pagerKey = "$refreshClaim:$generation"
                     var refreshCached by retain("$pagerKey:refresh-cache") { mutableStateOf(false) }
                     var committedSearch by retain("$pagerKey:search") { mutableStateOf<RecommendationSearch?>(null) }
                     val isCurrent = { Net.apiBase == apiBase && Session.generation == generation }
@@ -127,24 +132,26 @@ fun ExploreScreen() {
                         val search = if (page == 1) {
                             // 按周取整，同一周内可复用磁盘缓存。
                             val monday = LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-                            RecommendationSearch("is:public created:>${monday.minusDays(45)} stars:>30", refreshSeed)
+                            RecommendationSearch(channel.query(monday), refreshSeed)
                         } else checkNotNull(committedSearch)
                         val q = search.query
                         val cache = if (page == 1 && apiBase == "https://api.github.com") {
-                            ExplorePageCache(File(Api.cacheDir, "explore-recommendations.json"))
+                            ExplorePageCache(File(Api.cacheDir, channel.cacheFile))
                         } else null
                         val cached = if (force || cache == null) null else withContext(Dispatchers.IO) { cache.read(q) }
                         if (!isCurrent()) throw CancellationException("Explore source changed")
+                        val order = cached?.seed ?: search.seed
                         val result = cached?.result ?: GitHub.searchRepos(q, "stars", page, force)
                         if (!isCurrent()) throw CancellationException("Explore source changed")
                         PagerPage(
-                            result.items.shuffled(Random(search.seed + page * 41L)),
+                            result.items.shuffled(Random(order + page * 41L)),
                             hasMore = result.items.isNotEmpty() && searchHasNextPage(page, GitHub.PER, result.totalCount),
                             onCommit = {
                                 if (page == 1) {
-                                    committedSearch = search
+                                    refreshSeed = order
+                                    committedSearch = search.copy(seed = order)
                                     refreshCached = cached?.stale == true && ProcessRefreshClaims.claim(refreshClaim)
-                                    if (cached == null) cache?.writeAfterCommit(q, result, isCurrent)
+                                    if (cached == null) cache?.writeAfterCommit(q, result, order, isCurrent)
                                 }
                             },
                         )
@@ -155,65 +162,36 @@ fun ExploreScreen() {
                             hotPager.refreshSilently()
                         }
                     }
-                    PagedList(
-                        pager = hotPager,
-                        modifier = Modifier.fillMaxSize(),
-                        state = activityState,
-                        contentPadding = PaddingValues(bottom = 16.dp),
-                        boxed = false,
-                        divider = false,
-                        onRefresh = {
-                            refreshCached = false
-                            refreshSeed = Random.nextInt()
-                        },
-                        header = {
-                            item(key = "discover") {
-                                SectionTitle(tr("发现"))
-                                Card(Modifier.fillMaxWidth().padding(horizontal = Dimens.pagePadding)) {
-                                    Column {
-                                        DiscoverEntryRow(
-                                            icon = R.drawable.oc_flame,
-                                            tint = g.severe,
-                                            title = tr("热门仓库"),
-                                            subtitle = tr("查看 GitHub 每日、每周、每月热门趋势"),
-                                            onClick = { nav.push(Screen.Trending) },
-                                        )
-                                        HDivider()
-                                        DiscoverEntryRow(
-                                            icon = R.drawable.oc_bookmark,
-                                            tint = g.done,
-                                            title = tr("精选列表"),
-                                            subtitle = tr("探索优质开源项目集合与技术指南"),
-                                            onClick = { nav.push(Screen.CuratedLists) },
-                                        )
-                                        HDivider()
-                                        DiscoverEntryRow(
-                                            icon = R.drawable.oc_apps,
-                                            tint = g.accent,
-                                            title = "GitHub Marketplace",
-                                            subtitle = tr("查找应用和工作流组件"),
-                                            onClick = { nav.push(Screen.Marketplace()) },
-                                        )
-                                    }
-                                }
-                            }
-                            item(key = "recommendations") {
-                                SectionTitle(tr("热门推荐")) {
-                                    SectionActionChip(tr("换一批"), enabled = !hotPager.loading) {
-                                        refreshCached = false
-                                        refreshSeed = Random.nextInt()
-                                        hotPager.refresh()
-                                    }
-                                }
-                            }
-                        },
-                        itemKey = { it.id },
-                    ) { repo ->
-                        val visible by remember(activityState, repo.id) {
-                            derivedStateOf { activityState.layoutInfo.visibleItemsInfo.any { it.key == repo.id } }
+                    val shuffle = {
+                        refreshCached = false
+                        refreshSeed = Random.nextInt()
+                    }
+                    val changeBatch = {
+                        shuffle()
+                        hotPager.refresh()
+                        if (waterfall) gridState.requestScrollToItem(0) else activityState.requestScrollToItem(0)
+                    }
+                    var languages by remember(hotPager) { mutableStateOf<List<Repo>?>(null) }
+                    val openLanguages = { languages = hotPager.items.toList() }
+                    languages?.let { repos ->
+                        ExploreLanguagesSheet(repos, onDismiss = { languages = null }) {
+                            languages = null
+                            nav.openRepo(it)
                         }
-                        Box(Modifier.padding(horizontal = Dimens.pagePadding).padding(bottom = 12.dp)) {
-                            RecommendedRepoCard(repo, visible)
+                    }
+                    Column(Modifier.fillMaxSize()) {
+                        if (waterfall || channel != ExploreChannel.Recommended) {
+                            ExploreChannelBar(
+                                channel, onSelect = { selectedChannel = it },
+                                shuffleEnabled = !hotPager.loading && !hotPager.silentRefreshing,
+                                onShuffle = changeBatch,
+                                onLanguages = openLanguages.takeIf { hotPager.items.isNotEmpty() },
+                            )
+                        }
+                        if (waterfall) {
+                            ExploreWaterfall(hotPager, gridState, onRefresh = shuffle)
+                        } else {
+                            ExploreList(hotPager, activityState, shuffle, changeBatch, channel == ExploreChannel.Recommended, openLanguages)
                         }
                     }
                 } else if (login == null) {
@@ -256,6 +234,80 @@ fun ExploreScreen() {
 }
 
 @Composable
+private fun ExploreList(
+    hotPager: Pager<Repo>,
+    activityState: LazyListState,
+    shuffle: () -> Unit,
+    changeBatch: () -> Unit,
+    showShuffle: Boolean,
+    openLanguages: () -> Unit,
+) {
+    val nav = LocalNav.current
+    val g = Gh.c
+    PrefetchExplorePreviews(hotPager, activityState) {
+        if (activityState.isScrollInProgress) null else activityState.layoutInfo.visibleItemsInfo
+            .lastOrNull { it.key is Long }?.key as? Long
+    }
+    PagedList(
+        pager = hotPager,
+        modifier = Modifier.fillMaxSize(),
+        state = activityState,
+        contentPadding = PaddingValues(bottom = 16.dp),
+        boxed = false,
+        divider = false,
+        onRefresh = shuffle,
+        header = {
+            item(key = "discover") {
+                SectionTitle(tr("发现"))
+                Card(Modifier.fillMaxWidth().padding(horizontal = Dimens.pagePadding)) {
+                    Column {
+                        DiscoverEntryRow(
+                            icon = R.drawable.oc_flame,
+                            tint = g.severe,
+                            title = tr("热门仓库"),
+                            subtitle = tr("查看 GitHub 每日、每周、每月热门趋势"),
+                            onClick = { nav.push(Screen.Trending) },
+                        )
+                        HDivider()
+                        DiscoverEntryRow(
+                            icon = R.drawable.oc_bookmark,
+                            tint = g.done,
+                            title = tr("精选列表"),
+                            subtitle = tr("探索优质开源项目集合与技术指南"),
+                            onClick = { nav.push(Screen.CuratedLists) },
+                        )
+                        HDivider()
+                        DiscoverEntryRow(
+                            icon = R.drawable.oc_apps,
+                            tint = g.accent,
+                            title = "GitHub Marketplace",
+                            subtitle = tr("查找应用和工作流组件"),
+                            onClick = { nav.push(Screen.Marketplace()) },
+                        )
+                    }
+                }
+            }
+            item(key = "recommendations") {
+                SectionTitle(tr("热门推荐")) {
+                    if (showShuffle) Row(verticalAlignment = Alignment.CenterVertically) {
+                        OcButton(R.drawable.oc_graph, openLanguages, enabled = hotPager.items.isNotEmpty(), description = tr("项目语言分布"))
+                        SectionActionChip(tr("换一批"), enabled = !hotPager.loading, onClick = changeBatch)
+                    }
+                }
+            }
+        },
+        itemKey = { it.id },
+    ) { repo ->
+        val visible by remember(activityState, repo.id) {
+            derivedStateOf { activityState.layoutInfo.visibleItemsInfo.any { it.key == repo.id } }
+        }
+        Box(Modifier.padding(horizontal = Dimens.pagePadding).padding(bottom = 12.dp)) {
+            RecommendedRepoCard(repo, visible)
+        }
+    }
+}
+
+@Composable
 private fun ExploreNextButton(listState: LazyListState, firstContentIndex: Int) {
     val scope = key(listState) { rememberCoroutineScope() }
     OcButton(
@@ -273,73 +325,27 @@ private fun ExploreNextButton(listState: LazyListState, firstContentIndex: Int) 
     )
 }
 
-/** 仓库内容及简介预览缓存 */
-private object RepoPreviewCache {
-    data class Preview(val text: String?, val retryAfter: Long = 0)
-
-    val snippets = LruCache<String, Preview>(128)
-    val metadata = LruCache<String, Pair<String?, String?>>(128)
-}
-
 internal object ExplorePreviewGate {
     private val permits = Semaphore(2)
 
     suspend fun <T> withPermit(block: suspend () -> T): T = permits.withPermit { block() }
 }
 
-private data class SnippetState(val text: String? = null, val resolved: Boolean = false)
-
 @Composable
-private fun rememberRepoPreviewSnippet(owner: String, name: String, visible: Boolean): SnippetState {
-    val generation = Session.generation
-    val apiBase = Net.apiBase
-    val key = "$apiBase:$generation:$owner/$name"
-    var state by remember(key) {
-        val cached = RepoPreviewCache.snippets.get(key)
-        val now = android.os.SystemClock.elapsedRealtime()
-        val resolved = cached != null && (cached.text != null || now < cached.retryAfter)
-        mutableStateOf(SnippetState(text = cached?.text, resolved = resolved))
+internal fun rememberRepoPreview(repo: Repo, visible: Boolean): ExplorePreview? {
+    if (repo.isPrivate || repo.owner.login.isBlank() || repo.name.isBlank() || Net.isPrivate(repo.owner.login, repo.name)) return null
+    val slot = remember(repo.id, repo.owner.login, repo.name, repo.defaultBranch, Session.generation, Net.apiBase) {
+        explorePreviewSlot(repo)
+    } ?: return null
+    var preview by remember(slot) { mutableStateOf(slot.peek()?.data) }
+    val scrolling = LocalListScrolling.current
+    val reads = rememberExploreReads()
+    LaunchedEffect(reads, slot, visible, repo.pushedAt) {
+        if (!visible) return@LaunchedEffect
+        if (scrolling() && !slot.mayHaveSnapshot()) kotlinx.coroutines.delay(80)
+        reads.observe(repo, slot) { preview = it }
     }
-    LaunchedEffect(key, visible) {
-        if (!visible || state.resolved || owner.isBlank() || name.isBlank()) return@LaunchedEffect
-        val loaded = ExplorePreviewGate.withPermit {
-            val cached = RepoPreviewCache.snippets.get(key)
-            val now = android.os.SystemClock.elapsedRealtime()
-            if (cached != null && (cached.text != null || now < cached.retryAfter)) {
-                return@withPermit SnippetState(text = cached.text, resolved = true)
-            }
-            val text = try {
-                defaultReadmeHtml(owner, name)?.let { html ->
-                    withContext(Dispatchers.Default) { repoPreviewText(html) }
-                }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                null
-            }
-            if (Session.generation != generation || Net.apiBase != apiBase) return@withPermit null
-            val retryAfter = if (text == null) android.os.SystemClock.elapsedRealtime() + 60_000 else 0L
-            RepoPreviewCache.snippets.put(key, RepoPreviewCache.Preview(text, retryAfter))
-            SnippetState(text = text, resolved = true)
-        }
-        if (loaded != null) state = loaded
-    }
-    return state
-}
-
-private fun repoPreviewText(html: String): String? {
-    val body = Jsoup.parseBodyFragment(html).body()
-    body.select("script, style, img").remove()
-    return buildString {
-        for (element in body.select("h1, h2, h3, h4, h5, h6, p, li, blockquote, pre")) {
-            if (length >= 1500) break
-            if (element.parents().any { it.tagName() == "li" }) continue
-            val text = element.text().trim()
-            if (text.isEmpty()) continue
-            if (element.tagName().startsWith("h")) append('\n')
-            appendLine(text.take((1500 - length).coerceAtLeast(0)))
-        }
-    }.trim().takeIf { it.isNotEmpty() }
+    return preview
 }
 
 @Composable
@@ -349,28 +355,40 @@ internal fun rememberRepoDesc(o: String, r: String): String? {
 
 @Composable
 private fun rememberRepoMeta(o: String, r: String): Pair<String?, String?> {
-    val generation = Session.generation
-    val apiBase = Net.apiBase
-    val key = "$apiBase:$generation:$o/$r"
-    var metadata by remember(key) { mutableStateOf<Pair<String?, String?>?>(RepoPreviewCache.metadata.get(key)) }
-    LaunchedEffect(key) {
-        if (metadata != null || o.isBlank() || r.isBlank()) return@LaunchedEffect
-        metadata = ExplorePreviewGate.withPermit {
-            RepoPreviewCache.metadata.get(key)?.let { return@withPermit it }
-            val repo = try {
-                GitHub.repo(o, r)
+    if (o.isBlank() || r.isBlank()) return null to null
+    val slot = remember(o, r, Session.generation, Net.apiBase) { repoSlot(o, r) } ?: return null to null
+    var repo by remember(slot) { mutableStateOf(slot.peek()?.data) }
+    LaunchedEffect(slot) {
+        if (slot.peek() == null && slot.mayHaveSnapshot()) Net.deferImageMirrors(o, r)
+        val version = slot.version()
+        fun current() = slot.current() && slot.version() == version
+        val cached = slot.peek() ?: slot.takeIf { it.mayHaveSnapshot() }?.read()
+        if (!current()) return@LaunchedEffect
+        if (cached != null) {
+            repo = cached.data
+            if (!slot.stale(cached)) return@LaunchedEffect
+        }
+        ExplorePreviewGate.withPermit {
+            if (!current()) return@withPermit
+            val latest = slot.peek()
+            if (latest != null && latest !== cached) {
+                repo = latest.data
+                return@withPermit
+            }
+            try {
+                val loaded = GitHub.repo(o, r, force = cached != null)
+                if (current()) {
+                    if (slot.peek() === latest) slot.save(loaded, version)
+                    repo = slot.peek()?.data ?: loaded
+                }
             } catch (error: CancellationException) {
                 throw error
-            } catch (_: Exception) {
-                return@withPermit null
+            } catch (failure: Exception) {
+                if (current() && slot.peek() === latest && slot.discardIfGone(failure)) repo = null
             }
-            if (Session.generation != generation || Net.apiBase != apiBase) return@withPermit null
-            val loaded = repo.description?.takeIf { it.isNotBlank() } to repo.owner.avatarUrl.takeIf { it.isNotBlank() }
-            RepoPreviewCache.metadata.put(key, loaded)
-            loaded
         }
     }
-    return metadata ?: (null to null)
+    return repo?.description?.takeIf { it.isNotBlank() } to repo?.owner?.avatarUrl?.takeIf { it.isNotBlank() }
 }
 
 /** 推荐仓库精美卡片（保证简介展示，限制一半内容预览，点击进入仓库详情） */
@@ -380,8 +398,7 @@ private fun RecommendedRepoCard(repo: Repo, visible: Boolean) {
     val g = Gh.c
     val owner = repo.owner.login
     val name = repo.name
-    val snippetState = rememberRepoPreviewSnippet(owner, name, visible)
-    val snippet = snippetState.text
+    val snippet = rememberRepoPreview(repo, visible)?.text
 
     Card(
         modifier = Modifier
@@ -432,8 +449,9 @@ private fun RecommendedRepoCard(repo: Repo, visible: Boolean) {
                 ?: repo.topics.takeIf { it.isNotEmpty() }?.joinToString(", ") { "#$it" }
                 ?: tr("热门开源项目，点击查看代码与详细文档")
 
-            Text(
+            TranslatableText(
                 text = desc,
+                translatable = !repo.description.isNullOrBlank(),
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
                 color = g.fg,
@@ -512,9 +530,10 @@ private fun RecommendedRepoCard(repo: Repo, visible: Boolean) {
                         }
                     }
 
-                    Text(
+                    TranslatableText(
                         preview,
                         Modifier.fillMaxWidth(),
+                        translatable = snippet != null,
                         fontSize = 13.sp,
                         color = g.fgMuted,
                         lineHeight = 20.sp,

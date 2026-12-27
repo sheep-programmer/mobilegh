@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.mobilegh.BuildConfig
 import com.mobilegh.i18n.trf
+import com.mobilegh.i18n.tr
 
 /**
  * 在线更新：从 GitHub Release 读取最新版本，按当前设备架构挑选对应 APK。
@@ -37,7 +38,7 @@ object Update {
     fun init(ctx: Context) {
         prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         // A validator is only useful with the matching response, ABI and installed version.
-        val key = "latest:${BuildConfig.VERSION_NAME}:$abi"
+        val key = "latest-v2:${BuildConfig.VERSION_NAME}:$abi"
         val initial = prefs.getString(key, null)?.let { raw ->
             runCatching { Api.plain.decodeFromString<ReleaseSnapshot>(raw) }.getOrNull()
         } ?: ReleaseSnapshot()
@@ -59,15 +60,13 @@ object Update {
         val digest: String? = null,
         val notesHtml: String? = null,
         val releaseUrl: String = REPOSITORY_URL,
+        val publishedAt: String? = null,
     )
 
     /** 当前设备最匹配的 ABI 关键字，与 Release 资源命名保持一致 */
-    val abi: String = when {
-        Build.SUPPORTED_ABIS.any { it.equals("arm64-v8a", true) } -> "arm64-v8a"
-        Build.SUPPORTED_ABIS.any { it.equals("armeabi-v7a", true) } -> "armeabi-v7a"
-        Build.SUPPORTED_ABIS.any { it.equals("x86_64", true) } -> "x86_64"
-        else -> "universal"
-    }
+    val abi: String = Build.SUPPORTED_ABIS.firstOrNull {
+        it in setOf("arm64-v8a", "armeabi-v7a", "x86_64")
+    } ?: "universal"
 
     val checking get() = checks.checking
     val available get() = checks.snapshot.available
@@ -80,14 +79,11 @@ object Update {
     private fun resolve(rel: Release): Info? {
         val version = rel.tagName.trimStart('v', 'V')
         if (!isNewer(version, BuildConfig.VERSION_NAME)) return null
-        val allApks = rel.assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
-        val apk = allApks.filter { !it.name.contains("translation", ignoreCase = true) }.ifEmpty { allApks }
-        val asset = apk.firstOrNull { it.name.contains(abi, ignoreCase = true) }
-            ?: apk.firstOrNull { it.name.contains("universal", ignoreCase = true) }
-            ?: apk.firstOrNull()
-            ?: return null
+        val asset = selectUpdateApk(rel.assets, abi)
+            ?: throw IllegalStateException(tr("新版本暂时没有适合此设备的安装包，请稍后再试"))
         return Info(version, rel.tagName, rel.body, asset.name, asset.browserDownloadUrl, asset.size, asset.digest,
-            notesHtml = rel.bodyHtml, releaseUrl = rel.htmlUrl.ifBlank { REPOSITORY_URL },
+            notesHtml = rel.bodyHtml, releaseUrl = rel.htmlUrl.ifBlank { "$REPOSITORY_URL/releases/tag/${Api.encodeSegment(rel.tagName)}" },
+            publishedAt = rel.publishedAt ?: rel.createdAt,
         )
     }
 
@@ -108,41 +104,43 @@ object Update {
         if (::prefs.isInitialized) prefs.edit().putString("skippedVersion", info.version).apply()
     }
 
-    /** 是否是正在或等待安装的本应用安装包 */
-    fun isPendingUpdate(filename: String): Boolean =
-        ::prefs.isInitialized && prefs.getString("pendingFile", null) == filename
+    // 各版本的文件名相同，下载目录还可能自动增加序号。仅跟踪用户实际选择的更新任务。
+    internal fun isPendingUpdate(task: DownloadTask): Boolean =
+        ::prefs.isInitialized && task.isAppUpdate && task.key == prefs.getString("pendingKey", null)
 
-    /** 下载并安装；完成后调用方负责触发安装 */
     fun download(info: Info) {
-        // 记下待安装的版本：下次启动时若已是这个版本，说明安装包已经装好，可以删除
-        prefs.edit().putString("pendingFile", info.assetName).putString("pendingVersion", info.version).apply()
-        Downloads.start(
-            rawUrl = info.url,
-            filename = info.assetName,
-            isPrivate = false,
+        val taskKey = Downloads.start(
+            rawUrl = info.url, filename = info.assetName, isPrivate = false,
             mimeType = "application/vnd.android.package-archive",
-            isAppUpdate = true,
-            openDialog = true,
-            digest = info.digest,
+            isAppUpdate = true, openDialog = true, digest = info.digest,
         )
+        rememberDownload(taskKey, info.version)
     }
 
-    /**
-     * 启动时调用：上次下载的安装包对应的版本已经在运行，说明更新已装好。
-     * 删除安装包和它的下载记录，释放空间；版本还没到（没装、或取消了）则保留，方便之后再装。
-     */
+    internal fun rememberDownload(key: String, version: String) {
+        prefs.edit().putString("pendingKey", key).putString("pendingVersion", version).remove("pendingFile").apply()
+    }
+
+    internal fun replacePending(previous: DownloadTask, key: String) {
+        if (isPendingUpdate(previous)) prefs.edit().putString("pendingKey", key).apply()
+    }
+
     fun removeInstalledPackage(ctx: Context) {
-        val file = prefs.getString("pendingFile", null) ?: return
         val version = prefs.getString("pendingVersion", null) ?: return
         if (!shouldRemoveInstalledPackage(version, BuildConfig.VERSION_NAME)) return
-        prefs.edit().remove("pendingFile").remove("pendingVersion").apply()
+        val key = prefs.getString("pendingKey", null)
+        val legacy = prefs.getString("pendingFile", null)
         mainScope.launch {
-            val installed = Downloads.tasks.filter { it.filename == file && it.state == DownloadState.Complete }
-            installed.forEach { task ->
-                Downloads.deleteFile(ctx, task)
+            val task = Downloads.tasks.singleOrNull { installedUpdateMatches(it, key, legacy, version) }
+            if (task != null) {
+                val removed = Downloads.deleteFile(ctx, task)
+                if (!removed && withContext(Dispatchers.IO) { Downloads.fileExists(task) }) return@launch
                 Downloads.forget(ctx, task)
+                if (removed) AppLog.info("update", trf("已删除已安装更新的安装包：{0}", task.filename))
             }
-            if (installed.isNotEmpty()) AppLog.info("update", trf("已删除已安装更新的安装包：{0}", file))
+            if (key == prefs.getString("pendingKey", null) && version == prefs.getString("pendingVersion", null)) {
+                prefs.edit().remove("pendingKey").remove("pendingFile").remove("pendingVersion").apply()
+            }
         }
     }
 
@@ -172,6 +170,30 @@ internal fun isNewerVersion(remote: String, current: String): Boolean {
  */
 internal fun shouldRemoveInstalledPackage(pendingVersion: String?, currentVersion: String): Boolean {
     if (pendingVersion.isNullOrBlank()) return false
-    if (pendingVersion.none { it.isDigit() }) return false
+    if (!Regex("""[0-9]+(?:[.+-][0-9]+)*""").matches(pendingVersion)) return false
     return !isNewerVersion(pendingVersion, currentVersion)
+}
+
+internal fun installedUpdateMatches(task: DownloadTask, key: String?, legacyName: String?, version: String): Boolean {
+    if (!task.isAppUpdate || task.state != DownloadState.Complete) return false
+    if (key != null) return task.key == key
+    if (legacyName.isNullOrBlank() || (task.requestedFilename ?: task.filename) != legacyName) return false
+    return listOf("v$version", version).any { task.url == "${Update.REPOSITORY_URL}/releases/download/$it/$legacyName" }
+}
+
+internal fun DownloadTask.matchesUpdate(info: Update.Info): Boolean =
+    isAppUpdate && !isPrivate && url == info.url && (requestedFilename ?: filename) == info.assetName &&
+        expectedSha256 == trustedSha256(info.digest) &&
+        (state != DownloadState.Complete || info.size <= 0 || downloaded == info.size)
+
+private val updateAbi = Regex("""(?:^|[-_.])(arm64-v8a|armeabi-v7a|x86_64|x86|universal)(?=[-_.]|$)""", RegexOption.IGNORE_CASE)
+
+internal fun selectUpdateApk(assets: List<Asset>, abi: String): Asset? {
+    val apks = assets.filter {
+        it.name.endsWith(".apk", true) && !it.name.contains("translation", true) && !it.name.contains("debug", true) &&
+            it.browserDownloadUrl.startsWith("https://", true) && (it.digest.isNullOrBlank() || trustedSha256(it.digest) != null)
+    }
+    fun arch(asset: Asset) = updateAbi.find(asset.name)?.groupValues?.get(1)?.lowercase()
+    return apks.firstOrNull { arch(it) == abi } ?: apks.firstOrNull { arch(it) == "universal" }
+        ?: apks.singleOrNull { it.name.equals("app-release.apk", true) || it.name.equals("mobilegh.apk", true) }
 }

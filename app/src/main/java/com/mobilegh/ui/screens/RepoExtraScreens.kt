@@ -174,7 +174,7 @@ fun ReleasesScreen(owner: String, name: String, tag: String? = null, releaseId: 
         }
     }
     val expanded = retain("expanded") { mutableStateMapOf<Long, Boolean>() }
-    var platformIndex by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
+    var platformIndex by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
     val platform = ReleasePlatform.entries[platformIndex]
     OnRepoChanged(owner, name) { pager.refresh(); latest.refresh(); target.refresh() }
     val canPush = repo.data?.let { it.permissions?.push == true && !it.archived } == true
@@ -269,6 +269,11 @@ private fun DeleteReleaseDialog(owner: String, name: String, r: Release, onDismi
 private fun ReleaseCard(owner: String, name: String, r: Release, first: Boolean, expanded: Boolean, menu: List<MenuAction>, platform: ReleasePlatform, onToggle: () -> Unit) {
     val priv = com.mobilegh.data.Net.isPrivateRepo("$owner/$name")
     val g = Gh.c
+    val nav = LocalNav.current
+    val discussion = remember(r.discussionUrl, owner, name) {
+        (r.discussionUrl?.let { com.mobilegh.nav.Links.route(it, Net.apiHost) } as? Screen.DiscussionDetail)
+            ?.takeIf { it.owner.equals(owner, true) && it.name.equals(name, true) && it.number > 0 }
+    }
     var info by remember { mutableStateOf<FileInfo?>(null) }
     info?.let { FileInfoDialog(it) { info = null } }
     Card(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
@@ -316,6 +321,11 @@ private fun ReleaseCard(owner: String, name: String, r: Release, first: Boolean,
                     Row(Modifier.padding(horizontal = 8.dp)) { SectionActionChip(tr("展开说明"), onClick = onToggle) }
                 }
             }
+            if (discussion != null) {
+                SectionActionChip(tr("参与版本讨论"), Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    nav.push(discussion)
+                }
+            }
             run {
                 val visible = r.assets.filter { platform.matchesAsset(it.name) }
                 HDivider(Modifier.padding(vertical = 6.dp))
@@ -323,13 +333,16 @@ private fun ReleaseCard(owner: String, name: String, r: Release, first: Boolean,
                 if (visible.isEmpty() && platform != ReleasePlatform.All) Text(tr("此版本没有该平台的附件"), Modifier.padding(horizontal = 12.dp, vertical = 8.dp), fontSize = 12.sp, color = g.fgMuted)
                 visible.forEach { a ->
                     Row(
-                        Modifier.fillMaxWidth().clickable {
+                        Modifier.fillMaxWidth().clickable(onClickLabel = tr("下载或分享附件")) {
                             info = FileInfo(
                                 name = a.name,
                                 url = releaseAssetDownloadUrl(owner, name, a.id, a.browserDownloadUrl, priv),
                                 isPrivate = priv,
                                 mimeType = a.contentType,
                                 digest = a.digest,
+                                shareUrl = a.browserDownloadUrl.takeIf {
+                                    it.startsWith("https://") && '?' !in it && '@' !in it && "/releases/download/" in it
+                                },
                                 details = listOf(
                                     tr("说明") to (a.label ?: ""),
                                     tr("大小") to trf("{0}（{1} 字节）", fmtSize(a.size), "%,d".format(a.size)),
@@ -644,17 +657,17 @@ fun InsightsScreen(owner: String, name: String) {
     val colors = Gh.c
     val nav = LocalNav.current
     val group = repoGroup(owner, name)
-    val views = rememberBrowseLoader("views", group, verifyCached = true) { GitHub.views(owner, name, it) }
-    val clones = rememberBrowseLoader("clones", group, verifyCached = true) { GitHub.clones(owner, name, it) }
-    val refs = rememberBrowseLoader("refs", group, verifyCached = true) { GitHub.referrers(owner, name, it) }
-    val paths = rememberBrowseLoader("paths", group, verifyCached = true) { GitHub.popularPaths(owner, name, it) }
-    val activity = rememberBrowseLoader("weekly-activity", group) { com.mobilegh.data.RepoInsights.activity(owner, name, it) }
-    val langs = rememberBrowseLoader("langs", group) { GitHub.languages(owner, name, it) }
-    val contributors = rememberBrowseLoader("contrib", group) { com.mobilegh.data.RepoInsights.contributors(owner, name, it) }
-    val codeFrequency = rememberBrowseLoader("code-frequency", group) { com.mobilegh.data.RepoInsights.codeFrequency(owner, name, it) }
-    val punchCard = rememberBrowseLoader("punch-card", group) { com.mobilegh.data.RepoInsights.punchCard(owner, name, it) }
-    val participation = rememberBrowseLoader("participation", group) { com.mobilegh.data.RepoInsights.participation(owner, name, it) }
-    val sbom = rememberBrowseLoader("sbom", group) { com.mobilegh.data.RepoInsights.sbom(owner, name, it) }
+    val views = rememberBrowseLoader("views", group, verifyCached = true, deferred = true) { GitHub.views(owner, name, it) }
+    val clones = rememberBrowseLoader("clones", group, verifyCached = true, deferred = true) { GitHub.clones(owner, name, it) }
+    val refs = rememberBrowseLoader("refs", group, verifyCached = true, deferred = true) { GitHub.referrers(owner, name, it) }
+    val paths = rememberBrowseLoader("paths", group, verifyCached = true, deferred = true) { GitHub.popularPaths(owner, name, it) }
+    val activity = rememberBrowseLoader("weekly-activity", group, deferred = true) { com.mobilegh.data.RepoInsights.activity(owner, name, it) }
+    val langs = rememberBrowseLoader("langs", group, deferred = true) { GitHub.languages(owner, name, it) }
+    val contributors = rememberBrowseLoader("contrib-v2", group, deferred = true) { com.mobilegh.data.RepoInsights.contributors(owner, name, it) }
+    val codeFrequency = rememberBrowseLoader("code-frequency", group, deferred = true) { com.mobilegh.data.RepoInsights.codeFrequency(owner, name, it) }
+    val punchCard = rememberBrowseLoader("punch-card", group, deferred = true) { com.mobilegh.data.RepoInsights.punchCard(owner, name, it) }
+    val participation = rememberBrowseLoader("participation", group, deferred = true) { com.mobilegh.data.RepoInsights.participation(owner, name, it) }
+    val sbom = rememberBrowseLoader("sbom", group, deferred = true) { com.mobilegh.data.RepoInsights.sbom(owner, name, it) }
     var showFullYear by rememberSaveable { mutableStateOf(false) }
     val all = listOf<Loader<*>>(views, clones, refs, paths, activity, langs, contributors, codeFrequency, punchCard, participation, sbom)
     Page(tr("洞察"), subtitle = "$owner/$name", actions = {
@@ -663,158 +676,190 @@ fun InsightsScreen(owner: String, name: String) {
             MenuAction(tr("社区健康度"), icon = R.drawable.oc_people) { nav.push(Screen.Community(owner, name)) },
         ))
     }) { pad ->
-        PullToRefreshBox(all.any { it.refreshing }, { all.forEach { it.refresh(fromPull = true) } }, Modifier.padding(pad)) {
-            Column(Modifier.fillMaxSize().verticalScrollWithBar(rememberEntryScrollState("insights")).padding(bottom = 28.dp)) {
-                if (all.allPanelsHidden()) RepoPanelNote(tr("没有可查看的洞察数据"))
-                if (!activity.panelHidden()) {
-                    RepoPanel(activity) { weeks ->
-                        if (weeks.isEmpty()) {
-                            RepoPanelNote(tr("暂无数据"))
-                        } else {
-                            val range = activeWeeklyRange(weeks.map { it.total })
+        PullToRefreshBox(all.any { it.refreshing }, {
+            all.filter { it.started }.forEach { it.refresh(fromPull = true) }
+        }, Modifier.padding(pad)) {
+            ScrollbarLazyColumn(
+                Modifier.fillMaxSize(), state = rememberEntryLazyListState("insights"),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 28.dp),
+            ) {
+                // 面板滑入附近才查数据。Entry 保留加载器，来回滚动不重复请求。
+                fun panel(key: String, vararg loaders: Loader<*>, content: @Composable () -> Unit) {
+                    item(key = key) {
+                        LaunchedEffect(key) { loaders.forEach { it.startIfNeeded() } }
+                        Column(Modifier.fillMaxWidth()) { content() }
+                    }
+                }
+                if (all.allPanelsHidden()) item { RepoPanelNote(tr("没有可查看的洞察数据")) }
+                panel("activity", activity) {
+                    if (!activity.panelHidden()) {
+                        RepoPanel(activity) { weeks ->
+                            if (weeks.isEmpty()) {
+                                RepoPanelNote(tr("暂无数据"))
+                            } else {
+                                val range = activeWeeklyRange(weeks.map { it.total })
+                                val active = if (showFullYear || range.isEmpty()) weeks else weeks.subList(range.first, range.last + 1)
+                                RepoPanelTitle(
+                                    if (showFullYear || active.size == weeks.size) tr("提交活跃度（最近一年）") else trf("提交活跃度（最近活跃 · {0} 周）", active.size),
+                                    R.drawable.oc_pulse, colors.success,
+                                ) {
+                                    if (active.size < weeks.size) SectionActionChip(if (showFullYear) tr("最近活跃") else tr("近一年")) { showFullYear = !showFullYear }
+                                }
+                                val total = active.sumOf { it.total.toLong() }
+                                Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        InsightMetric(total.toString(), tr("提交"), colors.success, Modifier.weight(1f))
+                                        InsightMetric("%.1f".format(total.toDouble() / active.size.coerceAtLeast(1)), tr("平均每周提交"), colors.done, Modifier.weight(1f))
+                                    }
+                                    BarChart(
+                                        active.map { it.total }, colors.success, height = 104.dp, unit = tr(" 次提交"),
+                                        labels = active.map { week ->
+                                            val date = java.time.Instant.ofEpochSecond(week.week).atZone(java.time.ZoneOffset.UTC).toLocalDate()
+                                            trf("{0} 起的一周", date)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                panel("langs", langs) {
+                    if (!langs.panelHidden()) {
+                        RepoPanelTitle(tr("语言"), R.drawable.oc_code, colors.done, langs.panelData()?.size)
+                        RepoPanel(langs) { languages ->
+                            if (languages.isEmpty()) RepoPanelNote(tr("暂无数据"))
+                            else LanguageBar(languages, Modifier.padding(14.dp))
+                        }
+                    }
+                }
+                panel("codeFrequency", codeFrequency) {
+                    if (!codeFrequency.panelHidden()) {
+                        RepoPanel(codeFrequency) { weeks ->
+                            val range = activeWeeklyRange(weeks.map { it.additions + it.deletions })
                             val active = if (showFullYear || range.isEmpty()) weeks else weeks.subList(range.first, range.last + 1)
-                            RepoPanelTitle(
-                                if (showFullYear || active.size == weeks.size) tr("提交活跃度（最近一年）") else trf("提交活跃度（最近活跃 · {0} 周）", active.size),
-                                R.drawable.oc_pulse, colors.success,
-                            ) {
+                            RepoPanelTitle(tr("代码频率"), R.drawable.oc_code, colors.accent) {
                                 if (active.size < weeks.size) SectionActionChip(if (showFullYear) tr("最近活跃") else tr("近一年")) { showFullYear = !showFullYear }
                             }
-                            val total = active.sumOf { it.total.toLong() }
-                            Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    InsightMetric(total.toString(), tr("提交"), colors.success, Modifier.weight(1f))
-                                    InsightMetric("%.1f".format(total.toDouble() / active.size.coerceAtLeast(1)), tr("平均每周提交"), colors.done, Modifier.weight(1f))
-                                }
-                                BarChart(
-                                    active.map { it.total }, colors.success, height = 104.dp, unit = tr(" 次提交"),
-                                    labels = active.map { week ->
-                                        val date = java.time.Instant.ofEpochSecond(week.week).atZone(java.time.ZoneOffset.UTC).toLocalDate()
-                                        trf("{0} 起的一周", date)
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-                if (!langs.panelHidden()) {
-                    RepoPanelTitle(tr("语言"), R.drawable.oc_code, colors.done, langs.panelData()?.size)
-                    RepoPanel(langs) { languages ->
-                        if (languages.isEmpty()) RepoPanelNote(tr("暂无数据"))
-                        else LanguageBar(languages, Modifier.padding(14.dp))
-                    }
-                }
-                if (!codeFrequency.panelHidden()) {
-                    RepoPanel(codeFrequency) { weeks ->
-                        val range = activeWeeklyRange(weeks.map { it.additions + it.deletions })
-                        val active = if (showFullYear || range.isEmpty()) weeks else weeks.subList(range.first, range.last + 1)
-                        RepoPanelTitle(tr("代码频率"), R.drawable.oc_code, colors.accent) {
-                            if (active.size < weeks.size) SectionActionChip(if (showFullYear) tr("最近活跃") else tr("近一年")) { showFullYear = !showFullYear }
-                        }
-                        val additions = active.sumOf { it.additions.toLong() }
-                        val deletions = active.sumOf { -it.deletions.toLong() }
-                        Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            InsightMetric(additions.toString(), tr("新增行"), colors.success, Modifier.weight(1f))
-                            InsightMetric(deletions.toString(), tr("删除行"), colors.danger, Modifier.weight(1f))
-                        }
-                        CodeFrequencyChart(active)
-                    }
-                }
-                InsightPair(punchCard, participation,
-                    first = {
-                        RepoPanelTitle(tr("提交时段热力图"), R.drawable.oc_clock)
-                        RepoPanel(punchCard) { card ->
-                            InsightMetric(card.commits.toString(), tr("提交"), colors.done, Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
-                            PunchCardChart(card)
-                        }
-                    },
-                    second = {
-                        RepoPanelTitle(tr("参与者趋势"), R.drawable.oc_people)
-                        RepoPanel(participation) { stats ->
-                            val range = activeWeeklyRange(stats.all)
-                            val activeAll = if (showFullYear || range.isEmpty()) stats.all else stats.all.subList(range.first, range.last + 1)
-                            val activeOwner = if (showFullYear || range.isEmpty()) stats.owner else stats.owner.drop(range.first).take(activeAll.size)
+                            val additions = active.sumOf { it.additions.toLong() }
+                            val deletions = active.sumOf { -it.deletions.toLong() }
                             Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                InsightMetric(activeOwner.sum().toString(), tr("维护者提交"), colors.accent, Modifier.weight(1f))
-                                InsightMetric(activeAll.sum().toString(), tr("全部提交"), colors.success, Modifier.weight(1f))
+                                InsightMetric(additions.toString(), tr("新增行"), colors.success, Modifier.weight(1f))
+                                InsightMetric(deletions.toString(), tr("删除行"), colors.danger, Modifier.weight(1f))
                             }
-                            if (activeAll.isNotEmpty()) LineChart(
-                                activeAll.indices.map { trf("第 {0} 周", it + 1) }, activeAll, activeOwner,
-                                colors.success, colors.accent, nameA = tr("全部提交"), nameB = tr("维护者提交"),
-                            )
-                        }
-                    },
-                )
-                if (!sbom.panelHidden()) {
-                    RepoPanelTitle(tr("依赖清单"), R.drawable.oc_package)
-                    RepoPanel(sbom) { document ->
-                        val packages = com.mobilegh.data.sbomPackages(document)
-                        if (packages.isEmpty()) RepoPanelNote(tr("暂无依赖数据"))
-                        packages.take(30).forEachIndexed { index, pkg ->
-                            InsightRankingRow(index, pkg.name, pkg.versionInfo.orEmpty())
+                            CodeFrequencyChart(active)
                         }
                     }
                 }
-                InsightPair(views, clones,
-                    first = {
-                        RepoPanelTitle(tr("访问量（最近 14 天）"), R.drawable.oc_eye)
-                        TrafficCard(views, tr("浏览"), tr("独立访客")) { it.views.orEmpty() }
-                    },
-                    second = {
-                        RepoPanelTitle(tr("克隆（最近 14 天）"), R.drawable.oc_download, colors.success)
-                        TrafficCard(clones, trc("克隆", "stat"), tr("独立克隆者")) { it.clones.orEmpty() }
-                    },
-                )
-                InsightPair(refs, paths,
-                    first = {
-                        RepoPanelTitle(tr("来源网站"), R.drawable.oc_globe)
-                        RepoPanel(refs) { sources ->
-                            if (sources.isEmpty()) RepoPanelNote(tr("暂无数据"))
-                            sources.forEachIndexed { index, source ->
-                                InsightRankingRow(index, source.referrer, trf("{0} 次 / {1} 人", source.count, source.uniques))
+                panel("punchCard", punchCard, participation) {
+                    InsightPair(punchCard, participation,
+                        first = {
+                            RepoPanelTitle(tr("提交时段热力图"), R.drawable.oc_clock)
+                            RepoPanel(punchCard) { card ->
+                                InsightMetric(card.commits.toString(), tr("提交"), colors.done, Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                                PunchCardChart(card)
                             }
-                        }
-                    },
-                    second = {
-                        RepoPanelTitle(tr("热门内容"), R.drawable.oc_graph, colors.attention)
-                        RepoPanel(paths) { pages ->
-                            if (pages.isEmpty()) RepoPanelNote(tr("暂无数据"))
-                            pages.forEachIndexed { index, page ->
-                                val target = remember(page.path) { insightTarget(page.path) }
-                                InsightRankingRow(
-                                    index, page.path.ifBlank { page.title },
-                                    trf("{1} 位访客共浏览 {0} 次", page.count, page.uniques),
-                                    target?.let { screen -> { nav.pushLink(screen) } },
+                        },
+                        second = {
+                            RepoPanelTitle(tr("参与者趋势"), R.drawable.oc_people)
+                            RepoPanel(participation) { stats ->
+                                val range = activeWeeklyRange(stats.all)
+                                val activeAll = if (showFullYear || range.isEmpty()) stats.all else stats.all.subList(range.first, range.last + 1)
+                                val activeOwner = if (showFullYear || range.isEmpty()) stats.owner else stats.owner.drop(range.first).take(activeAll.size)
+                                Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    InsightMetric(activeOwner.sum().toString(), tr("维护者提交"), colors.accent, Modifier.weight(1f))
+                                    InsightMetric(activeAll.sum().toString(), tr("全部提交"), colors.success, Modifier.weight(1f))
+                                }
+                                if (activeAll.isNotEmpty()) LineChart(
+                                    activeAll.indices.map { trf("第 {0} 周", it + 1) }, activeAll, activeOwner,
+                                    colors.success, colors.accent, nameA = tr("全部提交"), nameB = tr("维护者提交"),
                                 )
                             }
-                        }
-                    },
-                )
-                if (!contributors.panelHidden()) {
-                    RepoPanelTitle(tr("主要贡献者"), R.drawable.oc_people, colors.done) {
-                        SectionActionChip(tr("详细统计"), tooltip = tr("全部贡献者")) {
-                            nav.push(Screen.Contributors(owner, name))
+                        },
+                    )
+                }
+                panel("sbom", sbom) {
+                    if (!sbom.panelHidden()) {
+                        RepoPanelTitle(tr("依赖清单"), R.drawable.oc_package)
+                        RepoPanel(sbom) { document ->
+                            val packages = remember(document) { com.mobilegh.data.sbomPackages(document) }
+                            if (packages.isEmpty()) RepoPanelNote(tr("暂无依赖数据"))
+                            packages.take(30).forEachIndexed { index, pkg ->
+                                InsightRankingRow(index, pkg.name, pkg.versionInfo.orEmpty())
+                            }
                         }
                     }
-                    RepoPanel(contributors) { people ->
-                        if (people.isEmpty()) RepoPanelNote(tr("暂无数据"))
-                        val highest = people.maxOfOrNull { it.contributions ?: 0 } ?: 0
-                        people.forEachIndexed { index, person ->
-                            if (index > 0) HDivider()
-                            Row(
-                                Modifier.fillMaxWidth().clickable(enabled = person.login.isNotBlank()) { nav.push(Screen.Profile(person.login)) }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Avatar(person.avatarUrl, 32.dp)
-                                val login = person.login.ifBlank { tr("未知") }
-                                val count = person.contributions
-                                if (count == null) {
-                                    Text(login, Modifier.weight(1f), color = colors.fg, fontSize = 14.sp)
-                                } else {
-                                    com.mobilegh.ui.components.RatioRow(login, count, highest, colors.success, Modifier.weight(1f))
+                }
+                panel("views", views, clones) {
+                    InsightPair(views, clones,
+                        first = {
+                            RepoPanelTitle(tr("访问量（最近 14 天）"), R.drawable.oc_eye)
+                            TrafficCard(views, tr("浏览"), tr("独立访客")) { it.views.orEmpty() }
+                        },
+                        second = {
+                            RepoPanelTitle(tr("克隆（最近 14 天）"), R.drawable.oc_download, colors.success)
+                            TrafficCard(clones, trc("克隆", "stat"), tr("独立克隆者")) { it.clones.orEmpty() }
+                        },
+                    )
+                }
+                panel("refs", refs, paths) {
+                    InsightPair(refs, paths,
+                        first = {
+                            RepoPanelTitle(tr("来源网站"), R.drawable.oc_globe)
+                            RepoPanel(refs) { sources ->
+                                if (sources.isEmpty()) RepoPanelNote(tr("暂无数据"))
+                                sources.forEachIndexed { index, source ->
+                                    InsightRankingRow(index, source.referrer, trf("{0} 次 / {1} 人", source.count, source.uniques))
                                 }
-                                if (person.login.isNotBlank()) Oc(R.drawable.oc_chevron_right, colors.fgMuted, 14.dp)
+                            }
+                        },
+                        second = {
+                            RepoPanelTitle(tr("热门内容"), R.drawable.oc_graph, colors.attention)
+                            RepoPanel(paths) { pages ->
+                                if (pages.isEmpty()) RepoPanelNote(tr("暂无数据"))
+                                pages.forEachIndexed { index, page ->
+                                    val target = remember(page.path) { insightTarget(page.path) }
+                                    InsightRankingRow(
+                                        index, page.path.ifBlank { page.title },
+                                        trf("{1} 位访客共浏览 {0} 次", page.count, page.uniques),
+                                        target?.let { screen -> { nav.pushLink(screen) } },
+                                    )
+                                }
+                            }
+                        },
+                    )
+                }
+                panel("contributors", contributors) {
+                    if (!contributors.panelHidden()) {
+                        RepoPanelTitle(if (contributors.data?.commitPaged == true) tr("最近活跃作者") else tr("主要贡献者"), R.drawable.oc_people, colors.done) {
+                            SectionActionChip(tr("详细统计"), tooltip = tr("全部贡献者")) {
+                                nav.push(Screen.Contributors(owner, name))
+                            }
+                        }
+                        RepoPanel(contributors) { result ->
+                            val people = result.records
+                            if (people.isEmpty()) RepoPanelNote(tr("暂无数据"))
+                            if (result.commitPaged) RepoPanelNote(tr("仅统计已加载的最近提交，点「详细统计」可查看累计排名。"))
+                            val highest = people.maxOfOrNull { it.total ?: 0L } ?: 0L
+                            people.forEachIndexed { index, record ->
+                                val person = record.author ?: return@forEachIndexed
+                                if (index > 0) HDivider()
+                                Row(
+                                    Modifier.fillMaxWidth().clickable(enabled = person.login.isNotBlank()) { nav.push(Screen.Profile(person.login)) }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Avatar(person.avatarUrl, 32.dp)
+                                    val login = person.login.ifBlank { person.name ?: tr("未关联账号的贡献者") }
+                                    val count = record.total
+                                    if (count == null || highest > Int.MAX_VALUE) {
+                                        Text(login, Modifier.weight(1f), color = colors.fg, fontSize = 14.sp)
+                                        if (count != null) Text(count.toString(), color = colors.fgMuted)
+                                    } else {
+                                        com.mobilegh.ui.components.RatioRow(login, count.toInt(), highest.toInt(), colors.success, Modifier.weight(1f))
+                                    }
+                                    if (person.login.isNotBlank()) Oc(R.drawable.oc_chevron_right, colors.fgMuted, 14.dp)
+                                }
                             }
                         }
                     }

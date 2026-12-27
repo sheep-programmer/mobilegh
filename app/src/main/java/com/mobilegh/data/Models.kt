@@ -535,6 +535,7 @@ data class Release(
     val assets: List<Asset> = emptyList(),
     val htmlUrl: String = "",
     val targetCommitish: String? = null,
+    val discussionUrl: String? = null,
 )
 
 /** 新建 / 编辑 Release 的表单内容；target 为新标签指向的分支或提交 */

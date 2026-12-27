@@ -64,7 +64,7 @@ import com.mobilegh.i18n.trf
 import kotlin.math.abs
 import kotlin.math.atan2
 import java.text.NumberFormat
-import java.util.Locale
+import androidx.compose.ui.platform.LocalLocale
 import kotlin.math.abs
 
 @Composable
@@ -218,9 +218,10 @@ internal fun LabeledBars(values: List<Long?>, height: Dp, color: Color, selected
     if (values.isEmpty()) return
     val palette = Gh.c
     val measurer = rememberTextMeasurer()
-    val labels = remember(values, measurer, Locale.getDefault()) {
+    val locale = LocalLocale.current.platformLocale
+    val labels = remember(values, measurer, locale) {
         val style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium)
-        val formatter = NumberFormat.getIntegerInstance()
+        val formatter = NumberFormat.getIntegerInstance(locale)
         values.map { value -> value?.takeIf { values.size <= 16 && it > 0 }?.let { measurer.measure(formatter.format(it), style) } }
     }
     val labelHeight = with(LocalDensity.current) { labels.maxOf { it?.size?.height ?: 0 }.toDp() }

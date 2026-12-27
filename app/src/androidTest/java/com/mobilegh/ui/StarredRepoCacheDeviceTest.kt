@@ -13,6 +13,12 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.semantics.SemanticsActions
+import com.mobilegh.nav.Tab
+import com.mobilegh.ui.screens.ExploreScreen
+import com.mobilegh.ui.screens.WarmBrowseTabs
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -107,6 +113,99 @@ class StarredRepoCacheDeviceTest {
         }
     """.trimIndent()
 
+    @Test fun firstWindowDoesNotScanAllStarsAndResumesFromTheCursorOnScroll() {
+        val calls = AtomicInteger()
+        val data = (1..20).joinToString(",") { id ->
+            """{"starredAt":"2026-09-01","node":{"databaseId":$id,"name":"repo-$id","nameWithOwner":"octo/repo-$id","isPrivate":false,"owner":{"login":"octo"}}}"""
+        }
+        LoopbackApi { _, _, body ->
+            when {
+                "MobileGHStarFeed" !in body -> 404 to "{}"
+                "second-page" in body -> {
+                    calls.incrementAndGet()
+                    200 to starFeedGraphqlResponse("last-repo", 21L)
+                }
+                else -> {
+                    calls.incrementAndGet()
+                    200 to """{"data":{"viewer":{"login":"$fixtureLogin"},"repositoryOwner":{"__typename":"User",
+                        "login":"$fixtureLogin","starredRepositories":{"pageInfo":{"hasNextPage":true,"endCursor":"second-page"},"edges":[$data]}}}}"""
+                }
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("loopback-star", User(login = fixtureLogin))
+            }
+            compose.setContent {
+                MobileGhTheme { CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.root) { StarTab() } }
+            }
+            compose.waitUntil(12_000) { compose.onAllNodesWithText("octo / repo-1").fetchSemanticsNodes().isNotEmpty() }
+            compose.waitForIdle()
+            assertEquals(1, calls.get())
+            val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
+            list.performScrollToIndex(19)
+            compose.waitUntil(10_000) { calls.get() == 2 }
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("octo / last-repo").fetchSemanticsNodes().isNotEmpty() }
+            val pages = server.requestBodies.filter { "MobileGHStarFeed" in it }
+            assertEquals(2, pages.size)
+            assertTrue(pages[0].contains("\"first\":20"))
+            assertTrue(pages[1].contains("\"first\":100"))
+            assertTrue(pages[1].contains("\"after\":\"second-page\""))
+        }
+    }
+
+    @Test fun warmTabsShareTheirFirstRequestsWithTheVisiblePages() {
+        val cm = compose.activity.getSystemService(android.net.ConnectivityManager::class.java)
+        org.junit.Assume.assumeTrue(cm.activeNetwork != null && !cm.isActiveNetworkMetered)
+        val stars = AtomicInteger()
+        val searches = AtomicInteger()
+        val gate = CountDownLatch(1)
+        LoopbackApi { _, path, body ->
+            when {
+                "MobileGHStarFeed" in body -> {
+                    stars.incrementAndGet()
+                    gate.await(20, TimeUnit.SECONDS)
+                    200 to starFeedGraphqlResponse("prepared", 109L)
+                }
+                path.startsWith("/search/repositories?") -> {
+                    searches.incrementAndGet()
+                    200 to """{"total_count":1,"items":[{"id":12,"name":"project","description":"Prepared card","owner":{"login":"octo"}}]}"""
+                }
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("loopback-star", User(login = fixtureLogin))
+                nav.dispose()
+                nav = Navigator()
+            }
+            compose.setContent {
+                MobileGhTheme {
+                    CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.tabEntries.getValue(nav.tab)) {
+                        when (nav.tab) {
+                            Tab.Star -> StarTab()
+                            Tab.Explore -> ExploreScreen()
+                            else -> WarmBrowseTabs(nav)
+                        }
+                    }
+                }
+            }
+            try {
+                compose.waitUntil(12_000) { stars.get() > 0 && searches.get() > 0 }
+                compose.runOnIdle { nav.tab = Tab.Star }
+                compose.waitForIdle()
+            } finally {
+                gate.countDown()
+            }
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("octo / prepared").fetchSemanticsNodes().isNotEmpty() }
+            compose.runOnIdle { nav.tab = Tab.Explore }
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("Prepared card").fetchSemanticsNodes().isNotEmpty() }
+            assertEquals(1, stars.get())
+            assertEquals(1, searches.get())
+        }
+    }
+
     @Test fun localSearchReusesLoadedStarPagesAfterServerRejectsSearch() {
         val browseCalls = AtomicInteger()
         val searchCalls = AtomicInteger()
@@ -138,7 +237,7 @@ class StarredRepoCacheDeviceTest {
                 compose.waitUntil(8_000) { compose.onAllNodesWithText(name).fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithText(name).assertIsDisplayed()
             }
-            val search = compose.onNodeWithContentDescription("搜索 Star")
+            val search = compose.onNodeWithContentDescription("搜索已 Star 的仓库")
             fun filter(keyword: String) {
                 search.performTextReplacement(keyword)
                 search.performImeAction()
@@ -149,7 +248,7 @@ class StarredRepoCacheDeviceTest {
 
             filter("second-star")
             compose.waitUntil(8_000) {
-                compose.onAllNodesWithText("仅过滤已加载的 2 个").fetchSemanticsNodes().isNotEmpty()
+                compose.onAllNodesWithText("只搜索已加载的 2 个仓库").fetchSemanticsNodes().isNotEmpty()
             }
             awaitRow("octo / second-star")
             compose.onNodeWithText("octo / first-star").assertDoesNotExist()
@@ -158,7 +257,7 @@ class StarredRepoCacheDeviceTest {
             compose.onNodeWithText("octo / second-star").assertDoesNotExist()
             // Wait for the second keyword's fallback feed to settle, not just its first row.
             compose.waitUntil(8_000) {
-                compose.onAllNodesWithText("仅过滤已加载的 2 个").fetchSemanticsNodes().isNotEmpty()
+                compose.onAllNodesWithText("只搜索已加载的 2 个仓库").fetchSemanticsNodes().isNotEmpty()
             }
             compose.onNodeWithContentDescription("清空搜索").performClick()
             awaitRow("octo / second-star")

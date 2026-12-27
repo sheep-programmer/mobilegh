@@ -46,9 +46,9 @@ fun CommandPaletteDialog(onDismiss: () -> Unit) {
     }
     val filtered = shortcuts.filter { commandPaletteMatches(query, it.first) }
     val parsed = Regex("^([^/\\s]+)/([^#\\s]+)(?:#(\\d+))?$").matchEntire(query.trim())
-    GhDialog(tr("快捷跳转"), onDismiss, dismissText = tr("关闭")) {
+    GhDialog(tr("快速跳转"), onDismiss, dismissText = tr("关闭")) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            GhField(query, { query = it }, tr("输入 owner/repo、owner/repo#123 或快捷入口"), Modifier.fillMaxWidth())
+            GhField(query, { query = it }, tr("输入功能名称、owner/repo 或 owner/repo#123"), Modifier.fillMaxWidth())
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 items(filtered, key = { it.first }) { (label, screen) ->
                     Row(Modifier.fillMaxWidth().clickable { onDismiss(); nav.push(screen) }.padding(vertical = 11.dp)) { Text(label, color = Gh.c.fg) }
@@ -60,7 +60,7 @@ fun CommandPaletteDialog(onDismiss: () -> Unit) {
                             onDismiss()
                             nav.push(issue?.let { Screen.IssueDetail(owner, repo, it, false) } ?: Screen.Repo(owner, repo))
                         }.padding(vertical = 11.dp)) {
-                            Text(tr("打开") + " $owner/$repo", color = Gh.c.accent)
+                            Text(tr("打开") + " $owner/$repo" + (issue?.let { "#$it" } ?: ""), color = Gh.c.accent)
                         }
                     }
                 }

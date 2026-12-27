@@ -7,6 +7,24 @@ import org.junit.Test
 
 class CodeLanguageDetectionTest {
 
+    @Test fun markdownFencesKeepTheirSourceAndHighlightCommonElements() {
+        val source = "# Title\n\n- [x] done\n> quote\n1. task\n[link](url) **bold** `src`"
+        assertEquals("markdown", detectCodeLanguage(source))
+        assertEquals("bash", detectCodeLanguage("# Install\ngit clone example"))
+        assertEquals("python", detectCodeLanguage("# Demo\ndef hello():\n    pass"))
+        for (lang in listOf("md", "README.md", "markdown", "gfm")) {
+            val lines = highlightLines(source, lang, syntaxColors(DarkGh))
+            assertEquals(source, lines.joinToString("\n") { it.text })
+            assertTrue(lines.filter { it.isNotEmpty() }.all { it.spanStyles.isNotEmpty() })
+            assertEquals(3, lines.last().spanStyles.size)
+        }
+    }
+
+    @Test fun oversizedCodeKeepsItsLastLine() {
+        val source = "a".repeat(400_000) + "\nreturn 42"
+        assertEquals("return 42", highlightLines(source, "kt", syntaxColors(DarkGh)).last().text)
+    }
+
     @Test
     fun detectsJson() {
         val json = """

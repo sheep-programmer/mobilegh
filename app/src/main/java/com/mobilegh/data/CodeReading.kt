@@ -185,24 +185,24 @@ object CodeReading {
     }
     internal const val BLAME_QUERY = "query MobileGHBlame(\$owner:String!,\$name:String!,\$ref:String!,\$path:String!){repository(owner:\$owner,name:\$name){object(expression:\$ref){... on Commit{oid blame(path:\$path){ranges{startingLine endingLine commit{oid messageHeadline committedDate author{name user{login avatarUrl}}}}}}}}}"
     fun parseBlame(data: JsonObject): BlameSnapshot {
-        val commit = ((data["repository"] as? JsonObject)?.get("object") as? JsonObject) ?: throw ApiException(404, tr("无法读取该文件的提交归因，请检查路径、分支和仓库权限"))
+        val commit = ((data["repository"] as? JsonObject)?.get("object") as? JsonObject) ?: throw ApiException(404, tr("无法查看每行代码的提交记录，请检查文件路径、分支和仓库权限"))
         val sha = (commit["oid"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-        require(oid.matches(sha)) { tr("归因结果没有有效的提交版本") }
-        val raw = ((commit["blame"] as? JsonObject)?.get("ranges") as? JsonArray) ?: throw ApiException(400, tr("该文件没有可用的逐行归因"))
+        require(oid.matches(sha)) { tr("无法确定这些代码对应的提交，请刷新后重试") }
+        val raw = ((commit["blame"] as? JsonObject)?.get("ranges") as? JsonArray) ?: throw ApiException(400, tr("无法查看这个文件每一行的作者和提交记录"))
         val ranges = raw.map { element ->
             val r = element.jsonObject
             val start = r["startingLine"]?.jsonPrimitive?.intOrNull ?: 0
             val end = r["endingLine"]?.jsonPrimitive?.intOrNull ?: 0
-            val c = r["commit"]?.jsonObject ?: throw ApiException(400, tr("归因提交缺失"))
+            val c = r["commit"]?.jsonObject ?: throw ApiException(400, tr("找不到这段代码对应的提交，请刷新后重试"))
             val author = c["author"] as? JsonObject
             val user = author?.get("user") as? JsonObject
             val id = c["oid"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            require(start >= 1 && end >= start && oid.matches(id)) { tr("归因行号或提交无效") }
+            require(start >= 1 && end >= start && oid.matches(id)) { tr("代码行号或对应的提交无效，请刷新后重试") }
             BlameRange(start, end, id, c["messageHeadline"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 user?.get("login")?.jsonPrimitive?.contentOrNull ?: (author?.get("name") as? JsonPrimitive)?.contentOrNull ?: tr("未知作者"),
                 (user?.get("avatarUrl") as? JsonPrimitive)?.contentOrNull, c["committedDate"]?.jsonPrimitive?.contentOrNull.orEmpty())
         }.sortedBy { it.start }
-        require(ranges.zipWithNext().all { (a, b) -> a.end < b.start }) { tr("归因行号发生重叠") }
+        require(ranges.zipWithNext().all { (a, b) -> a.end < b.start }) { tr("提交记录中的行号有重叠，请刷新后重试") }
         return BlameSnapshot(sha, ranges)
     }
     suspend fun blame(owner: String, name: String, path: String, ref: String?): BlameSnapshot {
@@ -212,17 +212,17 @@ object CodeReading {
         val result = parseBlame(data)
         return try {
             val content = Api.get<Content>("${repoPath(owner, name)}/contents/${Api.encodePath(path)}?ref=${Api.q(result.commit)}")
-            if (content.size > 1_000_000 || content.encoding != "base64" || content.content == null) result.copy(sourceNote = tr("该文件无法预览完整源码，仍可查看每段的作者和提交"))
+            if (content.size > 1_000_000 || content.encoding != "base64" || content.content == null) result.copy(sourceNote = tr("无法预览完整源码，仍可查看每段代码的作者和提交记录"))
             else {
                 val bytes = Base64.getMimeDecoder().decode(content.content)
                 val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
-                if ('\u0000' in text) result.copy(sourceNote = tr("二进制文件不展示源码"))
+                if ('\u0000' in text) result.copy(sourceNote = tr("二进制文件无法预览源码"))
                 else {
                     val lines = text.lineSequence().take(5001).toList()
-                    result.copy(lines = lines.take(5000), sourceNote = if (lines.size > 5000) tr("源码预览显示前 5,000 行，可打开文件查看完整内容") else null)
+                    result.copy(lines = lines.take(5000), sourceNote = if (lines.size > 5000) tr("这里只显示前 5,000 行源码。打开文件可查看全部内容") else null)
                 }
             }
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { result.copy(sourceNote = trf("源码预览暂不可用，提交归因已加载：{0}", e.message?.take(100).orEmpty())) }
+        catch (e: Exception) { result.copy(sourceNote = trf("仍可查看作者和提交记录，源码暂时无法预览。{0}", e.message?.take(100).orEmpty())) }
     }
 }

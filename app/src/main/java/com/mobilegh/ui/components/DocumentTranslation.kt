@@ -929,7 +929,7 @@ internal class PageTranslation(
 
     val active: Boolean get() = mode != TranslationDisplayMode.Off
 
-    // 全局开关决定是否请求翻译。只有当前页屏幕内的译文能点亮按钮。
+    // 顶栏和悬浮球读取 active。菜单里的当前屏幕提示才需要跟踪译文可见性。
     private val visibleTranslations = mutableSetOf<Any>()
     private var hasVisibleTranslation by mutableStateOf(false)
     val displayedMode: TranslationDisplayMode
@@ -940,31 +940,15 @@ internal class PageTranslation(
         hasVisibleTranslation = visibleTranslations.isNotEmpty()
     }
 
-    var showOriginal: Boolean
-        get() = mode == TranslationDisplayMode.Off
-        set(value) {
-            mode = if (value) TranslationDisplayMode.Off else TranslationEngine.defaultDisplayMode
-        }
-
-    fun toggleQuick() {
-        if (syncedToGlobal) TranslationEngine.toggleGlobalTranslation()
-        else localMode = if (localMode == TranslationDisplayMode.Off) TranslationEngine.defaultDisplayMode else TranslationDisplayMode.Off
+    fun setEnabled(enabled: Boolean) {
+        if (syncedToGlobal) Session.chooseDocumentTranslation(enabled)
+        else localMode = if (enabled) TranslationEngine.defaultDisplayMode else TranslationDisplayMode.Off
     }
 
-    /** 关闭态下点击翻译入口时自动按默认样式开启，已开启时保持当前模式不变。 */
-    fun activateIfOff() {
-        if (!active) toggleQuick()
-    }
+    fun toggleQuick() = setEnabled(!active)
 
-    fun selectTarget(code: String, activateIfOff: Boolean = true) {
-        if (syncedToGlobal) {
-            TranslationEngine.chooseGlobalTargetLanguage(code, activateIfOff = activateIfOff)
-        } else {
-            localTargetOverride = code.takeUnless { it == "auto" }
-            if (activateIfOff && localMode == TranslationDisplayMode.Off) {
-                localMode = TranslationEngine.defaultDisplayMode
-            }
-        }
+    fun selectTarget(code: String) {
+        targetOverride = code.takeUnless { it == "auto" }
     }
 
     fun effectiveTarget(): String = TranslationEngine.effectiveTargetLanguage(targetOverride)
@@ -1032,7 +1016,7 @@ internal fun BilingualBlockFrame(
 }
 
 /** 列表处于拖拽或惯性滑行时暂缓提交会改变行高的译文状态，待停稳（或最多等待 [maxWaitMs]）再一次性合帧落地，消除滑行掉帧与跳动。 */
-private suspend fun awaitScrollSettle(isScrolling: () -> Boolean, maxWaitMs: Long = 320L) {
+internal suspend fun awaitScrollSettle(isScrolling: () -> Boolean, maxWaitMs: Long = 320L) {
     if (!isScrolling()) return
     withTimeoutOrNull(maxWaitMs) {
         snapshotFlow { !isScrolling() }.first { it }
@@ -1221,10 +1205,10 @@ internal fun DocumentTranslationContent(
 internal fun friendlyTranslationError(error: Throwable): String {
     val msg = error.message.orEmpty()
     return when {
-        error is IllegalArgumentException || error is IllegalStateException -> msg.ifBlank { tr("翻译配置有误，请检查翻译设置") }
-        msg.contains("401") || msg.contains("403") -> tr("翻译接口鉴权失败，请检查 API Key")
+        error is IllegalArgumentException || error is IllegalStateException -> msg.ifBlank { tr("翻译设置有误，请检查后重试") }
+        msg.contains("401") || msg.contains("403") -> tr("翻译服务拒绝了请求，请检查 API Key")
         msg.contains("429") -> tr("翻译请求过于频繁，请稍后重试")
-        else -> tr("翻译失败，请检查网络或切换翻译引擎")
+        else -> tr("翻译失败，请检查网络或换个翻译引擎")
     }
 }
 

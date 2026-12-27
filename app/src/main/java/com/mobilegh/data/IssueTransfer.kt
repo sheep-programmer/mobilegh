@@ -30,7 +30,7 @@ internal object IssueTransfer {
         }
         check(repo.bool("hasIssuesEnabled") == true && repo.bool("isArchived") == false &&
             repo.bool("isDisabled") == false && repo.str("viewerPermission") in available) {
-            tr("请检查两个仓库是否启用 Issues，以及你是否都有分流权限。")
+            tr("请检查两个仓库是否都启用了 Issues，且没有归档或停用。你在两个仓库都需要分流（Triage）或更高权限。")
         }
         return repo
     }
@@ -53,13 +53,13 @@ internal object IssueTransfer {
         val visibility = listOf("PRIVATE", "INTERNAL", "PUBLIC")
         val from = visibility.indexOf(source.str("visibility"))
         val to = visibility.indexOf(recipient.str("visibility"))
-        check(from >= 0 && to in 0..from) { tr("不能转移到可见范围更大的仓库") }
+        check(from >= 0 && to in 0..from) { tr("不能把 Issue 转到可见范围更大的仓库") }
         check(current()) { tr("账号已切换或登录已过期，请重新打开页面") }
         val moved = request(move, mapOf("issue" to nodeId, "target" to recipient.str("id"))).obj("transferIssue").obj("issue")
         val actual = moved.obj("repository")
         val newNumber = moved.int("number")
         check(actual.str("id") == recipient.str("id") && actual.str("nameWithOwner").equals("$owner/$target", true) &&
-            newNumber != null && newNumber > 0) { tr("GitHub 未确认转移结果，请先刷新原 Issue") }
+            newNumber != null && newNumber > 0) { tr("还不能确认 Issue 是否已转移，请先刷新原 Issue") }
         return IssueDestination(owner, actual.str("nameWithOwner")!!.substringAfter('/'), newNumber)
     }
 }

@@ -150,7 +150,7 @@ private fun SearchResults(
     })
     val total = pager.metadata.totalCount
     val incomplete = pager.metadata.incomplete
-    val empty = if (filesOnly) tr("GitHub 搜索没有找到匹配的文件。新提交的文件需要等 GitHub 建好索引；也可以按目录浏览") else tr("没有找到匹配的代码")
+    val empty = if (filesOnly) tr("没找到匹配的文件。GitHub 可能还没收录刚提交的文件，你可以先按目录浏览。") else tr("没有找到匹配的代码")
     PagedList(
         pager, state = state,
         itemFilter = repository?.let { scope -> { hit -> hit.belongsTo(scope.owner, scope.name) } },
@@ -260,7 +260,7 @@ fun FileFinderScreen(owner: String, name: String, ref: String?) {
                             if (error != null) InlineError(error) { index.refresh() }
                             else IconText(
                                 if (data == null) R.drawable.oc_sync else R.drawable.oc_alert,
-                                if (data == null) tr("正在读取文件树…") else tr("文件树不完整，只显示已读取的匹配项"),
+                                if (data == null) tr("正在读取文件树…") else tr("文件树只加载了一部分，搜索结果可能不全"),
                                 maxLines = 3,
                             )
                             if (remoteQuery != null && (slow || error != null || data?.truncated == true)) {
@@ -329,7 +329,7 @@ private fun FileMatchesList(
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                     Text(trf("在 {1} 中找到 {0} 个匹配路径", result.count, index.commit.take(7)), color = Gh.c.fgMuted, fontSize = 12.sp)
                     if (result.count > result.entries.size) {
-                        Text(trf("显示前 {0} 项，请继续输入以缩小范围", result.entries.size), color = Gh.c.fgMuted, fontSize = 12.sp)
+                        Text(trf("只显示前 {0} 项，继续输入可缩小范围", result.entries.size), color = Gh.c.fgMuted, fontSize = 12.sp)
                     }
                 }
             }
@@ -368,11 +368,11 @@ fun BlameScreen(owner: String, name: String, path: String, ref: String?) {
     val nav = LocalNav.current
     val blame = rememberBrowseLoader("blame:$ref", repoGroup(owner, name), browseKey("blame", ref, path)) { CodeReading.blame(owner, name, path, ref) }
     var lineInput by rememberSaveable { mutableStateOf("") }
-    Page(tr("逐行归因"), subtitle = path, actions = {
+    Page(tr("每行的最后修改"), subtitle = path, actions = {
         OcButton(R.drawable.oc_file_code, { nav.push(Screen.FileView(owner, name, path, blame.data?.commit ?: ref)) })
     }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            GhField(lineInput, { lineInput = it.filter(Char::isDigit) }, tr("定位行号（留空查看全部）"), Modifier.fillMaxWidth().padding(12.dp))
+            GhField(lineInput, { lineInput = it.filter(Char::isDigit) }, tr("输入行号（留空查看全部）"), Modifier.fillMaxWidth().padding(12.dp))
             LoadBox(blame, Modifier.fillMaxWidth().weight(1f)) { data ->
                 val line = lineInput.toIntOrNull()
                 val ranges = if (lineInput.isBlank()) data.ranges else listOfNotNull(line?.let(data::rangeFor))
@@ -381,7 +381,7 @@ fun BlameScreen(owner: String, name: String, path: String, ref: String?) {
                     data.sourceNote?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Gh.c.attention, fontSize = 12.sp) }
                     if (ranges.isEmpty()) {
                         EmptyState(
-                            if (lineInput.isBlank()) tr("该文件没有可用的行归因") else tr("行号不在该文件中"),
+                            if (lineInput.isBlank()) tr("没有找到这个文件的逐行修改记录") else tr("行号超出文件范围"),
                             modifier = Modifier.fillMaxWidth().weight(1f),
                         )
                     } else ScrollbarLazyColumn(Modifier.fillMaxWidth().weight(1f)) {

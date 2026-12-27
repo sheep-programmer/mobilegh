@@ -135,7 +135,7 @@ private fun MarketDetailBody(details: MarketDetails, actions: Boolean) {
             val active = version.takeIf { it in details.versions } ?: details.versions.first()
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Dropdown(active, details.versions, { version = details.versions[it] }, Modifier.weight(1f))
-                GhButton(tr("复制用法"), icon = R.drawable.oc_copy) { context.copy("- uses: ${details.usage}$active") }
+                GhButton(tr("复制用法示例"), icon = R.drawable.oc_copy) { context.copy("- uses: ${details.usage}$active") }
             }
         }
         if (details.plans.isNotEmpty()) item {

@@ -198,19 +198,19 @@ internal class OfficialFavoritesClient(
 
     suspend fun fetch(account: StarListAccount): List<PinnedRepo> {
         val data = call(account, FETCH_QUERY, buildJsonObject { put("pinnedItemsCount", MAX_FAVORITES) })
-        val viewer = data["viewer"] as? JsonObject ?: error(tr("GitHub 收藏响应不完整"))
+        val viewer = data["viewer"] as? JsonObject ?: error(tr("未能完整加载 GitHub 收藏，请刷新后再试"))
         val login = (viewer["login"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-        require(login.equals(account.login, ignoreCase = true)) { tr("GitHub 收藏返回了其他账号的数据") }
+        require(login.equals(account.login, ignoreCase = true)) { tr("GitHub 收藏属于其他账号，请检查登录账号") }
         return parseNodes(viewer["dashboardPinnedItems"] as? JsonObject)
     }
 
     suspend fun addPin(account: StarListAccount, itemId: String) {
-        require(itemId.isNotBlank()) { tr("缺少仓库节点 ID") }
+        require(itemId.isNotBlank()) { tr("无法识别所选仓库，请刷新后重新选择") }
         call(account, ADD_MUTATION, buildJsonObject { put("itemId", itemId) })
     }
 
     suspend fun removePin(account: StarListAccount, itemId: String) {
-        require(itemId.isNotBlank()) { tr("缺少仓库节点 ID") }
+        require(itemId.isNotBlank()) { tr("无法识别所选仓库，请刷新后重新选择") }
         call(account, REMOVE_MUTATION, buildJsonObject { put("itemId", itemId) })
     }
 
@@ -225,9 +225,9 @@ internal class OfficialFavoritesClient(
             },
         )
         val user = (data["updateUserDashboardPins"] as? JsonObject)?.get("user") as? JsonObject
-            ?: error(tr("GitHub 未确认收藏顺序更新"))
+            ?: error(tr("无法确认收藏顺序是否已更新，请刷新查看"))
         val login = (user["login"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-        require(login.equals(account.login, ignoreCase = true)) { tr("GitHub 收藏返回了其他账号的数据") }
+        require(login.equals(account.login, ignoreCase = true)) { tr("GitHub 收藏属于其他账号，请检查登录账号") }
         return parseNodes(user["dashboardPinnedItems"] as? JsonObject)
     }
 
@@ -236,7 +236,7 @@ internal class OfficialFavoritesClient(
         val data = call(account, REPO_NODE_ID_QUERY, buildJsonObject { put("owner", owner); put("name", name) })
         val repo = data["repository"] as? JsonObject ?: error(trf("找不到仓库 {0}/{1}", owner, name))
         return (repo["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-            ?: error(trf("无法读取仓库 {0}/{1} 的节点 ID", owner, name))
+            ?: error(trf("无法确认仓库 {0}/{1} 的信息，请刷新后重试", owner, name))
     }
 }
 
@@ -346,7 +346,7 @@ object OfficialFavorites {
             val next = mutableState.value.copy(
                 login = account.login,
                 syncing = false,
-                lastError = failure.networkHint() ?: failure.message ?: tr("同步官方收藏失败"),
+                lastError = failure.networkHint() ?: failure.message ?: tr("无法同步 GitHub 收藏，请稍后重试"),
             )
             mutableState.value = next
             next

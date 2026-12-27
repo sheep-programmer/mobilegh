@@ -123,7 +123,7 @@ data class IssueQuery(
     /** 已生效的筛选条件（用于可移除的标签） */
     fun activeFilters(): List<ActiveFilter> = buildList {
         author?.let { add(ActiveFilter(FilterKind.Author, it, trf("作者：{0}", it))) }
-        assignee?.let { add(ActiveFilter(FilterKind.Assignee, it, trf("指派人：{0}", it))) }
+        assignee?.let { add(ActiveFilter(FilterKind.Assignee, it, trf("指派给：{0}", it))) }
         labels.forEach { add(ActiveFilter(FilterKind.Label, it, trf("标签：{0}", it))) }
         milestone?.let { add(ActiveFilter(FilterKind.Milestone, it, trf("里程碑：{0}", it))) }
         if (!pulls) issueType?.trim()?.takeIf { it.isNotEmpty() }?.let { add(ActiveFilter(FilterKind.IssueType, it, trf("类型：{0}", it))) }

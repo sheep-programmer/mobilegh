@@ -150,11 +150,11 @@ class ImportRepoUiTest {
         }
         val nav = show()
         try {
-            compose.onNodeWithText("仅迁移 Git 提交历史、分支和标签", substring = true).assertIsDisplayed()
-            field("源 Git URL", "https://source.example/team/original.git#readme")
-            compose.onNodeWithText("私有源仓库").performScrollTo().performClick()
-            field("源用户名", "source-user")
-            field("源密码或访问令牌", "/token")
+            compose.onNodeWithText("只导入 Git 提交历史、分支和标签", substring = true).assertIsDisplayed()
+            field("源仓库地址（Git URL）", "https://source.example/team/original.git#readme")
+            compose.onNodeWithText("源仓库是私有仓库").performScrollTo().performClick()
+            field("源仓库用户名", "source-user")
+            field("源仓库密码或访问令牌", "/token")
             compose.onNodeWithText("开始导入").performScrollTo().performClick()
 
             compose.waitUntil(timeoutMillis = 5_000) { actions.starts.size == 1 }
@@ -189,10 +189,10 @@ class ImportRepoUiTest {
         }
         val nav = show()
         try {
-            field("源 Git URL", "http://source.example/team/plain.git")
+            field("源仓库地址（Git URL）", "http://source.example/team/plain.git")
             compose.onNodeWithText("开始导入").performScrollTo().performClick()
             compose.onNodeWithText("HTTP 连接不安全").assertIsDisplayed()
-            compose.onNodeWithText("HTTP 会以明文传输 Git 内容和凭据。确定继续吗？").assertIsDisplayed()
+            compose.onNodeWithText("使用 HTTP 时，Git 内容和登录凭据都会以明文传输。仍要继续导入吗？").assertIsDisplayed()
             assertTrue(server.requests.none { it.startsWith("POST ") })
             assertTrue(actions.starts.isEmpty())
 
@@ -208,10 +208,10 @@ class ImportRepoUiTest {
         val task = createTask(ImportPhase.Interrupted, requiresCredentials = true)
         val nav = show()
         try {
-            compose.onNodeWithText("需要重新输入源仓库凭据").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("请在上方重新填写源仓库的登录信息").performScrollTo().assertIsDisplayed()
             compose.onAllNodesWithText("重试").onFirst().performScrollTo().performClick()
             assertTrue(actions.starts.isEmpty())
-            field("源密码或访问令牌", "/token")
+            field("源仓库密码或访问令牌", "/token")
             compose.onAllNodesWithText("继续导入").onFirst().performClick()
             compose.waitUntil(timeoutMillis = 5_000) { actions.starts.size == 1 }
             assertEquals(task.id, actions.starts.single().first)
@@ -248,10 +248,10 @@ class ImportRepoUiTest {
         val task = createTask(ImportPhase.Cancelled, requiresCredentials = true)
         val nav = show()
         try {
-            compose.onNodeWithText("需要重新输入源仓库凭据").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("请在上方重新填写源仓库的登录信息").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("重试").performScrollTo().performClick()
             assertTrue(actions.starts.isEmpty())
-            field("源密码或访问令牌", "replacement-token")
+            field("源仓库密码或访问令牌", "replacement-token")
             compose.onNodeWithText("继续导入").performScrollTo().performClick()
             compose.waitUntil(timeoutMillis = 5_000) { actions.starts.size == 1 }
             assertEquals(task.id, actions.starts.single().first)

@@ -47,7 +47,7 @@ fun NetworkSettingsDialog(onDismiss: () -> Unit) {
         scope.launch {
             try {
                 AppNetwork.save(value)
-                ctx.toast(tr("网络设置已保存，请重试登录或刷新页面"))
+                ctx.toast(tr("网络设置已保存。请重新登录或刷新页面。"))
                 onDismiss()
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
@@ -57,7 +57,7 @@ fun NetworkSettingsDialog(onDismiss: () -> Unit) {
     }) {
         Column(Modifier.verticalScrollWithBar(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // 与「加速节点」是两件事：这里只改变 App 自己发出的请求走哪条线路
-            Text(tr("作用于 App 内的 API、登录与授权、推送连接，以及私有仓库的下载；不影响公开文件的系统下载器（DownloadManager）。加速节点另行设置，不影响登录。"), color = g.fgMuted, fontSize = 12.sp)
+            Text(tr("登录、授权、API 请求、推送和私有仓库下载会使用此代理。公开文件由系统下载，使用系统网络设置。"), color = g.fgMuted, fontSize = 12.sp)
             ProxyMode.entries.forEach { option ->
                 RadioRow(mode == option, option.label, enabled = !checking && !saving) {
                     mode = option; changed()
@@ -67,9 +67,9 @@ fun NetworkSettingsDialog(onDismiss: () -> Unit) {
                 GhField(host, { if (!checking && !saving) { host = it; changed() } }, tr("代理主机"), placeholder = tr("127.0.0.1 或局域网 IP"))
                 GhField(port, { if (!checking && !saving) { port = it; changed() } }, tr("代理端口"),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                Text(tr("填写你信任的代理软件显示的地址和端口。127.0.0.1 指本手机；电脑代理需填写电脑局域网 IP，并允许局域网连接。暂不支持需要账号密码的代理。"), color = g.fgMuted, fontSize = 12.sp)
+                Text(tr("只使用可信的代理。本机代理填 127.0.0.1，电脑代理填电脑的局域网 IP，并允许局域网连接。不支持需要账号和密码的代理。"), color = g.fgMuted, fontSize = 12.sp)
             } else {
-                Text(tr("使用 VPN 时，请在代理软件的分应用规则里包含 MobileGH 和登录浏览器。App 无法替你修改其他软件的规则。"), color = g.fgMuted, fontSize = 12.sp)
+                Text(tr("如果 VPN 只代理部分应用，请把 MobileGH 和登录用的浏览器都加进去。"), color = g.fgMuted, fontSize = 12.sp)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 GhButton(if (checking) tr("检查中…") else tr("检查连接"), enabled = !checking && !saving) {
@@ -95,7 +95,7 @@ fun NetworkSettingsDialog(onDismiss: () -> Unit) {
                 Text("${it.label}：${it.message}", color = if (it.reachable) g.success else g.danger, fontSize = 13.sp)
             }
             error?.let { InlineError(it) }
-            Text(tr("检查连接只访问官方站点，不发送 Token；连通不代表授权成功。外部浏览器和系统下载器不受此设置影响，它们仍需系统代理 / VPN。"), color = g.fgMuted, fontSize = 12.sp)
+            Text(tr("检查连接时只访问 GitHub，不发送 Token，也不验证账号权限。浏览器和系统下载器使用系统代理或 VPN。"), color = g.fgMuted, fontSize = 12.sp)
         }
     }
 }

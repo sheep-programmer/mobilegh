@@ -125,6 +125,17 @@ class NativeHtmlParserTest {
         assertEquals("fun a() {\n  return 1\n}", c.text)
     }
 
+    @Test fun githubMarkdownHighlightPreservesNestedTextAndBlankLines() {
+        val code = parse("""<div class="highlight highlight-text-md notranslate"><pre class="notranslate"><span class="pl-mh"># <span class="pl-en">这是一级标题</span></span>
+
+<span class="pl-v">-</span> This is an unordered list</pre></div>""").blocks.single() as HtmlBlock.Code
+        assertEquals("markdown", code.language)
+        assertEquals("# 这是一级标题\n\n- This is an unordered list", code.text)
+        for ((cls, lang) in listOf("highlight-text-html-basic" to "html", "highlight-source-js" to "js", "language-shell" to "shell")) {
+            assertEquals(lang, (parse("""<pre class="$cls">sample</pre>""").blocks.single() as HtmlBlock.Code).language)
+        }
+    }
+
     @Test fun codeBlockLanguageFromCodeClass() {
         val c = parse("<pre><code class=\"language-python\">print(1)\n</code></pre>").blocks.single() as HtmlBlock.Code
         assertEquals("python", c.language)

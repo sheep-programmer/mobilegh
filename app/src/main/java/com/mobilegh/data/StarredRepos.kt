@@ -19,7 +19,7 @@ data class StarredPage(val repos: List<Repo>, val nextCursor: String?, val trunc
 internal class StarConnection(val data: JsonObject?, val nextCursor: String?, val truncated: Boolean)
 
 /** 服务端不接受 `starredRepositories(query:)` 时抛出；界面随即改为只过滤已加载的 Star。 */
-class StarSearchUnavailable : Exception(tr("当前账号无法在服务端搜索 Star"))
+class StarSearchUnavailable : Exception(tr("这个账号无法在 GitHub 上搜索已加星标的仓库"))
 
 /**
  * 官方客户端的星标查询：`starredRepositories(query:, orderBy: {field: STARRED_AT, direction:})`，游标分页。
@@ -85,27 +85,29 @@ class StarredReposClient internal constructor(
         direction: String,
         query: String,
         keyword: String? = null,
+        first: Int = PAGE_SIZE,
     ): StarConnection {
+        require(first in 1..PAGE_SIZE)
         require(LOGIN.matches(login)) { tr("无效的 GitHub 用户名") }
         require(direction == "ASC" || direction == "DESC") { tr("无效的排序方向") }
         checkAccount(account)
         val data = request(account, query, buildJsonObject {
             put("login", login)
             if (keyword != null) put("query", if (keyword.isEmpty()) JsonNull else JsonPrimitive(keyword))
-            put("first", PAGE_SIZE)
+            put("first", first)
             put("after", cursor?.let(::JsonPrimitive) ?: JsonNull)
             put("order", buildJsonObject { put("field", "STARRED_AT"); put("direction", direction) })
         })
         checkAccount(account)
-        val viewer = data.obj("viewer") ?: error(tr("GitHub 没有返回当前账号"))
-        require(viewer.str("login").equals(account.login, true)) { tr("Star 列表返回了其他账号的数据") }
-        val owner = data.obj("repositoryOwner") ?: error(trf("GitHub 没有返回 {0}", login))
+        val viewer = data.obj("viewer") ?: error(tr("无法确认当前登录的 GitHub 账号，请重新登录"))
+        require(viewer.str("login").equals(account.login, true)) { tr("Star 列表属于其他账号，请检查所选账号") }
+        val owner = data.obj("repositoryOwner") ?: error(trf("无法获取 GitHub 账号 {0} 的信息", login))
         // 组织不能 Star；返回空页而不是报错，页面仍能显示“没有 Star 任何仓库”
         if (owner.str("__typename") != "User") return StarConnection(null, null, false)
         if (keyword == null || "login" in owner) {
-            require(owner.str("login").equals(login, true)) { tr("Star 列表返回了其他账号的数据") }
+            require(owner.str("login").equals(login, true)) { tr("Star 列表属于其他账号，请检查所选账号") }
         }
-        val connection = owner.obj("starredRepositories") ?: error(tr("GitHub 没有返回 Star 列表"))
+        val connection = owner.obj("starredRepositories") ?: error(tr("暂时无法加载 Star 列表，请稍后再试"))
         val info = connection.requiredObject("pageInfo")
         val next = if (info.requiredBoolean("hasNextPage")) info.requiredString("endCursor") else null
         return StarConnection(connection, next, connection.bool("isOverLimit") == true)
@@ -135,12 +137,12 @@ class StarredReposClient internal constructor(
     }
 }
 
-private fun JsonObject.requiredObject(name: String) = this[name] as? JsonObject ?: error(trf("Star 列表字段 {0} 不完整，请刷新", name))
+private fun JsonObject.requiredObject(name: String) = this[name] as? JsonObject ?: error(trf("Star 列表信息不完整（{0}），请刷新", name))
 private fun JsonObject.requiredString(name: String) = (this[name] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-    ?: error(trf("Star 列表字段 {0} 不完整，请刷新", name))
+    ?: error(trf("Star 列表信息不完整（{0}），请刷新", name))
 private fun JsonObject.stringOrEmpty(name: String) = (this[name] as? JsonPrimitive)?.contentOrNull.orEmpty()
 private fun JsonObject.requiredBoolean(name: String) = bool(name)
-    ?: error(trf("Star 列表字段 {0} 不完整，请刷新", name))
+    ?: error(trf("Star 列表信息不完整（{0}），请刷新", name))
 
 /** 本地过滤：名称、坐标或描述命中即可；空白关键词视为全部命中。 */
 internal fun starMatches(repo: Repo, query: String): Boolean {
@@ -161,7 +163,7 @@ object StarredRepos {
     internal var client = StarredReposClient(StarListAccount::current) { _, query, variables -> Api.graphql(query, variables) }
 
     suspend fun page(login: String, query: String = "", cursor: String? = null, direction: String = "DESC"): StarredPage {
-        val account = StarListAccount.current() ?: throw ApiException(401, tr("搜索全部 Star 需要先登录 GitHub"))
+        val account = StarListAccount.current() ?: throw ApiException(401, tr("请先登录 GitHub，再搜索所有已加星标的仓库"))
         return try {
             client.page(account, login, query, cursor, direction)
         } catch (unavailable: StarSearchUnavailable) {

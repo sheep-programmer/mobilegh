@@ -30,9 +30,9 @@ object Totp {
             val parts = it.split('=', limit = 2)
             parts[0] to URLDecoder.decode(parts.getOrElse(1) { "" }, "UTF-8")
         }
-        require(params["algorithm"].orEmpty().ifBlank { "SHA1" }.equals("SHA1", true)) { tr("GitHub 使用 SHA1 验证码") }
+        require(params["algorithm"].orEmpty().ifBlank { "SHA1" }.equals("SHA1", true)) { tr("GitHub 验证码需使用 SHA1 算法") }
         require(params["digits"].orEmpty().ifBlank { "6" } == "6") { tr("GitHub 使用 6 位验证码") }
-        require(params["period"].orEmpty().ifBlank { "30" } == "30") { tr("GitHub 使用 30 秒验证码") }
+        require(params["period"].orEmpty().ifBlank { "30" } == "30") { tr("GitHub 验证码需每 30 秒更新一次") }
         // URI.path 已经解码百分号编码；标签形如 发行方:账号，只有账号时整个标签就是账号
         val label = uri.path.orEmpty().trimStart('/')
         val colon = label.indexOf(':')

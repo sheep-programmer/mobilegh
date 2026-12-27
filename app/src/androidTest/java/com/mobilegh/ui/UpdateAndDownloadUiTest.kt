@@ -114,7 +114,7 @@ class UpdateAndDownloadUiTest {
 
     @Test fun progressHistoryFilterAndMissingFileRecovery() {
         val failed = running.copy(key = "failed", filename = "linux-source.tar.gz", state = DownloadState.Failed,
-            message = "网络中断，可以点击重试从断点继续", isAppUpdate = false)
+            message = "网络中断，点「重试」可从上次中断处继续下载", isAppUpdate = false)
         val missing = running.copy(key = "missing", filename = "moved.zip", state = DownloadState.Complete, isAppUpdate = false)
         compose.runOnIdle {
             Downloads.tasks.addAll(listOf(running, failed, missing))

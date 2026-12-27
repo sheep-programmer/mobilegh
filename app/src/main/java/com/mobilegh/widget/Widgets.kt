@@ -208,11 +208,11 @@ private fun ContributionContent(ctx: Context, state: Load<ContribSnapshot>, mask
             when (state) {
                 Load.SignedOut -> {
                     Header(R.drawable.oc_mark_github, tr("贡献"), null)
-                    Message(tr("请先登录 MobileGH"))
+                    Message(tr("请打开 MobileGH 登录"))
                 }
                 Load.Failed -> {
                     Header(R.drawable.oc_mark_github, tr("贡献"), null)
-                    Message(tr("暂时无法加载，点按打开 MobileGH"))
+                    Message(tr("加载失败，点此打开 MobileGH"))
                 }
                 is Load.Ready -> {
                     val s = state.value
@@ -222,7 +222,7 @@ private fun ContributionContent(ctx: Context, state: Load<ContribSnapshot>, mask
                     Box(GlanceModifier.fillMaxWidth().defaultWeight(), contentAlignment = Alignment.Center) {
                         masks?.forEachIndexed { level, bmp ->
                             Image(
-                                ImageProvider(bmp), if (level == 0) trf("最近 {0} 周贡献热力图", WidgetStore.WEEKS) else null,
+                                ImageProvider(bmp), if (level == 0) trf("近 {0} 周的贡献图", WidgetStore.WEEKS) else null,
                                 GlanceModifier.fillMaxSize(), contentScale = ContentScale.Fit,
                                 colorFilter = ColorFilter.tint(widgetColor(Heat[level])),
                             )
@@ -284,18 +284,18 @@ private fun InboxContent(ctx: Context, state: Load<InboxSnapshot>) {
             when (state) {
                 Load.SignedOut -> {
                     Header(R.drawable.oc_bell, tr("通知"), null)
-                    Message(tr("请先登录 MobileGH"))
+                    Message(tr("请打开 MobileGH 登录"))
                 }
                 Load.Failed -> {
                     Header(R.drawable.oc_bell, tr("通知"), null)
-                    Message(tr("暂时无法加载，点按打开 MobileGH"))
+                    Message(tr("加载失败，点此打开 MobileGH"))
                 }
                 is Load.Ready -> {
                     val s = state.value
                     val count = if (s.more) "${s.unread}+" else "${s.unread}"
                     Header(R.drawable.oc_bell, tr("通知"), if (s.unread > 0) trf("{0} 条未读", count) else null, Accent)
                     if (WidgetStore.hideInboxDetails) {
-                        Message(if (s.unread == 0) tr("没有未读通知") else tr("已隐藏通知详情，点按打开应用"))
+                        Message(if (s.unread == 0) tr("没有未读通知") else tr("通知详情已隐藏，点此打开 MobileGH"))
                     } else if (s.items.isEmpty()) {
                         Message(tr("没有未读通知"))
                     } else {

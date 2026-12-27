@@ -3,7 +3,7 @@ package com.mobilegh.ui.screens
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -113,10 +113,14 @@ private fun SiteDetails(owner: String, name: String, site: PagesSite, canAdmin: 
         site.httpsEnforced?.let { Text(if (it) tr("强制 HTTPS") else tr("未强制 HTTPS")) }
     }
     if (canAdmin) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-            GhButton(tr("触发构建"), onClick = { scope.launch { runCatching { GitHub.buildPages(owner, name) }.onSuccess { loader.load(true) }.onFailure { ctx.toast(it.message ?: tr("操作失败")) } } })
-            GhButton(tr("停用 Pages"), danger = true, onClick = { scope.launch { runCatching { GitHub.disablePages(owner, name) }.onSuccess { loader.load(true) }.onFailure { ctx.toast(it.message ?: tr("操作失败")) } } })
-            GhButton(tr("启用主分支"), onClick = { scope.launch { runCatching { GitHub.updatePages(owner, name, buildJsonObject { put("source", buildJsonObject { put("branch", site.source?.branch ?: "main"); put("path", site.source?.path ?: "/") }) }) }.onSuccess { loader.load(true) }.onFailure { ctx.toast(it.message ?: tr("操作失败")) } } })
+        FlowRow(
+            modifier = Modifier.padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            GhButton(tr("构建站点"), onClick = { scope.launch { runCatching { GitHub.buildPages(owner, name) }.onSuccess { loader.load(true) }.onFailure { ctx.toast(it.message ?: tr("操作失败")) } } })
+            GhButton(tr("停用 GitHub Pages"), danger = true, onClick = { scope.launch { runCatching { GitHub.disablePages(owner, name) }.onSuccess { loader.load(true) }.onFailure { ctx.toast(it.message ?: tr("操作失败")) } } })
+            GhButton(tr("从分支发布"), onClick = { scope.launch { runCatching { GitHub.updatePages(owner, name, buildJsonObject { put("source", buildJsonObject { put("branch", site.source?.branch ?: "main"); put("path", site.source?.path ?: "/") }) }) }.onSuccess { loader.load(true) }.onFailure { ctx.toast(it.message ?: tr("操作失败")) } } })
         }
     }
 }

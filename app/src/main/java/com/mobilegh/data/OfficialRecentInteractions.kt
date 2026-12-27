@@ -117,7 +117,7 @@ internal class OfficialRecentInteractionsClient(
         """
 
         internal fun parseItems(data: JsonObject): Pair<String, List<OfficialRecentInteraction>> {
-            val viewer = data["viewer"] as? JsonObject ?: error(tr("GitHub 最近互动响应不完整"))
+            val viewer = data["viewer"] as? JsonObject ?: error(tr("未能完整加载 GitHub 最近的互动记录，请刷新后再试"))
             val login = (viewer["login"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
             val arr = viewer["recentInteractions"] as? JsonArray ?: return login to emptyList()
             val items = arr.mapNotNull { elem ->
@@ -164,7 +164,7 @@ internal class OfficialRecentInteractionsClient(
         checkAccount(account)
         val (login, items) = parseItems(data)
         check(login.isBlank() || login.equals(account.login, ignoreCase = true)) {
-            tr("GitHub 最近互动返回了其他账号的数据")
+            tr("GitHub 最近的互动记录属于其他账号，请检查登录账号")
         }
         return items
     }

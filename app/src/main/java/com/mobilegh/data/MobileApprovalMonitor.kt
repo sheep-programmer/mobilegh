@@ -204,7 +204,7 @@ object MobileApprovalMonitor {
                 }
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
-                if (state.value.device == device) mutableState.value = state.value.copy(busy = false, error = e.networkHint() ?: e.message ?: tr("批准失败"))
+                if (state.value.device == device) mutableState.value = state.value.copy(busy = false, error = e.networkHint() ?: e.message ?: tr("未能批准这次验证请求"))
             } finally {
                 if (state.value.device == device && state.value.busy) mutableState.value = state.value.copy(busy = false)
             }
@@ -226,7 +226,7 @@ object MobileApprovalMonitor {
                 }
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
-                if (state.value.device == device) mutableState.value = state.value.copy(busy = false, error = e.networkHint() ?: e.message ?: tr("拒绝失败"))
+                if (state.value.device == device) mutableState.value = state.value.copy(busy = false, error = e.networkHint() ?: e.message ?: tr("未能拒绝这次验证请求"))
             } finally {
                 if (state.value.device == device && state.value.busy) mutableState.value = state.value.copy(busy = false)
             }

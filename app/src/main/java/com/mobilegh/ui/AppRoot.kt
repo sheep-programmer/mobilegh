@@ -252,7 +252,7 @@ internal fun MainNavigation(nav: Navigator) {
                 Session.authExpired = false
                 nav.push(Screen.Reauthorize)
             },
-        ) { Text(tr("授权可能已过期或被撤销。请重新登录，新的账号授权默认长期有效。"), fontSize = 14.sp) }
+        ) { Text(tr("授权可能已过期或被撤销。请重新登录 GitHub。"), fontSize = 14.sp) }
     }
 
     // 登录时按 X-OAuth-Scopes 比对应用所需权限，缺权限一次性告知（参考 gh auth refresh 的提示思路）
@@ -269,7 +269,7 @@ internal fun MainNavigation(nav: Navigator) {
             },
         ) {
             Column {
-                Text(tr("当前授权缺少以下权限，对应功能将无法使用："), fontSize = 14.sp)
+                Text(tr("缺少以下权限，部分功能暂时无法使用。"), fontSize = 14.sp)
                 missing.forEach {
                     Text("• ${it}：${com.mobilegh.data.DeviceAuth.scopeFeature(it)}", Modifier.padding(top = 6.dp), fontSize = 13.sp, color = Gh.c.fgMuted)
                 }
@@ -439,6 +439,7 @@ internal fun RootNavigationBar(nav: Navigator, floating: Boolean = Session.float
 @Composable
 private fun RootTabs(nav: Navigator, holder: SaveableStateHolder) {
     val tab = nav.tab
+    if (tab == Tab.Home) com.mobilegh.ui.screens.WarmBrowseTabs(nav)
     TabPageMotion(tab) {
         val entry = nav.tabEntries.getValue(tab)
         CompositionLocalProvider(LocalEntry provides entry) {

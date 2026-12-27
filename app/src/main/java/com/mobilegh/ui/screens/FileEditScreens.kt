@@ -100,12 +100,12 @@ internal fun NoPushNotice(repo: Repo, modifier: Modifier = Modifier) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Oc(R.drawable.oc_alert, g.attention)
                 Spacer(Modifier.width(8.dp))
-                Text(if (archived) tr("仓库已归档，只读") else tr("没有推送权限"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = g.fg)
+                Text(if (archived) tr("仓库已归档") else tr("没有推送权限"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = g.fg)
             }
             Spacer(Modifier.height(6.dp))
             Text(
                 when {
-                    archived -> tr("归档仓库不能提交任何更改。")
+                    archived -> tr("此仓库目前只读，无法提交更改。")
                     canFork -> tr("可以先 Fork 此仓库，在自己的副本中提交更改，再向原仓库发起拉取请求。")
                     else -> tr("当前账号无法向此仓库提交更改。")
                 },
@@ -130,7 +130,7 @@ private class Editable(val text: String, val sha: String?, val crlf: Boolean) {
         val New = Editable("", null, false)
         fun of(c: Content): Editable {
             if (c.type != "file") throw ApiException(415, tr("只能编辑普通文件"))
-            if (c.size > RepoWrite.MAX_EDIT_BYTES) throw ApiException(413, tr("文件超过 1MB，无法在手机上编辑"))
+            if (c.size > RepoWrite.MAX_EDIT_BYTES) throw ApiException(413, tr("文件超过 1 MB，无法在手机上编辑"))
             val raw = c.content?.takeIf { c.encoding == "base64" } ?: throw ApiException(415, tr("无法读取该文件的内容"))
             val text = RepoWrite.decode(raw) ?: throw ApiException(415, tr("该文件不是 UTF-8 文本，无法编辑"))
             return Editable(RepoWrite.toEditor(text), c.sha, RepoWrite.usesCrlf(text))
@@ -227,19 +227,19 @@ fun EditFileScreen(owner: String, name: String, ref: String?, path: String?, dir
                     if (!t.canPush) NoPushNotice(t.repo)
                     if (t.branch == null && !t.emptyRepo && t.canPush) {
                         Text(
-                            trf("当前查看的是标签或提交 {0}，不能直接提交，只能新建分支后提交。", t.baseRef),
+                            trf("{0} 是标签或提交。请先新建分支，再提交更改。", t.baseRef),
                             Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 12.sp, color = g.attention,
                         )
                     }
                     if (t.emptyRepo && t.canPush) {
                         Text(
-                            trf("这是一个空仓库：第一个文件会直接提交到 {0}，不能再选“新建分支”（没有提交可以指向新分支）。", t.baseRef),
+                            trf("这是空仓库，第一个文件会直接提交到 {0}。有了首次提交后才能新建分支。", t.baseRef),
                             Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 12.sp, lineHeight = 17.sp, color = g.attention,
                         )
                     }
                     if (creating) {
                         GhField(st.path, { st.path = it }, tr("文件路径"), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), placeholder = tr("例如 docs/notes.md"))
-                        if (st.path.isNotBlank() && !pathOk) Text(tr("路径无效：不能包含空的目录名、. 或 .."), Modifier.padding(horizontal = 16.dp), fontSize = 12.sp, color = g.danger)
+                        if (st.path.isNotBlank() && !pathOk) Text(tr("目录名不能为空，也不能是 . 或 .."), Modifier.padding(horizontal = 16.dp), fontSize = 12.sp, color = g.danger)
                     }
                     if (st.restored) {
                         Row(Modifier.fillMaxWidth().background(g.accentSubtle).padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -295,7 +295,7 @@ fun EditFileScreen(owner: String, name: String, ref: String?, path: String?, dir
 
     if (conflict && creating) {
         GhDialog(tr("文件已存在"), onDismiss = { conflict = false }) {
-            Text(tr("目标分支上已经有同名文件。请修改文件路径，或打开该文件后再编辑。"), fontSize = 14.sp, color = g.fg)
+            Text(tr("目标分支已有同名文件。请换个路径，或打开已有文件进行编辑。"), fontSize = 14.sp, color = g.fg)
         }
     } else if (conflict) {
         GhDialog(
@@ -311,17 +311,17 @@ fun EditFileScreen(owner: String, name: String, ref: String?, path: String?, dir
             },
         ) {
             Text(
-                tr("在你编辑期间，GitHub 上的这个文件已有新的提交，直接提交会覆盖他人的修改。重新加载会读取最新版本；你当前的内容会先复制到剪贴板，方便对照后重新修改。"),
+                tr("GitHub 上的文件已有新提交，直接提交会覆盖他人的修改。\n重新加载时，会先把你当前的内容复制到剪贴板，再打开最新版本。"),
                 fontSize = 14.sp, color = g.fg,
             )
         }
     }
 
     if (leaving) {
-        GhDialog(tr("放弃修改？"), { leaving = false }, confirm = tr("离开"), danger = true, onConfirm = { leaving = false; draft.flush(); nav.pop() }) {
+        GhDialog(if (tooLarge) tr("放弃修改？") else tr("离开编辑器？"), { leaving = false }, confirm = tr("离开"), danger = true, onConfirm = { leaving = false; draft.flush(); nav.pop() }) {
             Text(
-                if (tooLarge) tr("修改尚未提交。文件较大，草稿没有保存在本机，离开后改动将丢失。")
-                else tr("修改尚未提交，草稿已保存在本机，下次编辑该文件时会自动恢复。"),
+                if (tooLarge) tr("修改还没提交。文件太大，本机没有保存草稿，离开后会丢失这些修改。")
+                else tr("修改还没提交。草稿已保存在本机，下次编辑这个文件时会自动恢复。"),
                 fontSize = 14.sp, color = g.fg,
             )
         }
@@ -381,7 +381,7 @@ private fun CommitDialog(
                 busy = false
                 // 响应丢失不代表远端没有提交，保留新分支，避免删除已经写入的内容。
                 when {
-                    created != null -> error = trf("提交结果需确认，分支 {0} 已保留。请先查看该分支的文件和提交记录，再决定是否重试。\n{1}", created, err.friendly())
+                    created != null -> error = trf("无法确认提交是否成功，已保留分支 {0}。请先查看这个分支的文件和提交记录，再决定是否重试。\n{1}", created, err.friendly())
                     newBranch && RepoWrite.isAlreadyExists(err) -> error = trf("分支 {0} 已存在，请换一个名称", branch)
                     RepoWrite.isShaConflict(err) -> onConflict()
                     else -> error = tr("提交失败：") + err.friendly()
@@ -402,13 +402,13 @@ private fun CommitDialog(
             Spacer(Modifier.height(8.dp))
             GhField(summary, { summary = it }, tr("提交信息"))
             Spacer(Modifier.height(8.dp))
-            GhField(description, { description = it }, tr("扩展描述（可选）"), singleLine = false, minLines = 2)
+            GhField(description, { description = it }, tr("补充说明（可选）"), singleLine = false, minLines = 2)
             Spacer(Modifier.height(10.dp))
             RadioRow(
                 !newBranch, trf("直接提交到 {0}", target.baseRef),
                 when {
                     // 空仓库连一个提交都没有，不能先建分支（没有 SHA 可指）；contents 接口允许直接向默认分支写入
-                    target.emptyRepo -> trf("空仓库的第一个提交会直接建在 {0} 上", target.baseRef)
+                    target.emptyRepo -> trf("这是仓库的首次提交，目标分支为 {0}", target.baseRef)
                     target.branch == null -> trf("{0} 不是分支，无法直接提交", target.baseRef)
                     target.branch.protected -> tr("该分支受保护，提交可能被拒绝")
                     else -> null
@@ -465,7 +465,7 @@ fun DeleteFileDialog(owner: String, name: String, path: String, ref: String?, on
                     throw e
                 } catch (e: Throwable) {
                     busy = false
-                    error = if (RepoWrite.isShaConflict(e)) tr("文件已被他人修改，请返回刷新后重试") else tr("删除失败：") + e.friendly()
+                    error = if (RepoWrite.isShaConflict(e)) tr("文件已被他人修改，请返回上一页刷新后重试") else tr("删除失败：") + e.friendly()
                 }
             }
         },
@@ -476,10 +476,10 @@ fun DeleteFileDialog(owner: String, name: String, path: String, ref: String?, on
             when {
                 t == null && target.error != null -> InlineError(target.error!!) { target.load(true) }
                 t == null -> Loading(Modifier.fillMaxWidth().height(60.dp))
-                !t.canPush -> Text(if (t.repo.archived) tr("仓库已归档，不能删除文件。") else tr("你没有该仓库的推送权限。GitHub 会要求先 Fork 再提交，本应用暂不支持。"), fontSize = 13.sp, color = g.attention)
-                t.branch == null -> Text(tr("当前查看的是标签或提交，请先切换到分支再删除。"), fontSize = 13.sp, color = g.attention)
+                !t.canPush -> Text(if (t.repo.archived) tr("仓库已归档，不能删除文件。") else tr("你没有推送权限。要删除文件，请先 Fork 仓库，再到副本中提交删除操作。这里暂不支持自动 Fork。"), fontSize = 13.sp, color = g.attention)
+                t.branch == null -> Text(tr("当前查看的是标签或提交。请先切换到分支，再删除文件。"), fontSize = 13.sp, color = g.attention)
                 else -> {
-                    Text(trf("将直接提交到 {0}。删除后可以在提交历史中找回。", t.branch.name), fontSize = 13.sp, color = g.fgMuted)
+                    Text(trf("删除操作会直接提交到 {0}。之后可以从提交历史中找回文件。", t.branch.name), fontSize = 13.sp, color = g.fgMuted)
                     if (t.branch.protected) Text(tr("该分支受保护，提交可能被拒绝。"), fontSize = 12.sp, color = g.attention)
                     Spacer(Modifier.height(8.dp))
                     GhField(message, { message = it }, tr("提交信息"))
@@ -536,7 +536,7 @@ fun NewPullScreen(owner: String, name: String, head: String, base: String, title
                 Spacer(Modifier.width(6.dp))
                 Text(head, color = g.fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, false))
             }
-            Text(tr("点击目标分支可以更换"), Modifier.padding(top = 4.dp), fontSize = 11.sp, color = g.fgMuted)
+            Text(tr("点按左侧的分支名可更换目标分支"), Modifier.padding(top = 4.dp), fontSize = 11.sp, color = g.fgMuted)
             Spacer(Modifier.height(12.dp))
             GhField(prTitle, { prTitle = it }, tr("标题"))
             Spacer(Modifier.height(12.dp))
@@ -544,7 +544,7 @@ fun NewPullScreen(owner: String, name: String, head: String, base: String, title
             DraftBinding(draft, DraftValue(prTitle, prBody.text))
           }
             Spacer(Modifier.height(4.dp))
-            SwitchRow(tr("创建为草稿"), tr("草稿 PR 需要标记为可审查后才能合并"), asDraft, enabled = !busy) { asDraft = it }
+            SwitchRow(tr("创建为草稿"), tr("要合并草稿 PR，需先将它标记为可审查"), asDraft, enabled = !busy) { asDraft = it }
           Column(Modifier.padding(horizontal = 16.dp)) {
             error?.let { InlineError(it) }
             Spacer(Modifier.height(12.dp))
@@ -565,7 +565,7 @@ fun NewPullScreen(owner: String, name: String, head: String, base: String, title
                         busy = false
                         error = when {
                             e.message?.contains("No commits between", true) == true -> trf("{0} 与 {1} 之间没有差异，无法创建拉取请求", head, into)
-                            e.message?.contains("already exists", true) == true -> trf("{0} 已经有一个打开的拉取请求", head)
+                            e.message?.contains("already exists", true) == true -> trf("{0} 已有尚未关闭的拉取请求", head)
                             else -> e.friendly()
                         }
                     }

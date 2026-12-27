@@ -32,7 +32,7 @@ internal enum class KeyCategory(val path: String, val scope: String) {
         }
     }
 
-    fun missingScope(level: String) = trf("当前令牌无法执行此操作，请授予 {0} 权限或使用具有相应账户权限的令牌。", "$level:$scope")
+    fun missingScope(level: String) = trf("请给当前令牌添加 {0} 权限，或换用有相应账号权限的令牌。", "$level:$scope")
 }
 
 @Serializable

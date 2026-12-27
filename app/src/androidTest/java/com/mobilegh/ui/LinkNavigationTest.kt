@@ -121,7 +121,7 @@ class LinkNavigationTest {
         copy("https://github.com/octocat/Hello-World")
         showClipboard()
         compose.waitUntil(5_000) {
-            compose.onAllNodesWithText("剪贴板有 octocat/Hello-World，可快速打开").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText("剪贴板中有 octocat/Hello-World").fetchSemanticsNodes().isNotEmpty()
         }
     }
 
@@ -138,7 +138,7 @@ class LinkNavigationTest {
         showClipboard()
         copyWhileAway("https://github.com/octocat/Hello-World")
         compose.waitUntil(5_000) {
-            compose.onAllNodesWithText("剪贴板有 octocat/Hello-World，可快速打开").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText("剪贴板中有 octocat/Hello-World").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText("打开").performClick()
         compose.runOnIdle { assertEquals(Screen.Repo("octocat", "Hello-World"), nav.top.screen) }

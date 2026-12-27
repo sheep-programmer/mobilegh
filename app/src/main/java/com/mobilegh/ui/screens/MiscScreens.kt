@@ -138,7 +138,7 @@ private fun TwoFactorSection() {
     SectionTitle(tr("两步验证"))
     MenuGroup {
         ApprovalSettingsRows()
-        MenuRow(R.drawable.oc_shield_lock, tr("两步验证与数字批准"), count = Session.totpAccounts().size.takeIf { it > 0 }) {
+        MenuRow(R.drawable.oc_shield_lock, tr("验证器账号"), count = Session.totpAccounts().size.takeIf { it > 0 }) {
             nav.push(Screen.Authenticator)
         }
         MenuRow(R.drawable.oc_organization, tr("组织访问诊断")) { nav.push(Screen.OrgDiagnostics) }
@@ -159,7 +159,7 @@ private fun AppLockSection() {
         val activity = ctx.findFragmentActivity() ?: return
         error = null
         if (!Biometrics.available(ctx)) {
-            if (on) error = tr("请先在系统设置中设置锁屏密码或录入指纹、面容") else AppLock.setLockEnabled(false)
+            if (on) error = tr("请先设置锁屏密码，或在系统设置里录入指纹或面容。") else AppLock.setLockEnabled(false)
             return
         }
         Biometrics.authenticate(
@@ -184,7 +184,7 @@ private fun AppLockSection() {
     if (pickTimeout) GhDialog(tr("离开后重新锁定"), { pickTimeout = false }) {
         Column {
             AppLock.timeouts.forEachIndexed { i, (_, label) ->
-                RadioRow(i == AppLock.timeoutIndex, label, if (i == 0) tr("每次回到应用都需要验证") else trf("离开超过 {0} 后需要验证", label)) {
+                RadioRow(i == AppLock.timeoutIndex, label, if (i == 0) tr("每次回到应用都需要验证") else trf("离开应用超过 {0} 后再次验证", label)) {
                     AppLock.setTimeout(i)
                     pickTimeout = false
                 }
@@ -201,7 +201,7 @@ private enum class SettingsPage {
         Appearance -> tr("外观与语言")
         Translation -> tr("翻译")
         Security -> tr("安全与隐私")
-        TwoFactor -> tr("两步验证与数字批准")
+        TwoFactor -> tr("两步验证与数字审批")
         Network -> tr("网络与加速")
         Quota -> tr("Token 与 API 配额")
         Storage -> tr("存储与诊断")
@@ -255,7 +255,7 @@ fun SettingsScreen() {
                     NotificationScheduleSection()
                     SectionTitle(tr("桌面小组件"))
                     MenuGroup {
-                        SwitchRow(tr("隐藏通知详情"), tr("桌面仅显示未读数量，不显示仓库名称和标题；应用锁不保护桌面内容"),
+                        SwitchRow(tr("隐藏通知详情"), tr("桌面只显示未读数，隐藏仓库名和通知标题。应用锁无法保护桌面内容。"),
                             com.mobilegh.data.WidgetStore.hideInboxDetails) { com.mobilegh.data.WidgetStore.changeInboxPrivacy(it) }
                     }
                 }
@@ -272,7 +272,7 @@ fun SettingsScreen() {
                             Spacer(Modifier.width(14.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(tr("下载线程数"), fontSize = 15.sp, color = Gh.c.fg)
-                                Text(tr("单个文件同时开几条连接，大文件越多越快；1 为单连接"), fontSize = 12.sp, color = Gh.c.fgMuted)
+                                Text(tr("每个文件可同时使用的连接数。选 1 时只用一条连接。"), fontSize = 12.sp, color = Gh.c.fgMuted)
                             }
                             Dropdown(
                                 threadLabels[threadChoices.indexOf(Downloads.threads).coerceAtLeast(0)],
@@ -298,8 +298,8 @@ fun SettingsScreen() {
                     MenuGroup {
                         SwitchRow(
                             tr("自动清理日志"),
-                            if (AppLog.autoCleanup) trf("保留最近 {0} 条日志，超出后自动删除最早的记录。", AppLog.RETAINED_ENTRIES)
-                            else trf("日志会持续占用存储空间。重新开启后，只保留最近 {0} 条。", AppLog.RETAINED_ENTRIES),
+                            if (AppLog.autoCleanup) trf("保留最近 {0} 条日志，自动删除更早的记录。", AppLog.RETAINED_ENTRIES)
+                            else trf("日志会一直保留。重新开启后，只保留最近 {0} 条。", AppLog.RETAINED_ENTRIES),
                             AppLog.autoCleanup, onChange = AppLog::changeAutoCleanup,
                         )
                         MenuRow(R.drawable.oc_log, tr("查看日志"), value = AppLog.entryCount.toString() + tr(" 条")) { nav.push(Screen.Logs) }
@@ -336,7 +336,7 @@ fun SettingsScreen() {
     if (confirmOut) GhDialog(tr("退出登录"), { confirmOut = false }, confirm = tr("退出"), danger = true, onConfirm = {
         confirmOut = false
         Session.signOut()
-    }) { Text(trf("将从本机移除 {0} 的 Token。", Session.login), color = g.fg) }
+    }) { Text(trf("将从这台设备上移除 {0} 的 Token。", Session.login), color = g.fg) }
 
     if (addNode) {
         var name by remember { mutableStateOf("") }
@@ -345,7 +345,7 @@ fun SettingsScreen() {
             if (Net.addCustom(name, url)) { addNode = false; ctx.toast(tr("已添加，正在测速")) } else ctx.toast(tr("地址必须以 https:// 开头"))
         }) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(tr("填写 gh-proxy 类型的前缀代理地址，节点会以「前缀 + GitHub 原始链接」的方式访问。"), fontSize = 13.sp, color = g.fgMuted)
+                Text(tr("填写 gh-proxy 的地址。访问时会把它加在 GitHub 原始链接前。"), fontSize = 13.sp, color = g.fgMuted)
                 GhField(name, { name = it }, tr("名称（可选）"))
                 GhField(url, { url = it }, tr("前缀地址，如 https://ghfast.top/"))
             }
@@ -364,10 +364,9 @@ fun SettingsScreen() {
             ctx.toast(if (url.isBlank()) tr("已恢复官方 API") else tr("已启用 API 代理"))
         }) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    tr("所有 API 请求（包括你的 Token）都会经过该地址，必须是 https:// 开头的地址。只填写你自己部署的代理（如 Cloudflare Worker 反代 api.github.com），切勿使用来路不明的公共代理。留空则使用官方 api.github.com。"),
-                    fontSize = 13.sp, color = g.attention,
-                )
+                ProxyWarning(tr("代理能看到你的 Token 和所有 API 请求。请勿使用公共代理。"))
+                Text(tr("只填自己部署的 HTTPS 地址。留空使用 api.github.com。"),
+                    fontSize = 13.sp, lineHeight = 19.sp, color = g.fgMuted)
                 GhField(url, { url = it; apiError = null }, tr("代理地址"), placeholder = "https://gh-api.example.workers.dev")
                 apiError?.let { InlineError(it) }
             }
@@ -386,10 +385,9 @@ fun SettingsScreen() {
             ctx.toast(if (url.isBlank()) tr("已恢复默认登录地址") else tr("已启用自定义登录地址"))
         }) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    tr("仅作用于设备登录的授权请求，其他 API 请求不受影响。网页授权（数字审批）固定使用 github.com，因为它需要应用密钥。必须是 https:// 开头、只填写域名的地址，如你自己部署的反向代理。登录过程会经过该地址，切勿填写来路不明的地址。留空或恢复默认则使用 github.com。"),
-                    fontSize = 13.sp, color = g.attention,
-                )
+                ProxyWarning(tr("设备码登录会经过这个地址。请只填自己部署的 HTTPS 域名。"))
+                Text(tr("留空使用 github.com。网页授权和其他 API 请求不受影响。"),
+                    fontSize = 13.sp, lineHeight = 19.sp, color = g.fgMuted)
                 GhField(url, { url = it; loginError = null }, tr("登录地址"), placeholder = "https://login.example.workers.dev")
                 loginError?.let { InlineError(it) }
                 SectionActionChip(tr("恢复默认")) {
@@ -402,6 +400,14 @@ fun SettingsScreen() {
     }
 
     if (showUpdate) UpdateDialog(onDismiss = { showUpdate = false })
+}
+
+@Composable
+private fun ProxyWarning(message: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Oc(R.drawable.oc_alert, Gh.c.attention, 18.dp)
+        Text(message, Modifier.weight(1f), fontSize = 14.sp, lineHeight = 20.sp, color = Gh.c.fg)
+    }
 }
 
 /** 设置首页：账号 + 分类入口 + 退出登录 */
@@ -420,11 +426,10 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
         val hasWebSession = remember(curLogin, Session.generation, GitHubWebLogin.sessionRevision, Session.webSessionRevision) {
             GitHubWebLogin.hasSession()
         }
-        SectionTitle(tr("账号"))
         Card(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 2.dp),
+                .padding(horizontal = 16.dp).padding(top = 14.dp),
         ) {
             Column(Modifier.fillMaxWidth()) {
                 Row(
@@ -434,16 +439,11 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        MenuIcon(R.drawable.oc_person, g.accent)
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            trf("账号列表 ({0})", accountList.size),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = g.fg,
-                        )
-                    }
+                    Text(
+                        trf("登录账号（{0}）", accountList.size),
+                        Modifier.weight(1f).padding(end = 8.dp),
+                        fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = g.fg,
+                    )
                     SectionActionChip(tr("添加账号")) { nav.push(Screen.Login) }
                 }
                 accountList.forEach { acc ->
@@ -488,9 +488,9 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
                             buildList {
                                 if (isCurrent) {
                                     add(MenuAction(tr("查看个人主页"), icon = R.drawable.oc_person) { nav.push(Screen.Me) })
-                                    add(MenuAction(tr("重新登录 / 补全授权"), icon = R.drawable.oc_mark_github) { nav.push(Screen.Reauthorize) })
+                                    add(MenuAction(tr("重新登录并授权"), icon = R.drawable.oc_mark_github) { nav.push(Screen.Reauthorize) })
                                     if (!hasWebSession) {
-                                        add(MenuAction(tr("连接网页会话"), icon = R.drawable.oc_globe) { promptWebLogin = true })
+                                        add(MenuAction(tr("登录网页版"), icon = R.drawable.oc_globe) { promptWebLogin = true })
                                     }
                                     add(MenuAction(tr("退出此账号"), danger = true, icon = R.drawable.oc_sign_out) {
                                         confirmRemoveLogin = acc.login
@@ -529,11 +529,11 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
         ) {
             Text(
                 if (isTargetCurrent && accountList.size > 1) {
-                    trf("将退出 @{0} 并自动切换到下一个已登录账号。", target)
+                    trf("退出 @{0} 后，会切换到下一个已登录的账号。", target)
                 } else if (isTargetCurrent) {
-                    trf("将清除 @{0} 在本机的登录凭据并返回登录页。", target)
+                    trf("会从这台设备移除 @{0} 的登录信息，并返回登录页。", target)
                 } else {
-                    trf("将从多账号列表中移除 @{0} 在本机的凭据。", target)
+                    trf("只会从这台设备上移除 @{0} 的登录信息。", target)
                 },
                 color = g.fg, fontSize = 14.sp, lineHeight = 20.sp,
             )
@@ -541,63 +541,68 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
     }
     if (promptWebLogin) {
         GhDialog(
-            title = tr("连接 GitHub 网页会话"),
+            title = tr("登录 GitHub 网页版？"),
             onDismiss = { promptWebLogin = false },
             confirm = tr("去登录"),
             onConfirm = {
                 promptWebLogin = false
-                GitHubWebLogin.request(tr("登录 GitHub 网页会话"), "https://github.com/login")
+                GitHubWebLogin.request(tr("登录 GitHub 网页版"), "https://github.com/login")
             },
         ) {
             Text(
-                tr("创建组织等部分操作需要网页会话。要登录 GitHub 网页吗？"),
+                tr("创建组织等操作需要登录 GitHub 网页版。现在登录吗？"),
                 color = g.fg, fontSize = 14.sp, lineHeight = 20.sp,
             )
         }
     }
 
-    SectionTitle(tr("阅读"))
+    SectionTitle(tr("显示与阅读"))
     MenuGroup {
-        MenuRow(R.drawable.oc_sun, tr("外观与语言"), g.accent, value = themeName() + "  " + languageName()) { open(SettingsPage.Appearance) }
+        MenuRow(R.drawable.oc_sun, tr("外观与语言"), g.accent, value = themeName() + " · " + languageName()) { open(SettingsPage.Appearance) }
         MenuRow(
             R.drawable.oc_translate,
             tr("翻译"),
             g.accent,
-            value = com.mobilegh.data.TranslationEngine.shortProviderLabel(com.mobilegh.data.TranslationEngine.provider) +
+            value = if (!Session.translateDocuments) tr("全局翻译已关闭") else
+                com.mobilegh.data.TranslationEngine.shortProviderLabel(com.mobilegh.data.TranslationEngine.provider) +
                 " · " + com.mobilegh.data.TranslationEngine.modeLabel(com.mobilegh.data.TranslationEngine.defaultDisplayMode),
         ) { open(SettingsPage.Translation) }
     }
-    SectionTitle(tr("应用锁"))
+    SectionTitle(tr("账号安全"))
     MenuGroup {
         MenuRow(
             R.drawable.oc_lock,
             tr("安全与隐私"),
             g.done,
-            value = if (AppLock.enabled) tr("已启用") else tr("已关闭"),
+            value = if (AppLock.enabled) tr("应用锁已开启") else tr("应用锁已关闭"),
         ) { open(SettingsPage.Security) }
-        MenuRow(R.drawable.oc_shield_lock, tr("两步验证与数字批准"), g.success, count = Session.totpAccounts().size.takeIf { it > 0 }) { open(SettingsPage.TwoFactor) }
+        MenuRow(R.drawable.oc_shield_lock, tr("两步验证与数字审批"), g.success, count = Session.totpAccounts().size.takeIf { it > 0 }) { open(SettingsPage.TwoFactor) }
     }
-    SectionTitle(tr("加速节点"))
+    SectionTitle(tr("网络与权限"))
     MenuGroup {
         MenuRow(
             R.drawable.oc_globe,
             tr("网络与加速"),
             g.attention,
-            value = accelerationModeLabels()[Net.rawMode.coerceIn(0, 2)] + "  " + trf("{0} 线程", Downloads.threads),
+            value = trf("文件 {0} · 下载 {1}", accelerationModeLabels()[Net.rawMode.coerceIn(0, 2)],
+                accelerationModeLabels()[Net.downloadMode.coerceIn(0, 2)]),
         ) { open(SettingsPage.Network) }
         MenuRow(R.drawable.oc_key, tr("Token 与 API 配额"), g.severe) { open(SettingsPage.Quota) }
     }
-    SectionTitle(tr("存储"))
+    SectionTitle(tr("应用"))
     MenuGroup {
-        MenuRow(R.drawable.oc_log, tr("存储与诊断"), g.fgMuted, value = AppLog.entryCount.toString() + tr(" 条日志")) { open(SettingsPage.Storage) }
+        MenuRow(R.drawable.oc_log, tr("存储与诊断"), g.fgMuted,
+            value = trf("{0} 条日志", AppLog.entryCount)) { open(SettingsPage.Storage) }
         MenuRow(R.drawable.oc_code, tr("开发者设置"), g.fgMuted) { open(SettingsPage.Developer) }
         MenuRow(
             R.drawable.oc_info, tr("关于与更新"), g.accent,
             value = "v${BuildConfig.VERSION_NAME}" + if (Update.available != null) " (${tr("有新版")})" else "",
         ) { open(SettingsPage.About) }
     }
-    Spacer(Modifier.height(18.dp))
-    GhButton(tr("退出当前账号"), Modifier.padding(horizontal = 16.dp).fillMaxWidth(), danger = true, icon = R.drawable.oc_sign_out, onClick = onLogout)
+    if (curLogin != null) {
+        Spacer(Modifier.height(18.dp))
+        GhButton(tr("退出当前账号"), Modifier.padding(horizontal = 16.dp).fillMaxWidth(), danger = true, icon = R.drawable.oc_sign_out, onClick = onLogout)
+    }
 }
 
 internal fun showExpiredAuthorization(isCurrent: Boolean, authExpired: Boolean) = isCurrent && authExpired
@@ -642,7 +647,7 @@ private fun AppearanceSettings(openTranslation: () -> Unit) {
             }
         }
         Text(
-            tr("默认简体中文。切换后立即生效；「跟随系统」在系统语言为中文时显示中文，其余显示英文。"),
+            tr("选择「跟随系统」时，中文系统显示中文，其他语言显示英文。"),
             Modifier.padding(top = 8.dp), fontSize = 12.sp, lineHeight = 18.sp, color = g.fgMuted,
         )
     }
@@ -662,7 +667,7 @@ private fun AppearanceSettings(openTranslation: () -> Unit) {
             onClick = openTranslation,
         )
         SwitchRow(tr("代码自动换行"), tr("查看源码和日志时自动折行"), Session.codeWrap) { Session.toggleWrap() }
-        SwitchRow(tr("回到顶部按钮"), tr("列表向下翻过第一屏后，在右下角显示按钮"), Session.scrollToTopButton) { Session.chooseScrollToTopButton(it) }
+        SwitchRow(tr("回到顶部按钮"), tr("向下滚动一屏后显示在右下角。"), Session.scrollToTopButton) { Session.chooseScrollToTopButton(it) }
     }
 }
 
@@ -683,16 +688,16 @@ private fun LoginLifetimeSection() {
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                tr("OAuth 授权的有效期取决于 GitHub 服务端设置。旧授权不会自动延长。\n") +
-                    tr("Token 登录的有效期由你在 GitHub 设置的到期日决定；授权被撤销时仍需重新登录。"),
+                tr("GitHub 决定 OAuth 授权何时到期。已有授权不会自动延期。\n") +
+                    tr("Token 按你在 GitHub 设置的日期到期。如果提前撤销了授权，需要重新登录。"),
                 fontSize = 12.sp, lineHeight = 18.sp, color = g.fgMuted,
             )
         }
-        MenuRow(R.drawable.oc_mark_github, tr("重新登录，获取新授权")) { nav.push(Screen.Reauthorize) }
+        MenuRow(R.drawable.oc_mark_github, tr("重新授权")) { nav.push(Screen.Reauthorize) }
         MenuRow(R.drawable.oc_link_external, tr("检查 OAuth 过期设置")) { ctx.openBrowser(BuildConfig.GITHUB_CLIENT_SETTINGS_URL) }
     }
     Text(
-        tr("仅 OAuth 应用所有者可修改。Opt-in 表示固定过期已关闭；若显示 Opt-out，点击它并完成身份验证即可关闭。"),
+        tr("只有 OAuth 应用所有者能修改。看到 Opt-in 表示已关闭固定到期时间。若显示 Opt-out，点它并验证身份即可关闭。"),
         Modifier.padding(horizontal = 20.dp, vertical = 6.dp), fontSize = 12.sp, lineHeight = 18.sp, color = g.fgMuted,
     )
 }
@@ -707,9 +712,9 @@ private fun QuotaSection() {
     SectionTitle(tr("Token 与 API 配额"))
     Card(Modifier.padding(horizontal = 16.dp)) {
         Column(Modifier.padding(14.dp)) {
-            Text(tr("Token 权限（scopes）"), fontSize = 13.sp, color = g.fgMuted)
+            Text(tr("Token 权限"), fontSize = 13.sp, color = g.fgMuted)
             Text(
-                scopes.data?.ifBlank { tr("Fine-grained Token（无 scope 列表）") } ?: if (scopes.loading) tr("加载中…") else tr("未知"),
+                scopes.data?.ifBlank { tr("细粒度 Token 不提供 scope 列表") } ?: if (scopes.loading) tr("加载中…") else tr("未知"),
                 fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = g.fg, modifier = Modifier.padding(top = 2.dp, bottom = 10.dp),
             )
             // 与应用所需权限比对，缺什么、影响什么、怎么补，一眼可见（细粒度 Token 无 scope 列表，不报缺失）
@@ -717,7 +722,7 @@ private fun QuotaSection() {
             LaunchedEffect(scopes.data) { if (granted != null) Session.applyScopes(granted) }
             val missingScopes = Session.missingScopes
             if (missingScopes.isNotEmpty()) {
-                Text(trf("缺少 {0} 项权限，以下功能不可用：", missingScopes.size), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = g.attention)
+                Text(trf("还缺 {0} 项权限，以下功能暂不可用", missingScopes.size), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = g.attention)
                 missingScopes.forEach {
                     Text("• $it：${DeviceAuth.scopeFeature(it)}", fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.padding(top = 3.dp))
                 }
@@ -728,14 +733,14 @@ private fun QuotaSection() {
             val res = rate.data?.resources
             listOf("core" to "REST API", "graphql" to "GraphQL", "search" to tr("搜索")).forEach { (k, label) ->
                 res?.get(k)?.let { r ->
-                    com.mobilegh.ui.components.RatioRow(trf("{0}  剩余 {1}/{2}", label, r.remaining, r.limit), r.remaining, r.limit, if (r.remaining < r.limit / 10) g.danger else g.success)
+                    com.mobilegh.ui.components.RatioRow(trf("{0} 剩余 {1}/{2}", label, r.remaining, r.limit), r.remaining, r.limit, if (r.remaining < r.limit / 10) g.danger else g.success)
                 }
             }
             res?.get("core")?.let {
                 Text(trf("重置时间：{0}", java.time.Instant.ofEpochSecond(it.reset).atZone(java.time.ZoneId.systemDefault()).toLocalTime().withNano(0)), fontSize = 12.sp, color = g.fgMuted)
             }
             Spacer(Modifier.height(8.dp))
-            Text(tr("本应用利用 ETag 条件请求缓存数据，未变化的内容不消耗配额。"), fontSize = 12.sp, color = g.fgMuted)
+            Text(tr("GitHub 确认缓存内容未变时，这次请求不计入主要 API 配额。"), fontSize = 12.sp, color = g.fgMuted)
         }
     }
     ActionsQuotaCard()
@@ -757,17 +762,17 @@ internal fun ActionsQuotaCard() {
     Card(Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when {
-                billing.loading && data == null -> Text(tr("正在读取 Actions 与存储配额…"), fontSize = 13.sp, color = g.fgMuted)
+                billing.loading && data == null -> Text(tr("正在查询 Actions 和存储用量…"), fontSize = 13.sp, color = g.fgMuted)
                 billing.error != null && data == null -> InlineError(billing.error!!) {
                     webExtracted = null; webExtractFailed = false; billing.refresh()
                 }
                 data?.needsWebSession == true -> {
                     Text(
-                        data.unavailableReason ?: tr("登录 GitHub 网页会话后即可直接在应用内读取 Actions 与存储配额。"),
+                        data.unavailableReason ?: tr("登录 GitHub 网页版，查看 Actions 和存储用量。"),
                         fontSize = 13.sp, color = g.fgMuted, lineHeight = 19.sp,
                     )
                     GhButton(tr("连接网页查看配额"), primary = true) {
-                        GitHubWebLogin.request(tr("登录 GitHub 读取计费配额"), "https://github.com/login") {
+                        GitHubWebLogin.request(tr("登录 GitHub 查看用量"), "https://github.com/login") {
                             webExtracted = null
                             webExtractFailed = false
                             billing.refresh()
@@ -782,7 +787,7 @@ internal fun ActionsQuotaCard() {
                     ) {
                         CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = g.accent)
                         Spacer(Modifier.width(8.dp))
-                        Text(tr("正在从 GitHub 计费页读取最新配额…"), fontSize = 13.sp, color = g.fgMuted)
+                        Text(tr("正在查询 GitHub 用量…"), fontSize = 13.sp, color = g.fgMuted)
                     }
                     BillingWebExtractor(
                         planName = planName,
@@ -791,14 +796,14 @@ internal fun ActionsQuotaCard() {
                     )
                 }
                 data?.needsWebExtract == true && webExtractFailed -> {
-                    Text(tr("暂时无法自动抓取网页配额，请点下方「刷新配额」或前往「查看用量明细」确认套餐额度。"), fontSize = 13.sp, color = g.fgMuted, lineHeight = 19.sp)
+                    Text(tr("暂时查不到配额。请刷新，或打开「查看用量明细」核对。"), fontSize = 13.sp, color = g.fgMuted, lineHeight = 19.sp)
                 }
                 data != null -> {
                     data.actions?.let { a ->
                         val limit = a.includedMinutes.coerceAtLeast(1)
                         val remaining = (a.includedMinutes - a.totalMinutesUsed).coerceAtLeast(0)
                         com.mobilegh.ui.components.RatioRow(
-                            trf("Actions 分钟  已用 {0}/{1}", a.totalMinutesUsed, a.includedMinutes),
+                            trf("Actions 已用 {0}/{1} 分钟", a.totalMinutesUsed, a.includedMinutes),
                             remaining,
                             limit,
                             if (a.totalMinutesUsed >= a.includedMinutes && a.includedMinutes > 0) g.danger else g.accent,
@@ -817,7 +822,7 @@ internal fun ActionsQuotaCard() {
                     }
                     data.storage?.let { s ->
                         Text(
-                            trf("共享存储预估：{0} GB，本周期剩余 {1} 天", s.estimatedStorageForMonth, s.daysLeftInBillingCycle),
+                            trf("预计使用 {0} GB 共享存储，本周期还剩 {1} 天", s.estimatedStorageForMonth, s.daysLeftInBillingCycle),
                             fontSize = 12.sp, color = g.fgMuted,
                         )
                     }
@@ -933,7 +938,7 @@ private fun NativeBillingDetailDialog(
             usage?.actions?.let { a ->
                 val remaining = (a.includedMinutes - a.totalMinutesUsed).coerceAtLeast(0)
                 com.mobilegh.ui.components.RatioRow(
-                    trf("Actions 分钟  已用 {0}/{1}", a.totalMinutesUsed, a.includedMinutes),
+                    trf("Actions 已用 {0}/{1} 分钟", a.totalMinutesUsed, a.includedMinutes),
                     remaining,
                     a.includedMinutes.coerceAtLeast(1),
                     if (a.totalMinutesUsed >= a.includedMinutes && a.includedMinutes > 0) g.danger else g.accent,
@@ -947,7 +952,7 @@ private fun NativeBillingDetailDialog(
             }
             usage?.storage?.let { s ->
                 Text(
-                    trf("共享存储预估：{0} GB，本周期剩余 {1} 天", s.estimatedStorageForMonth, s.daysLeftInBillingCycle),
+                    trf("预计使用 {0} GB 共享存储，本周期还剩 {1} 天", s.estimatedStorageForMonth, s.daysLeftInBillingCycle),
                     fontSize = 12.sp, color = g.fgMuted,
                 )
             }
@@ -967,7 +972,7 @@ private fun NativeBillingDetailDialog(
                     detailLoader.error!!, fontSize = 12.sp, color = g.danger,
                 )
                 items.isEmpty() -> Text(
-                    tr("本月暂无产生计费用量条目，所有免费包含额度均充足。"),
+                    tr("本月还没有计费用量记录。"),
                     fontSize = 12.sp, color = g.fgMuted, lineHeight = 18.sp,
                 )
                 else -> {
@@ -1090,17 +1095,12 @@ private fun AccelerationSetting(
         ) {
             MenuIcon(icon, g.attention)
             Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(title, fontSize = 15.sp, color = g.fg)
-                Text(description, fontSize = 12.sp, color = g.fgMuted)
-                Text(
-                    when (mode) {
-                        0 -> trf("自动当前：{0}", selected.name)
-                        1 -> trf("手动当前：{0}", selected.name)
-                        else -> tr("已关闭，仅直连 GitHub")
-                    },
-                    fontSize = 11.sp,
-                    color = g.fgMuted,
+                Text(description, fontSize = 13.sp, lineHeight = 18.sp, color = g.fgMuted)
+                if (mode != 1) Text(
+                    if (mode == 0) trf("当前节点：{0}", selected.name) else tr("直连 GitHub"),
+                    fontSize = 12.sp, lineHeight = 18.sp, color = g.fgMuted,
                 )
             }
             val modes = accelerationModeLabels()
@@ -1137,18 +1137,17 @@ private fun NetworkSection(onAdd: () -> Unit, onApi: () -> Unit, onLogin: () -> 
         AccelerationSetting(
             icon = R.drawable.oc_file,
             title = tr("文件与图片"),
-            description = tr("源码原文、raw 文件与 README 图片"),
+            description = tr("源文件和 README 图片"),
             mode = Net.rawMode,
             selected = Net.rawNode(),
             options = enabledNodes,
             onMode = Net::changeRawMode,
             onNode = Net::setRawManual,
         )
-        HDivider()
         AccelerationSetting(
             icon = R.drawable.oc_download,
             title = tr("下载与克隆"),
-            description = tr("Release、源码压缩包、文件下载与 git clone"),
+            description = tr("发布附件、源码压缩包、文件下载和 git clone"),
             mode = Net.downloadMode,
             selected = Net.downloadNode(),
             options = enabledNodes.filter { it.type != NodeType.JsDelivr },
@@ -1169,22 +1168,23 @@ private fun NetworkSection(onAdd: () -> Unit, onApi: () -> Unit, onLogin: () -> 
             }
         }
     }
-    Text(
-        tr("加速仅用于公开内容，Token 不会发送给加速节点；私有仓库始终直连。文件与下载分别设置：自动可按测速选择，手动只使用指定节点并以直连兜底，关闭则仅直连。下方列表用于查看测速和支持范围。"),
-        Modifier.padding(horizontal = 20.dp, vertical = 6.dp), fontSize = 12.sp, lineHeight = 18.sp, color = g.fgMuted,
-    )
-    MenuGroup {
-    MenuRow(R.drawable.oc_plus, tr("添加自定义节点"), onClick = onAdd)
+    Column(Modifier.padding(horizontal = 20.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(tr("加速节点只处理公开内容，不接收 Token。私有仓库不走加速节点。"),
+            fontSize = 13.sp, lineHeight = 19.sp, color = g.fg)
+        Text(tr("自动模式按测速结果选择节点。手动指定的节点不可用时会直连 GitHub。"),
+            fontSize = 13.sp, lineHeight = 19.sp, color = g.fgMuted)
     }
-    // 应用网络代理与加速节点是两件事：这里只管 App 自己的 API / 登录请求走哪条线路
-    SectionTitle(tr("应用网络代理"))
     MenuGroup {
-    com.mobilegh.ui.components.NetworkSettingsRow()
-    MenuRow(R.drawable.oc_globe, tr("API 反向代理（高级）"), value = if (Net.apiProxy.isBlank()) tr("官方") else tr("已启用"), onClick = onApi)
-    MenuRow(R.drawable.oc_globe, tr("登录地址"), value = if (Net.loginProxy.isBlank()) tr("官方") else tr("已启用"), onClick = onLogin)
+        MenuRow(R.drawable.oc_plus, tr("添加自定义节点"), onClick = onAdd)
+    }
+    SectionTitle(tr("代理与登录"))
+    MenuGroup {
+        com.mobilegh.ui.components.NetworkSettingsRow()
+        MenuRow(R.drawable.oc_globe, tr("API 反向代理（高级）"), value = if (Net.apiProxy.isBlank()) "api.github.com" else tr("已启用"), onClick = onApi)
+        MenuRow(R.drawable.oc_globe, tr("登录地址"), value = if (Net.loginProxy.isBlank()) "github.com" else tr("自定义"), onClick = onLogin)
     }
     Text(
-        tr("应用网络代理只作用于 App 内的 API、登录与授权请求，不影响加速节点，也不影响系统下载器。"),
+        tr("应用网络代理和加速节点单独设置。浏览器和系统下载器使用系统网络设置。"),
         Modifier.padding(horizontal = 20.dp, vertical = 6.dp), fontSize = 12.sp, lineHeight = 18.sp, color = g.fgMuted,
     )
 }
@@ -1217,7 +1217,7 @@ private fun AccelerationNodeRow(node: CdnNode, activeForFiles: Boolean, activeFo
             Text(
                 when (node.type) {
                     NodeType.Direct -> tr("官方地址")
-                    NodeType.JsDelivr -> tr("CDN 加速图片和文件（分支内容可能有缓存）")
+                    NodeType.JsDelivr -> tr("通过 CDN 加载图片和文件，分支内容可能有延迟")
                     NodeType.Prefix -> if (node.custom) tr("自定义代理，支持文件、下载和克隆") else tr("代理加速文件、下载和克隆")
                 },
                 fontSize = 11.sp,
@@ -1273,8 +1273,8 @@ private fun SettingsBackupSection() {
         MenuRow(R.drawable.oc_sync, tr("导入设置（粘贴 JSON）")) { importing = true }
     }
     Text(
-        tr("包含：应用网络代理、API 反向代理地址、加速节点选择、自定义加速节点，以及应用锁开关（仅供参考，导入不会改变它）。") + "\n" +
-            tr("不包含：GitHub Token、两步验证的验证器密钥、应用锁的验证信息。这些只保存在本机，不会出现在备份文件里。"),
+        tr("备份会保存网络代理、API 反向代理地址、加速设置和自定义节点。应用锁状态仅供查看，导入时不会更改。") + "\n" +
+            tr("GitHub Token、验证器密钥和应用锁凭据只保存在本机，不会写入备份。"),
         Modifier.padding(horizontal = 20.dp, vertical = 6.dp), fontSize = 12.sp, lineHeight = 18.sp, color = g.fgMuted,
     )
     if (importing) SettingsImportDialog { importing = false }
@@ -1348,9 +1348,9 @@ private fun SettingsImportDialog(onDismiss: () -> Unit) {
                 } else {
                     val host = runCatching { java.net.URI(payload.apiProxy).host }.getOrNull().orEmpty()
                     Text(trf("API 反向代理：{0}", host), color = g.fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text(tr("API 反向代理会收到你的 Token。请确认这是你自己部署的地址，再点击导入。"), color = g.attention, fontSize = 12.sp)
+                    Text(tr("这个代理会收到你的 Token。请确认地址由你自己部署，再导入设置。"), color = g.attention, fontSize = 12.sp)
                 }
-                Text(tr("应用锁不会通过导入改变，请在本机设置。"), color = g.fgMuted, fontSize = 12.sp)
+                Text(tr("导入不会更改应用锁。请在这台设备上单独设置。"), color = g.fgMuted, fontSize = 12.sp)
                 SectionActionChip(tr("返回修改")) { preview = null }
             }
             error?.let { InlineError(it) }

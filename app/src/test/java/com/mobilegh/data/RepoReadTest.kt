@@ -23,7 +23,7 @@ class RepoReadTest {
     }
 
     @Test fun wikiOnlyReportsDisabledForAnExplicitBooleanAfterPageNotFound() = runTest {
-        val uncertain = tr("未找到此 Wiki 页面，可能不存在或当前账号无权查看")
+        val uncertain = tr("找不到这个 Wiki 页面。页面可能不存在，或你没有查看权限")
         suspend fun missing(metadata: String): ApiException {
             val result = runCatching {
                 loadWikiContent(
@@ -48,7 +48,7 @@ class RepoReadTest {
         }.exceptionOrNull()
         val failure = lookupFailure(ApiException(403, "Denied on repository")) as ApiException
         assertEquals(404, failure.code)
-        assertEquals(tr("未找到此 Wiki 页面，可能不存在或当前账号无权查看"), failure.message)
+        assertEquals(tr("找不到这个 Wiki 页面。页面可能不存在，或你没有查看权限"), failure.message)
         val cancelled = CancellationException("Cancelled")
         assertSame(cancelled, lookupFailure(cancelled))
     }
@@ -89,7 +89,7 @@ class RepoReadTest {
             response(code, """{"message":"$message"}""").checkAlertResponse()
         }.exceptionOrNull() as ApiException
         assertEquals(tr("此仓库未启用该功能"), failure(403, "Dependabot alerts are disabled for this repository.").message)
-        assertEquals(tr("该仓库还没有代码扫描分析"), failure(404, "No analysis found").message)
+        assertEquals(tr("仓库还没有代码扫描结果"), failure(404, "No analysis found").message)
         assertEquals(Api.friendly(404, null), failure(404, "Not Found").message)
         assertEquals(Api.friendly(403, "Not authorized"), failure(403, "Not authorized").message)
         assertEquals(Api.friendly(403, "Rate limit"), failure(403, "Rate limit").message)

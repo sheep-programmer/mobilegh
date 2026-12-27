@@ -128,7 +128,7 @@ class TranslationBallTest {
     }
 
     @Test
-    fun pageTranslationActivateIfOffEnablesDefaultModeAndPreservesActiveMode() {
+    fun masterSwitchRemembersTheStyleAndIsIndependentOfVisibleContent() {
         val prevEnabled = com.mobilegh.data.Session.translateDocuments
         val prevMode = TranslationEngine.defaultDisplayMode
         try {
@@ -138,14 +138,19 @@ class TranslationBallTest {
             val repo = PageTranslation()
             assertFalse(repo.active)
 
-            // First click from Off turns global translation ON with default mode
-            repo.activateIfOff()
+            repo.setEnabled(true)
             assertTrue(com.mobilegh.data.Session.translateDocuments)
             assertEquals(TranslationDisplayMode.Bilingual, repo.mode)
 
-            // Subsequent click when already active in Translated keeps Translated mode
             repo.mode = TranslationDisplayMode.Translated
-            repo.activateIfOff()
+            repo.setTranslationVisible("row", true)
+            repo.setTranslationVisible("row", false)
+            assertEquals(TranslationDisplayMode.Off, repo.displayedMode)
+            assertTrue(repo.active)
+            repo.setEnabled(false)
+            assertFalse(repo.active)
+            repo.setEnabled(true)
+            repo.setEnabled(true)
             assertTrue(com.mobilegh.data.Session.translateDocuments)
             assertEquals(TranslationDisplayMode.Translated, repo.mode)
         } finally {
@@ -203,7 +208,7 @@ class TranslationBallTest {
             assertEquals(TranslationDisplayMode.Translated, issue.mode)
 
             // Switching target language syncs globally
-            issue.selectTarget("ja", activateIfOff = true)
+            issue.selectTarget("ja")
             assertEquals("ja", home.selectedTargetCode)
             assertEquals("ja", repo.selectedTargetCode)
             assertEquals("ja", TranslationEngine.targetLanguage)
@@ -213,6 +218,13 @@ class TranslationBallTest {
             assertFalse(com.mobilegh.data.Session.translateDocuments)
             assertEquals(TranslationDisplayMode.Off, home.mode)
             assertEquals(TranslationDisplayMode.Off, issue.mode)
+            issue.selectTarget("en")
+            assertFalse(home.active)
+            repo.setEnabled(true)
+            val nextPage = PageTranslation()
+            assertEquals("en", nextPage.selectedTargetCode)
+            assertEquals(TranslationDisplayMode.Translated, nextPage.mode)
+            assertTrue(home.active)
         } finally {
             com.mobilegh.data.Session.chooseDocumentTranslation(prevEnabled)
             TranslationEngine.selectDefaultDisplayMode(prevMode)

@@ -101,12 +101,12 @@ fun SecurityAlertsScreen(owner: String, name: String) {
             ScrollbarLazyColumn(Modifier.fillMaxSize(), state = rememberEntryLazyListState("security-alerts")) {
                 item(key = "security-filters") {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("open" to tr("开放"), "dismissed" to tr("已忽略"), "fixed" to tr("已修复"), "all" to tr("全部")).forEach { (value, label) ->
+                        listOf("open" to tr("未关闭"), "dismissed" to tr("已忽略"), "fixed" to tr("已修复"), "all" to tr("全部")).forEach { (value, label) ->
                             GhButton(label, Modifier.weight(1f), enabled = alertState != value) { alertState = value; alertPage = 1 }
                         }
                     }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("" to tr("全部严重性"), "critical" to tr("严重"), "high" to tr("高"), "medium" to tr("中"), "low" to tr("低")).forEach { (value, label) ->
+                        listOf("" to tr("所有级别"), "critical" to tr("严重"), "high" to tr("高"), "medium" to tr("中"), "low" to tr("低")).forEach { (value, label) ->
                             GhButton(label, Modifier.weight(1f), enabled = severity != value) { severity = value; alertPage = 1 }
                         }
                     }
@@ -114,7 +114,7 @@ fun SecurityAlertsScreen(owner: String, name: String) {
                 if (all.allPanelsHidden()) item { RepoPanelNote(tr("没有可查看的安全告警")) }
                 governanceList(
                     tr("依赖漏洞（Dependabot）"), R.drawable.oc_package, colors.accent, dependabot,
-                    tr("没有开放的依赖漏洞"), GOVERNANCE_PAGE,
+                    tr("没有符合筛选条件的依赖漏洞"), GOVERNANCE_PAGE,
                 ) { alert: DependabotAlert ->
                     val dependency = alert.dependency
                     val pkg = dependency?.pkg
@@ -129,7 +129,7 @@ fun SecurityAlertsScreen(owner: String, name: String) {
                 }
                 governanceList(
                     tr("代码扫描（Code scanning）"), R.drawable.oc_code, colors.done, code,
-                    tr("没有开放的代码扫描告警"), GOVERNANCE_PAGE,
+                    tr("没有符合筛选条件的代码扫描告警"), GOVERNANCE_PAGE,
                 ) { alert: CodeScanningAlert ->
                     val location = alert.mostRecentInstance?.location
                     val source = location?.path?.takeIf(String::isNotBlank)?.let { path ->
@@ -144,7 +144,7 @@ fun SecurityAlertsScreen(owner: String, name: String) {
                 }
                 governanceList(
                     tr("密钥泄露（Secret scanning）"), R.drawable.oc_key, colors.attention, secret,
-                    tr("没有开放的密钥泄露告警"), GOVERNANCE_PAGE,
+                    tr("没有符合筛选条件的密钥泄露告警"), GOVERNANCE_PAGE,
                 ) { alert: SecretAlert ->
                     AlertRow(
                         null, alert.secretTypeDisplayName.orEmpty().ifBlank { tr("疑似泄露的密钥") },
@@ -183,7 +183,7 @@ fun BranchRulesScreen(owner: String, name: String, ruleId: Long? = null) {
                     RepoPanelTitle(tr("默认分支保护"), R.drawable.oc_shield_lock)
                     RepoPanel(protection) { state ->
                         if (state.rules != null) ProtectionCard(state.branch, state.rules)
-                        else RepoPanelNote(trf("分支 {0} 未开启经典保护", state.branch), R.drawable.oc_git_branch)
+                        else RepoPanelNote(trf("分支 {0} 没有启用经典分支保护", state.branch), R.drawable.oc_git_branch)
                     }
                 }
                 val noRulesets = rulesets.panelHidden() || (rulesets.panelData()?.isEmpty() == true && rulesets.panelFailure() == null)
@@ -346,7 +346,7 @@ private fun AlertRow(
 private fun alertReason(value: String) = when (value) {
     "fix_started" -> tr("正在修复")
     "inaccurate", "false positive", "false_positive" -> tr("误报")
-    "no_bandwidth" -> tr("暂无精力处理")
+    "no_bandwidth" -> tr("暂时没有时间处理")
     "not_used" -> tr("未使用受影响的代码")
     "tolerable_risk" -> tr("风险可接受")
     "won't fix", "wont_fix" -> tr("不计划修复")
@@ -434,20 +434,20 @@ private fun ProtectionCard(branch: String, rules: BranchProtection) {
             reviews.requiredApprovingReviewCount == 0 -> tr("无需批准")
             else -> trf("需要 {0} 人批准", reviews.requiredApprovingReviewCount)
         })
-        if (reviews?.dismissStaleReviews == true) add(tr("新提交后撤销批准"))
-        if (reviews?.requireCodeOwnerReviews == true) add(tr("需要 Code Owner"))
+        if (reviews?.dismissStaleReviews == true) add(tr("有新提交时撤销之前的批准"))
+        if (reviews?.requireCodeOwnerReviews == true) add(tr("需要代码所有者（Code Owner）审查"))
     }.joinToString("\n"))
     HDivider()
     val checks = rules.requiredStatusChecks
     RuleLine(tr("要求状态检查通过"), when {
         checks == null -> tr("未开启")
         else -> checks.contexts.joinToString("\n").ifBlank { tr("已开启") } +
-            if (checks.strict) "\n" + tr("（需先更新到最新分支）") else ""
+            if (checks.strict) "\n" + tr("（合并前需与目标分支同步）") else ""
     })
     HDivider()
-    ProtectionToggle(tr("要求对话已解决"), rules.requiredConversationResolution?.enabled)
+    ProtectionToggle(tr("合并前须解决所有对话"), rules.requiredConversationResolution?.enabled)
     ProtectionToggle(tr("要求线性提交历史"), rules.requiredLinearHistory?.enabled)
-    ProtectionToggle(tr("管理员同样受约束"), rules.enforceAdmins?.enabled)
+    ProtectionToggle(tr("规则也适用于管理员"), rules.enforceAdmins?.enabled)
     HDivider()
     ProtectionToggle(tr("允许强制推送"), rules.allowForcePushes?.enabled, permission = true)
     ProtectionToggle(tr("允许删除分支"), rules.allowDeletions?.enabled, permission = true)
@@ -572,10 +572,10 @@ fun AutoMergeDialog(busy: Boolean, onDismiss: () -> Unit, methods: List<String> 
         "SQUASH" to tr("压缩合并"),
         "REBASE" to tr("变基合并"),
     )
-    GhDialog(tr("开启自动合并？"), onDismiss, confirm = tr("开启"), confirmEnabled = !busy && method in methods, onConfirm = { onEnable(method) }) {
+    GhDialog(tr("开启自动合并？"), onDismiss, confirm = tr("开启自动合并"), confirmEnabled = !busy && method in methods, onConfirm = { onEnable(method) }) {
         Column {
             Text(
-                tr("必需的检查通过并获得所需审查后，GitHub 会自动按所选方式合并。"),
+                tr("所有必需的检查和审查通过后，GitHub 会按你选择的方式自动合并。"),
                 fontSize = 13.sp, color = g.fgMuted,
             )
             Spacer(Modifier.height(8.dp))

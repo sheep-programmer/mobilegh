@@ -33,8 +33,8 @@ import com.mobilegh.i18n.tr
 fun Throwable.friendly(): String = when (this) {
     is ApiException -> message
     // 解析失败通常是代理或接口返回了非预期内容：只给用户一句中文提示，原始错误留给日志
-    is kotlinx.serialization.SerializationException -> tr("数据格式异常，请稍后重试")
-    else -> networkHint() ?: message ?: javaClass.simpleName
+    is kotlinx.serialization.SerializationException -> tr("无法读取返回的数据，请稍后再试")
+    else -> networkHint() ?: message ?: tr("操作未完成，请稍后再试")
 }
 
 /** 单个异步数据 */
@@ -282,7 +282,7 @@ class Pager<T>(
     /** 服务端游标分页在过滤 null 节点后可能不足 pageSize，此时由数据源明确报告是否还有下一页。 */
     private val hasMore: ((page: Int) -> Boolean)? = null,
     private val fetchPage: (suspend (page: Int, force: Boolean) -> PagerPage<T>)? = null,
-    private val fetch: suspend (page: Int, force: Boolean) -> List<T> = { _, _ -> error(tr("Pager 缺少数据源")) },
+    private val fetch: suspend (page: Int, force: Boolean) -> List<T> = { _, _ -> error(tr("暂时无法加载列表，请重新打开页面")) },
 ) {
     private val generation = Session.generation
     val items = mutableStateListOf<T>()
@@ -660,7 +660,7 @@ internal inline fun <reified T> rememberBrowsePager(
     cacheFirstPageOnly: Boolean = false,
     noinline fetchPage: (suspend (page: Int, force: Boolean) -> PagerPage<T>)? = null,
     noinline fetchAfter: (suspend (cursor: String?, force: Boolean) -> PagerPage<T>)? = null,
-    noinline fetch: suspend (page: Int, force: Boolean) -> List<T> = { _, _ -> error(tr("Pager 缺少数据源")) },
+    noinline fetch: suspend (page: Int, force: Boolean) -> List<T> = { _, _ -> error(tr("暂时无法加载列表，请重新打开页面")) },
 ): Pager<T> = retain(key) { entry ->
     Pager(entry.scope, pageSize, fetchPage = fetchPage, fetch = fetch).also {
         it.loadCached(BrowseCache.slot<BrowsePages<T>>(group, cacheKey), fetchAfter, verifyCached, cacheFirstPageOnly = cacheFirstPageOnly)
@@ -676,7 +676,7 @@ internal fun <T> rememberPager(
     readCache: (() -> PagerRestore<T>?)? = null,
     onRestored: (Pager<T>) -> Unit = {},
     fetchPage: (suspend (page: Int, force: Boolean) -> PagerPage<T>)? = null,
-    fetch: suspend (page: Int, force: Boolean) -> List<T> = { _, _ -> error(tr("Pager 缺少数据源")) },
+    fetch: suspend (page: Int, force: Boolean) -> List<T> = { _, _ -> error(tr("暂时无法加载列表，请重新打开页面")) },
 ): Pager<T> = retain(key) { e ->
     Pager(e.scope, pageSize, hasMore, fetchPage, fetch).also { pager ->
         when {
@@ -772,7 +772,7 @@ fun <T> Entry.write(onError: (String) -> Unit = {}, onDone: (T) -> Unit = {}, bl
 suspend fun <T> Entry.guarded(block: suspend () -> T): T {
     check(sameAccount()) { tr("账号已切换，请重新打开页面") }
     val result = block()
-    check(sameAccount()) { tr("账号已切换，旧账号的操作结果不再更新当前页面") }
+    check(sameAccount()) { tr("账号已切换，本页不再显示原账号的操作结果") }
     return result
 }
 

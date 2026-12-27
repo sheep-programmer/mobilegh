@@ -61,10 +61,10 @@ private fun ShortcutContent(ctx: Context, state: Load<ShortcutSnapshot>) {
         Column(GlanceModifier.fillMaxSize()) {
             Header(R.drawable.oc_zap, tr("我的工作"), null)
             when (state) {
-                Load.SignedOut -> Message(tr("请先登录 MobileGH"))
-                Load.Failed -> Message(tr("暂时无法加载，点按打开 MobileGH"))
+                Load.SignedOut -> Message(tr("请打开 MobileGH 登录"))
+                Load.Failed -> Message(tr("加载失败，点此打开 MobileGH"))
                 is Load.Ready -> if (state.value.items.isEmpty()) {
-                    Message(tr("添加快捷键"))
+                    Message(tr("点此添加快捷键"))
                 } else {
                     Spacer(GlanceModifier.height(6.dp))
                     state.value.items.chunked(2).forEach { pair ->

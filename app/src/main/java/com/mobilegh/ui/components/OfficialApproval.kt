@@ -50,8 +50,8 @@ fun OfficialApprovalCard(
                 Pill(if (status.launchable) tr("已安装") else if (status.installed) tr("无法打开") else tr("未安装"), if (status.launchable) g.success else g.fgMuted)
             }
             Text(
-                if (waitingForOAuth) tr("官方 App 需登录同一账号。")
-                else tr("浏览器提示两位数字时，在同账号的官方 App 中手动批准。"),
+                if (waitingForOAuth) tr("请在 GitHub 官方应用中登录同一账号。")
+                else tr("浏览器显示两位数字时，请用同一账号在 GitHub 官方应用里确认。"),
                 color = g.fgMuted, fontSize = 13.sp,
             )
             GhButton(
@@ -69,13 +69,13 @@ fun OfficialApprovalCard(
                 }
             }
             if (waitingForOAuth) {
-                Text(tr("手动批准后，回到浏览器完成授权。"), color = g.fgMuted, fontSize = 12.sp)
+                Text(tr("确认后，回到浏览器完成授权。"), color = g.fgMuted, fontSize = 12.sp)
                 if (opened && onContinueInBrowser != null) {
                     GhButton(tr("继续浏览器授权"), Modifier.fillMaxWidth(), icon = R.drawable.oc_link_external) {
                         onContinueInBrowser()
                     }
                 }
-            } else if (opened) Text(tr("手动批准后，回到浏览器继续。"), color = g.fgMuted, fontSize = 12.sp)
+            } else if (opened) Text(tr("确认后，请回到浏览器继续。"), color = g.fgMuted, fontSize = 12.sp)
             error?.let { Text(it, color = g.danger, fontSize = 13.sp) }
         }
     }

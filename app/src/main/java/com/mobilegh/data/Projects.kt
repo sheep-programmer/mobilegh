@@ -3,6 +3,7 @@ package com.mobilegh.data
 import com.mobilegh.nav.Links
 import com.mobilegh.nav.Screen
 import com.mobilegh.i18n.tr
+import com.mobilegh.i18n.trf
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -287,12 +288,12 @@ fun normalizeProjectFieldInput(field: ProjectField, raw: String): String? {
         ProjectValueKind.Text -> value
         ProjectValueKind.Number -> {
             val number = value.toBigDecimalOrNull()?.takeIf { it.toDouble().isFinite() }
-                ?: throw IllegalArgumentException("${field.name} 必须是有效数字")
+                ?: throw IllegalArgumentException(trf("请为「{0}」填写有效数字", field.name))
             number.stripTrailingZeros().toPlainString()
         }
         ProjectValueKind.Date -> parseProjectDate(value)?.toString()
-            ?: throw IllegalArgumentException(tr("请输入有效日期 YYYY-MM-DD"))
-        else -> throw IllegalArgumentException("${field.name} 不支持编辑")
+            ?: throw IllegalArgumentException(tr("请按 YYYY-MM-DD 格式填写有效日期"))
+        else -> throw IllegalArgumentException(trf("无法编辑「{0}」", field.name))
     }
 }
 
@@ -310,12 +311,10 @@ fun applyProjectEdits(loaded: List<ProjectItem>, edits: Map<String, ProjectItem?
 enum class ProjectErrorKind { Scope, Forbidden, NotFound, Other }
 
 object ProjectErrors {
-    const val READ_SCOPE_MESSAGE = "当前授权缺少 read:project 权限，无法读取 GitHub Projects。" +
-        "请重新授权登录；如使用 Token 登录，请为 Token 勾选 project（或 read:project）权限。"
-    const val WRITE_SCOPE_MESSAGE = "当前授权缺少 project 写入权限，无法修改项目。" +
-        "请重新授权登录；如使用 Token 登录，请为 Token 勾选 project 权限。"
-    const val FORBIDDEN_PREFIX = "无权访问此项目："
-    const val NOT_FOUND_MESSAGE = "未找到项目，或当前账号没有访问权限"
+    val READ_SCOPE_MESSAGE: String get() = tr("查看项目需要 read:project 或 project 权限。请重新授权，或给 Token 添加相应权限。")
+    val WRITE_SCOPE_MESSAGE: String get() = tr("修改项目需要 project 权限。请重新授权，或给 Token 添加这项权限。")
+    val FORBIDDEN_PREFIX: String get() = tr("无权访问此项目：")
+    val NOT_FOUND_MESSAGE: String get() = tr("未找到项目，或当前账号没有访问权限")
 
     /** 原始 GraphQL 错误：type 优先，message 兜底 */
     fun classify(type: String?, message: String?): ProjectErrorKind {
@@ -381,7 +380,7 @@ open class ProjectsClient(
             ProjectOwnerKind.Repo -> Triple(REPO_PROJECTS, mapOf("owner" to login, "name" to name), "repository")
         }
         val r = read(query, vars + ("after" to after))
-        val owner = r.data.obj(ownerKey) ?: throw r.failure(if (kind == ProjectOwnerKind.Repo) "未找到仓库，或当前账号没有访问权限" else "未找到该账号，或当前账号没有访问权限")
+        val owner = r.data.obj(ownerKey) ?: throw r.failure(if (kind == ProjectOwnerKind.Repo) tr("未找到仓库，或当前账号没有访问权限") else tr("找不到这个账号，或你无权访问"))
         val conn = owner.obj("projectsV2") ?: throw r.failure(ProjectErrors.NOT_FOUND_MESSAGE)
         return connection(conn, after, ::parseSummary)
     }
@@ -432,7 +431,7 @@ open class ProjectsClient(
         }
         val r = write(if (optionId == null) CLEAR_MUTATION else UPDATE_MUTATION, mapOf("input" to input))
         val key = if (optionId == null) "clearProjectV2ItemFieldValue" else "updateProjectV2ItemFieldValue"
-        r.data.obj(key)?.obj("projectV2Item")?.str("id") ?: throw r.failure("GitHub 未确认字段已修改；请刷新检查")
+        r.data.obj(key)?.obj("projectV2Item")?.str("id") ?: throw r.failure(tr("无法确认字段是否已更新，请刷新查看"))
     }
 
     /** 设置文本、数字或日期字段；空值使用官方 clear mutation。 */
@@ -442,13 +441,13 @@ open class ProjectsClient(
             clearFieldValue(projectId, itemId, field.id)
             return
         }
-        val kind = field.editableValueKind() ?: throw IllegalArgumentException("${field.name} 不支持编辑")
+        val kind = field.editableValueKind() ?: throw IllegalArgumentException(trf("无法编辑「{0}」", field.name))
         val fieldValue = buildJsonObject {
             when (kind) {
                 ProjectValueKind.Text -> put("text", value)
                 ProjectValueKind.Number -> put("number", value.toDouble())
                 ProjectValueKind.Date -> put("date", value)
-                else -> error("${field.name} 不支持编辑")
+                else -> error(trf("无法编辑「{0}」", field.name))
             }
         }
         val input = buildJsonObject {
@@ -459,7 +458,7 @@ open class ProjectsClient(
         }
         val r = write(UPDATE_MUTATION, mapOf("input" to input))
         if (r.data.obj("updateProjectV2ItemFieldValue")?.obj("projectV2Item")?.str("id") != itemId) {
-            throw r.failure(tr("GitHub 未确认字段已修改；请刷新检查"))
+            throw r.failure(tr("无法确认字段是否已更新，请刷新查看"))
         }
     }
 
@@ -471,7 +470,7 @@ open class ProjectsClient(
         }
         val r = write(CLEAR_MUTATION, mapOf("input" to input))
         if (r.data.obj("clearProjectV2ItemFieldValue")?.obj("projectV2Item")?.str("id") != itemId) {
-            throw r.failure(tr("GitHub 未确认字段已修改；请刷新检查"))
+            throw r.failure(tr("无法确认字段是否已更新，请刷新查看"))
         }
     }
 
@@ -479,7 +478,7 @@ open class ProjectsClient(
         val input = buildJsonObject { put("projectId", projectId); put("itemId", itemId) }
         val r = write(DELETE_MUTATION, mapOf("input" to input))
         if (r.data.obj("deleteProjectV2Item")?.str("deletedItemId") != itemId) {
-            throw r.failure("GitHub 未确认条目已移除；请刷新检查")
+            throw r.failure(tr("无法确认条目是否已移除，请刷新查看"))
         }
     }
 
@@ -496,26 +495,26 @@ open class ProjectsClient(
         }
         val result = write(ADD_EXISTING_MUTATION, mapOf("input" to input))
         val node = result.data.obj("addProjectV2ItemById")?.obj("item")
-            ?: throw result.failure(tr("GitHub 未确认条目已添加，请刷新检查"))
+            ?: throw result.failure(tr("无法确认条目是否已添加，请刷新查看"))
         return parseItem(node)
     }
 
     suspend fun addDraft(projectId: String, title: String, body: String): ProjectItem {
-        require(title.isNotBlank()) { "请填写标题" }
+        require(title.isNotBlank()) { tr("请填写标题") }
         val input = buildJsonObject {
             put("projectId", projectId)
             put("title", title.trim())
             if (body.isNotBlank()) put("body", body)
         }
         val r = write(ADD_DRAFT_MUTATION, mapOf("input" to input))
-        val node = r.data.obj("addProjectV2DraftIssue")?.obj("projectItem") ?: throw r.failure("GitHub 未确认草稿已添加；请刷新检查")
+        val node = r.data.obj("addProjectV2DraftIssue")?.obj("projectItem") ?: throw r.failure(tr("无法确认草稿是否已添加，请刷新查看"))
         return parseItem(node)
     }
 
     suspend fun createProjectV2(ownerId: String, title: String, description: String? = null, public: Boolean = false): String {
         val input = buildJsonObject { put("ownerId", ownerId); put("title", title.trim()) }
         val result = write(CREATE_PROJECT_MUTATION, mapOf("input" to input))
-        val id = result.data.obj("createProjectV2")?.obj("projectV2")?.str("id") ?: throw result.failure("GitHub 未确认项目已创建")
+        val id = result.data.obj("createProjectV2")?.obj("projectV2")?.str("id") ?: throw result.failure(tr("无法确认项目是否已创建，请刷新项目列表"))
         if (description != null || public) {
             updateProjectV2(id, description = description, public = public.takeIf { it })
         }
@@ -525,12 +524,12 @@ open class ProjectsClient(
     suspend fun updateProjectV2(projectId: String, title: String? = null, description: String? = null, public: Boolean? = null, closed: Boolean? = null) {
         val input = buildJsonObject { put("projectId", projectId); title?.let { put("title", it) }; description?.let { put("shortDescription", it) }; public?.let { put("public", it) }; closed?.let { put("closed", it) } }
         val result = write(UPDATE_PROJECT_MUTATION, mapOf("input" to input))
-        if (result.data.obj("updateProjectV2")?.obj("projectV2")?.str("id") != projectId) throw result.failure("GitHub 未确认项目已更新")
+        if (result.data.obj("updateProjectV2")?.obj("projectV2")?.str("id") != projectId) throw result.failure(tr("无法确认项目是否已更新，请刷新查看"))
     }
 
     suspend fun deleteProjectV2(projectId: String) {
         val result = write(DELETE_PROJECT_MUTATION, mapOf("input" to buildJsonObject { put("projectId", projectId) }))
-        if (result.data.obj("deleteProjectV2")?.obj("projectV2")?.str("id") != projectId) throw result.failure("GitHub 未确认项目已删除")
+        if (result.data.obj("deleteProjectV2")?.obj("projectV2")?.str("id") != projectId) throw result.failure(tr("无法确认项目是否已删除，请刷新项目列表"))
     }
 
     suspend fun createProjectV2Field(projectId: String, name: String, dataType: String, options: List<String> = emptyList()): String {
@@ -550,18 +549,18 @@ open class ProjectsClient(
             }
         }
         val result = write(CREATE_FIELD_MUTATION, mapOf("input" to input))
-        return result.data.obj("createProjectV2Field")?.obj("projectV2Field")?.str("id") ?: throw result.failure("GitHub 未确认字段已创建")
+        return result.data.obj("createProjectV2Field")?.obj("projectV2Field")?.str("id") ?: throw result.failure(tr("无法确认字段是否已创建，请刷新查看"))
     }
 
     suspend fun deleteProjectV2Field(fieldId: String) {
         val result = write(DELETE_FIELD_MUTATION, mapOf("input" to buildJsonObject { put("fieldId", fieldId) }))
-        if (result.data.obj("deleteProjectV2Field")?.obj("projectV2Field")?.str("id") != fieldId) throw result.failure("GitHub 未确认字段已删除")
+        if (result.data.obj("deleteProjectV2Field")?.obj("projectV2Field")?.str("id") != fieldId) throw result.failure(tr("无法确认字段是否已删除，请刷新查看"))
     }
 
     suspend fun convertProjectV2DraftIssueItemToIssue(itemId: String, repositoryId: String): String {
         val result = write(CONVERT_DRAFT_MUTATION, mapOf("input" to buildJsonObject { put("itemId", itemId); put("repositoryId", repositoryId) }))
         val item = result.data.obj("convertProjectV2DraftIssueItemToIssue")?.obj("item")
-        return item?.obj("content")?.str("id") ?: item?.str("id") ?: throw result.failure("GitHub 未确认草稿已转换")
+        return item?.obj("content")?.str("id") ?: item?.str("id") ?: throw result.failure(tr("无法确认草稿是否已转为 Issue，请刷新查看"))
     }
 
     suspend fun setProjectIteration(projectId: String, itemId: String, fieldId: String, iterationId: String?) {
@@ -580,7 +579,7 @@ open class ProjectsClient(
             val e = errors.firstOrNull() ?: return ApiException(404, fallback)
             val msg = e.str("message")
             return when (ProjectErrors.classify(e.str("type"), msg)) {
-                ProjectErrorKind.Forbidden -> ApiException(403, ProjectErrors.FORBIDDEN_PREFIX + (msg ?: "权限不足"))
+                ProjectErrorKind.Forbidden -> ApiException(403, ProjectErrors.FORBIDDEN_PREFIX + (msg ?: tr("权限不足")))
                 ProjectErrorKind.NotFound -> ApiException(404, fallback)
                 else -> ApiException(400, msg ?: fallback)
             }
@@ -598,7 +597,7 @@ open class ProjectsClient(
         }
         val data = root["data"] as? JsonObject
         val result = Result(data, errors)
-        if (data == null) throw result.failure("GraphQL 错误")
+        if (data == null) throw result.failure(tr("GraphQL 错误"))
         return result
     }
 
@@ -641,7 +640,7 @@ open class ProjectsClient(
         return ProjectItem(
             id = n.need("id"), type = if (content == null) ProjectItemType.Redacted else type,
             archived = n.bool("isArchived") ?: false,
-            title = content?.str("title") ?: "无权访问的条目",
+            title = content?.str("title") ?: tr("无权访问的条目"),
             number = content?.int("number"), url = content?.str("url"),
             repository = content?.obj("repository")?.str("nameWithOwner"),
             state = content?.str(if (pr) "prState" else "issueState"), stateReason = content?.str("stateReason"),
@@ -677,13 +676,13 @@ open class ProjectsClient(
         val info = node.obj("pageInfo") ?: malformed("pageInfo")
         val next = info.str("endCursor")
         val hasNext = info.bool("hasNextPage") ?: false
-        if (hasNext && (next.isNullOrBlank() || next == after)) throw ApiException(502, "GitHub 返回的分页游标无效，请刷新重试")
+        if (hasNext && (next.isNullOrBlank() || next == after)) throw ApiException(502, tr("无法加载下一页，请刷新后再试"))
         val items = nodes.mapNotNull { if (it is JsonObject) parse(it) else null }
         return DiscussionPage(items, next, hasNext, node.int("totalCount") ?: items.size)
     }
 
     private fun JsonObject.need(key: String) = str(key) ?: malformed(key)
-    private fun malformed(key: String): Nothing = throw ApiException(502, "GitHub 项目数据不完整：$key")
+    private fun malformed(key: String): Nothing = throw ApiException(502, trf("项目信息不完整（{0}），请刷新查看", key))
 
     companion object {
         const val LIST_PAGE = 20

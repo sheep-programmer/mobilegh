@@ -29,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -39,6 +40,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -125,6 +127,8 @@ internal fun StarredRepoPage(login: String, name: String, isRootTab: Boolean = f
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var selectedList by rememberSaveable { mutableStateOf<String?>(null) }
     val listsTab = tab == 1 && signedIn
+    val feed = rememberStarFeedSelection(login, isMe, signedIn, active = !listsTab)
+    val feedState = rememberSaveableStateHolder()
     val account = remember { StarListAccount(Session.login ?: login, Session.generation) }
     // 换账号后重新尝试服务端搜索；只在页面级执行，切换页签不能重置支持状态。
     LaunchedEffect(Session.generation) { StarredRepos.resetSupport() }
@@ -184,8 +188,10 @@ internal fun StarredRepoPage(login: String, name: String, isRootTab: Boolean = f
             // here makes their cards overlap the search controls during the transition.
             if (lists != null) {
                 StarListsTab(lists, isMe, login, account, selectedList, isRootTab = isRootTab) { selectedList = it }
-            } else {
-                StarFeedTab(login, isMe, signedIn, isRootTab = isRootTab)
+            } else if (feed != null) {
+                feedState.SaveableStateProvider("star-feed:$login:${Session.generation}") {
+                    StarFeedTab(login, isMe, signedIn, feed, isRootTab = isRootTab)
+                }
             }
         }
     }
@@ -206,12 +212,36 @@ private const val STAR_INITIAL_LOAD_LIMIT = 1000
 
 internal fun canAddStarListFromLongPress(isMe: Boolean, signedIn: Boolean): Boolean = isMe && signedIn
 
-/** 服务端搜索 + 两种服务端排序，每个都能切正序 / 倒序 */
+private class StarFeedSelection(
+    val query: MutableState<String>,
+    val index: MutableState<Int>,
+    val descending: MutableState<Boolean>,
+    val searching: Boolean,
+    val feed: StarFeedView,
+)
+
+/** 在布局前按恢复的查询和排序启动唯一分页器，不预先读取别的排序或列表目录。 */
 @Composable
-private fun ColumnScope.StarFeedTab(login: String, isMe: Boolean, signedIn: Boolean, isRootTab: Boolean = false) {
-    // 输入框即时筛选已加载内容；同时防抖 300ms 触发服务端全量 Star 搜索，清空时立即恢复
+private fun rememberStarFeedSelection(
+    login: String, isMe: Boolean, signedIn: Boolean, active: Boolean,
+): StarFeedSelection? {
+    // 切换到列表时保留查询条件，返回时直接接上原来的游标，不先启动默认查询。
+    val query = rememberSaveable(login, Session.generation) { mutableStateOf("") }
+    val index = rememberSaveable(login, Session.generation) { mutableIntStateOf(0) }
+    val descending = rememberSaveable(login, Session.generation) { mutableStateOf(STAR_SORTS[0].descending) }
+    if (!active) return null
+    val supported by StarredRepos.searchSupported.collectAsState()
+    val serverQuery = query.value.takeIf { it.isNotEmpty() && signedIn && supported }
+    val feed = rememberStarFeedPager(login, isMe, serverQuery, restoredStarSortIndex(index.intValue), descending.value)
+    return StarFeedSelection(query, index, descending, serverQuery != null, feed)
+}
+
+@Composable
+private fun ColumnScope.StarFeedTab(
+    login: String, isMe: Boolean, signedIn: Boolean, selection: StarFeedSelection, isRootTab: Boolean,
+) {
     var input by rememberSaveable { mutableStateOf("") }
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by selection.query
     LaunchedEffect(input) {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) {
@@ -221,8 +251,8 @@ private fun ColumnScope.StarFeedTab(login: String, isMe: Boolean, signedIn: Bool
             query = trimmed
         }
     }
-    var index by rememberSaveable { mutableIntStateOf(0) }
-    var descending by rememberSaveable { mutableStateOf(STAR_SORTS[0].descending) }
+    var index by selection.index
+    var descending by selection.descending
     var localSort by rememberSaveable { mutableIntStateOf(-1) }
     var visibility by rememberSaveable { mutableIntStateOf(0) }
     var hideForks by rememberSaveable { mutableStateOf(false) }
@@ -230,30 +260,29 @@ private fun ColumnScope.StarFeedTab(login: String, isMe: Boolean, signedIn: Bool
     var sheet by rememberSaveable { mutableStateOf(false) }
     val canManageStarLists = canAddStarListFromLongPress(isMe, signedIn)
     var listsRepo by remember(login, Session.generation, canManageStarLists) { mutableStateOf<Repo?>(null) }
-    val supported by StarredRepos.searchSupported.collectAsState()
     val sortIndex = restoredStarSortIndex(index)
     val liveQuery = input.trim()
-    val serverQuery = query.takeIf { it.isNotEmpty() && signedIn && supported }
-    val searching = serverQuery != null
-    // 重新进入页面时的刷新策略在 rememberStarFeedPager 里统一处理：未过期则保留已加载的页
-    val feed = rememberStarFeedPager(login, isMe, serverQuery, sortIndex, descending)
+    val searching = selection.searching
+    val feed = selection.feed
     val pager = feed.pager
+    if (isRootTab && isMe) rememberWarmPage(pager)
     if (isMe) {
         OnRepoChanged(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.STARS) {
             if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
         }
     }
-    // 初次进入或本地过滤时边获取边分块加载：第一页先展示，后续页在后台逐页追加显示
+    // 普通浏览由 PagedList 靠近底部时续页，只有本地筛选或排序才需要扩大搜索范围。
+    val scan = !searching && (query.isNotBlank() || localSort >= 0 || visibility != 0 || hideForks || selectedLanguage != null)
     DisposableEffect(pager) { onDispose { pager.cancelLoadAll() } }
-    LaunchedEffect(pager, searching) {
-        if (!searching) {
+    LaunchedEffect(pager, scan) {
+        if (scan) {
             snapshotFlow { !pager.loading && !pager.silentRefreshing }.first { it }
             if (!pager.end && pager.error == null) pager.loadChunked(STAR_INITIAL_LOAD_LIMIT)
         } else {
             pager.cancelLoadAll()
         }
     }
-    val languages = remember(pager.items.toList()) {
+    val languages = remember(pager, pager.contentVersion) {
         pager.items.mapNotNull { it.language?.takeIf(String::isNotBlank) }.distinct().sortedWith(String.CASE_INSENSITIVE_ORDER)
     }
     val safeLang = selectedLanguage?.takeIf { lang -> languages.any { it.equals(lang, ignoreCase = true) } } ?: selectedLanguage
@@ -315,6 +344,7 @@ private fun ColumnScope.StarFeedTab(login: String, isMe: Boolean, signedIn: Bool
         },
     )
     val state = rememberLazyListState()
+    RepoPrefetch.Metadata(state, pager)
     if (isRootTab) {
         com.mobilegh.nav.OnTabReselect(com.mobilegh.nav.Tab.Star) { state.fastScrollToTop() }
     }
@@ -325,7 +355,7 @@ private fun ColumnScope.StarFeedTab(login: String, isMe: Boolean, signedIn: Bool
         itemKey = { it.id },
         empty = starFeedEmpty(login, isMe, query),
         emptyIcon = R.drawable.oc_star,
-        filteredEmpty = tr("已加载的 Star 中没有匹配的仓库"),
+        filteredEmpty = tr("已加载的仓库里没有匹配的结果"),
         autoLoad = autoPageStarFeed(query, searching),
         itemSort = if (localSort in localSortOptions.indices) repoComparator(localSortOptions[localSort].apiSort, descending) else null,
         // 服务端搜索结果已对应当前输入时直接展示；输入变化期间先按 liveQuery 实时本地过滤
@@ -369,7 +399,7 @@ internal fun autoPageStarFeed(query: String, searching: Boolean): Boolean = quer
 
 @Composable
 private fun starFeedEmpty(login: String, isMe: Boolean, query: String): String = when {
-    query.isNotEmpty() -> tr("没有匹配的 Star")
+    query.isNotEmpty() -> tr("没有匹配的已 Star 仓库")
     isMe -> tr("还没有 Star 任何仓库")
     else -> trf("{0} 还没有 Star 任何仓库", login)
 }
@@ -399,7 +429,7 @@ internal fun StarSearchControls(
     ) {
         SearchBox(
             input, query, onInput, onApply, onClear,
-            tr("搜索 Star"), tr("仓库名称或描述"),
+            tr("搜索已 Star 的仓库"), tr("仓库名称或描述"),
             Modifier.weight(1f),
         )
         if (onFilter != null) FilterEntry(filterCount, onClick = onFilter)
@@ -433,10 +463,10 @@ internal fun StarSearchControls(
  * 别让人误以为已经搜过全部 Star。[loaded] 是本地回退路径下能过滤的条目数。
  */
 private fun starStatus(query: String, searching: Boolean, truncated: Boolean, loaded: Int) = when {
-    query.isEmpty() -> if (truncated) tr("GitHub 只返回前一部分 Star") else ""
-    Session.token == null -> trf("当前仅筛选 {0} 个，登录后可搜索全部 Star", loaded)
-    searching -> trf("搜索全部 Star 中的「{0}」", query)
-    else -> trf("仅过滤已加载的 {0} 个", loaded)
+    query.isEmpty() -> if (truncated) tr("GitHub 只返回了部分已 Star 的仓库") else ""
+    Session.token == null -> trf("只搜索已加载的 {0} 个仓库。登录后可搜索全部 Star。", loaded)
+    searching -> trf("在全部 Star 中搜索「{0}」", query)
+    else -> trf("只搜索已加载的 {0} 个仓库", loaded)
 }
 
 /**
@@ -444,7 +474,7 @@ private fun starStatus(query: String, searching: Boolean, truncated: Boolean, lo
  * 更新时间走 REST。每页条数必须与对应接口一致，否则 REST 最后一页会被判错。
  */
 @Composable
-private fun rememberStarFeedPager(
+internal fun rememberStarFeedPager(
     login: String,
     isMe: Boolean,
     serverQuery: String?,
@@ -478,7 +508,7 @@ private fun rememberStarFeedPager(
     return StarFeedView(pager, truncated)
 }
 
-private class StarFeedView(
+internal class StarFeedView(
     val pager: Pager<Repo>,
     val truncated: androidx.compose.runtime.State<Boolean>,
 )
@@ -667,7 +697,7 @@ private fun StarListDirectory(
             val privateCount = all.count { it.isPrivate }
             ListsSummaryCard(
                 R.drawable.oc_checklist, trf("{0} 个列表", all.size), trf("{0} 个公开，{1} 个私有", all.size - privateCount, privateCount),
-                if (isMe) tr("列表与 GitHub 同步；公开列表可被其他人查看。") else tr("列表是 Star 的分类，与 GitHub 同步。"),
+                if (isMe) tr("列表会同步到 GitHub。任何人都能查看公开列表。") else "",
                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 action = if (isMe) tr("新建列表") else null,
                 actionIcon = R.drawable.oc_plus,
@@ -701,7 +731,7 @@ private fun StarListDirectory(
                         color = g.accent,
                     )
                 } else {
-                    Oc(R.drawable.oc_sync, g.fg, 18.dp)
+                    Oc(R.drawable.oc_sync, g.fg, 18.dp, contentDescription = tr("刷新"))
                 }
             }
         }
@@ -883,7 +913,7 @@ private fun ColumnScope.StarListDetail(
         description = list.description,
         isPrivate = list.isPrivate,
         meta = trf("共 {0} 个仓库，已加载 {1} 个", list.count, pager.items.size),
-        hint = if (isMe) tr("移除分类不会取消 Star。") else null,
+        hint = if (isMe) tr("从列表移出仓库不会取消 Star。") else null,
     )
     // 搜索与排序方向并成一行，不再占三行
     Row(
@@ -892,7 +922,7 @@ private fun ColumnScope.StarListDetail(
     ) {
         SearchBox(
             input, query, { input = it; query = it.trim() }, { query = input.trim() }, { input = ""; query = "" },
-            tr("搜索列表内仓库"), tr("名称或描述"), Modifier.weight(1f),
+            tr("搜索列表中的仓库"), tr("名称或描述"), Modifier.weight(1f),
         )
         DirectionButton(descending, onClick = onFlip)
     }
@@ -910,9 +940,10 @@ private fun ColumnScope.StarListDetail(
         state = state,
         itemKey = { it.id },
         autoLoad = autoPageStarFeed(query, searching = false),
-        empty = tr("列表暂无仓库，在仓库页「加入 Star 列表」或长按 Star 中添加"),
+        empty = if (isMe) tr("列表里还没有仓库。到「全部 Star」长按仓库，选择「加入 Star 列表」。")
+        else tr("列表里还没有仓库"),
         emptyIcon = R.drawable.oc_checklist,
-        filteredEmpty = tr("列表中没有匹配的仓库"),
+        filteredEmpty = tr("已加载的仓库里没有匹配的结果"),
         itemFilter = { starMatches(it, query) },
     ) { repo ->
         RemovableRepoItem(

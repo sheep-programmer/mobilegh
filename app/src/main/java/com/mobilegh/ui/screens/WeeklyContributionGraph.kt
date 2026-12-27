@@ -72,7 +72,7 @@ internal fun WeeklyContributionGraph(
     val formatter = remember(locale) { NumberFormat.getIntegerInstance(locale) }
     fun countText(point: ContributionPoint) = point.commits?.let { trf("{0} 次提交", formatter.format(it)) } ?: tr("数据缺失")
     if (visible.isEmpty()) {
-        WeekCaption(tr("周趋势暂无可用数据"))
+        WeekCaption(tr("暂无每周趋势数据"))
         return
     }
     if (visible.size == 1) {
@@ -85,11 +85,11 @@ internal fun WeeklyContributionGraph(
     val peak = visible.mapNotNull { it.commits }.maxOrNull()
     val peakLabel = peak?.let { formatter.format(it) } ?: "—"
     val missing = visible.count { it.commits == null }
-    val description = trf("{0} 至 {1} 的每周提交，已知最高 {2} 次，{3} 周数据缺失", first, last, peakLabel, missing)
+    val description = trf("{0} 至 {1} 的每周提交记录，已知单周最高 {2} 次，缺少 {3} 周的数据", first, last, peakLabel, missing)
     var selectedDate by remember(last) { mutableStateOf<LocalDate?>(last) }
     val selected = selectedDate?.let { date -> visible.indexOfFirst { it.start >= date }.coerceAtLeast(0) }
     val earlier = if (hasEarlier) onLoadEarlier else null
-    val previousLabel = if (selected == 0 && earlier != null) tr("往回加载更早 3 周") else tr("上一周")
+    val previousLabel = if (selected == 0 && earlier != null) tr("再往前看 3 周") else tr("上一周")
     val nextLabel = tr("下一周")
     val previous: (() -> Unit)? = when {
         selected == null -> null
@@ -104,7 +104,7 @@ internal fun WeeklyContributionGraph(
         { selectedDate = visible[selected + 1].start }
     } else null
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        WeekCaption(trf("最近 {0} 周的提交记录，单周最高 {1} 次", visible.size, peakLabel))
+        WeekCaption(trf("图中共 {0} 周，单周最多提交 {1} 次", visible.size, peakLabel))
         LabeledBars(
             remember(visible) { visible.map { it.commits } }, height, Gh.c.accent, selected,
             Modifier.fillMaxWidth().semantics {
@@ -146,8 +146,8 @@ internal fun WeeklyContributionGraph(
             val prefix = if (counts.size < recent.size) "≥" else ""
             if (counts.isEmpty()) "—" else prefix + formatter.format(counts.sumOf { it.toBigInteger() })
         }
-        WeekCaption(trf("{2} 至 {3}，最近 {0} 周共提交 {1} 次。点按或拖动图表查看每周数据。", recent.size, total, recent.first().start, last))
-        if (missing > 0) WeekCaption(tr("灰色竖线表示缺失周数据；零提交周留空。"))
+        WeekCaption(trf("{2} 至 {3}，共 {0} 周，提交 {1} 次。点按或拖动图表可查看每周数据。", recent.size, total, recent.first().start, last))
+        if (missing > 0) WeekCaption(tr("灰色竖线表示缺少数据，空白表示当周没有提交。"))
     }
 }
 

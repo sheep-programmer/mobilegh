@@ -99,7 +99,7 @@ object SettingsBackupCodec {
      */
     fun decode(text: String): SettingsBackupPayload {
         val root = runCatching { Json.parseToJsonElement(text.trim()) }.getOrNull() as? JsonObject
-            ?: throw IllegalArgumentException(tr("不是有效的设置内容（需要 JSON 对象）"))
+            ?: throw IllegalArgumentException(tr("设置文件需要包含一个有效的 JSON 对象"))
         checkKeys(root, ROOT_KEYS)
         root["network"]?.let { checkKeys(it, NETWORK_KEYS) }
         root["acceleration"]?.let { checkKeys(it, ACCELERATION_KEYS) }
@@ -109,7 +109,7 @@ object SettingsBackupCodec {
             Json.decodeFromJsonElement(SettingsBackupPayload.serializer(), root)
         } catch (e: IllegalArgumentException) {
             // SerializationException 也属于 IllegalArgumentException，统一换成用户能看懂的说法
-            throw IllegalArgumentException(tr("设置内容的字段类型不正确"))
+            throw IllegalArgumentException(tr("设置文件中有字段类型不符，请检查文件或重新导出"))
         }
         validate(payload)
         return payload
@@ -118,28 +118,28 @@ object SettingsBackupCodec {
     /** 取值校验：和应用内对应输入框的规则保持一致 */
     fun validate(p: SettingsBackupPayload) {
         require(p.format == FORMAT) { tr("这不是 MobileGH 的设置文件") }
-        require(p.version in 1..VERSION) { tr("设置文件版本无效，或来自更新的应用版本") }
+        require(p.version in 1..VERSION) { tr("设置文件的版本无效，或由更高版本的 MobileGH 导出") }
         val mode = ProxyMode.entries.firstOrNull { it.name == p.network.mode }
             ?: throw IllegalArgumentException(trf("未知的代理模式：{0}", p.network.mode))
         NetworkProxy(mode, p.network.host, p.network.port).validated()
         Net.apiProxyError(p.apiProxy)?.let { throw IllegalArgumentException(it) }
         require(p.acceleration.mode in 0..2) { trf("加速模式无效：{0}", p.acceleration.mode) }
         require(p.acceleration.downloadMode in 0..2) { trf("加速模式无效：{0}", p.acceleration.downloadMode) }
-        require(p.acceleration.manualId.length <= MAX_NODE_ID) { tr("手动选择的节点标识过长") }
-        require(p.acceleration.downloadManualId.length <= MAX_NODE_ID) { tr("手动选择的节点标识过长") }
+        require(p.acceleration.manualId.length <= MAX_NODE_ID) { tr("手动选择的节点 ID 不能超过 100 个字符") }
+        require(p.acceleration.downloadManualId.length <= MAX_NODE_ID) { tr("手动选择的节点 ID 不能超过 100 个字符") }
         require(p.customNodes.size <= MAX_CUSTOM_NODES) { trf("自定义节点最多 {0} 个", MAX_CUSTOM_NODES) }
         p.customNodes.forEach { node ->
-            require(node.name.length <= MAX_NODE_NAME) { tr("自定义节点名称过长") }
+            require(node.name.length <= MAX_NODE_NAME) { tr("自定义节点名称不能超过 60 个字符") }
             val base = node.base.trim()
             require(base.startsWith("https://") && base.length <= MAX_NODE_BASE && base.none { it.isWhitespace() }) {
-                tr("地址必须以 https:// 开头")
+                tr("节点地址须以 https:// 开头，不能包含空格，最长 300 个字符")
             }
         }
     }
 
     private fun checkKeys(element: JsonElement, allowed: Set<String>) {
-        val obj = element as? JsonObject ?: throw IllegalArgumentException(tr("设置内容的结构不正确"))
-        obj.keys.firstOrNull { it !in allowed }?.let { throw IllegalArgumentException(trf("不认识的设置项：{0}", it)) }
+        val obj = element as? JsonObject ?: throw IllegalArgumentException(tr("设置文件结构有误，请检查文件或重新导出"))
+        obj.keys.firstOrNull { it !in allowed }?.let { throw IllegalArgumentException(trf("不支持这个设置项：{0}", it)) }
     }
 }
 

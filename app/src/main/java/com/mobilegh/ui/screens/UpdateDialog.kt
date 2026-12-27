@@ -83,7 +83,8 @@ internal fun UpdatePanel(
     val releaseUrl = info?.releaseUrl?.takeIf { it.startsWith("${Update.REPOSITORY_URL}/releases/") }
         ?: "${Update.REPOSITORY_URL}/releases"
     TransferDialog(
-        tr("在线更新"), R.drawable.oc_rocket, onDismiss, dismissOutside = onSkip == null,
+        if (info != null && !checking && error == null) tr("发现新版本") else tr("应用更新"),
+        R.drawable.oc_download, onDismiss, dismissOutside = onSkip == null,
         actions = {
             if (!checking && info != null) TransferIcon(R.drawable.oc_sync, tr("重新检查"), onCheck)
             TransferIcon(R.drawable.oc_link_external, tr("在浏览器查看发布页")) { ctx.openBrowser(releaseUrl) }
@@ -125,7 +126,7 @@ internal fun UpdatePanel(
         key(info?.tag) {
             Column(Modifier.fillMaxWidth().verticalScrollWithBar(rememberScrollState()).padding(20.dp)) {
                 when {
-                    checking -> UpdateStatus(tr("正在读取最新 Release…"), checking = true)
+                    checking -> UpdateStatus(tr("正在检查更新…"), checking = true)
                     info == null -> UpdateStatus(error ?: tr("已是最新版本"), failed = error != null)
                     else -> {
                         Text("MobileGH v${info.version}", color = g.fg, fontWeight = FontWeight.Bold, fontSize = 23.sp, lineHeight = 29.sp)
@@ -154,7 +155,7 @@ internal fun UpdatePanel(
                                 fontSize = 12.sp, color = g.fgMuted)
                             Oc(R.drawable.oc_copy, g.accent, 16.dp, contentDescription = tr("复制校验值"))
                         }
-                        if (error != null) Text(trf("检查失败，显示上次获取的版本。{0}", error), Modifier.padding(top = 8.dp),
+                        if (error != null) Text(trf("检查更新失败，以下是上次的结果。{0}", error), Modifier.padding(top = 8.dp),
                             color = g.attention, fontSize = 13.sp)
                         if (existing?.active == true) {
                             Spacer(Modifier.height(10.dp))

@@ -51,11 +51,11 @@ private fun PullRequestContent(ctx: Context, state: Load<PullRequestSnapshot>) {
         Column(GlanceModifier.fillMaxSize()) {
             Header(R.drawable.oc_git_pull_request, tr("Pull Requests"), null)
             when (state) {
-                Load.SignedOut -> Message(tr("请先登录 MobileGH"))
-                Load.Failed -> Message(tr("暂时无法加载，点按打开 MobileGH"))
+                Load.SignedOut -> Message(tr("请打开 MobileGH 登录"))
+                Load.Failed -> Message(tr("加载失败，点此打开 MobileGH"))
                 is Load.Ready -> {
                     if (state.value.items.isEmpty()) {
-                        Message(tr("没有分配给你的开放 Pull Request"))
+                        Message(tr("暂无指派给你的开放 PR"))
                     } else {
                         val rows = ((LocalSize.current.height.value - 48) / 44).toInt()
                             .coerceIn(1, WidgetStore.PULL_REQUEST_ITEMS)

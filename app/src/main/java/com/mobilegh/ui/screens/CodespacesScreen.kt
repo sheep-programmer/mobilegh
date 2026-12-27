@@ -80,7 +80,7 @@ fun CodespacesScreen(owner: String?, name: String?, ref: String?) {
                 BrowseCache.invalidate("codespaces")
                 query = ""
                 followUps = 2
-                context.toast(tr("请求已提交，请以刷新后的工作区状态为准"))
+                context.toast(tr("已提交请求。刷新工作区列表可查看最新状态。"))
                 loader.refresh()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -254,7 +254,7 @@ private fun CreateCodespace(
         }
         PagedList(
             pager, Modifier.fillMaxWidth().heightIn(max = 360.dp), state = key(term, repo) { rememberLazyListState() },
-            empty = if (repo == null) tr("没有匹配的仓库，试试输入完整仓库名") else tr("没有分支"),
+            empty = if (repo == null) tr("没找到匹配的仓库。试试输入完整的「所有者/仓库名」。") else tr("没有分支"),
             filteredEmpty = tr("无匹配结果"), autoLoad = term.isEmpty(), boxed = false, itemKey = { it },
             itemFilter = { it.contains(term, ignoreCase = true) },
             itemSort = if (repo != null && preferred != null) compareByDescending<String> { it == preferred } else null,
@@ -276,14 +276,14 @@ private fun CreateCodespace(
             onConfirm = { onCreate(repo, target) }) {
             Column(Modifier.verticalScrollWithBar(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("$repo @ $target", fontWeight = FontWeight.SemiBold)
-                Text(tr("将使用 GitHub 默认配置，并可能运行仓库中的代码。请只选择信任的仓库和分支。"))
+                Text(tr("请只选择你信任的仓库和分支。工作区会使用 GitHub 的默认配置，可能会运行仓库里的代码。"))
                 Text(codespaceCost(), color = Gh.c.attention)
             }
         }
     }
 }
 
-private fun codespaceCost() = tr("运行会消耗计算额度，停止后仍占用存储空间。超出免费额度可能产生费用。")
+private fun codespaceCost() = tr("工作区运行时会消耗计算额度，停止后仍占用存储空间。超出免费额度可能产生费用。")
 
 @Composable
 private fun CodespaceDetails(
@@ -347,9 +347,9 @@ private fun CodespaceDetails(
     if (action == CodespaceAction.Delete) {
         TypeToConfirmDialog(
             title = tr("删除工作区？"), expected = space.name, hint = tr("输入下面的工作区名称以确认删除"),
-            fieldLabel = tr("名称"), confirm = tr("删除"), onDismiss = dismiss, onConfirm = { onChange(space, action) },
+            fieldLabel = tr("名称"), confirm = tr("永久删除"), onDismiss = dismiss, onConfirm = { onChange(space, action) },
         ) {
-            Text(trf("将永久删除 {0} 的这个工作区。未提交的文件和未推送的提交都会丢失，无法恢复。", space.repository.fullName),
+            Text(trf("此操作会永久删除 {0} 的这个工作区。未提交的改动和未推送的提交都会丢失，无法恢复。", space.repository.fullName),
                 color = Gh.c.danger)
             if (space.gitStatus?.atRisk == true) Text(tr("有未提交或未推送的更改"), fontWeight = FontWeight.SemiBold)
         }
@@ -359,7 +359,7 @@ private fun CodespaceDetails(
             confirm = if (starting) tr("启动") else tr("停止"), onConfirm = { onChange(space, action) }) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(space.name, fontWeight = FontWeight.SemiBold)
-                Text(if (starting) codespaceCost() else tr("将中断当前连接和运行中的进程。停止后仍可能收取存储费用。"))
+                Text(if (starting) codespaceCost() else tr("停止工作区会断开当前连接，终止正在运行的进程。停止后仍可能收取存储费。"))
             }
         }
     }

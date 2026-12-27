@@ -3,6 +3,7 @@ package com.mobilegh.ui
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -92,6 +93,62 @@ class NewIssueSubmissionUiTest {
                 .removePrefix("POST /repos/octo/hello/issues ")
             assertEquals(setOf("title", "body"), Json.parseToJsonElement(body).jsonObject.keys)
             assertFalse(fixture.requests.any { it.startsWith("POST /graphql") })
+        } finally {
+            compose.runOnUiThread { nav.dispose() }
+        }
+    }
+
+    @Test fun readerSubmitsYamlFormUsingTemplateNameExactlyOnce() {
+        val fixture = LoopbackApi { method, path, _ ->
+            when {
+                path == "/repos/octo/hello" -> 200 to """{"id":1,"node_id":"R_repo","permissions":{"push":false}}"""
+                path == "/repos/octo/hello/contents/.github/ISSUE_TEMPLATE" ->
+                    200 to """[{"type":"file","path":".github/ISSUE_TEMPLATE/bug.yml","name":"bug.yml"}]"""
+                path == "/repos/octo/hello/contents/.github/ISSUE_TEMPLATE/bug.yml" -> 200 to """
+                    name: Report a bug
+                    description: Report a problem
+                    labels: ["bug"]
+                    title: "Crash"
+                    body:
+                      - type: textarea
+                        attributes:
+                          label: Reproduce
+                          value: Open a file
+                """.trimIndent()
+                method == "POST" && path == "/graphql" ->
+                    200 to """{"data":{"createIssue":{"issue":{"id":"I_42","number":42,"labels":{"nodes":[{"name":"bug"}]}}}}}"""
+                else -> 404 to """{"message":"not found"}"""
+            }
+        }
+        server = fixture
+        previousProxy = Net.apiProxy
+        previousCache = Api.cacheDir
+        Api.cacheDir = File(compose.activity.cacheDir, "new-issue-template-ui").apply { mkdirs() }
+        Net.apiProxy = fixture.base
+        val nav = Navigator()
+        try {
+            compose.runOnUiThread {
+                Session.signIn("local-fixture-token", User(login = "mobilegh-ui-test"))
+                Drafts.store(compose.activity).clear("mobilegh-ui-test", KEY)
+                nav.push(Screen.NewIssue("octo", "hello"))
+            }
+            compose.setContent {
+                MobileGhTheme {
+                    CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.top) {
+                        NewIssueScreen("octo", "hello")
+                    }
+                }
+            }
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("Report a bug").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Report a bug").performClick()
+            compose.onNodeWithText("创建 Issue").performClick()
+            compose.waitUntil(10_000) { nav.top.screen is Screen.IssueDetail }
+            val body = fixture.requestBodies.single { it.startsWith("POST /graphql ") }.removePrefix("POST /graphql ")
+            val input = Json.parseToJsonElement(body).jsonObject.getValue("variables").jsonObject.getValue("input").jsonObject
+            assertEquals(setOf("title", "body", "repositoryId", "issueTemplate"), input.keys)
+            assertEquals("\"Report a bug\"", input["issueTemplate"].toString())
+            assertEquals("\"R_repo\"", input["repositoryId"].toString())
+            assertFalse(fixture.requests.any { it.startsWith("POST /repos/octo/hello/issues") })
         } finally {
             compose.runOnUiThread { nav.dispose() }
         }

@@ -40,7 +40,7 @@ data class NetworkProxy(val mode: ProxyMode = ProxyMode.System, val host: String
         if (mode == ProxyMode.System) return this
         val address = host.trim().removeSurrounding("[", "]")
         require(address.isNotBlank() && address.none { it.isWhitespace() || it in "/\\@?#" }) { tr("请输入代理主机名或 IP，不要填写网址、路径或账号") }
-        require(port in 1..65535) { tr("端口应为 1–65535") }
+        require(port in 1..65535) { tr("请输入 1 到 65535 之间的端口号") }
         val authority = if (':' in address) "[$address]" else address
         val url = "http://$authority:$port".toHttpUrlOrNull()
         require(url != null && url.host.isNotBlank()) { tr("代理地址无效") }

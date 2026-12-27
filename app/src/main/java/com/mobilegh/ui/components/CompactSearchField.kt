@@ -106,28 +106,30 @@ internal fun CompactSearchField(
             Oc(R.drawable.oc_search, colors.fgMuted, 18.dp)
             Spacer(Modifier.width(8.dp))
         }
-        BasicTextField(
-            field,
-            onValueChange,
-            Modifier.weight(1f).onFocusChanged {
-                focused = it.isFocused
-                onFocus?.invoke(it.isFocused)
-            }.semantics { contentDescription = label },
-            singleLine = true,
-            textStyle = TextStyle(fontSize = 14.sp, color = colors.fg),
-            cursorBrush = SolidColor(colors.accent),
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { onSearch?.invoke() }),
-            decorationBox = { inner ->
-                Box(Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.CenterStart) {
-                    if (field.text.isEmpty()) Text(
-                        hint ?: label,
-                        color = colors.fgMuted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                    inner()
-                }
-            },
-        )
+        SelectionMenuWindow { menu ->
+            BasicTextField(
+                field,
+                onValueChange,
+                menu.weight(1f).onFocusChanged {
+                    focused = it.isFocused
+                    onFocus?.invoke(it.isFocused)
+                }.semantics { contentDescription = label },
+                singleLine = true,
+                textStyle = TextStyle(fontSize = 14.sp, color = colors.fg),
+                cursorBrush = SolidColor(colors.accent),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSearch?.invoke() }),
+                decorationBox = { inner ->
+                    Box(Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.CenterStart) {
+                        if (field.text.isEmpty()) Text(
+                            hint ?: label,
+                            color = colors.fgMuted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        inner()
+                    }
+                },
+            )
+        }
         trailing?.invoke()
     }
 }

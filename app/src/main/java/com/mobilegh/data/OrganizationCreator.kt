@@ -44,7 +44,7 @@ object OrganizationCreator {
     ): CreateOrgResult = withContext(Dispatchers.IO) {
         val trimmedLogin = login.trim()
         val trimmedEmail = billingEmail.trim()
-        require(isValidOrgLogin(trimmedLogin)) { tr("组织名称只能包含字母、数字和单个连字符，不能以连字符开头或结尾") }
+        require(isValidOrgLogin(trimmedLogin)) { tr("组织名限 1–39 个英文字母、数字或连字符。连字符不能连用，也不能放在开头或结尾") }
         require(trimmedEmail.contains('@') && trimmedEmail.contains('.')) { tr("请输入有效的联系邮箱") }
 
         val cookie = cookieHeader()
@@ -65,7 +65,7 @@ object OrganizationCreator {
             throw WebSessionMissing()
         }
         if (getCode !in 200..299) {
-            throw IOException(trf("读取创建组织表单失败（HTTP {0}）", getCode))
+            throw IOException(trf("无法加载 GitHub 的组织创建页面（HTTP {0}）", getCode))
         }
 
         val doc = Jsoup.parse(html, "https://github.com")
@@ -75,7 +75,7 @@ object OrganizationCreator {
             return@withContext if (containsCaptchaGate(html, doc)) {
                 CreateOrgResult.CaptchaRequired
             } else {
-                CreateOrgResult.Failed(tr("未能获取 GitHub 创建组织表单令牌"))
+                CreateOrgResult.Failed(tr("无法提交创建组织的表单，请重新打开页面再试"))
             }
         }
         if (containsCaptchaGate(html, doc)) {
@@ -195,16 +195,16 @@ object OrgAvatarUploader {
             .build()
         val (policyCode, policyBody) = http.newCall(policyReq).await().use { resp -> resp.code to resp.body.string() }
         if (policyCode == 401 || policyCode == 403) throw WebSessionMissing()
-        if (policyCode !in 200..299) throw IOException(trf("申请头像上传失败（HTTP {0}）", policyCode))
+        if (policyCode !in 200..299) throw IOException(trf("无法开始上传头像（HTTP {0}）", policyCode))
 
         val policyJson = Api.plain.parseToJsonElement(policyBody).jsonObject
-        val s3Url = (policyJson["upload_url"] as? JsonPrimitive)?.content ?: throw IllegalStateException(tr("上传策略缺少地址"))
+        val s3Url = (policyJson["upload_url"] as? JsonPrimitive)?.content ?: throw IllegalStateException(tr("未能获取上传地址，请重试"))
         val form = (policyJson["form"] as? JsonObject)?.mapValues { (_, v) -> (v as? JsonPrimitive)?.content ?: "" }
-            ?: throw IllegalStateException(tr("上传策略缺少表单字段"))
-        val assetUrlRaw = (policyJson["asset_upload_url"] as? JsonPrimitive)?.content ?: throw IllegalStateException(tr("上传策略缺少确认地址"))
+            ?: throw IllegalStateException(tr("上传表单不完整，请重试"))
+        val assetUrlRaw = (policyJson["asset_upload_url"] as? JsonPrimitive)?.content ?: throw IllegalStateException(tr("未能获取有效的上传确认地址，请重试"))
         val assetUrl = if (assetUrlRaw.startsWith("http")) assetUrlRaw else "https://github.com$assetUrlRaw"
         val assetToken = (policyJson["asset_upload_authenticity_token"] as? JsonPrimitive)?.content
-            ?: throw IllegalStateException(tr("上传策略缺少确认令牌"))
+            ?: throw IllegalStateException(tr("未能获取上传所需的授权，请重试"))
 
         val s3Body = MultipartBody.Builder().setType(MultipartBody.FORM).apply {
             form.forEach { (k, v) -> addFormDataPart(k, v) }
@@ -226,11 +226,11 @@ object OrgAvatarUploader {
             .header("Referer", profileUrl)
             .build()
         val (confirmCode, confirmBody) = http.newCall(confirmReq).await().use { resp -> resp.code to resp.body.string() }
-        if (confirmCode !in 200..299) throw IOException(trf("确认头像上传失败（HTTP {0}）", confirmCode))
+        if (confirmCode !in 200..299) throw IOException(trf("无法确认头像是否上传成功（HTTP {0}）", confirmCode))
 
         val confirmJson = Api.plain.parseToJsonElement(confirmBody).jsonObject
         val avatarId = (confirmJson["id"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
-            ?: throw IllegalStateException(tr("GitHub 未返回头像编号，请在应用内设置页完成裁剪"))
+            ?: throw IllegalStateException(tr("头像已上传，请在应用内打开组织设置，完成裁剪"))
 
         val avatarForm = doc.select("form[action*=/settings/avatars]").firstOrNull()
         val saveToken = avatarForm?.selectFirst("input[name=authenticity_token]")?.attr("value")?.takeIf { it.isNotBlank() }

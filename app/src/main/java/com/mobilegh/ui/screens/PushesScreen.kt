@@ -91,7 +91,7 @@ fun PushesScreen(owner: String, name: String) {
                 }
                 item {
                     Text(
-                        trf("来自 {0} 个分支的提交历史", branches.size),
+                        trf("根据 {0} 个分支的提交历史整理", branches.size),
                         Modifier.fillMaxWidth().padding(16.dp),
                         color = g.fgMuted, fontSize = 12.sp,
                     )
@@ -106,7 +106,7 @@ private fun PushRow(owner: String, name: String, push: CommitPush) {
     val g = Gh.c
     val nav = LocalNav.current
     val actor = push.authorLogin ?: tr("未知用户")
-    val target = if (push.isTag) tr("标签") else tr("分支")
+    val target = if (push.isTag) tr("Git 标签") else tr("Git 分支")
     Row(
         Modifier.fillMaxWidth()
             .clickable {
@@ -120,8 +120,8 @@ private fun PushRow(owner: String, name: String, push: CommitPush) {
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                if (push.commitCount > 1) trf("{0} 推送了 {1} 个提交到{2} {3}", actor, push.commitCount, target, push.ref)
-                else trf("{0} 推送了 1 个提交到{1} {2}", actor, target, push.ref),
+                if (push.commitCount > 1) trf("{0} 向 {2} {3} 推送了 {1} 个提交", actor, push.commitCount, target, push.ref)
+                else trf("{0} 向 {1} {2} 推送了 1 个提交", actor, target, push.ref),
                 color = g.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                 maxLines = 2, overflow = TextOverflow.Ellipsis,
             )

@@ -673,6 +673,7 @@ fun NetImage(
     /** 已知目标采样边长；传入时首帧直接触发加载，不用等待 onSizeChanged 布局回调，消除首帧空白延迟 */
     targetDim: Int? = null,
     startLoading: Boolean = true,
+    deferWhileScrolling: Boolean = false,
 ) {
     var size by remember { mutableStateOf(IntSize.Zero) }
     val initialDim = targetDim?.coerceIn(64, 2048)
@@ -687,8 +688,10 @@ fun NetImage(
         mutableStateOf(initial) to (initial != null)
     }
     var bmp by bitmap
-    LaunchedEffect(requestKey, maxDim, startLoading, refresh) {
+    val scrolling = LocalListScrolling.current
+    LaunchedEffect(requestKey, maxDim, startLoading, refresh, deferWhileScrolling) {
         if (startLoading && requestUrl != null && maxDim != null) {
+            if (deferWhileScrolling && bmp == null) awaitScrollSettle(scrolling)
             val loaded = if (refresh != null) Images.refreshReadme(requestUrl, maxDim, refresh)
             else if (bmp == null) Images.loadWithRecovery(requestUrl, maxDim) else null
             if (loaded != null && sessionGen == Session.generation && sessionLogin == Session.login) bmp = loaded
@@ -713,11 +716,17 @@ fun Avatar(url: String?, size: Dp, modifier: Modifier = Modifier, square: Boolea
     val bucket = avatarBucket(with(LocalDensity.current) { size.roundToPx() })
     val source = url?.takeIf { it.isNotBlank() }
     val shape = if (square) RoundedCornerShape(size / 5) else CircleShape
+    val frame = modifier.size(size).clip(shape).border(1.dp, Gh.c.borderMuted, shape)
+    if (source == null && contentDescription == null) {
+        Box(frame.background(Gh.c.neutralMuted))
+        return
+    }
     NetImage(
-        source?.let { sizedAvatar(it, bucket) },
-        modifier.size(size).clip(shape).border(1.dp, Gh.c.borderMuted, shape),
+        remember(source, bucket) { source?.let { sizedAvatar(it, bucket) } },
+        frame,
         contentDescription = contentDescription,
         targetDim = bucket,
+        deferWhileScrolling = true,
     )
 }
 

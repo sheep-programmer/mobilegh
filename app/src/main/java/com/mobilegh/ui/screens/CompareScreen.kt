@@ -120,7 +120,7 @@ fun CompareScreen(owner: String, name: String, initialBase: String = "HEAD~1", i
                 onSwap = { val before = base; base = head; head = before },
             )
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.End) {
-                GhButton(if (threeDot) tr("三点比较 (…) ") else tr("两点比较 (..)"), onClick = { threeDot = !threeDot })
+                GhButton(if (threeDot) tr("三点比较（...）") else tr("两点比较（..）"), onClick = { threeDot = !threeDot })
             }
             LoadBox(compare, Modifier.fillMaxWidth().weight(1f)) { c ->
                 val rawFiles = remember(c) { c.files.distinctBy { it.filename } }
@@ -129,7 +129,7 @@ fun CompareScreen(owner: String, name: String, initialBase: String = "HEAD~1", i
                 }
                 Column(Modifier.fillMaxSize()) {
                     if (c.aheadBy > 0 && r?.permissions?.push == true) {
-                        GhButton(tr("发起 Pull Request"), Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), primary = true) {
+                        GhButton(tr("发起拉取请求"), Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), primary = true) {
                             nav.push(Screen.NewPull(owner, name, head, base))
                         }
                     }
@@ -145,7 +145,7 @@ fun CompareScreen(owner: String, name: String, initialBase: String = "HEAD~1", i
                     val listState = rememberLazyListState()
                     ScrollbarLazyColumn(Modifier.fillMaxSize().weight(1f), state = listState) {
                         item { CompareHeader(c, rawFiles.size, tab) { tab = it } }
-                        if (rawFiles.size >= 300) item { Text(tr("GitHub 比较接口最多返回 300 个文件，此列表可能不完整。"), Modifier.padding(16.dp), color = g.attention, fontSize = 12.sp) }
+                        if (rawFiles.size >= 300) item { Text(tr("GitHub 一次比较最多列出 300 个文件，这里可能只显示了部分变更。"), Modifier.padding(16.dp), color = g.attention, fontSize = 12.sp) }
                         val parsed = files
                         if (parsed == null) {
                             item(key = "compare-files-loading") { Loading(Modifier.fillMaxWidth().height(72.dp)) }
@@ -236,7 +236,7 @@ private fun CompareHeader(c: Comparison, fileCount: Int, tab: Int, onTab: (Int) 
         CompareSummary(c, fileCount)
         // 数量已在摘要卡里，标签只写名称；文件页的统一 / 分栏切换和标签同一行，省一行高度
         Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Chips(listOf(tr("提交"), tr("文件")), tab, Modifier.weight(1f)) { onTab(it) }
+            Chips(listOf(trc("提交", "count"), tr("文件")), tab, Modifier.weight(1f)) { onTab(it) }
             if (tab == 1 && fileCount > 0) DiffModeToggle(Modifier.padding(start = 8.dp))
         }
         HDivider()
@@ -251,9 +251,9 @@ private fun CompareSummary(c: Comparison, fileCount: Int) {
     val deletions = c.files.sumOf { it.deletions }
     val (statusText, statusColor) = when (c.status) {
         "identical" -> tr("两个版本内容相同") to g.fgMuted
-        "ahead" -> trf("目标领先 {0} 个提交，可以直接合入基准", c.aheadBy) to g.success
-        "behind" -> trf("目标落后基准 {0} 个提交", c.behindBy) to g.attention
-        "diverged" -> trf("已分叉：目标领先 {0} 个、落后 {1} 个提交", c.aheadBy, c.behindBy) to g.attention
+        "ahead" -> trf("目标版本领先基准 {0} 个提交，可以直接合入", c.aheadBy) to g.success
+        "behind" -> trf("目标版本比基准落后 {0} 个提交", c.behindBy) to g.attention
+        "diverged" -> trf("版本已分叉。目标领先基准 {0} 个提交，落后 {1} 个提交", c.aheadBy, c.behindBy) to g.attention
         else -> trf("领先 {0}，落后 {1}", c.aheadBy, c.behindBy) to g.fgMuted
     }
     Card(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
@@ -273,7 +273,7 @@ private fun CompareSummary(c: Comparison, fileCount: Int) {
                         Spacer(Modifier.width(6.dp))
                         Text("−$deletions", fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, color = g.danger, maxLines = 1)
                     }
-                    Text(tr("行变化"), fontSize = 11.sp, color = g.fgMuted, maxLines = 1)
+                    Text(tr("增删行数"), fontSize = 11.sp, color = g.fgMuted, maxLines = 1)
                 }
             }
         }

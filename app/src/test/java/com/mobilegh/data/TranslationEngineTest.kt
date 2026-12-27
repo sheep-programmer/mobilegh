@@ -17,6 +17,10 @@ import org.junit.Before
 import org.junit.Test
 
 class TranslationEngineTest {
+    private val oldBase = TranslationEngine.aiBaseUrl
+    private val oldModel = TranslationEngine.aiModel
+    private val oldStreaming = TranslationEngine.aiStreaming
+    private val oldReasoning = TranslationEngine.aiReasoning
     private lateinit var server: MockWebServer
 
     @Before
@@ -31,6 +35,7 @@ class TranslationEngineTest {
 
     @After
     fun tearDown() {
+        TranslationEngine.saveAiConfig(oldBase, oldModel, streaming = oldStreaming, reasoning = oldReasoning)
         TranslationEngine.httpOverride = null
         TranslationEngine.googleEndpointOverride = null
         TranslationEngine.bingHostOverride = null
@@ -365,8 +370,95 @@ class TranslationEngineTest {
         assertEquals("Bearer sk-test-123", req.headers["Authorization"])
         assertNotNull(req.body?.utf8())
         assertTrue(req.body!!.utf8().contains("deepseek-chat"))
+        assertFalse(req.body!!.utf8().contains("reasoning_effort"))
+        assertFalse(req.body!!.utf8().contains("\"stream\""))
         assertEquals("此拉取请求修复了缓存缺陷。", out.text)
         assertEquals(TranslationProviderKind.CustomAi, out.provider)
+    }
+
+    private val ai = TranslationProviderKind.CustomAi
+    private fun enableStreaming() {
+        TranslationEngine.saveAiConfig(server.url("/v1").toString(), "model", streaming = true, reasoning = AiReasoningEffort.Low)
+    }
+
+    @Test fun streamShowsOnlyAnswerDeltasAndCachesTheCompleteResult() = runBlocking {
+        enableStreaming()
+        val stream = """
+            : ping
+
+            data: {"choices":[{"delta":{"role":"assistant","reasoning_content":"private"}}]}
+
+            data: {"choices":[{"delta":{"content":"第一段"}}]}
+
+            data: {"choices":[
+            data: {"delta":{"content":"第二段"},"finish_reason":"stop"}]}
+
+            data: {"choices":[],"usage":{}}
+
+            data: [DONE]
+        """.trimIndent()
+        server.enqueue(MockResponse.Builder().body(stream).build())
+        val progress = mutableListOf<String>()
+        val result = TranslationEngine.translate("source", "zh", providerOverride = ai, immediate = true) {
+            assertNull(TranslationEngine.peekCache("source", "zh", providerOverride = ai))
+            progress.add(it)
+        }
+        assertEquals("第一段", progress.first())
+        assertEquals("第一段第二段", result.text)
+        assertEquals(result, TranslationEngine.peekCache("source", "zh", providerOverride = ai))
+        val body = Api.plain.parseToJsonElement(server.takeRequest().body!!.utf8())
+        assertEquals("true", body.str("stream"))
+        assertEquals("low", body.str("reasoning_effort"))
+        assertNull(body.str("temperature"))
+    }
+
+    @Test fun nonStreamingServerAndEffortNoneAreSupportedByConnectionTest() = runBlocking {
+        server.enqueue(MockResponse.Builder().body("""{"choices":[{"message":{"content":"完成"}}]}""").build())
+        val out = TranslationEngine.testAiConnection(server.url("/v1").toString(), "model", "", true, AiReasoningEffort.None)
+        assertEquals("完成", out.text)
+        assertEquals("none", Api.plain.parseToJsonElement(server.takeRequest().body!!.utf8()).str("reasoning_effort"))
+    }
+
+    @Test fun streamRejectsTruncationErrorsAndReasoningOnlyWithoutCaching() = runBlocking {
+        enableStreaming()
+        val partial = """data: {"choices":[{"delta":{"content":"半句"}}]}""" + "\n\n"
+        val done = "\n\ndata: [DONE]\n\n"
+        for (body in listOf(
+            partial, partial + """data: {"error":{"message":"failure"}}""" + done,
+            partial + """data: {"choices":[{"finish_reason":"length"}]}""" + done,
+            """data: {"choices":[{"delta":{"reasoning_content":"private"}}]}""" + done,
+        )) {
+            server.enqueue(MockResponse.Builder().body(body).build())
+            assertTrue(runCatching {
+                TranslationEngine.translate("retry", "zh", providerOverride = ai, immediate = true)
+            }.isFailure)
+            assertNull(TranslationEngine.peekCache("retry", "zh", providerOverride = ai))
+        }
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test fun streamedDocumentBatchNeverExposesMarkersAsProgress() = runBlocking {
+        enableStreaming()
+        val stream = """data: {"choices":[{"delta":{"content":"<<<MGH0>>>\n甲\n\n<<<MGH1>>>\n乙"},"finish_reason":"stop"}]}"""
+        server.enqueue(MockResponse.Builder().body(stream).build())
+        val outputs = TranslationEngine.translateBatch(listOf("one", "two"), "zh", providerOverride = ai) { error("raw marker") }
+        assertEquals(listOf("甲", "乙"), outputs.map { it.text })
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun cancellingStreamReleasesPendingRequestWithoutCaching() = runBlocking {
+        enableStreaming()
+        server.enqueue(MockResponse.Builder().bodyDelay(1, java.util.concurrent.TimeUnit.SECONDS)
+            .body("data: [DONE]\n\n").build())
+        val pending = async { TranslationEngine.translate("cancel", "zh", providerOverride = ai, immediate = true) }
+        kotlinx.coroutines.withTimeout(5000) {
+            while (server.requestCount == 0) kotlinx.coroutines.delay(5)
+        }
+        pending.cancel()
+        pending.join()
+        assertNull(TranslationEngine.peekCache("cancel", "zh", providerOverride = ai))
+        server.enqueue(MockResponse.Builder().body("""{"choices":[{"message":{"content":"重试"}}]}""").build())
+        assertEquals("重试", TranslationEngine.translate("cancel", "zh", providerOverride = ai, immediate = true).text)
     }
 
     @Test

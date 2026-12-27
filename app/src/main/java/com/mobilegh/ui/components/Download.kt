@@ -115,7 +115,7 @@ fun DownloadHost() {
             scope.launch {
                 if (Downloads.deleteFile(ctx, task)) ctx.toast(tr("本地文件已删除")) else ctx.toast(tr("本地文件不存在或无法删除"))
             }
-        }) { Text(trf("只删除手机上的「{0}」，GitHub 上的内容不受影响，删除后无法恢复。", task.filename), color = g.fg, fontSize = 14.sp) }
+        }) { Text(trf("将从手机上删除「{0}」，无法恢复。GitHub 上的文件会保留。", task.filename), color = g.fg, fontSize = 14.sp) }
     }
     Downloads.inspectedFile?.let { info ->
         FileInfoDialog(info) { Downloads.inspectedFile = null }
@@ -136,7 +136,7 @@ fun DownloadHost() {
                 tonalElevation = 0.dp,
                 modifier = Modifier.dialogFrame(),
                 title = { Text(tr("清空下载记录"), color = g.fg, fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
-                text = { Text(tr("是否同时删除已下载到手机的文件？删除后无法恢复。正在下载或排队中的任务会保留。"), color = g.fgMuted, fontSize = 14.sp, lineHeight = 20.sp) },
+                text = { Text(tr("也删除手机上的文件吗？删除后无法恢复。正在下载和排队的任务会保留。"), color = g.fgMuted, fontSize = 14.sp, lineHeight = 20.sp) },
                 confirmButton = {
                     GhButton(tr("同时删除文件"), primary = true, danger = true) {
                         clearDialog = false
@@ -156,7 +156,7 @@ fun DownloadHost() {
                             clearDialog = false
                             scope.launch {
                                 val (n, _) = Downloads.clearHistory(ctx, false)
-                                ctx.toast(trf("已清空 {0} 条记录，文件保留在「下载」文件夹", n))
+                                ctx.toast(trf("已清空 {0} 条记录，下载的文件已保留", n))
                             }
                         }
                         GhButton(tr("取消")) { clearDialog = false }
@@ -241,7 +241,7 @@ private fun DownloadDetails(task: DownloadTask, available: Boolean?) {
                         DetailLine("SHA-256", if (done) tr("下载时已校验") else tr("下载后自动校验"))
                     }
                     if (isUpdate && (done || com.mobilegh.data.Update.isPendingUpdate(task))) Text(
-                        if (done) tr("请在系统安装界面确认更新。") else tr("下载完成后将打开系统安装界面。"),
+                        if (done) tr("请在系统安装界面确认更新。") else tr("下载完成后会打开系统安装器。"),
                         Modifier.padding(top = 6.dp), color = g.fgMuted, fontSize = 13.sp, lineHeight = 19.sp)
                 }
             }
@@ -317,7 +317,7 @@ private fun DownloadHistory(onClear: () -> Unit, onDelete: (DownloadTask) -> Uni
                     HDivider(Modifier.padding(start = 64.dp))
                 }
                 if (Downloads.droppedRecords > 0 && filter == 0) item {
-                    Text(trf("较早的 {0} 条记录已移出列表（最多保留 {1} 条），本地文件不受影响", Downloads.droppedRecords, HISTORY_KEEP),
+                    Text(trf("只保留最近 {1} 条记录。已移除 {0} 条旧记录，文件仍在手机上。", Downloads.droppedRecords, HISTORY_KEEP),
                         color = g.fgMuted, fontSize = 12.sp, lineHeight = 18.sp, modifier = Modifier.padding(16.dp))
                 }
             }
@@ -560,9 +560,9 @@ internal fun DownloadProgress(task: DownloadTask, compact: Boolean = false, miss
     }
     val note = when {
         task.paused && task.waitingForSlot -> null
-        missing -> if (compact) null else tr("文件已被移动或删除，可以重新下载")
+        missing -> if (compact) null else tr("找不到文件了，可以重新下载")
         task.saving || task.message == status -> null
-        task.waitingForSlot && !task.paused && !compact -> trf("同时下载最多 {0} 个，前面的完成后自动开始", MAX_CONCURRENT_DOWNLOADS)
+        task.waitingForSlot && !task.paused && !compact -> trf("最多同时下载 {0} 个文件。有空位后会自动开始。", MAX_CONCURRENT_DOWNLOADS)
         else -> task.message
     }
     if (!note.isNullOrBlank()) Text(note, Modifier.padding(top = 6.dp), fontSize = 13.sp, lineHeight = 19.sp,

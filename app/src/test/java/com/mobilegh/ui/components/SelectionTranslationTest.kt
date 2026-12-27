@@ -1,5 +1,11 @@
 package com.mobilegh.ui.components
 
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import com.mobilegh.ui.screens.sandboxedHtmlFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -17,6 +23,32 @@ class SelectionTranslationTest {
         assertThrows(IllegalStateException::class.java) { capture.extract { error("cancel") } }
         copy("ordinary copy")
         assertEquals("ordinary copy", system)
+    }
+
+    @Test fun selectedDocumentTextIsDecodedOnceAndOnlyForARealString() {
+        assertEquals("line 1\n\"小屋\" & 🌍", decodeDocumentSelection(""""line 1\n\"小屋\" \u0026 🌍""""))
+        assertEquals("null", decodeDocumentSelection("\"null\""))
+        listOf(null, "null", "{}", "42", "\" \\n\"", "\"unfinished").forEach { assertNull(decodeDocumentSelection(it)) }
+    }
+
+    @Test fun htmlPreviewKeepsUntrustedMarkupInsideItsSandbox() {
+        val source = """"><img onerror="alert(1)"></iframe><script>bad()</script>&quot;"""
+        val outer = sandboxedHtmlFile(source)
+        assertTrue(outer.contains("""sandbox="allow-same-origin""""))
+        assertTrue(outer.contains("script-src 'none'"))
+        assertFalse(outer.contains("allow-scripts"))
+        assertFalse(outer.contains("<script>"))
+        assertFalse(outer.contains("<img"))
+        assertTrue(outer.contains("&amp;quot;"))
+    }
+
+    @Test fun menuStaysOnScreenAndDoesNotCoverTheSelectedWordAtEitherEdge() {
+        fun position(bounds: Rect) = SelectionPosition(bounds, 8).calculatePosition(
+            IntRect.Zero, IntSize(360, 680), LayoutDirection.Ltr, IntSize(240, 48),
+        )
+        assertEquals(IntOffset(8, 50), position(Rect(0f, 24f, 30f, 42f)))
+        assertEquals(IntOffset(112, 594), position(Rect(326f, 650f, 356f, 680f)))
+        assertEquals(IntOffset(60, 144), position(Rect(160f, 200f, 200f, 230f)))
     }
 
     @Test fun targetMatchesTheAppUnlessTheSourceAlreadyUsesIt() {

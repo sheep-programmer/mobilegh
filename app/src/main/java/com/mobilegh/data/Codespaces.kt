@@ -119,14 +119,14 @@ internal class CodespacesClient(
             val path = "$base?per_page=$PAGE_SIZE&page=$page"
             val batch = Api.decodeJson<CodespacesPage>(path, call("GET", path).body)
             requireAccount()
-            check(batch.totalCount >= 0) { tr("GitHub 列表已变化，请刷新") }
+            check(batch.totalCount >= 0) { tr("工作区列表已变化，请刷新") }
             val previous = result.size
             for (space in batch.codespaces) {
                 verify(space, repo)
                 result[space.id] = space
             }
             if (result.size >= batch.totalCount) return result.values.toList()
-            check(result.size > previous) { tr("GitHub 列表已变化，请刷新") }
+            check(result.size > previous) { tr("工作区列表已变化，请刷新") }
             page++
         }
     }

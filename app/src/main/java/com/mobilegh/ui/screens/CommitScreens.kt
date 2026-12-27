@@ -175,7 +175,7 @@ fun CommitsScreen(owner: String, name: String, ref: String?, path: String?, auth
                 applyFilter(if (key == "author") filter.copy(author = null) else filter.copy(since = null, until = null))
             }, { applyFilter(CommitFilter()) })
             if (pullNumber != null && commits.size >= 250) {
-                Text(tr("GitHub 的 PR 接口最多返回 250 条提交。"), Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 12.sp, color = Gh.c.attention)
+                Text(tr("GitHub 最多显示每个 PR 的 250 条提交，列表可能不完整。"), Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 12.sp, color = Gh.c.attention)
             }
             HDivider()
             PagedList(
@@ -303,8 +303,8 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
                     })
                 }
                 add(MenuAction(tr("检查")) { nav.push(Screen.PullChecks(owner, name, null, sha)) })
-                add(MenuAction(tr("查看原始补丁 (.patch)")) {
-                    kotlinx.coroutines.MainScope().launch { runCatching { GitHub.commitPatch(owner, name, sha) }.onSuccess { patchText = it }.onFailure { ctx.toast(it.message ?: tr("加载补丁失败")) } }
+                add(MenuAction(tr("查看原始补丁（.patch）")) {
+                    kotlinx.coroutines.MainScope().launch { runCatching { GitHub.commitPatch(owner, name, sha) }.onSuccess { patchText = it }.onFailure { ctx.toast(it.message ?: tr("无法加载补丁")) } }
                 })
                 data.data?.parents?.firstOrNull()?.let { parent ->
                     add(MenuAction(tr("与父提交比较")) { nav.push(Screen.Compare(owner, name, parent.sha, sha)) })
@@ -441,7 +441,7 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
                             }
                         }
                         relatedPulls.data.orEmpty().takeIf { it.isNotEmpty() }?.let { pulls ->
-                            Text(tr("关联 Pull Request"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = g.fg, modifier = Modifier.padding(top = 12.dp))
+                            Text(tr("关联的拉取请求"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = g.fg, modifier = Modifier.padding(top = 12.dp))
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -466,7 +466,7 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
                             }
                         }
                         relatedBranches.data.orEmpty().takeIf { it.isNotEmpty() }?.let { branches ->
-                            Text(tr("包含此提交的分支"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = g.fg, modifier = Modifier.padding(top = 10.dp))
+                            Text(tr("包含这次提交的分支"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = g.fg, modifier = Modifier.padding(top = 10.dp))
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -554,7 +554,7 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
         }
     }
     patchText?.let { patch ->
-        GhDialog(tr("原始补丁 (.patch)"), { patchText = null }, confirm = tr("复制"), onConfirm = { ctx.copy(patch); patchText = null }) {
+        GhDialog(tr("原始补丁（.patch）"), { patchText = null }, confirm = tr("复制"), onConfirm = { ctx.copy(patch); patchText = null }) {
             SelectionContainer {
                 Text(
                     patch,
@@ -586,7 +586,7 @@ fun LazyListScope.fileDiffs(
             if (pf.lines.isEmpty()) {
                 item(key = "e:${f.filename}", contentType = "empty-diff") {
                     Text(
-                        if (f.status == "renamed") tr("文件已重命名（无内容变化）") else tr("二进制文件或变更过大，无法显示 diff"),
+                        if (f.status == "renamed") tr("只改了文件名，内容未变") else tr("这是二进制文件，或改动太多，无法显示差异"),
                         Modifier.padding(16.dp), fontSize = 13.sp, color = g.fgMuted,
                     )
                 }

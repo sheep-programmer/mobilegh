@@ -292,25 +292,25 @@ fun RecentRepositoriesScreen() {
                     R.drawable.oc_sync,
                     { OfficialRecentInteractions.syncAsync(force = true) },
                     enabled = !cloudRecent.loading,
-                    description = tr("刷新云端互动"),
+                    description = tr("刷新最近互动"),
                 )
             }
         },
     ) { pad ->
         Column(Modifier.padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize()) {
-            Chips(listOf(tr("最近仓库"), tr("云端互动")), tab) { tab = it }
+            Chips(listOf(tr("最近浏览的仓库"), tr("最近互动")), tab) { tab = it }
             HDivider()
             CompactSearchField(
                 filter,
                 { filter = it },
-                if (tab == 0) tr("搜索最近浏览的仓库") else tr("搜索最近互动的 Issue / PR"),
+                if (tab == 0) tr("搜索最近浏览的仓库") else tr("搜索最近参与的 Issue 或 PR"),
                 Modifier.padding(12.dp),
                 trailing = {
-                    if (filter.isNotEmpty()) FieldAction(R.drawable.oc_x, tr("清空最近浏览搜索")) { filter = "" }
+                    if (filter.isNotEmpty()) FieldAction(R.drawable.oc_x, tr("清空搜索")) { filter = "" }
                 },
             )
             if (tab == 0) {
-                Text(tr("仅保存在本机，按账号区分；左滑或点右侧 ✕ 可移除"), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Gh.c.fgMuted, fontSize = 12.sp)
+                Text(tr("浏览记录按账号保存在本机。左滑或点右侧的 × 可移除。"), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Gh.c.fgMuted, fontSize = 12.sp)
                 if (all.isEmpty()) EmptyState(tr("还没有浏览过仓库"), R.drawable.oc_history)
                 else if (shown.isEmpty()) EmptyState(tr("没有匹配的仓库"), R.drawable.oc_search, action = tr("清除搜索")) { filter = "" }
                 else ScrollbarLazyColumn(state = state) {
@@ -337,9 +337,9 @@ fun RecentRepositoriesScreen() {
             } else {
                 Text(
                     if (cloudRecent.support == MobileCloudSupport.Unavailable) {
-                        tr("当前授权不支持读取 GitHub 云端最近互动；启用数字审批或使用移动端登录后可跨设备同步")
+                        tr("当前授权无法读取 GitHub 上的最近互动。请启用数字审批，或使用 GitHub 移动端登录以跨设备同步。")
                     } else {
-                        tr("来自 GitHub 云端跨设备最近互动的 Issue 与 Pull Request")
+                        tr("这里会同步你在各台设备上参与过的 GitHub Issue 和 PR。")
                     },
                     Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     color = Gh.c.fgMuted,
@@ -351,7 +351,7 @@ fun RecentRepositoriesScreen() {
                         OfficialRecentInteractions.syncAsync(force = true)
                     }
                     cloudRecent.items.isEmpty() -> EmptyState(
-                        if (cloudRecent.support == MobileCloudSupport.Unavailable) tr("暂未启用云端互动同步") else tr("暂无跨设备最近互动"),
+                        if (cloudRecent.support == MobileCloudSupport.Unavailable) tr("无法同步最近互动") else tr("还没有互动记录"),
                         R.drawable.oc_history,
                     )
                     shownInteractions.isEmpty() -> EmptyState(tr("没有匹配的互动记录"), R.drawable.oc_search, action = tr("清除搜索")) { filter = "" }

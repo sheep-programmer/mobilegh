@@ -218,7 +218,7 @@ class GitPackTest {
         assertTrue(weird.declined)
         val why = weird.failure!!
         assertFalse(why, why.contains("200"))
-        assertTrue(why, why.contains("重试"))
+        assertTrue(why, why.contains("检查仓库后再试"))
         // 真实拒绝仍然要带上状态码，便于对账
         assertTrue(GitPack.Receipt(401, emptyList()).failure!!.contains("401"))
     }

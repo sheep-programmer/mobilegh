@@ -3,6 +3,8 @@ package com.mobilegh.ui.screens
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.State
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalContext
 import com.mobilegh.data.ApiException
@@ -112,7 +114,7 @@ internal class ExploreReads(private val scope: CoroutineScope) {
     }
     private val reads = mutableMapOf<Key, Read>()
 
-    suspend fun observe(repo: Repo, slot: BrowseSlot<ExplorePreview>, display: (ExplorePreview?) -> Unit) {
+    suspend fun observe(repo: Repo, slot: BrowseSlot<ExplorePreview>, display: suspend (ExplorePreview?) -> Unit) {
         withRead(repo, slot, null) { read -> snapshotFlow { read.value.value }.collect { display(it) } }
     }
 
@@ -155,19 +157,29 @@ internal class ExploreReads(private val scope: CoroutineScope) {
 @Composable
 internal fun rememberExploreReads() = retain("explore-active-reads") { ExploreReads(it.scope) }
 
-/** 列表停稳后只向前看两个项目，快速滚动、切分类或离开页面时取消。 */
+/** 列表和瀑布流只在停稳时计算一次可见仓库。滚动过程中保留当前卡片，不为路过的项目发请求。 */
 @Composable
-internal fun PrefetchExplorePreviews(pager: Pager<Repo>, state: Any, lastVisible: () -> Long?) {
+internal fun rememberExploreViewport(
+    pager: Pager<Repo>, state: Any, visibleIds: () -> List<Long>?,
+): State<Set<Long>> {
     val context = LocalContext.current
     val reads = rememberExploreReads()
+    val visible = remember(pager, state) { mutableStateOf(emptySet<Long>()) }
+    RepoPrefetch.Metadata(state, pager) {
+        val id = visibleIds()?.firstOrNull()
+        if (id == null || pager.refreshing) null else pager.items.firstOrNull { it.id == id }
+    }
     LaunchedEffect(pager, state) {
         snapshotFlow {
-            val id = lastVisible()
-            if (id == null || pager.refreshing) null else id to pager.items.size
-        }.collectLatest { anchor ->
-            if (anchor == null) return@collectLatest
+            visibleIds()?.let { Triple(it, pager.items.size, pager.refreshing) }
+        }.collectLatest { viewport ->
+            if (viewport == null) return@collectLatest
+            val ids = viewport.first
+            visible.value = ids.toSet()
+            val anchor = ids.lastOrNull() ?: return@collectLatest
+            if (viewport.third) return@collectLatest
             delay(240)
-            val start = pager.items.indexOfFirst { it.id == anchor.first }
+            val start = pager.items.indexOfFirst { it.id == anchor }
             if (start < 0) return@collectLatest
             for (index in start + 1..start + 2) {
                 val repo = pager.items.getOrNull(index) ?: break
@@ -179,4 +191,5 @@ internal fun PrefetchExplorePreviews(pager: Pager<Repo>, state: Any, lastVisible
             }
         }
     }
+    return visible
 }

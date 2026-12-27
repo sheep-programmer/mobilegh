@@ -21,17 +21,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -52,7 +47,8 @@ import com.mobilegh.nav.Pager
 import com.mobilegh.nav.Screen
 import com.mobilegh.ui.components.*
 import com.mobilegh.ui.theme.Gh
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 @Composable
@@ -60,7 +56,7 @@ internal fun ExploreGridNextButton(state: LazyStaggeredGridState) {
     val scope = key(state) { rememberCoroutineScope() }
     OcButton(
         R.drawable.oc_arrow_down,
-        description = tr("继续下滑"),
+        description = tr("向下滚动"),
         enabled = state.canScrollForward,
         onClick = {
             scope.launch {
@@ -111,16 +107,16 @@ internal fun ExploreChannelBar(
 @Composable
 internal fun ExploreWaterfall(pager: Pager<Repo>, state: LazyStaggeredGridState, onRefresh: () -> Unit) {
     RegisterScrollTop(state)
-    PrefetchExplorePreviews(pager, state) {
-        if (state.isScrollInProgress) null else state.layoutInfo.visibleItemsInfo
-            .lastOrNull { it.key is Long }?.key as? Long
+    val visible = rememberExploreViewport(pager, state) {
+        if (state.isScrollInProgress) null else state.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Long }
     }
     val repos by remember(pager) { derivedStateOf { pager.items.distinctBy { it.id } } }
     LaunchedEffect(pager, state) {
         snapshotFlow {
             val info = state.layoutInfo
-            pager.canLoadMore && pager.error == null && info.totalItemsCount > 0 &&
-                (info.visibleItemsInfo.lastOrNull()?.index ?: -1) >= info.totalItemsCount - 10
+            val last = info.visibleItemsInfo.lastOrNull()
+            pager.canLoadMore && pager.error == null && last != null &&
+                info.totalItemsCount > repos.size && last.index >= info.totalItemsCount - 10
         }.collect { if (it) pager.loadMore() }
     }
     val refresh = {
@@ -143,10 +139,7 @@ internal fun ExploreWaterfall(pager: Pager<Repo>, state: LazyStaggeredGridState,
                     flingBehavior = rememberDampedFlingBehavior(),
                 ) {
                     items(repos, key = { it.id }, contentType = { "repository" }) { repo ->
-                        val visible by remember(state, repo.id) {
-                            derivedStateOf { state.layoutInfo.visibleItemsInfo.any { it.key == repo.id } }
-                        }
-                        ExploreTile(repo, visible)
+                        ExploreTile(repo, repo.id in visible.value)
                     }
                     item(key = if (repos.isEmpty()) "empty" else "footer", span = StaggeredGridItemSpan.FullLine) {
                         val fill = Modifier.fillMaxWidth().heightIn(min = if (repos.isEmpty()) emptyHeight else 0.dp)
@@ -154,7 +147,7 @@ internal fun ExploreWaterfall(pager: Pager<Repo>, state: LazyStaggeredGridState,
                         when {
                             error != null && repos.isEmpty() -> ErrorState(error, fill, retry = pager::retry)
                             error != null -> Box(fill.padding(12.dp), contentAlignment = Alignment.Center) {
-                                SectionActionChip(tr("加载失败，点击重试")) { pager.retry() }
+                                SectionActionChip(tr("加载失败，点此重试")) { pager.retry() }
                             }
                             pager.loading && !pager.refreshing -> Loading(fill.padding(18.dp))
                             repos.isEmpty() && pager.end -> EmptyState(tr("暂无内容"), R.drawable.oc_inbox, fill, tr("刷新"), refresh)
@@ -246,6 +239,10 @@ private fun ExploreTile(repo: Repo, visible: Boolean) {
     }
 }
 
+private fun androidx.compose.ui.graphics.ImageBitmap.usableCover() = takeIf {
+    width >= 100 && height >= 60 && width.toFloat() / height in 0.35f..3.2f && !asAndroidBitmap().isUniform()
+}
+
 private val coverRatios = listOf(1.04f, 1.37f, 1.19f, 1.48f, 0.98f)
 
 @Composable
@@ -255,29 +252,20 @@ private fun ExploreCover(repo: Repo, url: String?, visible: Boolean) {
     val generation = Session.generation
     val pixels = Images.previewWidth(with(LocalDensity.current) { 192.dp.roundToPx() })
     val scrolling = LocalListScrolling.current
-    var image by remember(url, generation, pixels) { mutableStateOf(url?.let { Images.cached(it, pixels) }) }
-    LaunchedEffect(url, visible, generation, pixels) {
-        if (!visible || url == null || image != null) return@LaunchedEffect
-        if (scrolling()) delay(80)
-        image = Images.load(url, pixels)
-    }
-    val photo = remember(image) {
-        image?.takeIf {
-            it.width >= 100 && it.height >= 60 && it.width.toFloat() / it.height in 0.35f..3.2f &&
-                !it.asAndroidBitmap().isUniform()
+    var photo by remember(url, generation, pixels) { mutableStateOf(url?.let { Images.cached(it, pixels) }?.usableCover()) }
+    if (visible && url != null && photo == null) {
+        LaunchedEffect(url, generation, pixels) {
+            val loaded = withContext(Dispatchers.Default) { Images.load(url, pixels)?.usableCover() }
+            awaitScrollSettle(scrolling)
+            if (generation == Session.generation) photo = loaded
         }
     }
+    val image = photo
     val overlay = Color.Black.copy(alpha = 0.60f)
     Box(Modifier.fillMaxWidth().aspectRatio(ratio).clipToBounds().background(Gh.c.canvasSubtle)) {
-        if (photo != null && url != null) {
-            val fit = photo.width.toFloat() / photo.height / ratio !in 0.8f..1.25f
-            if (fit && android.os.Build.VERSION.SDK_INT >= 31) {
-                Image(
-                    photo, null, Modifier.matchParentSize().blur(16.dp, BlurredEdgeTreatment.Unbounded),
-                    contentScale = ContentScale.Crop, alpha = 0.35f,
-                )
-            }
-            Image(photo, null, Modifier.matchParentSize(), contentScale = if (fit) ContentScale.Fit else ContentScale.Crop)
+        if (image != null && url != null) {
+            val fit = image.width.toFloat() / image.height / ratio !in 0.8f..1.25f
+            Image(image, null, Modifier.matchParentSize(), contentScale = if (fit) ContentScale.Fit else ContentScale.Crop)
             Box(
                 Modifier.align(Alignment.BottomEnd).size(42.dp).clip(CircleShape)
                     .clickable(role = Role.Button) { ImageViewer.open(url, repo.fullName) },
@@ -312,20 +300,13 @@ private fun BoxScope.ProjectArtwork(repo: Repo) {
     val seed = repo.name.hashCode()
     val base = artColors[seed.mod(artColors.size)]
     Canvas(Modifier.matchParentSize().background(base)) {
-        val step = size.width / 9f
-        val tile = Size(step * 0.81f, step * 0.81f)
-        val radius = CornerRadius(step * 0.16f)
-        rotate(if (seed % 2 == 0) -14f else 14f) {
-            for (i in -2..10) for (j in -2..12) {
-                val n = (seed + i * 71 + j * 37 + i * j * 19).mod(17)
-                val pos = Offset(i * step, j * step)
-                if (n < 6) {
-                    drawRoundRect(Color.White.copy(alpha = 0.08f + n * 0.038f), pos, tile, radius)
-                } else {
-                    drawRoundRect(Color.White.copy(alpha = 0.09f), pos, tile, radius, style = Stroke(1.dp.toPx()))
-                }
-            }
-        }
+        // 只画两个圆弧和一块色面，避免每个占位图每帧重画 195 个圆角矩形。
+        val radius = size.minDimension
+        val center = Offset(if (seed % 2 == 0) size.width * 0.1f else size.width * 0.9f, size.height * 0.9f)
+        drawCircle(Color.White.copy(alpha = 0.08f), radius * 0.6f, center)
+        val line = Stroke(1.dp.toPx())
+        drawCircle(Color.White.copy(alpha = 0.15f), radius * 0.73f, center, style = line)
+        drawCircle(Color.White.copy(alpha = 0.12f), radius * 0.86f, center, style = line)
     }
     val initials = remember(repo.name) {
         repo.name.split('-', '_', '.').filter { it.isNotEmpty() }.take(2).joinToString("") { it.take(1) }.uppercase()

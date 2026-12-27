@@ -49,7 +49,7 @@ internal fun TeamReviewDialog(
         }) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             GhField(query, { query = it }, tr("团队标识"), Modifier.fillMaxWidth(), enabled = !busy, placeholder = "@$owner/team")
-            if (teams.error != null) Text(tr("无法列出团队，可直接输入团队标识。"), color = Gh.c.fgMuted, fontSize = 13.sp)
+            if (teams.error != null) Text(tr("没能加载团队列表，请直接输入团队标识。"), color = Gh.c.fgMuted, fontSize = 13.sp)
             if (selected != null) {
                 Text(if (remove) trf("将撤回对 {0} 的审查请求。", "@$owner/$selected")
                     else trf("将请求 {0} 审查此 PR。", "@$owner/$selected"), color = Gh.c.fgMuted, fontSize = 13.sp)

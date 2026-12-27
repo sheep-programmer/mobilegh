@@ -124,6 +124,7 @@ import com.mobilegh.ui.screens.HomeScreen
 import com.mobilegh.ui.screens.RepoScreen
 import com.mobilegh.ui.screens.ReposTab
 import com.mobilegh.ui.screens.RepoPrefetch
+import com.mobilegh.ui.screens.repoSlot
 import com.mobilegh.ui.theme.MobileGhTheme
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -167,7 +168,7 @@ class BrowseLoadingOrderTest {
         val state = ContribState(nav.root.scope, "octo")
         state.loader.accept(Contributions(totalCommitContributions = 9, totalIssueContributions = 2), persist = false)
         mount { Column(Modifier.verticalScroll(rememberScrollState())) { ContributionBody(state, full = true) } }
-        compose.onNodeWithText("议题 Issues").performScrollTo().performClick()
+        compose.onNodeWithText("Issues").performScrollTo().performClick()
         compose.runOnIdle {
             assertEquals(Screen.ContributionPie("octo", 9, 0, 0, 2, 0, 0, selected = 3), nav.top.screen)
         }
@@ -194,7 +195,7 @@ class BrowseLoadingOrderTest {
         compose.onNodeWithTag("chart").performScrollTo().performTouchInput {
             doubleClick(Offset(width * 2.5f / 7f, centerY))
         }
-        compose.onNodeWithText("周二活跃分布与构成").assertIsDisplayed()
+        compose.onNodeWithText("周二的贡献").assertIsDisplayed()
         compose.onNodeWithText(day.date).performClick()
         compose.runOnIdle { assertEquals(Screen.ContributionDay(login, day, calendar.weeks.single()), nav.top.screen) }
     }
@@ -222,31 +223,32 @@ class BrowseLoadingOrderTest {
             mount { MainNavigation(nav) }
             compose.waitUntil(10_000) { requests.get() > 0 }
             compose.waitForIdle()
-            compose.waitUntil(10_000) { compose.onNodeWithText("饼状图").isDisplayed() }
+            compose.waitUntil(10_000) { compose.onNodeWithText("查看占比").isDisplayed() }
             compose.onNodeWithText("所在周（30 次）").performClick()
-            compose.waitUntil(10_000) { requests.get() == 2 && compose.onNodeWithText("饼状图").isDisplayed() }
-            compose.onNodeWithText("饼状图").performClick()
-            compose.onNodeWithText("贡献构成分析").assertIsDisplayed()
+            compose.waitUntil(10_000) { requests.get() == 2 && compose.onNodeWithText("查看占比").isDisplayed() }
+            compose.onNodeWithText("查看占比").performClick()
+            compose.onNodeWithText("贡献分布").assertIsDisplayed()
             compose.onNodeWithText("@octo  /  2026-09-08 至 2026-09-09").assertIsDisplayed()
             compose.onNodeWithTag("contribution-ring").performTouchInput {
                 swipe(Offset(width * 0.91f, centerY), Offset(width * 0.09f, centerY), 300)
                 click(center)
             }
-            compose.onNodeWithText("提交 Commits").assertIsNotSelected()
+            val commits = compose.onNode(hasText("代码提交") and hasClickAction())
+            commits.assertIsNotSelected()
             compose.onNodeWithTag("contribution-ring").performTouchInput { click(Offset(width * 0.91f, centerY)) }
-            compose.onNodeWithText("提交 Commits").assertIsSelected()
+            commits.assertIsSelected()
             compose.onNodeWithTag("contribution-ring").performTouchInput { swipeDown() }
-            compose.onNodeWithText("提交 Commits").assertIsSelected()
+            commits.assertIsSelected()
             compose.onNodeWithTag("contribution-ring").performTouchInput { swipeUp() }
             compose.onNodeWithText("另有 4 次私有仓库贡献", substring = true).performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText("提交 Commits").assertIsSelected()
+            commits.assertIsSelected()
             compose.onNodeWithContentDescription("返回").performClick()
             compose.onNodeWithText("2026-09-08 至 2026-09-09").assertIsDisplayed()
-            compose.onNodeWithText("代码审查 Review").performClick()
-            compose.onNodeWithText("代码审查 Review").assertIsSelected()
+            compose.onNodeWithText("代码审查").performClick()
+            compose.onNode(hasText("代码审查") and hasClickAction()).assertIsSelected()
             compose.runOnIdle { nav.pop() }
             compose.onNodeWithText("当天贡献").performClick()
-            compose.onNodeWithText("饼状图").performClick()
+            compose.onNodeWithText("查看占比").performClick()
             compose.onNodeWithText("@octo  /  2026-09-08").assertIsDisplayed()
             val original = compose.runOnIdle { nav.top.screen as Screen.ContributionPie }
             compose.mainClock.autoAdvance = false
@@ -260,7 +262,7 @@ class BrowseLoadingOrderTest {
             } finally {
                 compose.mainClock.autoAdvance = true
             }
-            compose.onNodeWithText("提交 Commits").assertIsNotSelected()
+            commits.assertIsNotSelected()
             compose.runOnIdle { assertEquals(2, requests.get()) }
         }
     }
@@ -378,6 +380,9 @@ class BrowseLoadingOrderTest {
                 compose.waitUntil(10_000) { "GET $repository" in server.requests && "GET $repository/readme" in server.requests }
                 compose.onNodeWithText("Description from the list").assertIsDisplayed()
                 compose.onNodeWithText("浏览代码").assertIsDisplayed()
+                compose.onNodeWithText("查找文件").assertIsDisplayed()
+                compose.onNodeWithText("搜索代码").assertIsDisplayed()
+                compose.onNodeWithText("上传文件").assertDoesNotExist()
                 compose.waitUntil(5_000) {
                     compose.onAllNodesWithText("README ready before repository metadata").fetchSemanticsNodes().isNotEmpty()
                 }
@@ -544,14 +549,14 @@ class BrowseLoadingOrderTest {
             compose.waitUntil(15_000) { "GET $repository/languages" in server.requests }
             val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
             list.performScrollToIndex(5)
-            compose.waitUntil(10_000) { compose.onNodeWithText("17 次累计提交").isDisplayed() }
+            compose.waitUntil(10_000) { compose.onNodeWithText("累计提交 17 次").isDisplayed() }
             contributions.set(32)
             list.performScrollToIndex(0)
             list.performTouchInput { swipeDown() }
             compose.waitUntil(10_000) { server.requests.count { it == "GET $repository" } >= 2 }
             list.performScrollToIndex(5)
-            compose.waitUntil(10_000) { compose.onNodeWithText("32 次累计提交").isDisplayed() }
-            compose.onNodeWithText("17 次累计提交").assertDoesNotExist()
+            compose.waitUntil(10_000) { compose.onNodeWithText("累计提交 32 次").isDisplayed() }
+            compose.onNodeWithText("累计提交 17 次").assertDoesNotExist()
             assertTrue(server.requests.count { "/contributors?anon=1&per_page=3&" in it } >= 2)
         }
     }
@@ -572,13 +577,13 @@ class BrowseLoadingOrderTest {
                     ContributorPreview(repo.owner, repo.name, rememberContributorPreview(repo.owner, repo.name))
                 } else ContributorsScreen(repo.owner, repo.name)
             }
-            compose.waitUntil(8_000) { compose.onNodeWithText("85 次累计提交").isDisplayed() }
+            compose.waitUntil(8_000) { compose.onNodeWithText("累计提交 85 次").isDisplayed() }
             total.set(82)
             compose.onNodeWithText("详细统计").performClick()
             compose.waitUntil(8_000) { compose.onAllNodesWithText("82").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("72").assertDoesNotExist()
             compose.runOnIdle { nav.pop() }
-            compose.waitUntil(8_000) { compose.onNodeWithText("82 次累计提交").isDisplayed() }
+            compose.waitUntil(8_000) { compose.onNodeWithText("累计提交 82 次").isDisplayed() }
         }
     }
 
@@ -722,8 +727,8 @@ class BrowseLoadingOrderTest {
             assertFalse(server.requests.any { it.contains("/received_events?") })
             compose.onNodeWithText("换一批").performClick()
             compose.waitUntil(10_000) { server.requests.count { it.startsWith("GET /search/repositories?") } >= 2 }
-            compose.onNodeWithText("动态").performClick()
-            compose.waitUntil(10_000) { compose.onNodeWithText("关注一些开发者", substring = true).isDisplayed() }
+            compose.onNodeWithText("关注动态").performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithText("还没有动态。试试关注开发者或 Star 仓库。", substring = true).isDisplayed() }
             compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performTouchInput { swipeDown() }
             compose.waitUntil(5_000) { compose.onNodeWithText("fresh-reader", substring = true).isDisplayed() }
             assertEquals(2, feedRequests.get())
@@ -823,6 +828,41 @@ class BrowseLoadingOrderTest {
             } finally {
                 response.countDown()
             }
+        }
+    }
+
+    @Test fun openingTheFirstExploreTileUsesPreparedMetadataOnce() {
+        val network = compose.activity.getSystemService(android.net.ConnectivityManager::class.java)
+        org.junit.Assume.assumeTrue(network.activeNetwork != null && !network.isActiveNetworkMetered)
+        val root = "/repos/ready/tile"
+        val row = """{"id":871,"name":"tile","full_name":"ready/tile","owner":{"login":"ready"}}"""
+        val details = row.dropLast(1) + ""","description":"Prepared repository","visibility":"public"}"""
+        LoopbackApi { _, path, _ ->
+            when {
+                path.startsWith("/search/repositories?") -> 200 to """{"total_count":1,"items":[$row]}"""
+                path == root -> 200 to details
+                path == "$root/readme" -> 200 to "<p>Tile readme</p>"
+                path == "$root/languages" -> 200 to "{}"
+                path.startsWith("$root/pulls") -> 200 to "[]"
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+            }
+            mount {
+                when (val screen = nav.top.screen) {
+                    is Screen.Repo -> RepoScreen(screen.owner, screen.name)
+                    else -> ExploreScreen()
+                }
+            }
+            val slot = checkNotNull(repoSlot("ready", "tile"))
+            compose.waitUntil(10_000) { slot.peek()?.data?.description == "Prepared repository" }
+            compose.onNodeWithText("tile").performClick()
+            compose.onNodeWithText("Prepared repository").assertIsDisplayed()
+            compose.waitUntil(10_000) { "GET $root/languages" in server.requests }
+            assertEquals(1, server.requests.count { it == "GET $root" })
         }
     }
 
@@ -1227,6 +1267,7 @@ class BrowseLoadingOrderTest {
             mount { if (visible.value) AddToStarListsDialog(repo) { visible.value = false } }
             try {
                 compose.waitUntil(8_000) { compose.onNodeWithText("界面设计").isDisplayed() }
+                compose.onNodeWithText("多选").performClick()
                 val first = compose.onNodeWithText("Android")
                 val top = first.getUnclippedBoundsInRoot().top
                 first.assertIsOff().performClick().assertIsOn()
@@ -1389,7 +1430,7 @@ class BrowseLoadingOrderTest {
             }
             mount { if (nav.top.screen == screen) IssueCatalogScreen(screen.owner, screen.name, true, true) }
             compose.waitUntil(10_000) { compose.onNodeWithText("Next").isDisplayed() }
-            compose.onNodeWithText("25% 完成，3 个开放，1 个已关闭").assertIsDisplayed()
+            compose.onNodeWithText("已完成 25%，3 个仍开放，1 个已关闭").assertIsDisplayed()
             compose.onNodeWithContentDescription("新建里程碑").assertDoesNotExist()
             compose.onNodeWithText("已关闭").performClick()
             compose.waitUntil(10_000) { compose.onNodeWithText("Legacy").isDisplayed() }
@@ -1811,7 +1852,7 @@ class BrowseLoadingOrderTest {
             compose.runOnUiThread { Net.apiProxy = server.base }
             mount { ContributorsScreen("octocat", "design-tools") }
             compose.waitUntil(15_000) {
-                compose.onAllNodesWithText("最近 12 周共提交 154 次", substring = true).onFirst().isDisplayed()
+                compose.onAllNodesWithText("共 12 周，提交 154 次", substring = true).onFirst().isDisplayed()
             }
             compose.onNodeWithText("自定义").assertIsDisplayed()
             compose.onNodeWithText("自定义").performClick()
@@ -1821,9 +1862,9 @@ class BrowseLoadingOrderTest {
             start.performClick().assertIsFocused()
             start.performTextReplacement("")
             start.assertIsFocused()
-            compose.onNodeWithText("请修正日期范围").assertExists()
+            compose.onNodeWithText("请检查日期范围").assertExists()
             start.performTextInput(firstWeek.toString())
-            compose.waitUntil(8_000) { compose.onNodeWithText("请求日期：$firstWeek", substring = true).isDisplayed() }
+            compose.waitUntil(8_000) { compose.onNodeWithText("所选日期：$firstWeek", substring = true).isDisplayed() }
             start.assertIsFocused()
             assertEquals(1, server.requests.count { it.endsWith("/stats/contributors") })
         }
@@ -1842,11 +1883,12 @@ class BrowseLoadingOrderTest {
             compose.runOnUiThread { Net.apiProxy = server.base }
             mount { ContributorsScreen("octocat", "large") }
             compose.waitUntil(10_000) { compose.onNodeWithText("monalisa").isDisplayed() }
-            compose.onNodeWithText("搜索登录名或姓名").performTextInput("@Mona")
+            compose.onNodeWithText("搜索用户名或姓名").performTextInput("@Mona")
             compose.onNodeWithText("monalisa").assertExists()
             assertFalse(server.requests.any { it.contains("author=") })
             compose.onNodeWithText("在整个仓库中查找 @mona").performClick()
-            compose.waitUntil(10_000) { compose.onNodeWithText("默认分支共 1 次提交").isDisplayed() }
+            compose.waitUntil(10_000) { compose.onNodeWithText("@mona 在默认分支提交了 1 次").isDisplayed() }
+            compose.onNodeWithText("默认分支共 1 次提交").assertIsDisplayed()
         }
     }
 
@@ -1872,6 +1914,8 @@ class BrowseLoadingOrderTest {
             compose.onNodeWithText("组织").performClick()
             val repository = compose.onNodeWithText("First repository")
             compose.waitUntil(10_000) { repository.isDisplayed() }
+            val events = "GET /users/$fixtureLogin/events/orgs/tools?"
+            assertFalse(server.requests.any { it.startsWith(events) })
             compose.onNodeWithText("动态").performClick()
             val first = compose.onNodeWithText("tools/event-1")
             compose.waitUntil(10_000) { first.isDisplayed() }
@@ -1882,12 +1926,17 @@ class BrowseLoadingOrderTest {
             repository.assertIsDisplayed()
             compose.onNodeWithText("动态").performClick()
             twelfth.assertIsDisplayed()
-            compose.runOnIdle { nav.select(Tab.Repos) }
+            assertEquals(1, server.requests.count { it.startsWith(events) })
+            assertEquals(1, server.requests.count { it.startsWith("GET /orgs/tools/repos?") })
+            compose.runOnIdle {
+                nav.select(Tab.Repos, nowMs = 1_000)
+                nav.select(Tab.Repos, nowMs = 1_150)
+            }
             compose.waitUntil(10_000) { first.isDisplayed() }
         }
     }
 
-    @Test fun tappingRepositoriesAgainRefreshesWithoutClearingTheList() {
+    @Test fun repositoriesRefreshOnPullAndReuseTheListOnReturn() {
         val reads = AtomicInteger()
         val release = CountDownLatch(1)
         LoopbackApi { _, path, _ ->
@@ -1903,17 +1952,22 @@ class BrowseLoadingOrderTest {
                 compose.waitUntil(15_000) { compose.onNodeWithText("Version 1").isDisplayed() }
                 assertEquals(1, reads.get())
                 assertFalse(server.requests.any { it.startsWith("GET /user/orgs?") })
-                compose.runOnIdle { nav.select(Tab.Repos) }
+                // 单击不刷新，双击只回顶。下拉刷新才需要重新请求健康的首页。
+                compose.runOnIdle { nav.select(Tab.Repos, nowMs = 1_000) }
+                compose.runOnIdle { nav.select(Tab.Repos, nowMs = 1_150) }
+                compose.waitForIdle()
+                assertEquals(1, reads.get())
+                compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performTouchInput { swipeDown() }
                 compose.waitUntil(8_000) { reads.get() == 2 }
                 compose.onNodeWithText("Version 1").assertIsDisplayed()
-                compose.onNode(progress).assertDoesNotExist()
+                compose.onNode(progress).assertIsDisplayed()
                 release.countDown()
                 compose.waitUntil(5_000) { compose.onNodeWithText("Version 2").isDisplayed() }
                 compose.runOnIdle { nav.select(Tab.Home) }
                 compose.waitForIdle()
                 compose.runOnIdle { nav.select(Tab.Repos) }
-                compose.waitUntil(5_000) { compose.onNodeWithText("Version 3").isDisplayed() }
-                assertEquals(3, reads.get())
+                compose.onNodeWithText("Version 2").assertIsDisplayed()
+                assertEquals(2, reads.get())
             } finally {
                 release.countDown()
             }
@@ -2008,7 +2062,7 @@ class BrowseLoadingOrderTest {
             compose.runOnUiThread { Net.apiProxy = server.base; nav.push(list) }
             mount { DiscussionsScreen(list.owner, list.name) }
             compose.waitUntil(10_000) { compose.onNodeWithText("共 2 条").isDisplayed() }
-            compose.onNodeWithContentDescription("搜索已加载讨论").performTextInput("octo #7")
+            compose.onNodeWithContentDescription("搜索已加载的讨论").performTextInput("octo #7")
             compose.onNodeWithText("匹配 1/2").assertIsDisplayed()
             compose.onNodeWithText("#8").assertDoesNotExist()
             compose.onNodeWithText("#7").assertIsDisplayed()
@@ -2134,7 +2188,7 @@ class BrowseLoadingOrderTest {
             BrowseCache.slot<MarketDetails>("marketplace", "market:true:${listing.slug}")!!.save(action)
         }
         mount { if (nav.top.screen == target) MarketplaceScreen(true, "", listing.slug) }
-        compose.waitUntil(10_000) { compose.onNodeWithText("复制用法").isDisplayed() }
+        compose.waitUntil(10_000) { compose.onNodeWithText("复制用法示例").isDisplayed() }
         compose.onNodeWithText("v4").performClick()
         compose.onNodeWithText("v3").performClick()
         compose.onNodeWithText("v3").assertIsDisplayed()
@@ -2291,14 +2345,14 @@ class BrowseLoadingOrderTest {
             compose.onNodeWithText("设置规则").performClick()
             compose.onNodeWithText("启用预览").performClick()
             compose.runOnIdle { nav.pop() }
-            compose.waitUntil(10_000) { compose.onNodeWithText("本机规则匹配 2 项，查看").isDisplayed() }
-            compose.onNodeWithText("本机规则匹配 2 项，查看").performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithText("查看符合本机规则的 2 项").isDisplayed() }
+            compose.onNodeWithText("查看符合本机规则的 2 项").performClick()
             assertTrue(server.requestBodies.none { it.contains("mutation") })
             compose.onNodeWithText("应用到 2 项").performClick()
             compose.waitUntil(10_000) { compose.onNodeWithText("Fixture conflict", substring = true).isDisplayed() }
             compose.onNodeWithText("应用到 1 项").performClick()
-            compose.waitUntil(10_000) { !compose.onNodeWithText("确认更新项目字段").isDisplayed() }
-            compose.onNodeWithText("本机规则匹配 1 项，查看").assertDoesNotExist()
+            compose.waitUntil(10_000) { !compose.onNodeWithText("更新 GitHub 项目字段？").isDisplayed() }
+            compose.onNodeWithText("查看符合本机规则的 1 项").assertDoesNotExist()
             assertEquals(1, server.requestBodies.count { it.contains("mutation ApplyRule") && !it.contains("second-task") })
             assertEquals(2, attempts.get())
         }

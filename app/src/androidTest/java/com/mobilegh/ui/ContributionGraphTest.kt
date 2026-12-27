@@ -55,11 +55,12 @@ class ContributionGraphTest {
             compose.onNodeWithTag("contribution-ring").performTouchInput { swipeUp() }
             val movedTop = compose.onNodeWithTag("contribution-ring").fetchSemanticsNode().boundsInRoot.top
             assertTrue(movedTop < initialTop)
-            compose.onNodeWithText("拉取请求 Pull Requests").performScrollTo().assertIsSelected()
-            compose.onNodeWithText("议题 Issues").performScrollTo().assertIsNotEnabled()
+            val pullRequests = compose.onNode(hasText("Pull Requests") and hasClickAction())
+            pullRequests.performScrollTo().assertIsSelected()
+            compose.onNodeWithText("Issues").performScrollTo().assertIsNotEnabled()
             compose.onNodeWithText("另有 3 次私有仓库贡献", substring = true).performScrollTo().assertIsDisplayed()
             compose.onNodeWithTag("contribution-ring").performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText("拉取请求 Pull Requests").assertIsSelected()
+            pullRequests.assertIsSelected()
         } finally {
             compose.runOnUiThread { nav.dispose() }
         }
@@ -78,7 +79,7 @@ class ContributionGraphTest {
 
     @Test fun emptyWeeksHaveAnEmptyState() {
         compose.setContent { MobileGhTheme { WeeklyContributionGraph(emptyList(), 42.dp) } }
-        compose.onNodeWithText("周趋势暂无可用数据").assertIsDisplayed()
+        compose.onNodeWithText("暂无每周趋势数据").assertIsDisplayed()
     }
 
     @Test fun narrowChartFilterKeepsAllRangesAndCustomDatesReachable() {
@@ -162,7 +163,7 @@ class ContributionGraphTest {
             }
         }
         compose.onNodeWithContentDescription("上一周").performClick()
-        compose.onNodeWithContentDescription("往回加载更早 3 周").performClick()
+        compose.onNodeWithContentDescription("再往前看 3 周").performClick()
         compose.onNodeWithText("6 次提交").assertIsDisplayed()
         compose.onNodeWithContentDescription("下一周").performClick()
         compose.onNodeWithText("3 次提交").assertIsDisplayed()

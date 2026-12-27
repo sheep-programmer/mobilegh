@@ -11,6 +11,10 @@ import com.mobilegh.ui.components.activeScrollbarNodeIndex
 import com.mobilegh.ui.components.buildReadmeScrollbarNodes
 import com.mobilegh.nav.OnRepoChanged
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.semantics.Role
+import com.mobilegh.data.StarListAccount
+import com.mobilegh.ui.theme.Dimens
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
@@ -247,9 +251,11 @@ internal fun rememberReadmeLoader(owner: String, name: String, ref: String? = nu
 @Composable
 internal fun rememberRepoInfo(owner: String, name: String, verifyCached: Boolean = false): Loader<Repo> = retain("repo") { entry ->
     val slot = repoSlot(owner, name)
-    if (slot?.peek() == null) Net.deferImageMirrors(owner, name)
+    val cached = slot?.peek()
+    if (cached == null) Net.deferImageMirrors(owner, name)
+    val prepared = cached != null && RepoPrefetch.consumeMetadata(slot.key, cached.savedAt, entry.generation)
     Loader(entry.scope) { force -> GitHub.repo(owner, name, force) }
-        .cached(slot, verifyCached = verifyCached || Net.visibilityPending(owner, name)).also { it.load() }
+        .cached(slot, verifyCached = (verifyCached && !prepared) || Net.visibilityPending(owner, name)).also { it.load() }
 }
 
 internal fun repoSlot(owner: String, name: String) = BrowseCache.slot<Repo>(repoGroup(owner, name, RepoWrite.REPOS), "repo")
@@ -331,8 +337,11 @@ fun RepoScreen(owner: String, name: String) {
         previousPush[0] = pushedAt
     }
     val starStatus = rememberBrowseLoader("star-status", repoGroup(owner, name, RepoWrite.STARS), deferred = !signedIn) { detailsReady.await(); entry.guarded { GitHub.isStarred(owner, name) } }
-    val starBusyState = retain("star-busy") { mutableStateOf(false) }
-    var starBusy by starBusyState
+    val starAccount = StarListAccount.current()?.takeIf { signedIn }
+    val picker = remember(starAccount, r?.id, owner, name) {
+        if (starAccount != null && r != null) StarPickerState.forRepo(starAccount, r) else null
+    }
+    val starBusy = picker?.starTarget != null
     val watching = rememberBrowseLoader("watch-status", group, deferred = !signedIn) { detailsReady.await(); entry.guarded { SubscriptionSettings.current(owner, name) } }
     fun refreshPage(fromPull: Boolean = false) {
         requestedImageRefresh = readme.successVersion + 1
@@ -419,7 +428,26 @@ fun RepoScreen(owner: String, name: String) {
     var showFork by remember { mutableStateOf(false) }
     var syncTarget by remember { mutableStateOf<Pair<Repo, String>?>(null) }
     var showSubscription by remember { mutableStateOf(false) }
-    var showLists by remember { mutableStateOf(false) }
+    var showLists by remember(starAccount, owner, name) { mutableStateOf(false) }
+    fun changeStar(on: Boolean) {
+        val before = repo.data ?: return
+        if (picker == null || starAccount == null || picker.starTarget != null || !entry.sameAccount()) return
+        val previous = effectiveStarState(starStatus.data)
+        starStatus.accept(on, persist = false)
+        repo.accept(if (previous == on) before else repoWithStar(before, on), persist = false)
+        val app = ctx.applicationContext
+        picker.changeStar(starAccount, before, on, onSuccess = {
+            RepoChanges.bump(owner, name, REPO_STAR_CHANGE)
+            ownStarWrite[0] = RepoChanges.version(owner, name, REPO_STAR_CHANGE)
+            // 写请求已确认，计数校正不阻塞后续操作。
+            starStatus.accept(on)
+            repo.refreshSilently()
+        }, onFailure = {
+            starStatus.accept(previous)
+            repo.accept(before)
+            app.toast(it)
+        })
+    }
     // README 目录：标题取自 README 的 HTML 源串；点选后经 anchorRequest 滚到该标题
     var tocOpen by remember { mutableStateOf(false) }
     var anchorRequest by remember(requestedRef) { mutableStateOf<HtmlAnchorRequest?>(null) }
@@ -490,7 +518,7 @@ fun RepoScreen(owner: String, name: String) {
                     nav.push(Screen.Codespaces(owner, name, if (ref.isTag) null else branch))
                 })
                 // 和网页上 Code → Download ZIP 一样：把当前分支/标签的源码打包下来，不用 clone
-                if (r != null) add(MenuAction(tr("下载源码 zip")) {
+                if (r != null) add(MenuAction(tr("下载源码（ZIP）")) {
                     val refName = branch ?: r.defaultBranch
                     val restricted = r.isPrivate || r.visibility == "internal" || Net.visibilityPending(owner, name)
                     zipInfo = FileInfo(
@@ -499,9 +527,9 @@ fun RepoScreen(owner: String, name: String) {
                         isPrivate = restricted,
                         mimeType = "application/zip",
                         details = listOf(
-                            tr("内容") to trf("分支 / 标签 {0} 的完整源代码（zip 压缩包）", refName),
+                            tr("内容") to trf("分支或标签 {0} 的完整源码（ZIP）", refName),
                             tr("仓库") to "$owner/$name",
-                            tr("大小") to tr("下载时由 GitHub 实时打包，大小未知"),
+                            tr("大小") to tr("GitHub 会在下载时打包，暂时无法显示大小"),
                             tr("说明") to tr("不含提交历史，也不含子模块内容"),
                         ),
                     )
@@ -525,7 +553,7 @@ fun RepoScreen(owner: String, name: String) {
                 if (HomePrefs.layout().isFavorite(owner, name)) add(MenuAction(tr("移出收藏")) {
                     entry.act({ ctx.toast(it) }) {
                         val synced = com.mobilegh.data.OfficialFavorites.remove(owner, name, r?.nodeId)
-                        ctx.toast(if (synced) tr("已移出收藏（已同步至官方）") else tr("已移出收藏"))
+                        ctx.toast(if (synced) tr("已移出收藏，并同步到 GitHub") else tr("已移出收藏"))
                     }
                 }) else add(MenuAction(tr("加入收藏")) {
                     // 使用仓库返回的规范大小写，避免收藏里出现 Owner/Repo 与 owner/repo 两种写法
@@ -533,10 +561,10 @@ fun RepoScreen(owner: String, name: String) {
                     val targetName = r?.name ?: name
                     entry.act({ ctx.toast(it) }) {
                         val synced = com.mobilegh.data.OfficialFavorites.add(targetOwner, targetName, r?.nodeId)
-                        ctx.toast(if (synced) tr("已加入收藏（已同步至官方）") else tr("已加入收藏"))
+                        ctx.toast(if (synced) tr("已加入收藏，并同步到 GitHub") else tr("已加入收藏"))
                     }
                 })
-                if (r != null) add(MenuAction(tr("生成仓库名片图"), icon = R.drawable.oc_share_android) {
+                if (r != null) add(MenuAction(tr("生成仓库名片"), icon = R.drawable.oc_share_android) {
                     val bmp = com.mobilegh.ui.components.ShareCardRenderer.renderRepoCard(r, g.dark)
                     com.mobilegh.ui.components.ShareCardRenderer.shareBitmap(ctx, bmp, "repo-${r.owner.login}-${r.name}", tr("分享仓库名片"))
                 })
@@ -593,56 +621,18 @@ fun RepoScreen(owner: String, name: String) {
                     if (r == null) return@item
                     // Star / Watch / Fork
                     ButtonRowAdaptive(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 4.dp)) {
-                        val s = effectiveStarState(starStatus.data)
-                        GhButton(
-                            "${if (s) tr("已 Star") else "Star"} ${fmtCount(r.stargazersCount)}",
-                            // 写入期间不改成禁用态，否则点一下按钮会灰一下；重复点击由 onClick 里的 starBusy 挡住
-                            icon = if (s) R.drawable.oc_star_fill else R.drawable.oc_star, iconTint = if (s) g.star else null,
-                            // 只在第一次读取 Star 状态之前禁用；下拉刷新期间保持可用，按钮不会闪
-                            enabled = entry.sameAccount(),
-                            // 和 GitHub 一样：点按切换 Star；只有已 Star 的仓库才能长按管理所在列表
-                            onLongClick = {
-                                if (s) showLists = true
-                                else ctx.toast(tr("先 Star 这个仓库，再长按加入列表"))
-                            },
-                        ) {
-                            if (!starBusy && entry.sameAccount()) {
-                                val on = !s
-                                val before = repo.data ?: r
-                                // 星标和计数立即变化；写入失败再整体回滚
-                                starStatus.accept(on, persist = false)
-                                repo.accept(repoWithStar(before, on), persist = false)
-                                starBusy = true
-                                entry.act({
-                                    if (entry.sameAccount()) {
-                                        starStatus.accept(s)
-                                        repo.accept(before)
-                                        ctx.toast(it)
-                                    }
-                                }) {
-                                    try {
-                                        entry.guarded { GitHub.star(owner, name, on) }
-                                        RepoChanges.bump(owner, name, REPO_STAR_CHANGE)
-                                        ownStarWrite[0] = RepoChanges.version(owner, name, REPO_STAR_CHANGE)
-                                        // 写入已成功：用服务器的最新数据替换。强制联网，不走 HTTP 缓存；
-                                        // 不依赖 refreshSilently（它在加载中会直接跳过）。刷新失败时保留乐观更新，不回滚。
-                                        try {
-                                            repo.accept(entry.guarded { GitHub.repo(owner, name, true) })
-                                            starStatus.accept(entry.guarded { GitHub.isStarred(owner, name) })
-                                        } catch (cancel: CancellationException) {
-                                            throw cancel
-                                        } catch (_: Exception) {
-                                        }
-                                    } finally { starBusy = false }
-                                }
-                            }
-                        }
-                        GhButton(watching.data?.title ?: if (watching.loading && watching.data == null) tr("读取订阅…") else tr("订阅设置"), icon = R.drawable.oc_eye, enabled = entry.sameAccount()) {
+                        val starred = picker?.starTarget ?: effectiveStarState(starStatus.data)
+                        RepoStarButton(
+                            starred, r.stargazersCount, entry.sameAccount(), picker,
+                            onToggle = { changeStar(!starred) },
+                            onLists = { showLists = true },
+                        )
+                        GhButton(watching.data?.title ?: if (watching.loading && watching.data == null) tr("正在加载订阅…") else tr("订阅设置"), icon = R.drawable.oc_eye, enabled = entry.sameAccount()) {
                             showSubscription = true
                         }
                     }
-                    starStatus.error?.let { InlineError(trf("Star 状态读取失败：{0}", it), Modifier.padding(horizontal = 16.dp)) { if (!starBusy && entry.sameAccount()) starStatus.refresh() } }
-                    watching.error?.let { InlineError(trf("订阅状态读取失败：{0}", it), Modifier.padding(horizontal = 16.dp)) { if (entry.sameAccount()) watching.refresh() } }
+                    starStatus.error?.let { InlineError(trf("无法获取 Star 状态：{0}", it), Modifier.padding(horizontal = 16.dp)) { if (!starBusy && entry.sameAccount()) starStatus.refresh() } }
+                    watching.error?.let { InlineError(trf("无法获取订阅状态：{0}", it), Modifier.padding(horizontal = 16.dp)) { if (entry.sameAccount()) watching.refresh() } }
                     Spacer(Modifier.height(8.dp))
                 }
                 item(key = "repo-code") {
@@ -674,7 +664,8 @@ fun RepoScreen(owner: String, name: String) {
                                 syncTarget = r to branch
                             }
                         }
-                        if (r != null) {
+                        // 列表已有仓库身份时先开放只读入口。未知分支沿用服务端默认值，权限相关操作仍等详情。
+                        if (header != null) {
                             MenuRow(R.drawable.oc_search, tr("查找文件"), g.fgMuted) { nav.push(Screen.FileFinder(owner, name, branch)) }
                             MenuRow(R.drawable.oc_code_square, tr("搜索代码"), g.fgMuted) { nav.push(Screen.CodeSearch(owner, name)) }
                             // 选文件 / 选文件夹，一次上传只产生一个提交（没权限时不给入口，与「新建文件」一致）
@@ -839,7 +830,9 @@ fun RepoScreen(owner: String, name: String) {
 
     zipInfo?.let { FileInfoDialog(it) { zipInfo = null } }
     if (showSubscription && entry.sameAccount()) SubscriptionDialog(owner, name, { showSubscription = false }) { watching.accept(it) }
-    if (showLists && r != null) AddToStarListsDialog(r) { showLists = false }
+    if (showLists && r != null) {
+        AddToStarListsDialog(r, knownStarred = starStatus.data, onStar = { changeStar(true) }) { showLists = false }
+    }
     if (tocOpen && headings.isNotEmpty()) ReadmeTocSheet(headings, onDismiss = { tocOpen = false }) { h ->
         tocOpen = false
         anchorRequest = HtmlAnchorRequest(h.anchor)
@@ -959,13 +952,13 @@ internal fun ForkDialog(
                 } catch (e: Throwable) {
                     true
                 }
-                check(entry.sameAccount()) { tr("账号已切换，旧账号的 Fork 结果不再打开") }
+                check(entry.sameAccount()) { tr("已切换账号，无法打开上一个账号创建的 Fork") }
                 busy = false
                 waiting = false
                 ctx.toast(
                     when {
-                        followUpFailed && descriptionChanged -> trf("已 Fork 到 {0}，但等待创建或写入描述失败", forked.fullName)
-                        followUpFailed -> trf("已 Fork 到 {0}，仓库仍在创建，请稍后刷新", forked.fullName)
+                        followUpFailed && descriptionChanged -> trf("已请求 Fork 到 {0}，但无法确认创建结果或保存描述。请稍后刷新。", forked.fullName)
+                        followUpFailed -> trf("已请求 Fork 到 {0}，仓库还在创建中，请稍后刷新。", forked.fullName)
                         else -> trf("已 Fork 到 {0}", forked.fullName)
                     }
                 )
@@ -993,7 +986,7 @@ internal fun ForkDialog(
 
             Spacer(Modifier.height(10.dp))
             RadioRow(!toOrg, tr("Fork 到我的账号"), login?.let { "@$it" }, enabled = !busy) { toOrg = false }
-            RadioRow(toOrg, tr("Fork 到组织"), tr("需要对该组织有创建仓库的权限"), enabled = !busy) { toOrg = true }
+            RadioRow(toOrg, tr("Fork 到组织"), tr("需有在该组织中创建仓库的权限"), enabled = !busy) { toOrg = true }
 
             if (toOrg) {
                 Spacer(Modifier.height(6.dp))
@@ -1001,12 +994,12 @@ internal fun ForkDialog(
                 val list = directory?.orgs?.map { it.login }
                 val warnings = directory?.warnings.orEmpty()
                 if (warnings.isNotEmpty()) {
-                    InlineError(trf("部分组织信息读取不完整：{0}", warnings.joinToString("\n"))) { orgs.refresh() }
+                    InlineError(trf("部分组织信息加载失败：{0}", warnings.joinToString("\n"))) { orgs.refresh() }
                 }
                 when {
                     list != null && list.isEmpty() -> Text(
-                        if (warnings.isEmpty()) tr("当前授权没有返回可用的组织")
-                        else tr("未读取到可用组织；请先检查上方读取警告"),
+                        if (warnings.isEmpty()) tr("当前授权下没有可选的组织")
+                        else tr("暂时没有可选的组织，请先查看上方提示"),
                         fontSize = 12.sp, color = g.danger,
                     )
                     list != null -> {
@@ -1020,7 +1013,7 @@ internal fun ForkDialog(
 
             Spacer(Modifier.height(10.dp))
             GhField(newName, { newName = it }, tr("仓库名称（可选）"), enabled = !busy, placeholder = name)
-            Text(tr("留空沿用原名；可使用字母、数字、点、下划线和连字符。"), Modifier.padding(top = 4.dp), fontSize = 11.sp, color = g.fgMuted)
+            Text(tr("留空会保留原名。可以使用字母、数字、点、下划线和连字符。"), Modifier.padding(top = 4.dp), fontSize = 11.sp, color = g.fgMuted)
             if (nameInvalid) Text(tr("仓库名称无效"), fontSize = 12.sp, color = g.danger)
 
             Spacer(Modifier.height(10.dp))
@@ -1029,7 +1022,7 @@ internal fun ForkDialog(
             Spacer(Modifier.height(10.dp))
             SwitchRow(
                 tr("只复制默认分支"),
-                tr("关闭后连同其余分支一起 fork；GitHub 无法只挑某几个分支"),
+                tr("关闭后会复制所有分支。GitHub 不支持只选其中几个分支。"),
                 defaultOnly,
                 enabled = !busy,
             ) { defaultOnly = it }
@@ -1043,6 +1036,46 @@ internal fun ForkDialog(
             }
 
             error?.let { InlineError(it) }
+        }
+    }
+}
+
+/** 点星标切换状态，点箭头或长按星标打开同一个列表选择器。 */
+@Composable
+private fun RepoStarButton(
+    starred: Boolean, count: Int, enabled: Boolean, picker: StarPickerState?,
+    onToggle: () -> Unit, onLists: () -> Unit,
+) {
+    val g = Gh.c
+    val shape = RoundedCornerShape(Dimens.radius)
+    val title = if (starred) tr("已 Star") else "Star"
+    val lists = tr("加入 Star 列表…")
+    Row(
+        Modifier.minimumInteractiveComponentSize().clip(shape).background(g.btnBg).border(1.dp, g.border, shape),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier.weight(1f).heightIn(min = 44.dp)
+                .combinedClickable(enabled = enabled, role = Role.Button, onLongClickLabel = lists,
+                    onLongClick = onLists, onClick = onToggle)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Oc(if (starred) R.drawable.oc_star_fill else R.drawable.oc_star, if (starred) g.star else g.fgMuted)
+            Spacer(Modifier.width(6.dp))
+            Text("$title " + fmtCount(count), color = if (enabled) g.fg else g.fgMuted,
+                fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (enabled) {
+            Box(Modifier.width(1.dp).height(20.dp).background(g.border))
+            Box(Modifier.size(44.dp).clickable(role = Role.Button, onClick = onLists)
+                .semantics { contentDescription = lists }, contentAlignment = Alignment.Center) {
+                when {
+                    picker?.saving == true -> Oc(R.drawable.oc_sync, g.accent)
+                    picker?.error != null -> Oc(R.drawable.oc_alert, g.danger)
+                    else -> Oc(R.drawable.oc_chevron_down, g.fgMuted)
+                }
+            }
         }
     }
 }
@@ -1176,10 +1209,10 @@ private fun RepoHeader(r: Repo) {
             StatCell(R.drawable.oc_star, trf("{0} Star", fmtCount(r.stargazersCount)), cell) {
                 nav.push(Screen.Users(UserKind.Stargazers, r.owner.login, r.name))
             }
-            StatCell(R.drawable.oc_repo_forked, trf("{0} 个 Fork", fmtCount(r.forksCount)), cell) {
+            StatCell(R.drawable.oc_repo_forked, trf("{0} Fork", fmtCount(r.forksCount)), cell) {
                 nav.push(Screen.Repos(RepoKind.Forks, r.owner.login, r.name))
             }
-            StatCell(R.drawable.oc_eye, r.subscribersCount?.let { trf("{0} 人关注", fmtCount(it)) } ?: tr("Watch 用户"), cell) {
+            StatCell(R.drawable.oc_eye, r.subscribersCount?.let { trf("{0} 关注", fmtCount(it)) } ?: trc("关注者", "watchers"), cell) {
                 nav.push(Screen.Users(UserKind.Watchers, r.owner.login, r.name))
             }
             // 许可证：打开仓库里的许可证文件；名称可能很长（如自定义许可证的全称），窄屏下折行显示
@@ -1196,8 +1229,11 @@ private fun RepoHeader(r: Repo) {
             StatCell(R.drawable.oc_package, fmtSize(r.size * 1024), cell) {
                 nav.push(Screen.Releases(r.owner.login, r.name))
             }
-            StatCell(R.drawable.oc_clock, trf("推送于 {0}", relTime(r.pushedAt)), cell) {
-                nav.push(Screen.Pushes(r.owner.login, r.name))
+            val pushed = r.pushedAt?.takeIf { it.isNotBlank() }?.let { relTime(it) }
+            if (!pushed.isNullOrBlank()) {
+                StatCell(R.drawable.oc_clock, trf("推送于 {0}", pushed), cell) {
+                    nav.push(Screen.Pushes(r.owner.login, r.name))
+                }
             }
         }
     }

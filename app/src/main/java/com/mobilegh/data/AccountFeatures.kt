@@ -8,7 +8,7 @@ import com.mobilegh.i18n.trf
 
 @Serializable
 enum class SubscriptionMode(private val titleZh: String, private val descriptionZh: String) {
-    Participating("参与及 @我", "接收参与的讨论和提及你的通知"),
+    Participating("参与或被提及", "只在你参与的讨论有更新或有人提及你时通知你"),
     Watching("关注全部", "接收这个仓库的所有活动通知"),
     Ignored("忽略", "屏蔽这个仓库的通知");
     val title: String get() = tr(titleZh)
@@ -53,18 +53,18 @@ private fun JsonObjectBuilder.changed(key: String, value: String, old: String, m
 
 private fun websiteAddress(input: String): String {
     val value = input.trim()
-    require(value.length <= 2048) { tr("网站地址过长") }
+    require(value.length <= 2048) { tr("网站地址不能超过 2,048 个字符") }
     if (value.isEmpty()) return ""
     val address = if ("://" in value) value else "https://$value"
     val uri = runCatching { URI(address) }.getOrNull()
     require(uri != null && (uri.scheme == "http" || uri.scheme == "https") && !uri.host.isNullOrBlank() && uri.userInfo == null) {
-        tr("请输入有效的 http 或 https 网站地址")
+        tr("请输入有效的 HTTP 或 HTTPS 网址")
     }
     return address
 }
 
 private fun twitterUsername(input: String) = input.trim().removePrefix("@").also {
-    require(it.isEmpty() || twitterName.matches(it)) { tr("Twitter 用户名格式无效") }
+    require(it.isEmpty() || twitterName.matches(it)) { tr("Twitter 用户名限 1–15 个英文字母、数字或下划线") }
 }
 
 data class ProfileFields(

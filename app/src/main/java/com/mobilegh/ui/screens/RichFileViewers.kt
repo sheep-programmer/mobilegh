@@ -83,6 +83,9 @@ import com.mobilegh.ui.components.limitCombiningMarks
 import com.mobilegh.ui.components.rememberCtx
 import com.mobilegh.ui.components.syntaxColors
 import com.mobilegh.ui.components.toast
+import com.mobilegh.ui.components.escapeHtml
+import com.mobilegh.ui.components.openHtmlLink
+import com.mobilegh.ui.components.rememberDocumentWebViewFactory
 import com.mobilegh.ui.components.wrapHtml
 import com.mobilegh.ui.theme.Gh
 import java.io.File
@@ -414,7 +417,7 @@ fun JsonTreePreview(source: String, modifier: Modifier = Modifier) {
         scroll.requestScrollToItem(0)
     }
     val summary = when (document) {
-        is JsonObject -> trf("对象 · {0} 键", document.size)
+        is JsonObject -> trf("对象 · {0} 个键", document.size)
         is JsonArray -> trf("数组 · {0} 项", document.size)
         else -> null
     }
@@ -653,7 +656,7 @@ private fun ArchiveTextDialog(archive: File, entry: ArchiveEntryInfo, dismiss: (
         onConfirm = { result?.let { context.copy(it.first) } }, dismissText = tr("关闭")) {
         val content = result
         when {
-            failed -> Text(tr("此文件不是可预览的 UTF-8 文本，或文件已损坏"), color = g.fgMuted)
+            failed -> Text(tr("无法预览。文件可能已损坏，或不是 UTF-8 文本。"), color = g.fgMuted)
             content == null -> LoadingFallback(Modifier.height(96.dp))
             content.first.isEmpty() -> Text(tr("空文件"), color = g.fgMuted)
             else -> CodeView(content.second, true, Modifier.fillMaxWidth().heightIn(max = 380.dp), showLineNumbers = false)
@@ -773,20 +776,25 @@ private fun DiagramFilePreview(
         }
     }
     val html = remember(kind, binarySource, dark) { diagramHtmlWrapper(kind, binarySource, dark) }
+    val createWebView = rememberDocumentWebViewFactory()
     AndroidView(
         modifier = modifier.fillMaxSize(),
         factory = { context ->
-            android.webkit.WebView(context).apply {
+            createWebView(context).apply {
                 setBackgroundColor(if (dark) android.graphics.Color.rgb(13, 17, 23) else android.graphics.Color.WHITE)
                 settings.javaScriptEnabled = true
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
                 settings.mediaPlaybackRequiresUserGesture = true
                 webViewClient = com.mobilegh.ui.components.GhWebClient(context, nav)
-                loadDataWithBaseURL("https://$WEB_ASSET_HOST/", html, "text/html", "utf-8", null)
             }
         },
-        update = { it.loadDataWithBaseURL("https://$WEB_ASSET_HOST/", html, "text/html", "utf-8", null) },
+        update = { view ->
+            if (view.tag != html) {
+                view.tag = html
+                view.loadDataWithBaseURL("https://$WEB_ASSET_HOST/", html, "text/html", "utf-8", null)
+            }
+        },
         onRelease = { it.destroy() },
     )
 }
@@ -844,7 +852,7 @@ private fun MediaFilePreview(
     } else if (format == RichFileFormat.Audio && uri != null) {
         InlineAudioPlayer(uri, modifier, onDownload)
     } else {
-        ErrorFallback(if (isPrivate) tr("私有媒体需要下载后播放") else tr("媒体地址不可用"), modifier, onDownload)
+        ErrorFallback(if (isPrivate) tr("请先下载私有媒体文件，再播放") else tr("媒体地址不可用"), modifier, onDownload)
     }
 }
 
@@ -875,17 +883,46 @@ private fun InlineAudioPlayer(src: String, modifier: Modifier, onDownload: (() -
     }
 }
 
+// Only the app-owned outer document can read the selection. srcdoc inherits the parent's
+// origin, but the sandbox never permits scripts, forms, popups or top navigation in the file.
+internal fun sandboxedHtmlFile(source: String): String = """
+    <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+    <style>body{margin:0}iframe{position:fixed;inset:0;width:100%;height:100%;border:0}</style>
+    <iframe sandbox="allow-same-origin" srcdoc="${escapeHtml(source)}"></iframe>
+""".trimIndent()
+
+@android.annotation.SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun SafeHtmlPreview(source: String, modifier: Modifier = Modifier) {
-    androidx.compose.ui.viewinterop.AndroidView(
+    val nav = LocalNav.current
+    val createWebView = rememberDocumentWebViewFactory(sandboxedFile = true)
+    val document = remember(source) { sandboxedHtmlFile(source) }
+    AndroidView(
         modifier = modifier.fillMaxSize(),
-        factory = { context -> android.webkit.WebView(context).apply {
-            settings.javaScriptEnabled = false
-            settings.allowFileAccess = false
-            settings.allowContentAccess = false
-            loadDataWithBaseURL(null, source, "text/html", "utf-8", null)
-        } },
-        update = { it.loadDataWithBaseURL(null, source, "text/html", "utf-8", null) },
+        factory = { context ->
+            createWebView(context).apply {
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.javaScriptEnabled = true
+                webViewClient = object : android.webkit.WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: android.webkit.WebView, request: android.webkit.WebResourceRequest): Boolean {
+                        val url = request.url
+                        if (!request.isForMainFrame && url.toString() == "about:srcdoc") return false
+                        if (request.hasGesture() && url.scheme in listOf("https", "http")) {
+                            openHtmlLink(context, nav, url.toString())
+                        }
+                        return true
+                    }
+                }
+            }
+        },
+        update = { view ->
+            if (view.tag != document) {
+                view.tag = document
+                view.loadDataWithBaseURL(null, document, "text/html", "utf-8", null)
+            }
+        },
         onRelease = { it.destroy() },
     )
 }

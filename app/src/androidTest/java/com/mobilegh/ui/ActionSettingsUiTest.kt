@@ -159,8 +159,8 @@ class ActionSettingsUiTest {
         val nav = showSettings()
         try {
             awaitLoader(nav, "actions-settings-repo")
-            compose.onNodeWithText("需要仓库管理员权限，且仓库不能处于归档状态。").assertIsDisplayed()
-            compose.onNodeWithText("编辑 Actions").assertIsNotDisplayed()
+            compose.onNodeWithText("只有仓库管理员能修改 Actions 设置。仓库归档后无法修改。").assertIsDisplayed()
+            compose.onNodeWithText("修改 Actions 权限").assertIsNotDisplayed()
             assertTrue(server.requests.none { it.contains("/actions/permissions") })
         } finally {
             compose.runOnUiThread { nav.dispose() }
@@ -178,8 +178,8 @@ class ActionSettingsUiTest {
         val nav = showSettings()
         try {
             awaitLoader(nav, "actions-settings-repo")
-            compose.onNodeWithText("需要仓库管理员权限，且仓库不能处于归档状态。").assertIsDisplayed()
-            compose.onNodeWithText("编辑 Actions").assertIsNotDisplayed()
+            compose.onNodeWithText("只有仓库管理员能修改 Actions 设置。仓库归档后无法修改。").assertIsDisplayed()
+            compose.onNodeWithText("修改 Actions 权限").assertIsNotDisplayed()
             assertTrue(server.requests.none { it.contains("/actions/permissions") })
         } finally {
             compose.runOnUiThread { nav.dispose() }
@@ -193,13 +193,13 @@ class ActionSettingsUiTest {
             awaitLoader(nav, "actions-settings-repo")
             awaitLoader(nav, "actions-retention")
             awaitLoader(nav, "actions-workflow")
-            val serverError = tr("GitHub 服务器内部异常 (500)，请稍后重试")
+            val serverError = tr("GitHub 服务器出错（500），请稍后再试")
             awaitText(serverError)
             compose.onNodeWithText("Actions 设置").assertIsDisplayed()
             compose.onNodeWithText("通用权限").assertIsDisplayed()
             compose.onNodeWithText("90", substring = true).performScrollTo().assertIsDisplayed()
             compose.onNodeWithText(serverError).performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText("读取", substring = true).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("只读（受限）").performScrollTo().assertIsDisplayed()
         } finally {
             compose.runOnUiThread { nav.dispose() }
         }
@@ -214,7 +214,7 @@ class ActionSettingsUiTest {
         val nav = showSettings()
         try {
             compose.onNodeWithText("Actions 设置").assertIsDisplayed()
-            compose.onNodeWithText("编辑 Actions").assertDoesNotExist()
+            compose.onNodeWithText("修改 Actions 权限").assertDoesNotExist()
             release.countDown()
             compose.waitUntil(timeoutMillis = 5_000) {
                 (nav.top.bag["actions-retention"] as? Loader<*>)?.data != null
@@ -260,16 +260,16 @@ class ActionSettingsUiTest {
             val entry = nav.top
             awaitLoader(nav, "actions-workflow")
             awaitLoader(nav, "actions-private-forks")
-            compose.onNodeWithText("编辑 Workflow").performScrollTo()
-            val position = compose.onNodeWithText("编辑 Workflow").fetchSemanticsNode().boundsInRoot
+            compose.onNodeWithText("修改工作流权限").performScrollTo()
+            val position = compose.onNodeWithText("修改工作流权限").fetchSemanticsNode().boundsInRoot
             compose.onNodeWithText("通用权限").performClick()
             compose.onNodeWithText("Secrets").performClick()
-            awaitText("暂无 Secrets")
-            compose.onNodeWithText("组织 Secrets").assertDoesNotExist()
+            awaitText("暂无仓库机密")
+            compose.onNodeWithText("组织机密").assertDoesNotExist()
             compose.onNodeWithText("Secrets").performClick()
             compose.onNodeWithText("通用权限").performClick()
             assertEquals(entry, nav.top)
-            assertEquals(position, compose.onNodeWithText("编辑 Workflow").fetchSemanticsNode().boundsInRoot)
+            assertEquals(position, compose.onNodeWithText("修改工作流权限").fetchSemanticsNode().boundsInRoot)
             assertTrue(server.requests.none {
                 it.contains("/selected-actions") || it.contains("fork-pr-contributor-approval") || it.contains("organization-secrets")
             })
@@ -291,7 +291,7 @@ class ActionSettingsUiTest {
             assertTrue(server.requests.none { it.contains("fork-pr-workflows-private-repos") })
 
             compose.onNodeWithText("编辑允许范围").performScrollTo().performClick()
-            compose.onNodeWithText("允许 Verified 创建者的 Actions").performClick()
+            compose.onNodeWithText("允许已验证的创建者发布的 Actions").performClick()
             compose.onAllNodes(hasSetTextAction()).onLast().performTextReplacement("octo/*\nactions/checkout@*")
             compose.onNodeWithText("保存").performClick()
             compose.waitUntil(timeoutMillis = 5_000) {
@@ -321,7 +321,7 @@ class ActionSettingsUiTest {
             compose.onNodeWithText("none").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("octo/*").assertIsNotDisplayed()
 
-            compose.onNodeWithText("编辑访问").performScrollTo().performClick()
+            compose.onNodeWithText("修改工作流访问权限").performScrollTo().performClick()
             compose.onAllNodesWithText("none").onLast().performClick()
             compose.onNodeWithText("organization").assertDoesNotExist()
             compose.onNodeWithText("user").performClick()
@@ -333,8 +333,8 @@ class ActionSettingsUiTest {
                 it.startsWith("PUT /repos/octo/hello/actions/permissions/access ")
             }.contains("\"access_level\":\"user\""))
 
-            compose.onNodeWithText("编辑私有 Fork").performScrollTo().performClick()
-            compose.onNodeWithText("向 Fork Workflow 发送写入令牌").performClick()
+            compose.onNodeWithText("修改私有仓库的 Fork 工作流设置").performScrollTo().performClick()
+            compose.onNodeWithText("向 Fork 的工作流发送有写入权限的令牌").performClick()
             compose.onNodeWithText("保存").performClick()
             compose.waitUntil(timeoutMillis = 5_000) {
                 server.requestBodies.any {
@@ -357,8 +357,8 @@ class ActionSettingsUiTest {
         try {
             awaitLoader(nav, "actions-permissions")
             awaitLoader(nav, "actions-fork-approval")
-            compose.onNodeWithText("编辑 Actions").performScrollTo().performClick()
-            compose.onNodeWithText("要求 SHA 固定").performClick()
+            compose.onNodeWithText("修改 Actions 权限").performScrollTo().performClick()
+            compose.onNodeWithText("要求将 Actions 固定到完整的提交 SHA").performClick()
             compose.onNodeWithText("保存").performClick()
             compose.waitUntil(timeoutMillis = 5_000) {
                 server.requestBodies.any {
@@ -367,7 +367,7 @@ class ActionSettingsUiTest {
                 }
             }
 
-            compose.onNodeWithText("编辑 Fork 审批").performScrollTo().performClick()
+            compose.onNodeWithText("修改 Fork PR 审批要求").performScrollTo().performClick()
             compose.onAllNodesWithText("first_time_contributors").onLast().performClick()
             compose.onNodeWithText("all_external_contributors").performClick()
             compose.onNodeWithText("保存").performClick()
@@ -389,7 +389,7 @@ class ActionSettingsUiTest {
         val nav = showSettings()
         try {
             awaitLoader(nav, "actions-retention")
-            compose.onNodeWithText("编辑保留").performScrollTo().performClick()
+            compose.onNodeWithText("修改保留时间").performScrollTo().performClick()
             compose.onAllNodes(hasSetTextAction()).onLast().performTextReplacement("401")
             compose.onNodeWithText("保存").performClick()
             compose.onNodeWithText("不能超过 400 天", substring = true).assertIsDisplayed()
@@ -433,7 +433,7 @@ class ActionSettingsUiTest {
         val nav = showSettings()
         try {
             awaitLoader(nav, "actions-workflow")
-            compose.onNodeWithText("编辑 Workflow").performScrollTo().performClick()
+            compose.onNodeWithText("修改工作流权限").performScrollTo().performClick()
             compose.onNodeWithText("read").performClick()
             compose.onNodeWithText("write").performClick()
             compose.onNodeWithText("保存").performClick()

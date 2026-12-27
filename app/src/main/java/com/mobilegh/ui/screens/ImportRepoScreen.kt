@@ -123,7 +123,7 @@ fun ImportRepoScreen(
                 beginImport(allowInsecure = true)
             },
         ) {
-            Text(tr("HTTP 会以明文传输 Git 内容和凭据。确定继续吗？"), color = Gh.c.fg, fontSize = 14.sp)
+            Text(tr("使用 HTTP 时，Git 内容和登录凭据都会以明文传输。仍要继续导入吗？"), color = Gh.c.fg, fontSize = 14.sp)
         }
     }
 
@@ -144,7 +144,7 @@ fun ImportRepoScreen(
     Page(tr("导入仓库")) { pad ->
         Column(Modifier.padding(pad).verticalScrollWithBar().padding(vertical = 12.dp)) {
             Text(
-                tr("仅迁移 Git 提交历史、分支和标签；不迁移 Issues、Pull Requests、Releases、Wiki、LFS 对象、仓库设置或 Submodule 内容。"),
+                tr("只导入 Git 提交历史、分支和标签。\n不会导入 Issues、Pull Requests、Releases、Wiki、LFS 对象、仓库设置或子模块内容。"),
                 Modifier.padding(horizontal = 16.dp),
                 fontSize = 12.sp,
                 color = Gh.c.fgMuted,
@@ -153,7 +153,7 @@ fun ImportRepoScreen(
             GhField(
                 url,
                 { url = it },
-                tr("源 Git URL"),
+                tr("源仓库地址（Git URL）"),
                 Modifier.padding(horizontal = 16.dp),
                 labelAbove = true,
                 placeholder = "https://github.com/owner/repo.git",
@@ -162,7 +162,7 @@ fun ImportRepoScreen(
             GhField(
                 username,
                 { username = it },
-                tr("源用户名"),
+                tr("源仓库用户名"),
                 Modifier.padding(horizontal = 16.dp),
                 labelAbove = true,
             )
@@ -170,12 +170,12 @@ fun ImportRepoScreen(
             GhField(
                 password,
                 { password = it },
-                tr("源密码或访问令牌"),
+                tr("源仓库密码或访问令牌"),
                 Modifier.padding(horizontal = 16.dp),
                 labelAbove = true,
                 visualTransformation = PasswordVisualTransformation(),
             )
-            SwitchRow(tr("私有源仓库"), checked = privateSource) { privateSource = it }
+            SwitchRow(tr("源仓库是私有仓库"), checked = privateSource) { privateSource = it }
             Spacer(Modifier.height(4.dp))
             GhButton(
                 tr("开始导入"),
@@ -236,7 +236,7 @@ private fun ImportTaskRow(
         task.message?.let { Text(it, color = Gh.c.fgMuted, fontSize = 12.sp) }
         val retryable = !active && task.phase != ImportPhase.Completed
         if (task.sourceRequiresCredentials && retryable) {
-            Text(tr("需要重新输入源仓库凭据"), color = Gh.c.fgMuted, fontSize = 12.sp)
+            Text(tr("请在上方重新填写源仓库的登录信息"), color = Gh.c.fgMuted, fontSize = 12.sp)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             when {
@@ -254,8 +254,8 @@ private fun ImportTaskRow(
 }
 
 private fun phaseLabel(phase: ImportPhase): String = when (phase) {
-    ImportPhase.Creating -> tr("创建目标仓库")
-    ImportPhase.CreationUnknown -> tr("目标仓库创建状态未知")
+    ImportPhase.Creating -> tr("正在创建目标仓库")
+    ImportPhase.CreationUnknown -> tr("暂时无法确认目标仓库是否已创建")
     ImportPhase.Cloning -> tr("正在克隆源仓库")
     ImportPhase.Pushing -> tr("正在推送到目标仓库")
     ImportPhase.UpdatingDefaultBranch -> tr("正在更新默认分支")

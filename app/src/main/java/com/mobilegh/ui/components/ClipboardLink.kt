@@ -112,7 +112,7 @@ fun ClipboardLinkHost(nav: Navigator, modifier: Modifier = Modifier) {
     LaunchedEffect(pending) {
         val link = pending ?: return@LaunchedEffect
         val result = host.showSnackbar(
-            message = trf("剪贴板有 {0}，可快速打开", link.targetLabel),
+            message = trf("剪贴板中有 {0}", link.targetLabel),
             actionLabel = tr("打开"),
             withDismissAction = true,
             duration = SnackbarDuration.Long,

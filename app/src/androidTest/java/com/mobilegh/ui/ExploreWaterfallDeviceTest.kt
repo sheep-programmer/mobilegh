@@ -71,8 +71,8 @@ class ExploreWaterfallDeviceTest {
     private var oldWaterfall: Boolean? = null
     private val oldTranslation = Session.translateDocuments
     private val grid get() = compose.onNodeWithTag("explore-waterfall")
-    private val toGrid get() = compose.onNodeWithContentDescription("切换到瀑布流")
-    private val toList get() = compose.onNodeWithContentDescription("切换到列表视图")
+    private val toGrid get() = compose.onNodeWithContentDescription("切换到瀑布流视图")
+    private val toList get() = compose.onNodeWithContentDescription("切换到列表")
 
     @Before fun setUp() = compose.runOnUiThread {
         nav.tab = Tab.Explore
@@ -159,9 +159,9 @@ class ExploreWaterfallDeviceTest {
                     assertEquals(Screen.Repo("fixture", "paper-912"), nav.top.screen)
                     nav.pop()
                 }
-                compose.onNodeWithText("动态").performClick()
+                compose.onNodeWithText("关注动态").performClick()
                 toList.assertDoesNotExist()
-                compose.onNodeWithText("活动").performClick()
+                compose.onNodeWithText("发现项目").performClick()
                 grid.assertIsDisplayed()
                 toList.performClick()
                 compose.onNodeWithText("热门仓库").assertIsDisplayed()
@@ -194,6 +194,8 @@ class ExploreWaterfallDeviceTest {
             server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
             mount("http://127.0.0.1:${server.port}")
             compose.waitUntil(15_000) { compose.onAllNodesWithText("项目说明", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            compose.waitForIdle()
+            assertEquals(1, requests.count { it.startsWith("/search/repositories?") })
             grid.performScrollToIndex(29)
             compose.waitUntil(15_000) { compose.onNodeWithText("paper-31").isDisplayed() }
             compose.onNodeWithText("安卓").performClick()

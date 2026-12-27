@@ -63,7 +63,7 @@ fun DeveloperKeysScreen() {
     }
     if (categories.isEmpty()) {
         Page(tr("SSH 与 GPG 密钥")) { pad ->
-            Text(tr("当前授权没有读取开发者密钥所需的权限。"), Modifier.padding(pad).padding(16.dp), color = g.fgMuted)
+            Text(tr("当前授权无法查看 SSH 和 GPG 密钥。"), Modifier.padding(pad).padding(16.dp), color = g.fgMuted)
         }
         return
     }
@@ -128,7 +128,7 @@ fun DeveloperKeysScreen() {
                 GhField(title, { title = it }, tr("标题"), enabled = !busy)
                 GhField(publicKey, { publicKey = it }, tr("公钥"), Modifier.heightIn(max = 220.dp),
                     singleLine = false, minLines = 4, enabled = !busy)
-                if (publicKey.isNotBlank() && !valid) Text(tr("请粘贴完整的公钥，不能使用私钥。"), color = g.danger)
+                if (publicKey.isNotBlank() && !valid) Text(tr("请粘贴完整的公钥。不要粘贴私钥。"), color = g.danger)
                 failure?.let { InlineError(it) }
             }
         }
@@ -147,7 +147,7 @@ fun DeveloperKeysScreen() {
                 }
             }) {
             Column {
-                Text(trf("从账户移除「{0}」？", key.label), color = g.fg)
+                Text(trf("从账号中删除公钥「{0}」？", key.label), color = g.fg)
                 failure?.let { InlineError(it) }
             }
         }
@@ -171,7 +171,7 @@ fun SubscriptionDialog(owner: String, name: String, onDismiss: () -> Unit, onSav
                 try {
                     check(Session.login == account.first && Session.generation == account.second && Session.token != null) { tr("账号已切换，请重新打开订阅设置") }
                     SubscriptionSettings.set(owner, name, target)
-                    check(Session.login == account.first && Session.generation == account.second) { tr("账号已切换，旧账号的订阅结果不再更新当前页面") }
+                    check(Session.login == account.first && Session.generation == account.second) { tr("账号已切换。请切回原账号查看订阅结果。") }
                     onSaved(target)
                     onDismiss()
                 } catch (e: CancellationException) { throw e }
@@ -227,7 +227,7 @@ fun EditProfileScreen() {
         dirty = false
         nav.pop()
     }) {
-        Text(tr("离开后，未保存的资料修改会丢失。"), color = Gh.c.fg)
+        Text(tr("离开后，未保存的个人资料更改会丢失。"), color = Gh.c.fg)
     }
 }
 
@@ -241,7 +241,7 @@ fun ProfileEditorForm(fields: ProfileFields, onChange: (ProfileFields) -> Unit, 
         fun change(next: ProfileFields) { if (!saving) onChange(next) }
         GhField(fields.name, { change(fields.copy(name = it)) }, tr("显示名称"))
         Column {
-            GhField(fields.bio, { change(fields.copy(bio = it)) }, tr("个人简介（最多 160 字符）"), singleLine = false, minLines = 3)
+            GhField(fields.bio, { change(fields.copy(bio = it)) }, tr("个人简介（最多 160 个字符）"), singleLine = false, minLines = 3)
             // 超限时写明是哪个字段、超了多少，保存按钮同时禁用，不再等服务端报内部错误
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp), horizontalArrangement = Arrangement.End) {
                 Text("${fields.bio.length}/$BIO_MAX", fontSize = 12.sp, color = if (bioOver > 0) Gh.c.danger else Gh.c.fgMuted)
@@ -321,7 +321,7 @@ fun EditOrgScreen(login: String) {
                         throw e
                     } catch (_: WebSessionMissing) {
                         GitHubWebLogin.request(
-                            customTitle = tr("登录 GitHub 网页会话以更换头像"),
+                            customTitle = tr("登录 GitHub 网页版以更换组织头像"),
                             urlToOpen = "https://github.com/login",
                         ) { uploadSelectedUri(uri) }
                     } catch (e: Exception) {
@@ -364,7 +364,7 @@ fun EditOrgScreen(login: String) {
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(tr("组织头像"), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
-                        Text(tr("选择新图片直接上传为组织头像"), fontSize = 12.sp, color = g.fgMuted)
+                        Text(tr("选好图片后会立即上传到 GitHub 并更换组织头像。"), fontSize = 12.sp, color = g.fgMuted)
                     }
                     GhButton(
                         if (avatarUploading) tr("上传中…") else tr("更换头像"),
@@ -375,7 +375,7 @@ fun EditOrgScreen(login: String) {
                 fun change(next: OrgFields) { if (!saving) fields = next }
                 GhField(fields.name, { change(fields.copy(name = it)) }, tr("组织显示名称"))
                 Column {
-                    GhField(fields.description, { change(fields.copy(description = it)) }, tr("组织简介（最多 160 字符）"), singleLine = false, minLines = 3)
+                    GhField(fields.description, { change(fields.copy(description = it)) }, tr("组织简介（最多 160 个字符）"), singleLine = false, minLines = 3)
                     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp), horizontalArrangement = Arrangement.End) {
                         Text("${fields.description.length}/$BIO_MAX", fontSize = 12.sp, color = if (descOver > 0) g.danger else g.fgMuted)
                     }
@@ -421,6 +421,6 @@ fun EditOrgScreen(login: String) {
         dirty = false
         nav.pop()
     }) {
-        Text(tr("离开后，未保存的组织信息修改会丢失。"), color = Gh.c.fg)
+        Text(tr("离开后，未保存的组织资料更改会丢失。"), color = Gh.c.fg)
     }
 }

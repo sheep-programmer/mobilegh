@@ -25,7 +25,7 @@ internal fun applySuggestionPatch(
         else -> ""
     }
     if (expected != null && RepoWrite.toEditor(original.removeSuffix(ending)).split('\n') != expected) {
-        throw ApiException(409, tr("代码已变化，请刷新文件变更后重试"))
+        throw ApiException(409, tr("代码已变更，请刷新文件差异后重试"))
     }
     val crlf = ending == "\r\n" || (ending.isEmpty() && RepoWrite.usesCrlf(text))
     val replacement = if (suggestion.isEmpty()) "" else RepoWrite.fromEditor(RepoWrite.toEditor(suggestion), crlf) + ending
@@ -44,10 +44,10 @@ internal suspend fun SuggestionCommit.commit(baseOwner: String, baseRepo: String
     val target = current.repo
     if (pull.state != "open" || pull.merged || current.sha != head || current.ref != branch ||
         target?.owner?.login != owner || target.name != repo) {
-        throw ApiException(409, tr("PR 已更新，请刷新文件变更"))
+        throw ApiException(409, tr("PR 已更新，请刷新文件差异"))
     }
     val file = GitHub.fileContent(owner, repo, path, branch, true)
-    if (file.sha != blob || file.type != "file") throw ApiException(409, tr("代码已变化，请刷新文件变更后重试"))
+    if (file.sha != blob || file.type != "file") throw ApiException(409, tr("代码已变更，请刷新文件差异后重试"))
     val text = file.content?.takeIf { file.encoding == "base64" }?.let(RepoWrite::decode)
         ?: throw ApiException(422, tr("无法读取该文件的文本内容"))
     val patch = applySuggestionPatch(text, range.first, range.last, replacement, original)

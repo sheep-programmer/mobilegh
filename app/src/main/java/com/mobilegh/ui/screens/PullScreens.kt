@@ -113,6 +113,7 @@ import com.mobilegh.ui.components.MoreMenu
 import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.Pill
 import com.mobilegh.ui.components.SectionActionChip
+import com.mobilegh.ui.components.Segmented
 import com.mobilegh.ui.components.copy
 import com.mobilegh.ui.components.fmtDuration
 import com.mobilegh.ui.components.parsePatch
@@ -261,7 +262,7 @@ private fun ReviewThreadCard(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    trf("{0} 的{1}评论", thread.root.user?.login ?: "ghost", if (thread.size > 1) trf("{0} 条", thread.size) else "") +
+                    trf("{0} 发起的讨论，共 {1} 条评论", thread.root.user?.login ?: "ghost", thread.size) +
                         if (thread.resolved) tr("（已解决）") else if (thread.outdated) tr("（已过时）") else "",
                     Modifier.weight(1f), fontSize = 12.sp, color = g.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
@@ -463,7 +464,7 @@ private fun CommentComposer(
                 target.replyTo != null -> GitHub.replyReviewComment(owner, name, number, target.replyTo.id, text)
                 else -> {
                     val sha = commitId
-                    if (sha.isNullOrBlank()) throw ApiException(400, tr("PR 信息尚未加载完成，请稍后重试"))
+                    if (sha.isNullOrBlank()) throw ApiException(400, tr("PR 还没加载完，请稍后重试"))
                     if (directComment) {
                         GitHub.addSinglePullComment(owner, name, number, sha, target.path, text, line, target.side,
                             target.startLine, target.startLine?.let { target.side })
@@ -477,6 +478,13 @@ private fun CommentComposer(
             // 服务器确认后才清除草稿
             if (!isEdit) draft.submitted(submitted)
             sending = false
+            ctx.toast(
+                when {
+                    isEdit -> tr("已保存")
+                    target.replyTo != null || directComment -> tr("评论已发表")
+                    else -> tr("已加入审查，提交后其他人才能看到")
+                },
+            )
             onDone()
         }
     }
@@ -489,23 +497,35 @@ private fun CommentComposer(
         when {
             target.edit != null -> tr("编辑评论")
             target.replyTo != null -> tr("回复评论")
-            line == null -> tr("评论文件")
+            line == null -> tr("评论整个文件")
             target.startLine != null -> trf("评论 L{0}–L{1}", target.startLine, line)
-            target.side == "LEFT" -> trf("评论删除的第 {0} 行", line)
+            target.side == "LEFT" -> trf("评论已删除的第 {0} 行", line)
             else -> trf("评论第 {0} 行", line)
         },
         { requestDismiss() },
-        confirm = if (sending) tr("发送中…") else if (directComment) tr("直接评论") else tr("加入审查"),
+        confirm = when {
+            sending -> tr("发送中…")
+            isEdit -> tr("保存")
+            target.replyTo != null -> tr("回复")
+            directComment -> tr("发表评论")
+            else -> tr("加入审查")
+        },
         confirmEnabled = body.text.isNotBlank() && !sending,
         onConfirm = { submit() },
     ) {
         Column(Modifier.heightIn(max = 480.dp).verticalScrollWithBar()) {
             Text(target.path, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = g.fgMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (!isEdit && target.replyTo == null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SectionActionChip(if (!directComment) tr("加入审查") else tr("加入审查")) { directComment = false }
-                    SectionActionChip(if (directComment) tr("直接评论") else tr("直接评论")) { directComment = true }
-                }
+                Spacer(Modifier.height(8.dp))
+                Segmented(
+                    listOf(tr("加入审查"), tr("立即发表")), if (directComment) 1 else 0,
+                    Modifier.fillMaxWidth(), enabled = !sending,
+                ) { directComment = it == 1 }
+                Text(
+                    if (directComment) tr("发表后，能查看此 PR 的人就能看到评论。")
+                    else tr("提交审查后，其他人才能看到这条评论。"),
+                    Modifier.padding(top = 4.dp), fontSize = 12.sp, color = g.fgMuted,
+                )
             }
             if (!isEdit && target.replyTo == null && line != null && target.startLine == null && body.text.isBlank()) {
                 SectionActionChip(tr("选择多行"), onClick = onRange)
@@ -533,7 +553,7 @@ private fun CommentComposer(
                             androidx.compose.ui.text.TextRange(Int.MAX_VALUE),
                         )
                     }
-                    Text(tr("可让作者一键采纳建议"), fontSize = 11.sp, color = g.fgMuted)
+                    Text(tr("作者可以直接应用这段代码"), fontSize = 11.sp, color = g.fgMuted)
                 }
             }
         }
@@ -545,7 +565,7 @@ private fun CommentComposer(
 fun PendingReviewLine(commentCount: Int, onDiscard: () -> Unit) {
     val g = Gh.c
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(trf("你有 {0} 条待提交的行内评论", commentCount), fontSize = 13.sp, color = g.attention)
+        Text(trf("{0} 条行内评论尚未提交", commentCount), Modifier.weight(1f), fontSize = 13.sp, color = g.attention)
         Spacer(Modifier.width(8.dp))
         GhButton(tr("放弃待提交审查"), danger = true, onClick = onDiscard)
     }
@@ -555,7 +575,7 @@ fun PendingReviewLine(commentCount: Int, onDiscard: () -> Unit) {
 @Composable
 fun DiscardPendingReviewDialog(onDismiss: () -> Unit, onConfirm: () -> Unit) {
     GhDialog(tr("放弃待提交审查"), onDismiss, confirm = tr("放弃"), danger = true, onConfirm = onConfirm) {
-        Text(tr("放弃后，尚未提交的行内评论会一并删除，无法恢复。"), color = Gh.c.fg)
+        Text(tr("放弃审查会删除所有未提交的行内评论，无法恢复。"), color = Gh.c.fg)
     }
 }
 
@@ -659,7 +679,7 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            review.error = error.message ?: tr("无法刷新 GitHub 已阅进度")
+            review.error = error.message ?: tr("暂时无法从 GitHub 更新已阅进度")
         } finally {
             pagingProgress = false
         }
@@ -854,7 +874,7 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
     Page(tr("文件变更"), subtitle = "$owner/$name #$number", translationInMenu = true, actions = {
         OcButton(R.drawable.oc_search, { filtering = !filtering; if (!filtering) filter = "" }, description = tr("筛选变更文件"))
         TranslationMoreMenu(buildList {
-            add(MenuAction(tr("刷新文件与已阅进度")) { refreshChanges() })
+            add(MenuAction(tr("刷新文件和已阅进度")) { refreshChanges() })
             if (displayedFiles.orEmpty().any { it.file.sha != null && viewed[it.file.filename] == it.file.sha }) {
                 add(MenuAction(tr("折叠已阅")) {
                     displayedFiles.orEmpty().filter { it.file.sha != null && viewed[it.file.filename] == it.file.sha }
@@ -868,7 +888,7 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                 trailing = { Text("${unresolvedFiles.size}/${displayedFiles.orEmpty().size}", color = g.fgMuted, fontSize = 12.sp) })
             rangeStart?.let { start ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(trf("从 L{0} 开始，点按同侧的结束行", start.line), Modifier.weight(1f), color = g.accent, fontSize = 13.sp)
+                    Text(trf("已选 L{0}，请点同一侧的结束行", start.line), Modifier.weight(1f), color = g.accent, fontSize = 13.sp)
                     SectionActionChip(tr("取消")) { rangeStart = null }
                 }
             }
@@ -889,7 +909,7 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                     item(key = "files-summary", contentType = "summary") {
                         Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                             if (total > PULL_FILE_LIMIT) Text(
-                                trf("此 PR 共变更 {0} 个文件，GitHub API 最多返回前 {1} 个文件。", total, PULL_FILE_LIMIT),
+                                trf("这个 PR 改动了 {0} 个文件。GitHub 最多只提供前 {1} 个。", total, PULL_FILE_LIMIT),
                                 fontSize = 13.sp, color = g.attention,
                             )
                             if (total > list.size) Text(trf("已加载 {0}/{1} 个文件", list.size, total), fontSize = 12.sp, color = g.fgMuted)
@@ -962,16 +982,16 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                             }
                             if (comments.items.isNotEmpty()) {
                                 Spacer(Modifier.height(6.dp))
-                                Text(trf("共 {0} 个讨论，点按代码行可发表评论", threads.size), fontSize = 12.sp, color = g.fgMuted)
+                                Text(trf("共 {0} 个讨论。点按代码行可评论。", threads.size), fontSize = 12.sp, color = g.fgMuted)
                             } else {
                                 Spacer(Modifier.height(6.dp))
-                                Text(tr("点按代码行可发表行内评论"), fontSize = 12.sp, color = g.fgMuted)
+                                Text(tr("点按代码行即可评论"), fontSize = 12.sp, color = g.fgMuted)
                             }
                             if (discussionSummary.unresolvedCount > 0 || discussionSummary.unknownCount > 0) {
                                 Spacer(Modifier.height(8.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        trf("{0} 个未解决讨论", discussionSummary.unresolvedCount),
+                                        trf("{0} 个讨论未解决", discussionSummary.unresolvedCount),
                                         fontSize = 13.sp, color = if (discussionSummary.unresolvedCount > 0) g.attention else g.fgMuted,
                                         fontWeight = FontWeight.Medium,
                                     )
@@ -999,24 +1019,24 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                                 if (batchTargets.isNotEmpty()) {
                                     Spacer(Modifier.height(4.dp))
                                     GhButton(
-                                        tr("批量标记已解决"),
+                                        tr("批量解决讨论"),
                                         primary = true,
                                         enabled = !batchRunning,
                                         modifier = Modifier.fillMaxWidth(),
                                     ) { batchDialog = true }
                                 }
                             }
-                            if (stale) Text(tr("部分文件在查看后又有改动，已重新计为未查看"), fontSize = 12.sp, color = g.attention)
+                            if (stale) Text(tr("有些文件在你查看后又有改动，已重新标为未查看"), fontSize = 12.sp, color = g.attention)
                             when {
                                 review.loading || updating -> Text(tr("正在同步已阅进度…"), fontSize = 12.sp, color = g.fgMuted)
                                 review.error != null -> InlineError(
-                                    if (cloud == null) tr("无法同步已阅进度，暂仅记录在本机") else tr("无法刷新 GitHub 已阅进度"),
+                                    if (cloud == null) tr("已阅进度暂时无法同步，只保存在本机") else tr("暂时无法从 GitHub 更新已阅进度"),
                                     retry = ::refreshReview,
                                 )
                                 cloud == null -> InlineError(tr("PR 已更新，请刷新文件变更"), retry = ::refreshReview)
                             }
                             ThreadNextPage(comments, tr("加载更多行内评论"))
-                            ThreadNextPage(states, tr("加载更多审查讨论状态"))
+                            ThreadNextPage(states, tr("加载更多讨论的解决状态"))
                             pending.data?.let { p ->
                                 Spacer(Modifier.height(6.dp))
                                 PendingReviewLine(p.commentCount) { discardingPending = true }
@@ -1105,13 +1125,6 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
     target?.let { t ->
         CommentComposer(owner, name, number, selectedCommitSha ?: headSha, t, { rangeStart = t; target = null }, { target = null }) {
             target = null
-            ctx.toast(
-                when {
-                    t.edit != null -> tr("已保存")
-                    t.replyTo != null -> tr("评论已发表")
-                    else -> tr("已加入待提交审查")
-                },
-            )
             reloadComments()
             pending.load(true)
         }
@@ -1164,13 +1177,13 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
         val skipped = batchOutcomes.values.count { it is PullReviewResolveOutcome.Skipped }
         val finished = !batchRunning && batchOutcomes.isNotEmpty()
         GhDialog(
-            tr("批量标记为已解决"),
+            tr("批量解决讨论"),
             onDismiss = { if (!batchRunning) batchDialog = false },
             confirm = when {
                 batchRunning && !batchStopRequested -> tr("停止")
                 batchRunning -> tr("正在停止…")
                 finished -> tr("关闭")
-                else -> tr("开始处理")
+                else -> tr("标记为已解决")
             },
             confirmEnabled = !batchStopRequested,
             dismissEnabled = !batchRunning,
@@ -1181,10 +1194,10 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
             },
         ) {
             if (!batchRunning && !finished) {
-                Text(trf("将按顺序处理最多 {0} 个讨论。每个讨论都会单独调用 GitHub 的解决接口。", batchTargets.size), fontSize = 13.sp, color = g.fg)
+                Text(trf("将依次在 GitHub 上把下列最多 {0} 个讨论标为已解决。中途停止不会撤销已完成的更改。", batchTargets.size), fontSize = 13.sp, color = g.fg)
                 if (discussionSummary.unknownCount > 0) {
                     Spacer(Modifier.height(6.dp))
-                    Text(tr("状态未确认的讨论不会加入批量处理。"), fontSize = 12.sp, color = g.fgMuted)
+                    Text(tr("会跳过状态未确认的讨论。"), fontSize = 12.sp, color = g.fgMuted)
                 }
                 Spacer(Modifier.height(8.dp))
                 Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
@@ -1198,14 +1211,14 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                     }
                 }
             } else if (batchRunning) {
-                Text(trf("已完成 {0}，失败 {1}，等待处理 {2}。", completed, failed, batchTargets.size - batchOutcomes.size), fontSize = 13.sp, color = g.fg)
+                Text(trf("已解决 {0} 个，失败 {1} 个，待处理 {2} 个。", completed, failed, batchTargets.size - batchOutcomes.size), fontSize = 13.sp, color = g.fg)
                 Spacer(Modifier.height(8.dp))
                 LinearProgressIndicator(
                     progress = { batchOutcomes.size.toFloat() / batchTargets.size.coerceAtLeast(1) },
                     Modifier.fillMaxWidth(),
                 )
             } else {
-                Text(trf("已解决 {0}，失败 {1}，未处理 {2}。", completed, failed, skipped), fontSize = 13.sp, color = g.fg)
+                Text(trf("已解决 {0} 个，失败 {1} 个，未处理 {2} 个。", completed, failed, skipped), fontSize = 13.sp, color = g.fg)
                 batchOutcomes.entries.filter { it.value is PullReviewResolveOutcome.Failed }.take(5).forEach { (id, outcome) ->
                     val error = (outcome as PullReviewResolveOutcome.Failed).error.message ?: tr("操作失败")
                     Text(trf("{0}：{1}", id, error), fontSize = 12.sp, color = g.danger, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1315,7 +1328,7 @@ private fun LazyListScope.pullFileDiff(
     if (threads.outdated.isNotEmpty()) item(key = "ot:$path") {
         Column(Modifier.padding(vertical = 4.dp)) {
             Text(
-                trf("{0} 个讨论所在的代码已改动", threads.outdated.size),
+                trf("这 {0} 个讨论对应的代码已改动", threads.outdated.size),
                 Modifier.padding(horizontal = 16.dp, vertical = 4.dp), fontSize = 12.sp, color = Gh.c.fgMuted,
             )
             threads.outdated.forEach { thread(it) }
@@ -1377,7 +1390,7 @@ fun PullChecksScreen(owner: String, name: String, number: Int?, sha: String) {
     val revision = pr?.data?.head?.sha?.takeIf { it.isNotBlank() } ?: sha
     if (pr != null && revision.isBlank()) {
         Page(tr("检查"), subtitle = "$owner/$name #$number") { padding ->
-            LoadBox(pr, Modifier.padding(padding).fillMaxSize()) { InlineError(tr("无法读取 PR 的提交版本")) { pr.refresh() } }
+            LoadBox(pr, Modifier.padding(padding).fillMaxSize()) { InlineError(tr("无法读取这个 PR 的最新提交")) { pr.refresh() } }
         }
         return
     }
@@ -1566,7 +1579,7 @@ private fun statusVisual(state: String): Pair<Int, Color> {
 /** 详情链接优先在应用内打开（Actions 运行页），否则交给浏览器 */
 private fun openCheck(ctx: android.content.Context, nav: com.mobilegh.nav.Navigator, url: String?) {
     if (url.isNullOrBlank()) {
-        ctx.toast(tr("该项检查没有提供详情链接"))
+        ctx.toast(tr("这项检查没有详情链接"))
         return
     }
     openHtmlLink(ctx, nav, url)

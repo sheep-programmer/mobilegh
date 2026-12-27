@@ -182,12 +182,7 @@ sealed interface Screen {
     @Serializable data object CuratedLists : Screen
 }
 
-/**
- * 是否为仓库内页面（仓库主页、代码/文件、Issue/PR、提交、Release、Wiki、讨论、洞察与管理等）。
- * - 仓库内页面：顶栏翻译按钮在关闭态单击自动开启翻译并展开控制菜单，已开启态单击展开菜单，长按快捷开关。
- * - 仓库外页面（首页、仓库列表、Star、探索、搜索、通知、设置等）：顶栏翻译按钮用于全局翻译设置，
- *   单击直接进入独立的翻译设置页面（与「设置 → 翻译」同步），长按可快捷开关全局翻译。
- */
+/** 是否为仓库内页面。翻译开关由所有页面共享。 */
 internal fun Screen.isRepoScope(): Boolean = when (this) {
     is Screen.Repo,
     is Screen.Files,

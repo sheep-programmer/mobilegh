@@ -84,24 +84,24 @@ class NotificationFiltersScreenTest {
         val inDialog = hasAnyAncestor(isDialog()) and hasClickAction()
         compose.onNode(inDialog and hasText("Acme")).performClick()
         compose.onNode(inDialog and hasText("完成")).performClick()
-        compose.onNodeWithText("已筛选：显示 2 条（已加载 3 条）").assertIsDisplayed()
+        compose.onNodeWithText("已加载 3 条，筛选后剩 2 条").assertIsDisplayed()
 
         compose.onNodeWithText("原因").performClick()
         val inPopup = hasAnyAncestor(isPopup()) and hasClickAction()
         compose.onNode(inPopup and hasText("手动订阅")).performScrollTo().performClick()
         compose.onNode(inPopup and hasText("完成")).performScrollTo().performClick()
         compose.onNodeWithText("Organization manual thread").assertIsDisplayed()
-        compose.onNodeWithText("已筛选：显示 1 条（已加载 3 条）").assertIsDisplayed()
+        compose.onNodeWithText("已加载 3 条，筛选后剩 1 条").assertIsDisplayed()
 
         compose.onNodeWithText("全部").performClick()
-        compose.onNodeWithText("已加载的通知中没有匹配项").assertIsDisplayed()
+        compose.onNodeWithText("已加载的通知里没有匹配的结果").assertIsDisplayed()
         compose.onNodeWithText("Later matching thread").assertDoesNotExist()
         compose.onNodeWithText("加载更多").performClick()
         compose.waitUntil(5_000) {
             compose.onAllNodesWithText("Later matching thread").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText("Later matching thread").assertIsDisplayed()
-        compose.onNodeWithText("已筛选：显示 1 条（已加载 3 条）").assertIsDisplayed()
+        compose.onNodeWithText("已加载 3 条，筛选后剩 1 条").assertIsDisplayed()
         compose.onNodeWithText("加载更多").assertDoesNotExist()
 
         compose.onNodeWithText("参与的").performScrollTo().performClick()

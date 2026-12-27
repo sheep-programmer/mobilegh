@@ -236,7 +236,7 @@ fun ReposTab() {
     Page(tr("仓库"), back = false, contentWindowInsets = WindowInsets(0), actions = {
         OcButton(R.drawable.oc_repo_push, { nav.push(Screen.ImportRepo) }, description = tr("导入仓库"))
         OcButton(R.drawable.oc_plus, { nav.push(Screen.CreateRepo) })
-        OcButton(R.drawable.oc_shield_lock, { nav.push(Screen.OrgDiagnostics) })
+        OcButton(R.drawable.oc_shield_lock, { nav.push(Screen.OrgDiagnostics) }, description = tr("权限诊断"))
     }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -277,10 +277,11 @@ fun ReposTab() {
                     }
                 }
             } else {
+                RepoPrefetch.Metadata(state, pager)
                 if (scan) RepoFilterStatus(pager)
                 // 关键词筛选时关闭自动翻页：达到上限后只能通过底部“加载更多”继续，不会无限读取
                 PagedList(pager, Modifier.weight(1f), state = state, empty = tr("没有匹配的仓库"), emptyIcon = R.drawable.oc_repo,
-                    emptyAction = if (query.isNotBlank() || hideForks || visibility != 0 || filter != 0) tr("清除筛选") else tr("新建仓库"),
+                    emptyAction = if (query.isNotBlank() || hideForks || visibility != 0 || filter != 0) tr("清除筛选") else tr("创建仓库"),
                     onEmptyAction = {
                         if (query.isNotBlank() || hideForks || visibility != 0 || filter != 0) {
                             query = ""; hideForks = false; visibility = 0; filter = 0
@@ -324,16 +325,16 @@ private fun RepoFilterStatus(pager: Pager<*>) {
     val failure = pager.error
     when {
         pager.fullScanning -> FilterStatusLine(
-            trf("已检索 {0} 个仓库，正在加载更多…", loaded), g.fgMuted, tr("停止"), pager::cancelLoadAll,
+            trf("已筛选 {0} 个仓库，正在加载更多…", loaded), g.fgMuted, tr("停止"), pager::cancelLoadAll,
         )
         failure != null && loaded > 0 -> FilterStatusLine(
-            trf("已检索 {0} 个仓库，加载中断：{1}", loaded, failure), g.attention, tr("重试"), pager::retry,
+            trf("已筛选 {0} 个仓库，加载中断。{1}", loaded, failure), g.attention, tr("重试"), pager::retry,
         )
         pager.truncated -> FilterStatusLine(
             trf("仅筛选前 {0} 个仓库，结果可能不完整", REPO_FILTER_LOAD_LIMIT), g.attention, null, {},
         )
         loaded > 0 && !pager.loading && !pager.end && failure == null -> FilterStatusLine(
-            trf("已检索 {0} 个仓库，已停止", loaded), g.fgMuted, tr("继续加载"), { pager.loadChunked(REPO_FILTER_LOAD_LIMIT) },
+            trf("已停止加载，已筛选 {0} 个仓库", loaded), g.fgMuted, tr("继续加载"), { pager.loadChunked(REPO_FILTER_LOAD_LIMIT) },
         )
     }
 }
@@ -359,16 +360,19 @@ private fun OrganizationReposPanel(
     val login = Session.login ?: return
     val apiSort = if (sortOption.localOnly) "pushed" else sortOption.apiSort
     val orgKey = remember(orgs) { orgs.joinToString(",") }
-    val repos = rememberBrowseLoader("org-repos:$orgKey:$apiSort", RepoWrite.REPOS) { GitHub.organizationRepos(orgs, apiSort, it) }
-    val events = rememberBrowseLoader("org-events:$orgKey", "events") { GitHub.organizationEvents(login, orgs, it) }
-    com.mobilegh.nav.OnRepoChanged(com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.REPOS) {
-        repos.refreshSilently()
+    // 两条路径都可能逐个访问组织。只启动实际打开的页签，返回时复用已加载的数据。
+    val repos = rememberBrowseLoader("org-repos:$orgKey:$apiSort", RepoWrite.REPOS, deferred = tab != 0) {
+        GitHub.organizationRepos(orgs, apiSort, it)
     }
-    LaunchedEffect(repos, tab, nav.reselect) {
-        if (nav.tab == Tab.Repos && nav.top === nav.root) {
-            val visible = if (tab == 0) repos else events
-            if (visible.data != null && !visible.silentRefreshing && !visible.loading) visible.refreshSilently()
-        }
+    val events = rememberBrowseLoader("org-events:$orgKey", "events", deferred = tab != 1) {
+        GitHub.organizationEvents(login, orgs, it)
+    }
+    val visible = if (tab == 0) repos else events
+    LaunchedEffect(visible) { visible.startIfNeeded() }
+    com.mobilegh.nav.OnRepoChanged(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.REPOS, canRefresh = {
+        tab == 0 && !repos.loading && !repos.silentRefreshing
+    }) {
+        repos.refreshSilently()
     }
     var category by rememberSaveable { mutableStateOf(EventCat.All) }
     val filtered = remember(repos.data, visibility, hideForks, query, sortOption, descending) {
@@ -384,21 +388,23 @@ private fun OrganizationReposPanel(
     val listState = rememberEntryLazyListState(
         if (tab == 0) "org-repos:$login:$orgKey" else "org-events:$login:$orgKey:${category.name}",
     )
-    com.mobilegh.nav.OnTabReselect(Tab.Repos) { listState.fastScrollToTop() }
+    com.mobilegh.nav.OnTabReselect(Tab.Repos) {
+        if (nav.top === nav.root && !visible.loading && !visible.silentRefreshing) visible.refreshSilently()
+        listState.fastScrollToTop()
+    }
     val index = if (tab == 1 && events.data != null) {
         rememberFeedIndex("org:$login:$orgKey", listState, category) { events.data.orEmpty() }
     } else null
     val activity = index?.get(category).orEmpty()
     val awaitingEvents = activity.isEmpty() && (events.loading || index?.source != events.data)
     RefreshBox(
-        repos.refreshing || events.refreshing,
+        visible.refreshing,
         {
             refreshDirectory()
-            repos.refresh(fromPull = true)
-            events.refresh(fromPull = true)
+            visible.refresh(fromPull = true)
         },
         modifier.fillMaxWidth(),
-        if (tab == 0) repos.error else events.error,
+        visible.error,
     ) {
         ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
             if (tab == 0) {
@@ -411,7 +417,7 @@ private fun OrganizationReposPanel(
                 if (repos.loading && repos.data == null) loadingItem(listState)
                 repos.error?.let { msg -> item { ErrorState(msg, Modifier.fillMaxWidth()) { repos.refresh() } } }
                 if (filtered.isEmpty() && !repos.loading && repos.error == null) item {
-                    EmptyState(if (orgs.isEmpty()) tr("当前授权未返回组织，查看权限诊断或待处理邀请") else tr("没有匹配仓库；私有仓库需相应权限和 SSO 授权"), R.drawable.oc_organization)
+                    EmptyState(if (orgs.isEmpty()) tr("当前授权下看不到组织。请查看「权限诊断」或待处理的邀请。") else tr("没有匹配的仓库。查看私有仓库需要访问权限和 SSO 授权。"), R.drawable.oc_organization)
                 }
                 grouped.forEach { (org, group) ->
                     item(key = "group:$org") { SectionTitle(org) { SectionActionChip(tr("组织"), tooltip = tr("查看组织")) { nav.push(Screen.Org(org)) } } }
@@ -434,7 +440,7 @@ private fun OrganizationReposPanel(
                 if (awaitingEvents) loadingItem(listState)
                 events.error?.let { msg -> item { ErrorState(msg, Modifier.fillMaxWidth()) { events.refresh() } } }
                 if (activity.isEmpty() && !awaitingEvents && events.error == null) item { EmptyState(tr("该分类暂时没有动态"), R.drawable.oc_pulse) }
-                item { Text(tr("事件由 GitHub 提供，可能延迟；下拉刷新更新。"), Modifier.padding(16.dp), color = g.fgMuted, fontSize = 12.sp) }
+                item { Text(tr("GitHub 的动态可能有延迟，下拉即可刷新。"), Modifier.padding(16.dp), color = g.fgMuted, fontSize = 12.sp) }
             }
         }
     }
@@ -460,7 +466,7 @@ fun CreateRepoScreen() {
     val gitignores = rememberLoader("gitignore-templates") { GitHub.gitignoreTemplates(it) }
     val licenses = rememberLoader("licenses") { GitHub.licenses(it) }
     val owners = listOf(Session.login ?: "") + orgs.data.orEmpty().map { it.login }
-    Page(tr("新建仓库")) { pad ->
+    Page(tr("创建仓库")) { pad ->
         Column(Modifier.padding(pad).verticalScrollWithBar().padding(vertical = 12.dp)) {
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("所有者"), color = Gh.c.fgMuted, fontSize = 14.sp)
@@ -472,8 +478,8 @@ fun CreateRepoScreen() {
             Spacer(Modifier.height(10.dp))
             GhField(desc, { desc = it }, tr("描述（可选）"), Modifier.padding(horizontal = 16.dp), singleLine = false, minLines = 2)
             Spacer(Modifier.height(8.dp))
-            SwitchRow(tr("私有仓库"), tr("只有你和你授权的人可以看到"), private) { private = it }
-            SwitchRow(tr("添加 README"), tr("用 README 文件初始化仓库"), readme) { readme = it }
+            SwitchRow(tr("私有仓库"), tr("仅你和获得授权的人可见。关闭后，任何人都能查看仓库。"), private) { private = it }
+            SwitchRow(tr("添加 README"), tr("创建仓库时一并提交 README 文件"), readme) { readme = it }
             // 与网页版新建仓库一致：.gitignore 模板与许可证
             SectionTitle(tr("初始化"))
             MenuGroup {
@@ -481,11 +487,11 @@ fun CreateRepoScreen() {
                 MenuRow(R.drawable.oc_law, tr("添加许可证"), Gh.c.fgMuted, value = licenseName ?: tr("无")) { picking = "license" }
             }
             Text(
-                tr("选择 .gitignore 或许可证时，GitHub 会用它们生成第一个提交。"),
+                tr("选中的 .gitignore 和许可证会放进首次提交。"),
                 Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = Gh.c.fgMuted, fontSize = 12.sp,
             )
             // GitHub Apps 的安装只能在网页上授权完成：创建后直接打开该仓库的 GitHub Apps 设置页
-            SwitchRow(tr("连接 GitHub Apps"), tr("创建后在浏览器中打开该仓库的 GitHub Apps 设置，为它安装应用"), connectApps) { connectApps = it }
+            SwitchRow(tr("创建后安装 GitHub Apps"), tr("创建仓库后会在浏览器中打开 GitHub Apps 设置，你可以在那里安装应用。"), connectApps) { connectApps = it }
             Spacer(Modifier.height(16.dp))
             GhButton(tr("创建仓库"), Modifier.padding(horizontal = 16.dp).fillMaxWidth(), primary = true, enabled = name.isNotBlank() && !busy) {
                 busy = true
@@ -540,7 +546,7 @@ fun CreateOrgScreen() {
         val cleanLogin = orgLogin.trim()
         val cleanEmail = billingEmail.trim()
         if (!OrganizationCreator.isValidOrgLogin(cleanLogin)) {
-            error = tr("组织名称只能包含字母、数字和单个连字符，不能以连字符开头或结尾")
+            error = tr("组织名称只能包含字母、数字和连字符。连字符不能连用，也不能放在开头或结尾。")
             return
         }
         if (!cleanEmail.contains('@') || !cleanEmail.contains('.')) {
@@ -561,7 +567,7 @@ fun CreateOrgScreen() {
                     }
                     OrganizationCreator.CreateOrgResult.CaptchaRequired -> {
                         busy = false
-                        error = tr("GitHub 要求完成人机验证，正在应用内打开验证窗口…")
+                        error = tr("GitHub 需要人机验证，正在应用内打开验证页面…")
                         GitHubWebLogin.request(
                             customTitle = tr("完成人机验证以创建组织"),
                             urlToOpen = OrganizationCreator.NEW_FREE_ORG_URL,
@@ -575,7 +581,7 @@ fun CreateOrgScreen() {
             } catch (_: WebSessionMissing) {
                 busy = false
                 GitHubWebLogin.request(
-                    customTitle = tr("登录 GitHub 网页会话以创建组织"),
+                    customTitle = tr("登录 GitHub 网页版以创建组织"),
                     urlToOpen = "https://github.com/login",
                 ) {
                     submit()
@@ -596,9 +602,9 @@ fun CreateOrgScreen() {
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(tr("免费组织方案 (Free)"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
+                Text(tr("GitHub Free 组织方案"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
                 Text(
-                    tr("支持无限公开与私有仓库及基础团队协作；无需离开应用即可完成创建。"),
+                    tr("可以创建不限数量的公开和私有仓库，并使用基础团队协作功能。"),
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                     color = g.fgMuted,
@@ -608,7 +614,7 @@ fun CreateOrgScreen() {
             GhField(
                 orgLogin,
                 { orgLogin = it.replace(' ', '-'); error = null },
-                tr("组织名称 (GitHub 账号名)"),
+                tr("组织名称（GitHub 账号名）"),
                 Modifier.padding(horizontal = 16.dp),
             )
             Spacer(Modifier.height(10.dp))
@@ -681,21 +687,21 @@ fun OrgsScreen() {
     val access = rememberBrowseLoader("myorgs", RepoWrite.REPOS, "repo-orgs") { GitHub.orgAccess(it) }
     Page(tr("我的组织"), actions = {
         OcButton(R.drawable.oc_plus, { nav.push(Screen.CreateOrg) }, description = tr("新建组织"))
-        OcButton(R.drawable.oc_shield_lock, { nav.push(Screen.OrgDiagnostics) })
+        OcButton(R.drawable.oc_shield_lock, { nav.push(Screen.OrgDiagnostics) }, description = tr("权限诊断"))
     }) { pad ->
         com.mobilegh.ui.components.LoadBox(access, Modifier.padding(pad).fillMaxSize()) { data ->
             ScrollbarLazyColumn(Modifier.fillMaxSize()) {
-                item { SectionTitle(trf("{0} 个可访问组织", data.orgs.size)) { SectionActionChip(tr("权限诊断")) { nav.push(Screen.OrgDiagnostics) } } }
+                item { SectionTitle(trf("可访问的组织（{0}）", data.orgs.size)) { SectionActionChip(tr("权限诊断")) { nav.push(Screen.OrgDiagnostics) } } }
                 if (data.warnings.isNotEmpty()) item {
                     Text(data.warnings.joinToString("\n"), Modifier.padding(16.dp), color = g.attention, fontSize = 13.sp)
                 }
-                if (data.orgs.isEmpty()) item { EmptyState(tr("当前授权没有返回组织。请检查权限、组织策略、SSO 和邀请状态。"), R.drawable.oc_organization) }
+                if (data.orgs.isEmpty()) item { EmptyState(tr("当前授权下看不到组织。请检查访问权限、组织策略、SSO 授权和待处理的邀请。"), R.drawable.oc_organization) }
                 boxedItems(data.orgs, key = { it.login }) { o ->
                     UserItem(com.mobilegh.data.User(login = o.login, avatarUrl = o.avatarUrl, type = "Organization", description = o.description))
                 }
                 item {
                     Spacer(Modifier.height(16.dp))
-                    GhButton(tr("重新读取组织"), Modifier.padding(horizontal = 16.dp).fillMaxWidth(), icon = R.drawable.oc_sync) { access.refresh() }
+                    GhButton(tr("刷新组织列表"), Modifier.padding(horizontal = 16.dp).fillMaxWidth(), icon = R.drawable.oc_sync) { access.refresh() }
                     Spacer(Modifier.height(8.dp))
                     GhButton(tr("待处理组织邀请"), Modifier.padding(horizontal = 16.dp).fillMaxWidth(), icon = R.drawable.oc_mail) { nav.push(Screen.Invitations) }
                     Spacer(Modifier.height(8.dp))
@@ -793,7 +799,7 @@ internal fun InvitationBlock() {
                 onAccept = {
                     launchInvitationMutation(
                         ctx, generation, "r", inv.id.toString(),
-                        tr("已接受，现在可以在「仓库 → 协作」中找到它"),
+                        tr("已接受邀请，可在「仓库 → 协作」查看这个仓库"),
                     ) { GitHub.acceptInvitation(inv.id) }
                 },
                 onDecline = {
@@ -863,7 +869,7 @@ fun InvitationsScreen() {
                             onAccept = {
                                 launchInvitationMutation(
                                     ctx, generation, "r", inv.id.toString(),
-                                    tr("已接受，现在可以在「仓库 → 协作」中找到它"),
+                                    tr("已接受邀请，可在「仓库 → 协作」查看这个仓库"),
                                 ) { GitHub.acceptInvitation(inv.id) }
                             },
                             onDecline = {
@@ -882,7 +888,7 @@ fun InvitationsScreen() {
                     }
                     item {
                         Text(
-                            tr("提示：接受邀请后，官方 App 的仓库列表仍只显示你创建的仓库，而本应用的「仓库 → 协作」会显示它们。"),
+                            tr("接受邀请后，在「仓库 → 协作」查看你参与协作的仓库。"),
                             Modifier.padding(16.dp), fontSize = 12.sp, color = g.fgMuted,
                         )
                     }
@@ -905,7 +911,7 @@ private fun RepoInviteRow(
     if (askDecline) GhDialog(tr("拒绝仓库邀请？"), { askDecline = false }, confirm = tr("拒绝"), danger = true, onConfirm = {
         askDecline = false
         onDecline()
-    }) { Text(trf("拒绝后，对 {0} 的这次邀请将作废，需要对方重新邀请才能协作。", inv.repository.fullName), color = g.fg) }
+    }) { Text(trf("拒绝后，{0} 的这次邀请会失效。要加入协作，需要对方重新邀请。", inv.repository.fullName), color = g.fg) }
     val inviterLogin = inv.inviter?.login?.takeIf { it.isNotBlank() }
     Column(Modifier.fillMaxWidth().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -939,7 +945,7 @@ private fun RepoInviteRow(
                         )
                     }
                     Text(
-                        trf("{1} 邀请你以「{0}」权限协作", permZh(inv.permissions), relTime(inv.createdAt)),
+                        trf("{1} 邀请你协作，权限为「{0}」", permZh(inv.permissions), relTime(inv.createdAt)),
                         fontSize = 12.sp,
                         color = g.fgMuted,
                         modifier = Modifier.weight(1f),
@@ -978,7 +984,7 @@ private fun OrgInviteRow(m: OrgMembership, onOpenOrg: () -> Unit, onAccept: () -
 
 fun permZh(p: String) = when (p) {
     "read", "pull" -> tr("只读")
-    "triage" -> tr("分类")
+    "triage" -> tr("分类管理")
     "write", "push" -> tr("写入")
     "maintain" -> tr("维护")
     "admin" -> tr("管理员")

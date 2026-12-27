@@ -117,7 +117,7 @@ class RepoPanelsUiTest {
         }) { server ->
             compose.waitUntil(8_000) { compose.onNodeWithText(Api.friendly(401, null)).isDisplayed() }
             compose.onNodeWithText(tr("重试")).performClick()
-            compose.waitUntil(8_000) { compose.onNodeWithText(trf("分支 {0} 未开启经典保护", "main")).isDisplayed() }
+            compose.waitUntil(8_000) { compose.onNodeWithText(trf("分支 {0} 没有启用经典分支保护", "main")).isDisplayed() }
             assertEquals(1, server.requests.count { it.startsWith("GET /repos/fixture/panels/rulesets?") })
         }
     }

@@ -56,7 +56,7 @@ private fun ApkArchiveDialog(task: DownloadTask) {
             throw failure
         } catch (failure: Exception) {
             AppLog.warn("download", "APK archive: ${failure.javaClass.simpleName}")
-            error = tr("无法读取产物 ZIP，请重新下载后再试")
+            error = tr("打不开下载的 ZIP 文件，请重新下载")
         }
     }
     GhDialog(
@@ -78,7 +78,7 @@ private fun ApkArchiveDialog(task: DownloadTask) {
                         throw failure
                     } catch (failure: Exception) {
                         AppLog.warn("download", "APK extraction: ${failure.javaClass.simpleName}")
-                        error = tr("无法提取有效的 APK，请检查产物")
+                        error = tr("解压失败，请检查压缩包里的 APK")
                     } finally {
                         preparing = false
                     }
@@ -92,9 +92,9 @@ private fun ApkArchiveDialog(task: DownloadTask) {
             when {
                 preparing -> Loading(Modifier.fillMaxWidth().heightIn(min = 72.dp))
                 entries == null && error == null -> Loading(Modifier.fillMaxWidth().heightIn(min = 72.dp))
-                entries.isNullOrEmpty() && error == null -> Text(tr("此产物没有可安装的 APK"))
+                entries.isNullOrEmpty() && error == null -> Text(tr("压缩包里没有可安装的 APK"))
                 !entries.isNullOrEmpty() -> {
-                    Text(tr("仅安装你信任的项目生成的 APK。"), color = Gh.c.fgMuted, fontSize = 13.sp)
+                    Text(tr("只安装来自可信项目的 APK。"), color = Gh.c.fgMuted, fontSize = 13.sp)
                     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
                         items(entries, key = { it.path }) { entry ->
                             Row(Modifier.fillMaxWidth().clickable { selected = entry }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {

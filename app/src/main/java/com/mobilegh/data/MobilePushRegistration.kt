@@ -94,8 +94,8 @@ internal object MobilePushRegistration {
             .header("Content-Encoding", "gzip").header("User-Agent", "Android-Checkin/2.0 (generic JLS36G); gzip")
             .post(gzip.toRequestBody("application/x-protobuffer".toMediaType())).build())
         val fields = p.fixed64Fields(response)
-        val androidId = fields[7]?.takeIf { it != 0L }?.let(java.lang.Long::toUnsignedString) ?: error(tr("无法注册验证接收设备"))
-        val securityToken = fields[8]?.let(java.lang.Long::toUnsignedString) ?: error(tr("无法创建验证接收会话"))
+        val androidId = fields[7]?.takeIf { it != 0L }?.let(java.lang.Long::toUnsignedString) ?: error(tr("无法注册这台设备来接收验证请求"))
+        val securityToken = fields[8]?.let(java.lang.Long::toUnsignedString) ?: error(tr("无法连接推送服务来接收验证请求"))
         val fidBytes = ByteArray(17).also(random::nextBytes).also { it[0] = ((it[0].toInt() and 15) or 112).toByte() }
         val fid = Base64.getUrlEncoder().withoutPadding().encodeToString(fidBytes).take(22)
         val firebase = buildJsonObject { put("appId", APP_ID); put("authVersion", "FIS_v2"); put("sdkVersion", "a:17.0.0"); put("fid", fid) }
@@ -120,9 +120,9 @@ internal object MobilePushRegistration {
                 .header("User-Agent", "Android-GCM/1.5 (generic LRX22C)").post(form).build()).toString(Charsets.UTF_8).trim()
             if (text.startsWith("token=")) { token = text.removePrefix("token="); break }
             if (text.contains("PHONE_REGISTRATION_ERROR") && attempt < 7) delay(attempt.coerceAtMost(5) * 1000L)
-            else error(tr("验证接收设备注册失败，请稍后重试"))
+            else error(tr("注册推送设备失败，请稍后再试"))
         }
-        check(!token.isNullOrBlank()) { tr("验证接收设备注册失败") }
+        check(!token.isNullOrBlank()) { tr("注册推送设备失败") }
         fun key() = Base64.getEncoder().encodeToString(ByteArray(32).also(random::nextBytes))
         return buildJsonObject { put("fcmToken", token); put("encryptionKey", key()); put("hmacKey", key())
             put("androidId", androidId); put("securityToken", securityToken) }
@@ -148,7 +148,7 @@ internal object MobilePushRegistration {
 
     private suspend fun execute(request: Request): ByteArray = withContext(Dispatchers.IO) {
         client.routed().newCall(request).await().use { response ->
-            check(response.isSuccessful) { trf("验证设备注册连接失败 ({0})", response.code) }
+            check(response.isSuccessful) { trf("注册验证设备时连接失败（{0}），请重试", response.code) }
             response.body.bytes().also { require(it.size <= 65536) { tr("验证设备注册响应过大") } }
         }
     }

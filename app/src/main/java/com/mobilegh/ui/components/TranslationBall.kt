@@ -25,13 +25,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -57,19 +54,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
-import com.mobilegh.data.TranslationDisplayMode
 import com.mobilegh.data.TranslationEngine
 import com.mobilegh.i18n.tr
 import com.mobilegh.nav.LocalNav
@@ -132,17 +129,7 @@ internal fun computePanelOffset(
     return clampedX to clampedY
 }
 
-private val quickLangChips = listOf(
-    "zh" to "中文",
-    "en" to "EN",
-    "ja" to "日本語",
-    "ko" to "한국어",
-)
-
-/**
- * 全局悬浮翻译球（默认关闭；开启后可拖拽贴边、空闲半透明靠边收起、拖到底部关闭、随时隐藏或彻底关闭）。
- * 绑定当前活动页面的 [PageTranslation]：关闭态单击立即开启翻译并展开快捷面板，已开启态单击切换面板，长按一键开关。
- */
+/** 悬浮球与顶栏共用全局翻译开关。轻点只打开菜单，长按直接切换。 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun TranslationBallHost(
@@ -159,19 +146,16 @@ internal fun TranslationBallHost(
     val scope = rememberCoroutineScope()
     val quickTranslate = LocalQuickTranslate.current
 
-    var panelOpen by remember { mutableStateOf(false) }
-    var showTargetPicker by remember { mutableStateOf(false) }
+    var panelOpen by remember(pageTranslation) { mutableStateOf(false) }
+    var showTargetPicker by remember(pageTranslation) { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
     var inDismiss by remember { mutableStateOf(false) }
     var interactionTick by remember { mutableIntStateOf(0) }
     var idle by remember { mutableStateOf(false) }
 
-    // 页面切换或关闭球时收起展开的面板
-    LaunchedEffect(pageTranslation) { panelOpen = false }
-
     BackHandler(enabled = panelOpen) { panelOpen = false }
 
-    val active = pageTranslation.displayedMode != TranslationDisplayMode.Off
+    val active = pageTranslation.active
     LaunchedEffect(interactionTick, dragging, panelOpen, active, TranslationEngine.floatingBallAutoFade) {
         if (dragging || panelOpen || active || !TranslationEngine.floatingBallAutoFade) {
             idle = false
@@ -300,8 +284,9 @@ internal fun TranslationBallHost(
         }
 
         // 展开后的悬浮快捷控制面板
-        val panelWidthDp = 236.dp
-        val panelEstHeightPx = with(density) { 290.dp.toPx().roundToInt() }
+        val panelWidthDp = (maxWidth - ballSizeDp - 30.dp).coerceIn(200.dp, 292.dp)
+        val panelMaxHeight = (maxHeight - 20.dp).coerceAtLeast(0.dp)
+        var panelHeightPx by remember { mutableIntStateOf(0) }
         val panelWidthPx = with(density) { panelWidthDp.toPx().roundToInt() }
         val panelMarginPx = with(density) { 10.dp.toPx().roundToInt() }
         val (panelX, panelY) = computePanelOffset(
@@ -309,7 +294,7 @@ internal fun TranslationBallHost(
             ballY = offsetY.value.roundToInt(),
             ballSizePx = ballSizePx.roundToInt(),
             panelWidthPx = panelWidthPx,
-            panelHeightPx = panelEstHeightPx,
+            panelHeightPx = panelHeightPx,
             containerWidth = containerW.roundToInt(),
             containerHeight = containerH.roundToInt(),
             marginPx = panelMarginPx,
@@ -323,7 +308,8 @@ internal fun TranslationBallHost(
         ) {
             TranslationBallPanel(
                 pageTranslation = pageTranslation,
-                widthDp = panelWidthDp,
+                modifier = Modifier.width(panelWidthDp).heightIn(max = panelMaxHeight)
+                    .onSizeChanged { panelHeightPx = it.height },
                 onDismiss = { panelOpen = false },
                 onPickLanguage = {
                     panelOpen = false
@@ -335,31 +321,25 @@ internal fun TranslationBallHost(
                         open("")
                     }
                 },
-                    onOpenSettings = {
-                        panelOpen = false
-                        if (nav.top.screen !is Screen.TranslationSettings) {
-                            nav.push(Screen.TranslationSettings)
-                        }
-                    },
+                onOpenSettings = {
+                    panelOpen = false
+                    if (nav.top.screen !is Screen.TranslationSettings) nav.push(Screen.TranslationSettings)
+                },
                 onHideSession = {
                     panelOpen = false
                     TranslationEngine.hideFloatingBallForSession()
-                    ctx.toast(tr("已本次隐藏翻译球，可从顶栏或设置随时恢复"))
+                    ctx.toast(tr("翻译球已隐藏，可从顶栏或设置中恢复"))
                 },
                 onDisableForever = {
                     panelOpen = false
                     TranslationEngine.chooseFloatingBallEnabled(false)
-                    ctx.toast(tr("已关闭悬浮翻译球，可在设置 → 翻译重新开启"))
+                    ctx.toast(tr("翻译球已关闭，可在「设置」里的「翻译」中重新开启"))
                 },
             )
         }
 
         // 悬浮翻译球本体
-        val ballDesc = when (pageTranslation.displayedMode) {
-            TranslationDisplayMode.Off -> tr("悬浮翻译球：点击开启翻译并展开菜单，长按一键开关，拖动可移动或关闭")
-            TranslationDisplayMode.Bilingual -> tr("悬浮翻译球：双语对照中，点击展开翻译菜单，长按一键关闭")
-            TranslationDisplayMode.Translated -> tr("悬浮翻译球：仅译文中，点击展开翻译菜单，长按一键关闭")
-        }
+        val ballDesc = if (active) tr("翻译球，全局翻译已开启") else tr("翻译球，全局翻译已关闭")
 
         Box(
             Modifier
@@ -371,7 +351,7 @@ internal fun TranslationBallHost(
                     scaleY = ballScale
                 }
                 .testTag("translation-floating-ball")
-                .semantics { contentDescription = ballDesc },
+                .semantics { contentDescription = ballDesc; selected = active },
         ) {
             Surface(
                 shape = CircleShape,
@@ -386,16 +366,12 @@ internal fun TranslationBallHost(
                     .clip(CircleShape)
                     .combinedClickable(
                         role = Role.Button,
-                        onClickLabel = ballDesc,
+                        onClickLabel = if (panelOpen) tr("收起翻译菜单") else tr("打开翻译菜单"),
+                        onLongClickLabel = if (active) tr("关闭全局翻译") else tr("开启全局翻译"),
                         onClick = {
                             if (dragging) return@combinedClickable
                             interactionTick++
-                            if (!pageTranslation.active && !panelOpen) {
-                                pageTranslation.activateIfOff()
-                                panelOpen = true
-                            } else {
-                                panelOpen = !panelOpen
-                            }
+                            panelOpen = !panelOpen
                         },
                         onLongClick = {
                             if (dragging) return@combinedClickable
@@ -430,7 +406,7 @@ internal fun TranslationBallHost(
                                 if (shouldDismiss) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     TranslationEngine.chooseFloatingBallEnabled(false)
-                                    ctx.toast(tr("已关闭悬浮翻译球，可在设置 → 翻译重新开启"))
+                                    ctx.toast(tr("翻译球已关闭，可在「设置」里的「翻译」中重新开启"))
                                 } else {
                                     val cx = offsetX.value + ballSizePx / 2f
                                     val cy = offsetY.value + ballSizePx / 2f
@@ -481,32 +457,13 @@ internal fun TranslationBallHost(
         }
     }
 
-    if (showTargetPicker) {
-        val options = TranslationEngine.targetLanguageOptions
-        val selectedCode = pageTranslation.selectedTargetCode
-        GhDialog(tr("选择目标语言"), onDismiss = { showTargetPicker = false }) {
-            Column(Modifier.verticalScrollWithBar()) {
-                options.forEach { opt ->
-                    RadioRow(
-                        selected = selectedCode == opt.code,
-                        title = TranslationEngine.languageLabel(opt.code),
-                        desc = opt.nativeName.takeUnless { opt.code == "auto" || it == TranslationEngine.languageLabel(opt.code) },
-                    ) {
-                        pageTranslation.selectTarget(opt.code, activateIfOff = true)
-                        showTargetPicker = false
-                    }
-                }
-            }
-        }
-    }
-
+    if (showTargetPicker) TranslationTargetPicker(pageTranslation) { showTargetPicker = false }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TranslationBallPanel(
     pageTranslation: PageTranslation,
-    widthDp: androidx.compose.ui.unit.Dp,
+    modifier: Modifier,
     onDismiss: () -> Unit,
     onPickLanguage: () -> Unit,
     onQuickTranslate: (() -> Unit)?,
@@ -515,231 +472,35 @@ private fun TranslationBallPanel(
     onDisableForever: () -> Unit,
 ) {
     val g = Gh.c
-    val activeTarget = pageTranslation.effectiveTarget()
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = g.canvas,
         border = BorderStroke(1.dp, g.border),
         shadowElevation = 10.dp,
-        modifier = Modifier
-            .width(widthDp)
-            .testTag("translation-ball-panel"),
+        modifier = modifier.testTag("translation-ball-panel"),
     ) {
-        Column(
-            Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            // 标题栏 + 当前引擎 + 关闭面板
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Oc(R.drawable.oc_translate, g.accent, 16.dp)
+        Column(Modifier.verticalScrollWithBar().padding(horizontal = 12.dp, vertical = 8.dp)) {
+            TranslationControls(pageTranslation, onPickLanguage, onChoose = {})
+            HDivider()
+            if (onQuickTranslate != null) TranslationAction(R.drawable.oc_pencil, tr("翻译文本"), onClick = onQuickTranslate)
+            TranslationAction(R.drawable.oc_gear, tr("翻译设置"),
+                detail = TranslationEngine.shortProviderLabel(TranslationEngine.provider), onClick = onOpenSettings)
+            HDivider()
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    tr("翻译球"),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = g.fg,
+                    tr("本次隐藏"), Modifier.weight(1f).clip(RoundedCornerShape(6.dp))
+                        .clickable(role = Role.Button, onClick = onHideSession)
+                        .padding(horizontal = 6.dp, vertical = 10.dp),
+                    fontSize = 13.sp, color = g.fgMuted,
                 )
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(g.canvasSubtle)
-                        .border(1.dp, g.borderMuted, RoundedCornerShape(50))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        TranslationEngine.shortProviderLabel(TranslationEngine.provider),
-                        fontSize = 10.sp,
-                        color = g.fgMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                Box(
-                    Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Oc(R.drawable.oc_x, g.fgMuted, 14.dp, contentDescription = tr("关闭"))
-                }
-            }
-
-            // 三态一键切换：原文 / 双语 / 仅译
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(g.canvasSubtle)
-                    .border(1.dp, g.borderMuted, RoundedCornerShape(10.dp))
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                val modes = listOf(
-                    TranslationDisplayMode.Off to tr("原文"),
-                    TranslationDisplayMode.Bilingual to tr("双语"),
-                    TranslationDisplayMode.Translated to tr("仅译"),
+                Text(
+                    tr("关闭翻译球"), Modifier.weight(1.3f).clip(RoundedCornerShape(6.dp))
+                        .clickable(role = Role.Button, onClick = onDisableForever)
+                        .padding(horizontal = 6.dp, vertical = 10.dp),
+                    fontSize = 13.sp, color = g.fgMuted,
                 )
-                modes.forEach { (mode, label) ->
-                    val selected = pageTranslation.mode == mode
-                    Row(
-                        Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (selected) g.accent else Color.Transparent)
-                            .clickable { pageTranslation.mode = mode }
-                            .padding(vertical = 6.dp, horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
-                    ) {
-                        if (selected) {
-                            Oc(R.drawable.oc_check, Color.White, 12.dp)
-                        }
-                        Text(
-                            label,
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (selected) Color.White else g.fg,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-
-            // 常用目标语言快选
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                val hasCustomTarget = quickLangChips.none { it.first == activeTarget }
-                quickLangChips.forEach { (code, label) ->
-                    val selected = activeTarget == code
-                    val shape = RoundedCornerShape(50)
-                    Row(
-                        Modifier
-                            .clip(shape)
-                            .background(if (selected) g.accentSubtle else g.canvasSubtle)
-                            .border(1.dp, if (selected) g.accent else g.borderMuted, shape)
-                            .clickable {
-                                pageTranslation.selectTarget(code, activateIfOff = true)
-                            }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Text(
-                            label,
-                            fontSize = 11.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (selected) g.accent else g.fg,
-                        )
-                        if (selected) {
-                            Oc(R.drawable.oc_check, g.accent, 11.dp)
-                        }
-                    }
-                }
-                if (hasCustomTarget) {
-                    val customShape = RoundedCornerShape(50)
-                    Row(
-                        Modifier
-                            .clip(customShape)
-                            .background(g.accentSubtle)
-                            .border(1.dp, g.accent, customShape)
-                            .clickable(onClick = onPickLanguage)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Text(
-                            TranslationEngine.languageLabel(activeTarget),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = g.accent,
-                        )
-                        Oc(R.drawable.oc_check, g.accent, 11.dp)
-                    }
-                }
-                val shape = RoundedCornerShape(50)
-                Box(
-                    Modifier
-                        .clip(shape)
-                        .background(g.canvasSubtle)
-                        .border(1.dp, g.borderMuted, shape)
-                        .clickable(onClick = onPickLanguage)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                ) {
-                    Text(tr("更多…"), fontSize = 11.sp, color = g.fgMuted)
-                }
-            }
-
-            HDivider()
-
-            // 快捷翻译与设置
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                if (onQuickTranslate != null) {
-                    BallPanelActionRow(R.drawable.oc_pencil, tr("快捷翻译文本…"), onQuickTranslate)
-                }
-                BallPanelActionRow(R.drawable.oc_gear, tr("翻译引擎与设置"), onOpenSettings)
-            }
-
-            HDivider()
-
-            // 随时隐藏 / 永久关闭
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val shape = RoundedCornerShape(8.dp)
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .clip(shape)
-                        .background(g.canvasSubtle)
-                        .border(1.dp, g.borderMuted, shape)
-                        .clickable(onClick = onHideSession)
-                        .padding(vertical = 7.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(tr("本次隐藏"), fontSize = 12.sp, color = g.fg)
-                }
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .clip(shape)
-                        .background(g.dangerSubtle)
-                        .border(1.dp, g.danger.copy(alpha = 0.45f), shape)
-                        .clickable(onClick = onDisableForever)
-                        .padding(vertical = 7.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(tr("关闭翻译球"), fontSize = 12.sp, color = g.danger, fontWeight = FontWeight.Medium)
-                }
+                OcButton(R.drawable.oc_x, onDismiss, description = tr("收起翻译菜单"))
             }
         }
-    }
-}
-
-@Composable
-private fun BallPanelActionRow(
-    icon: Int,
-    label: String,
-    onClick: () -> Unit,
-) {
-    val g = Gh.c
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Oc(icon, g.fgMuted, 15.dp)
-        Text(label, fontSize = 13.sp, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

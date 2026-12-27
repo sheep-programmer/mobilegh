@@ -99,7 +99,7 @@ internal class IssueBatchEdit(val action: BatchAction, val keys: List<String>) {
             if (issue.int("number") != target.number || !matches(issue.arr("labels"), "name")) throw failure
             return
         }
-        check(confirmed(target.number, response)) { tr("GitHub 未确认更改，请刷新检查") }
+        check(confirmed(target.number, response)) { tr("无法确认改动是否已生效，请刷新查看") }
         if (state != null) IssueLocalChanges.recordState(owner, name, target.number, state == "open", response.str("state_reason"))
     }
 }

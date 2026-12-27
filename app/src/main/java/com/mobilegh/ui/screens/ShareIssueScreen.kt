@@ -48,7 +48,7 @@ fun ShareIssueScreen(shareId: String) {
     LaunchedEffect(loader.data) {
         loader.data?.let { loaded -> repos = if (page == 1) loaded else (repos + loaded).distinctBy { it.fullName.lowercase() } }
     }
-    Page(tr("分享并新建 Issue"), subtitle = tr("选择仓库")) { pad ->
+    Page(tr("用分享的内容新建 Issue"), subtitle = tr("选择仓库")) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             GhField(query, { query = it }, tr("搜索仓库"), Modifier.padding(16.dp))
             val visible = repos.filter { it.hasIssues && !it.archived && it.fullName.contains(query.trim(), true) }

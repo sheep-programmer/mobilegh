@@ -48,7 +48,7 @@ object MobileApprovalNotifications {
             if (channelsReady) return
             val manager = context.getSystemService(NotificationManager::class.java) ?: return
             manager.createNotificationChannel(NotificationChannel(REQUEST_CHANNEL, tr("GitHub 两步验证"), NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = tr("应用不在前台时，提醒有一条 GitHub 数字确认请求")
+                description = tr("MobileGH 不在前台时，收到 GitHub 数字验证请求就提醒你")
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             })
             channelsReady = true
@@ -79,12 +79,12 @@ object MobileApprovalNotifications {
         if (!allowed(context)) return false
         val ctx = request.context
         val timeText = formatTime(request.effectiveTimeMs)
-        val summaryLine = trf("@{0}，点击输入浏览器显示的数字", device.login)
+        val summaryLine = trf("@{0}，点此输入浏览器上显示的数字", device.login)
         val details = buildList {
             add(summaryLine)
             timeText?.let { add(trf("时间：{0}", it)) }
             ctx?.device?.takeIf { it.isNotBlank() }?.let { add(trf("设备：{0}", it)) }
-            ctx?.ip?.takeIf { it.isNotBlank() }?.let { add(trf("IP：{0}", it)) }
+            ctx?.ip?.takeIf { it.isNotBlank() }?.let { add(trf("IP 地址：{0}", it)) }
             ctx?.location?.takeIf { it.isNotBlank() }?.let { add(trf("地点：{0}", it)) }
             ctx?.pushBody?.takeIf { it.isNotBlank() }?.let { add(it) }
         }

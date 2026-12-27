@@ -238,13 +238,12 @@ fun ContributionDayScreen(screen: Screen.ContributionDay) {
                             Oc(R.drawable.oc_calendar, g.fgMuted, 36.dp)
                             Spacer(Modifier.height(8.dp))
                             Text(tr("暂无贡献记录"), fontSize = 14.sp, color = g.fgMuted)
-                            Text(tr("未产生公开提交、拉取请求、评审或议题。"), fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.padding(top = 4.dp))
                         }
                     } else {
                         ContributionBreakdown(login, details, fromDate = fromDate, toDate = toDate)
                         if (details.restrictedContributionsCount > 0) {
                             Text(
-                                trf("另有 {0} 次私有贡献（受隐私设置保护）", details.restrictedContributionsCount),
+                                trf("另有 {0} 次私有贡献，详情已隐藏", details.restrictedContributionsCount),
                                 fontSize = 12.sp,
                                 color = g.fgMuted,
                                 modifier = Modifier.padding(top = 4.dp),
@@ -271,7 +270,7 @@ fun ContributionDayScreen(screen: Screen.ContributionDay) {
 
                         if (dayEvents.isNotEmpty()) {
                             Spacer(Modifier.height(14.dp))
-                            Text(tr("该日动态明细"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = g.fg)
+                            Text(tr("当天的动态"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = g.fg)
                             Spacer(Modifier.height(6.dp))
                             dayEvents.forEach { ev ->
                                 EventItem(ev)
@@ -293,7 +292,7 @@ fun ContributionWeekdayScreen(screen: Screen.ContributionWeekday) {
     val loader = rememberBrowseLoader("contributions:${screen.login}:${screen.year}", RepoWrite.SOCIAL) {
         GitHub.contributions(screen.login, screen.year)
     }
-    Page(trf("{0}活跃分布与构成", title), subtitle = "@${screen.login}  /  $period") { padding ->
+    Page(trf("{0}的贡献", title), subtitle = "@${screen.login}  /  $period") { padding ->
         val body = Modifier.padding(padding).fillMaxSize()
         val calendar = loader.data?.contributionCalendar
         if (calendar == null) {
@@ -326,7 +325,7 @@ fun ContributionWeekdayScreen(screen: Screen.ContributionWeekday) {
                     StatCell(String.format(LocalLocale.current.platformLocale, "%.1f%%", percent), tr("贡献占比"), Modifier.weight(1f))
                     StatCell("$best", tr("最高单日"), Modifier.weight(1f))
                 }
-                Text(tr("点按任意一天可直接查看该日的具体构成"), fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.padding(bottom = 8.dp))
+                Text(tr("点日期查看当天的贡献明细"), fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.padding(bottom = 8.dp))
             }
             items(rows.size, key = { rows[it].first.date }) { index ->
                 val (day, week) = rows[index]
@@ -366,34 +365,34 @@ fun buildContributionSlices(
 ): List<PieSlice> {
     return listOf(
         PieSlice(
-            label = tr("提交 Commits"),
+            label = tr("代码提交"),
             value = commits,
             color = g.success,
-            description = tr("在默认或其它分支上提交的代码版本记录"),
+            description = tr("GitHub 计入贡献的提交"),
         ),
         PieSlice(
-            label = tr("拉取请求 Pull Requests"),
+            label = tr("Pull Requests"),
             value = prs,
             color = g.accent,
-            description = tr("向代码仓库发起的拉取与合并请求"),
+            description = tr("向仓库提交的 Pull Request"),
         ),
         PieSlice(
-            label = tr("代码审查 Review"),
+            label = tr("代码审查"),
             value = reviews,
             color = g.done,
-            description = tr("对其他协作者提交 PR 的评审与反馈"),
+            description = tr("提交的 PR 审查意见"),
         ),
         PieSlice(
-            label = tr("议题 Issues"),
+            label = tr("Issues"),
             value = issues,
             color = g.attention,
-            description = tr("在仓库中创建的问题报告、功能建议或讨论"),
+            description = tr("在仓库里新开的 Issue"),
         ),
         PieSlice(
             label = tr("新建仓库"),
             value = repos,
             color = g.fgMuted,
-            description = tr("主持或创建的全新开源与私有代码仓库"),
+            description = tr("在这段时间内创建的仓库"),
         ),
     )
 }
@@ -422,8 +421,8 @@ internal fun ContributionBreakdown(
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(tr("贡献构成"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = Gh.c.fg, modifier = Modifier.weight(1f))
         SectionActionChip(
-            text = tr("饼状图"),
-            tooltip = tr("查看饼状图构成分析"),
+            text = tr("查看占比"),
+            tooltip = tr("查看各类贡献的占比"),
             onClick = { nav.push(destination) },
         )
     }
@@ -455,7 +454,7 @@ fun ContributionPieScreen(screen: Screen.ContributionPie) {
     val toggle: (Int) -> Unit = { index -> selectedIndex = if (selectedIndex == index) -1 else index }
     val fontScale = LocalDensity.current.fontScale
 
-    Page(tr("贡献构成分析"), subtitle = "@${screen.login}  /  $period") { padding ->
+    Page(tr("贡献分布"), subtitle = "@${screen.login}  /  $period") { padding ->
         Column(
             Modifier.fillMaxWidth().padding(padding).testTag("contribution-page").verticalScrollWithBar()
                 .padding(horizontal = 16.dp).padding(bottom = 28.dp),
@@ -498,9 +497,9 @@ fun ContributionPieScreen(screen: Screen.ContributionPie) {
                             )
                             Text(
                                 when {
-                                    sel != null -> if (I18n.isEnglish) sel.label else sel.label.substringBefore(' ')
+                                    sel != null -> sel.label
                                     total == 0 -> tr("暂无贡献数据")
-                                    else -> tr("点按扇区查看")
+                                    else -> tr("轻点查看详情")
                                 },
                                 fontSize = 11.sp,
                                 color = g.fgMuted,
@@ -516,7 +515,7 @@ fun ContributionPieScreen(screen: Screen.ContributionPie) {
             Spacer(Modifier.height(14.dp))
 
             Text(
-                tr("各成分占比与说明"),
+                tr("贡献类型"),
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = g.fg,
@@ -595,7 +594,7 @@ fun ContributionPieScreen(screen: Screen.ContributionPie) {
                             }
                         }
 
-                        if (s.description.isNotEmpty()) {
+                        if (isSelected && s.description.isNotEmpty()) {
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 s.description,
@@ -610,7 +609,7 @@ fun ContributionPieScreen(screen: Screen.ContributionPie) {
             if (restrictedCount > 0) {
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    trf("另有 {0} 次私有仓库贡献，因隐私设置未纳入上方公开成分。", restrictedCount),
+                    trf("另有 {0} 次私有仓库贡献，未计入上方的公开统计。", restrictedCount),
                     fontSize = 12.sp,
                     color = g.fgMuted,
                 )

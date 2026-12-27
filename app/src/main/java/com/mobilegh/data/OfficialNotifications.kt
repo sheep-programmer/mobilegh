@@ -374,9 +374,9 @@ internal class OfficialNotificationsClient(
 
     suspend fun fetchMeta(account: StarListAccount, threadCount: Int = 50): Pair<List<OfficialNotificationFilter>, List<OfficialNotificationThread>> {
         val data = call(account, FETCH_META_QUERY, buildJsonObject { put("first", threadCount.coerceIn(1, 100)) })
-        val viewer = data["viewer"] as? JsonObject ?: error(tr("GitHub 通知响应不完整"))
+        val viewer = data["viewer"] as? JsonObject ?: error(tr("未能完整加载 GitHub 通知，请刷新后再试"))
         val login = (viewer["login"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-        check(login.isBlank() || login.equals(account.login, ignoreCase = true)) { tr("GitHub 通知返回了其他账号的数据") }
+        check(login.isBlank() || login.equals(account.login, ignoreCase = true)) { tr("GitHub 通知属于其他账号，请检查登录账号") }
         val filters = parseFilters(viewer["notificationFilters"] as? JsonObject)
         val threads = parsePage(viewer["notificationThreads"] as? JsonObject).items
         return filters to threads
@@ -407,9 +407,9 @@ internal class OfficialNotificationsClient(
             }
         }
         val data = call(account, FETCH_THREADS_QUERY, vars)
-        val viewer = data["viewer"] as? JsonObject ?: error(tr("GitHub 通知响应不完整"))
+        val viewer = data["viewer"] as? JsonObject ?: error(tr("未能完整加载 GitHub 通知，请刷新后再试"))
         val login = (viewer["login"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-        check(login.isBlank() || login.equals(account.login, ignoreCase = true)) { tr("GitHub 通知返回了其他账号的数据") }
+        check(login.isBlank() || login.equals(account.login, ignoreCase = true)) { tr("GitHub 通知属于其他账号，请检查登录账号") }
         return parsePage(viewer["notificationThreads"] as? JsonObject)
     }
 

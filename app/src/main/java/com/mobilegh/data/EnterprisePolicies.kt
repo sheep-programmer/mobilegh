@@ -79,7 +79,7 @@ internal enum class EnterprisePolicy(
             val days = input.toIntOrNull()
             val limit = (source["maximum_allowed_days"] as? JsonPrimitive)?.intOrNull
             when {
-                days == null || days < 1 -> tr("请输入正整数天数")
+                days == null || days < 1 -> tr("天数必须是大于 0 的整数")
                 limit != null && days > limit -> trf("不能超过 {0} 天", limit)
                 else -> null
             }
@@ -91,13 +91,13 @@ internal enum class EnterprisePolicy(
     }
 
     fun body(source: JsonObject, input: String): JsonObject {
-        val old = checkNotNull(value(source)) { tr("数据格式异常，请稍后重试") }
+        val old = checkNotNull(value(source)) { tr("无法读取返回的数据，请稍后再试") }
         val error = validationError(input, source)
         require(error == null) { error.orEmpty() }
         require(old != input && (this != Days || old.toInt() != input.toInt())) { tr("策略未改变") }
         return buildJsonObject {
             if (group == EnterprisePolicyGroup.Actions && this@EnterprisePolicy != Organizations) {
-                put(Organizations.field, checkNotNull(Organizations.value(source)) { tr("数据格式异常，请稍后重试") })
+                put(Organizations.field, checkNotNull(Organizations.value(source)) { tr("无法读取返回的数据，请稍后再试") })
             }
             when {
                 this@EnterprisePolicy == Days -> put(field, input.toInt())
@@ -123,7 +123,7 @@ internal class EnterprisePoliciesClient(
     },
 ) {
     init {
-        require(validEnterpriseSlug(slug)) { tr("请输入有效的企业 slug") }
+        require(validEnterpriseSlug(slug)) { tr("请输入有效的企业网址标识（slug）") }
     }
 
     private val base = "/enterprises/$slug/actions/permissions"
@@ -149,7 +149,7 @@ internal class EnterprisePoliciesClient(
     suspend fun load(group: EnterprisePolicyGroup): JsonObject {
         val result = get(base + group.suffix)
         check(if (group == EnterprisePolicyGroup.Actions) EnterprisePolicy.Organizations.value(result) != null
-            else group.fields.any { it.value(result) != null }) { tr("数据格式异常，请稍后重试") }
+            else group.fields.any { it.value(result) != null }) { tr("无法读取返回的数据，请稍后再试") }
         return result
     }
 
@@ -175,7 +175,7 @@ internal class EnterprisePoliciesClient(
         val id = (raw["id"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull
         val login = (raw["login"] as? JsonPrimitive)?.takeIf { it.isString }?.content
         check(id != null && id > 0 && login != null && OrganizationCreator.isValidOrgLogin(login)) {
-            tr("数据格式异常，请稍后重试")
+            tr("无法读取返回的数据，请稍后再试")
         }
         return EnterpriseOrganization(id, login)
     }
@@ -193,7 +193,7 @@ internal class EnterprisePoliciesClient(
             }
             total = count
             for (item in batch) {
-                val org = organization(checkNotNull(item as? JsonObject) { tr("数据格式异常，请稍后重试") })
+                val org = organization(checkNotNull(item as? JsonObject) { tr("无法读取返回的数据，请稍后再试") })
                 check(result.put(org.id, org) == null) { tr("企业组织列表不完整，请刷新后重试") }
             }
             if (result.size == count) return result.values.toList()

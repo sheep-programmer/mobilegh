@@ -76,6 +76,14 @@ class EnglishDictionaryTest {
         }
     }
 
+    @Test fun englishMessagesDoNotFallBackToChineseExceptForTheLanguageName() {
+        val han = Regex("[\u4e00-\u9fff]")
+        val untranslated = entries.filter { (key, value) ->
+            han.containsMatchIn(value) && !(key == "简体中文" && value == key)
+        }
+        assertTrue("Untranslated messages: " + untranslated.take(5), untranslated.isEmpty())
+    }
+
     @Test fun logSharingMessagesHaveEnglishTranslations() {
         val keys = entries.map { it.first }.toSet()
         listOf("分享日志", "日志文件导出失败", "日志导出失败：")
@@ -106,18 +114,18 @@ class EnglishDictionaryTest {
         listOf(
             "导入仓库",
             "导入已有仓库",
-            "源 Git URL",
-            "私有源仓库",
-            "源用户名",
-            "源密码或访问令牌",
+            "源仓库地址（Git URL）",
+            "源仓库是私有仓库",
+            "源仓库用户名",
+            "源仓库密码或访问令牌",
             "目标所有者",
             "目标仓库名称",
             "开始导入",
             "导入任务",
-            "仅迁移 Git 提交历史、分支和标签；不迁移 Issues、Pull Requests、Releases、Wiki、LFS 对象、仓库设置或 Submodule 内容。",
+            "只导入 Git 提交历史、分支和标签。\n不会导入 Issues、Pull Requests、Releases、Wiki、LFS 对象、仓库设置或子模块内容。",
             "HTTP 连接不安全",
-            "HTTP 会以明文传输 Git 内容和凭据。确定继续吗？",
-            "需要重新输入源仓库凭据",
+            "使用 HTTP 时，Git 内容和登录凭据都会以明文传输。仍要继续导入吗？",
+            "请在上方重新填写源仓库的登录信息",
             "取消导入",
             "删除任务",
             "打开仓库",

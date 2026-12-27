@@ -96,7 +96,7 @@ class RepositoryWatchersTest {
             showWatchers(server)
             await("Could not resolve repository")
             compose.onNodeWithText("重试").assertIsDisplayed()
-            compose.onNodeWithText("暂无仓库关注者").assertDoesNotExist()
+            compose.onNodeWithText("还没有人订阅这个仓库").assertDoesNotExist()
         }
     }
 
@@ -118,8 +118,8 @@ class RepositoryWatchersTest {
             200 to watcherResponse()
         }.use { server ->
             showWatchers(server)
-            await("暂无仓库关注者")
-            compose.onNodeWithText("暂无仓库关注者").assertIsDisplayed()
+            await("还没有人订阅这个仓库")
+            compose.onNodeWithText("还没有人订阅这个仓库").assertIsDisplayed()
             compose.onNodeWithText("重试").assertDoesNotExist()
         }
     }
@@ -136,7 +136,7 @@ class RepositoryWatchersTest {
             showUsers(server, UserKind.Stargazers)
             await("128 Star", substring = true)
             compose.onNodeWithText("128 Star", substring = true).assertIsDisplayed()
-            compose.onNodeWithText("暂无 Star 用户").assertDoesNotExist()
+            compose.onNodeWithText("还没有人 Star 这个仓库").assertDoesNotExist()
             compose.onNodeWithText("重试").assertDoesNotExist()
         }
     }
@@ -183,7 +183,7 @@ class RepositoryWatchersTest {
         await(ownCount)
         compose.onNodeWithText(ownCount).performClick()
         if (owned.subscribersCount == 0) {
-            await("暂无仓库关注者")
+            await("还没有人订阅这个仓库")
         } else {
             val ownWatcher = runBlocking { GitHub.watchers("sheep-programmer", "mobilegh", null, force = true) }.users.first()
             await(ownWatcher.login)

@@ -104,7 +104,7 @@ internal fun rememberTerminalLogs(
                         throw cancelled
                     } catch (failure: Exception) {
                         logs.errors[number] = if (failure is ApiException && failure.code == 403) {
-                            tr("GitHub 拒绝了日志请求，请检查 Actions 读取权限和请求额度。")
+                            tr("GitHub 拒绝了日志请求。请检查 Actions 读取权限和剩余请求额度。")
                         } else failure.friendly()
                         if (!live || (failure is ApiException && failure.code in listOf(401, 403, 410))) break
                         interval = if (failure is ApiException && failure.code == 429) 60_000L else 6_000L

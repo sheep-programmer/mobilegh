@@ -101,7 +101,7 @@ internal class LoginFlow(
                 // Network failures never replace the device code or extend its lifetime.
                 nextDelay = nextRetryDelayMs(interval, nextDelay)
                 retryAt = now() + nextDelay
-                notice = tr("连接中断，正在等待重试，授权有效期不变")
+                notice = tr("连接中断，稍后自动重试。授权码到期时间不变。")
                 continue
             }
             currentCoroutineContext().ensureActive()
@@ -138,7 +138,7 @@ internal class LoginFlow(
                 currentCoroutineContext().ensureActive()
                 if (!e.retryable() || retries == 3) throw e
                 val wait = 5_000L shl retries++
-                notice = trf("正在连接 GitHub 确认账号，{0} 秒后重试", wait / 1000)
+                notice = trf("正在确认 GitHub 账号，{0} 秒后重试", wait / 1000)
                 pause(wait)
                 currentCoroutineContext().ensureActive()
             }

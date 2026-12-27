@@ -257,7 +257,7 @@ private fun DeleteReleaseDialog(owner: String, name: String, r: Release, onDismi
         },
     ) {
         Column {
-            Text(trf("确定删除 {0} 吗？发布说明和上传的资源文件会一并删除，且无法恢复。", label), fontSize = 14.sp, color = g.fg)
+            Text(trf("确定删除 {0} 吗？发布说明和上传的附件也会永久删除，无法恢复。", label), fontSize = 14.sp, color = g.fg)
             Spacer(Modifier.height(6.dp))
             Text(trf("标签 {0} 不会被删除。", r.tagName), fontSize = 13.sp, color = g.fgMuted)
             error?.let { InlineError(it) }
@@ -380,7 +380,7 @@ private fun ReleaseCard(owner: String, name: String, r: Release, first: Boolean,
                                     tr("内容") to trf("标签 {0} 的完整源代码（{1} 压缩包）", r.tagName, ext),
                                     tr("仓库") to "$owner/$name",
                                     tr("发布时间") to fmtDateTime(r.publishedAt ?: r.createdAt),
-                                    tr("大小") to tr("下载时由 GitHub 实时打包，大小未知"),
+                                    tr("大小") to tr("GitHub 会在下载时打包，暂时无法显示大小"),
                                 ),
                             )
                         }.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -526,7 +526,7 @@ private fun ReleaseForm(owner: String, name: String, seed: ReleaseSeed, modifier
             GhField(title, { title = it }, tr("标题"), placeholder = tagName.ifEmpty { null })
             if (seed.tags.any { it != tagName }) {
                 Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr("生成说明的起始标签"), Modifier.weight(1f), fontSize = 14.sp, color = g.fg)
+                    Text(tr("发布说明的起始标签"), Modifier.weight(1f), fontSize = 14.sp, color = g.fg)
                     SectionActionChip(previous ?: tr("自动选择"), Modifier.weight(1f, fill = false), enabled = !generating && !busy) {
                         pickPrevious = true
                     }
@@ -560,10 +560,10 @@ private fun ReleaseForm(owner: String, name: String, seed: ReleaseSeed, modifier
             )
         }
         Spacer(Modifier.height(8.dp))
-        SwitchRow(tr("设为预发布"), tr("标记为非正式版本，不会成为最新版本"), prerelease, enabled = !busy) { prerelease = it }
-        SwitchRow(tr("保存为草稿"), tr("草稿只对有写入权限的人可见，暂不创建标签"), isDraft, enabled = !busy) { isDraft = it }
+        SwitchRow(tr("设为预发布"), tr("预发布版本不会标为最新版本"), prerelease, enabled = !busy) { prerelease = it }
+        SwitchRow(tr("保存为草稿"), tr("只有具备写入权限的人才能查看草稿。保存草稿不会创建新标签。"), isDraft, enabled = !busy) { isDraft = it }
         SwitchRow(
-            tr("设为最新"), if (prerelease || isDraft) tr("预发布和草稿不能设为最新") else tr("在仓库首页显示为最新版本"),
+            tr("设为最新"), if (prerelease || isDraft) tr("预发布版本和草稿不能标为最新版本") else tr("在仓库首页显示为最新版本"),
             latest && !prerelease && !isDraft, enabled = !busy && !prerelease && !isDraft,
         ) { latest = it }
         Column(Modifier.padding(horizontal = 16.dp)) {
@@ -584,7 +584,7 @@ private fun ReleaseForm(owner: String, name: String, seed: ReleaseSeed, modifier
                 val submitted = com.mobilegh.data.DraftValue(title, notes.text)
                 entry.act({
                     busy = false
-                    error = if (it.contains("already_exists", true) || it.contains("already exists", true)) trf("标签 {0} 已有对应的 Release", tagName) else it
+                    error = if (it.contains("already_exists", true) || it.contains("already exists", true)) trf("标签 {0} 已有对应的发布版本", tagName) else it
                 }, label = if (rel == null) tr("发布 Release") else tr("保存 Release")) {
                     // saved 为 null 表示 Release 已生效、只是响应无法解析：仍按成功处理，避免用户重复发布
                     val saved = if (rel == null) GitHub.createRelease(owner, name, form) else GitHub.updateRelease(owner, name, rel.id, form)
@@ -610,7 +610,7 @@ private fun ReleaseForm(owner: String, name: String, seed: ReleaseSeed, modifier
             pickTag = false
             pickPrevious = false
         }
-        GhDialog(if (pickPrevious) tr("生成说明的起始标签") else tr("选择标签"), onDismiss = ::dismissPicker) {
+        GhDialog(if (pickPrevious) tr("发布说明的起始标签") else tr("选择标签"), onDismiss = ::dismissPicker) {
             Column {
                 CompactSearchField(q, { q = it }, tr("筛选"))
                 Spacer(Modifier.height(8.dp))
@@ -690,7 +690,7 @@ fun InsightsScreen(owner: String, name: String) {
                         Column(Modifier.fillMaxWidth()) { content() }
                     }
                 }
-                if (all.allPanelsHidden()) item { RepoPanelNote(tr("没有可查看的洞察数据")) }
+                if (all.allPanelsHidden()) item { RepoPanelNote(tr("暂无仓库统计数据")) }
                 panel("activity", activity) {
                     if (!activity.panelHidden()) {
                         RepoPanel(activity) { weeks ->
@@ -700,7 +700,7 @@ fun InsightsScreen(owner: String, name: String) {
                                 val range = activeWeeklyRange(weeks.map { it.total })
                                 val active = if (showFullYear || range.isEmpty()) weeks else weeks.subList(range.first, range.last + 1)
                                 RepoPanelTitle(
-                                    if (showFullYear || active.size == weeks.size) tr("提交活跃度（最近一年）") else trf("提交活跃度（最近活跃 · {0} 周）", active.size),
+                                    if (showFullYear || active.size == weeks.size) tr("提交活跃度（最近一年）") else trf("近期提交活跃度（{0} 周）", active.size),
                                     R.drawable.oc_pulse, colors.success,
                                 ) {
                                     if (active.size < weeks.size) SectionActionChip(if (showFullYear) tr("最近活跃") else tr("近一年")) { showFullYear = !showFullYear }
@@ -708,7 +708,7 @@ fun InsightsScreen(owner: String, name: String) {
                                 val total = active.sumOf { it.total.toLong() }
                                 Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        InsightMetric(total.toString(), tr("提交"), colors.success, Modifier.weight(1f))
+                                        InsightMetric(total.toString(), trc("提交", "count"), colors.success, Modifier.weight(1f))
                                         InsightMetric("%.1f".format(total.toDouble() / active.size.coerceAtLeast(1)), tr("平均每周提交"), colors.done, Modifier.weight(1f))
                                     }
                                     BarChart(
@@ -737,7 +737,7 @@ fun InsightsScreen(owner: String, name: String) {
                         RepoPanel(codeFrequency) { weeks ->
                             val range = activeWeeklyRange(weeks.map { it.additions + it.deletions })
                             val active = if (showFullYear || range.isEmpty()) weeks else weeks.subList(range.first, range.last + 1)
-                            RepoPanelTitle(tr("代码频率"), R.drawable.oc_code, colors.accent) {
+                            RepoPanelTitle(tr("每周代码增删"), R.drawable.oc_code, colors.accent) {
                                 if (active.size < weeks.size) SectionActionChip(if (showFullYear) tr("最近活跃") else tr("近一年")) { showFullYear = !showFullYear }
                             }
                             val additions = active.sumOf { it.additions.toLong() }
@@ -755,12 +755,12 @@ fun InsightsScreen(owner: String, name: String) {
                         first = {
                             RepoPanelTitle(tr("提交时段热力图"), R.drawable.oc_clock)
                             RepoPanel(punchCard) { card ->
-                                InsightMetric(card.commits.toString(), tr("提交"), colors.done, Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                                InsightMetric(card.commits.toString(), trc("提交", "count"), colors.done, Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
                                 PunchCardChart(card)
                             }
                         },
                         second = {
-                            RepoPanelTitle(tr("参与者趋势"), R.drawable.oc_people)
+                            RepoPanelTitle(tr("每周提交趋势"), R.drawable.oc_people)
                             RepoPanel(participation) { stats ->
                                 val range = activeWeeklyRange(stats.all)
                                 val activeAll = if (showFullYear || range.isEmpty()) stats.all else stats.all.subList(range.first, range.last + 1)
@@ -808,7 +808,7 @@ fun InsightsScreen(owner: String, name: String) {
                             RepoPanel(refs) { sources ->
                                 if (sources.isEmpty()) RepoPanelNote(tr("暂无数据"))
                                 sources.forEachIndexed { index, source ->
-                                    InsightRankingRow(index, source.referrer, trf("{0} 次 / {1} 人", source.count, source.uniques))
+                                    InsightRankingRow(index, source.referrer, trf("{1} 位访客，{0} 次浏览", source.count, source.uniques))
                                 }
                             }
                         },
@@ -830,15 +830,15 @@ fun InsightsScreen(owner: String, name: String) {
                 }
                 panel("contributors", contributors) {
                     if (!contributors.panelHidden()) {
-                        RepoPanelTitle(if (contributors.data?.commitPaged == true) tr("最近活跃作者") else tr("主要贡献者"), R.drawable.oc_people, colors.done) {
-                            SectionActionChip(tr("详细统计"), tooltip = tr("全部贡献者")) {
+                        RepoPanelTitle(if (contributors.data?.commitPaged == true) tr("近期活跃的作者") else tr("主要贡献者（累计提交）"), R.drawable.oc_people, colors.done) {
+                            SectionActionChip(tr("详细统计"), tooltip = tr("查看贡献统计")) {
                                 nav.push(Screen.Contributors(owner, name))
                             }
                         }
                         RepoPanel(contributors) { result ->
                             val people = result.records
                             if (people.isEmpty()) RepoPanelNote(tr("暂无数据"))
-                            if (result.commitPaged) RepoPanelNote(tr("仅统计已加载的最近提交，点「详细统计」可查看累计排名。"))
+                            if (result.commitPaged) RepoPanelNote(tr("这里只统计已加载的近期提交，包括合并提交。累计排名请看「详细统计」。"))
                             val highest = people.maxOfOrNull { it.total ?: 0L } ?: 0L
                             people.forEachIndexed { index, record ->
                                 val person = record.author ?: return@forEachIndexed
@@ -1079,7 +1079,7 @@ fun TopicsEditor(
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (input.isEmpty()) {
                     Text(
-                        tr("新标签名称"),
+                        tr("新主题名称"),
                         fontSize = 13.sp,
                         color = g.fgMuted,
                         maxLines = 1,
@@ -1124,7 +1124,7 @@ fun TopicsEditor(
                     .clickable(enabled = canAdd) {
                         addTag(input)
                     }
-                    .semantics { contentDescription = tr("添加标签") },
+                    .semantics { contentDescription = tr("添加主题标签") },
                 contentAlignment = Alignment.Center,
             ) {
                 Oc(
@@ -1136,7 +1136,7 @@ fun TopicsEditor(
         }
 
         Text(
-            tr("点按标签气泡即可直接移除；单个标签仅限小写字母、数字和连字符"),
+            tr("点按主题标签可移除。标签只能包含小写字母、数字和连字符。"),
             fontSize = 11.sp,
             color = g.fgMuted,
             modifier = Modifier.padding(start = 2.dp),
@@ -1257,7 +1257,7 @@ private fun SettingsForm(r: Repo, reload: () -> Unit) {
         SwitchRow("Projects", null, r.hasProjects, enabled = canEditFeatures) { patch(tr("已更新"), "has_projects" to it) }
         SwitchRow("Discussions", null, r.hasDiscussions, enabled = canEditFeatures) { patch(tr("已更新"), "has_discussions" to it) }
         SwitchRow(tr("模板仓库"), tr("允许他人以此仓库为模板创建新仓库"), r.isTemplate, enabled = canEditFeatures) { patch(tr("已更新"), "is_template" to it) }
-        SwitchRow(tr("允许 Fork"), tr("仅对私有仓库/组织仓库有效"), r.allowForking, enabled = !saving && canToggleRepoForking(r)) { forkTarget = it; confirm = "forking" }
+        SwitchRow(tr("允许 Fork"), tr("仅适用于未归档的私有仓库或组织仓库"), r.allowForking, enabled = !saving && canToggleRepoForking(r)) { forkTarget = it; confirm = "forking" }
 
         if (r.permissions?.admin == true) {
             SectionTitle(tr("安全与分析"))
@@ -1269,8 +1269,8 @@ private fun SettingsForm(r: Repo, reload: () -> Unit) {
             SwitchRow(tr("Dependabot 警报"), null, vulnerabilityAlerts?.data ?: enabled("dependabot_alerts"), enabled = !saving) { toggle("dependabot_alerts", it) { RepoSecurity.setVulnerabilityAlerts(o, r.name, it); vulnerabilityAlerts?.accept(it) } }
             SwitchRow(tr("自动安全修复"), null, enabled("automated_security_fixes"), enabled = !saving) { toggle("automated_security_fixes", it) { RepoSecurity.setAutomatedSecurityFixes(o, r.name, it) } }
             SwitchRow(tr("私密漏洞报告"), null, enabled("private_vulnerability_reporting"), enabled = !saving) { toggle("private_vulnerability_reporting", it) { RepoSecurity.setPrivateVulnerabilityReporting(o, r.name, it) } }
-            SwitchRow(tr("Secret scanning"), null, enabled("secret_scanning"), enabled = !saving) { toggle("secret_scanning", it) { RepoSecurity.patchSecurityAnalysis(o, r.name, "secret_scanning", it) } }
-            SwitchRow(tr("Push protection"), null, enabled("secret_scanning_push_protection"), enabled = !saving) { toggle("secret_scanning_push_protection", it) { RepoSecurity.patchSecurityAnalysis(o, r.name, "secret_scanning_push_protection", it) } }
+            SwitchRow(tr("机密扫描（Secret scanning）"), null, enabled("secret_scanning"), enabled = !saving) { toggle("secret_scanning", it) { RepoSecurity.patchSecurityAnalysis(o, r.name, "secret_scanning", it) } }
+            SwitchRow(tr("推送保护（Push protection）"), null, enabled("secret_scanning_push_protection"), enabled = !saving) { toggle("secret_scanning_push_protection", it) { RepoSecurity.patchSecurityAnalysis(o, r.name, "secret_scanning_push_protection", it) } }
 
             SectionTitle(tr("仓库管理"))
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1316,10 +1316,14 @@ private fun SettingsForm(r: Repo, reload: () -> Unit) {
             Column {
                 DangerRow(tr("更改可见性"), trf("当前：{0}", if (r.isPrivate) tr("私有") else tr("公开")), if (r.isPrivate) tr("设为公开") else tr("设为私有")) { confirm = "visibility" }
                 HDivider()
-                DangerRow(if (r.archived) tr("取消归档") else tr("归档仓库"), tr("归档后仓库变为只读"), if (r.archived) tr("取消归档") else tr("归档")) { confirm = "archive" }
+                DangerRow(
+                    if (r.archived) tr("取消归档") else tr("归档仓库"),
+                    if (r.archived) tr("取消归档后可重新提交更改") else tr("归档后仓库变为只读"),
+                    if (r.archived) tr("取消归档") else tr("归档此仓库"),
+                ) { confirm = "archive" }
                 HDivider()
                 if (canDeleteRepo(Session.grantedScopes)) {
-                    DangerRow(tr("删除仓库"), tr("此操作不可撤销（需要 delete_repo 权限）"), tr("删除")) { confirm = "delete" }
+                    DangerRow(tr("永久删除仓库"), tr("删除后无法恢复，需有 delete_repo 权限"), tr("永久删除")) { confirm = "delete" }
                 }
             }
         }
@@ -1328,39 +1332,39 @@ private fun SettingsForm(r: Repo, reload: () -> Unit) {
     if (inviting) InviteCollaboratorDialog(o, r.name, { inviting = false }, isOrganization = r.owner.type.equals("Organization", true))
     if (pickBranch) BranchPicker(o, r.name, branch, onDismiss = { pickBranch = false }) { branch = it; pickBranch = false }
     when (confirm) {
-        "visibility" -> GhDialog(tr("更改可见性"), { confirm = null }, confirm = tr("确认"), danger = true, onConfirm = {
+        "visibility" -> GhDialog(tr("更改可见性"), { confirm = null }, confirm = if (r.isPrivate) tr("设为公开") else tr("设为私有"), danger = true, onConfirm = {
             confirm = null
             patch(tr("可见性已更改"), "private" to !r.isPrivate)
         }) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(trf("确定要把 {0} 设为{1}吗？", r.fullName, if (r.isPrivate) tr("公开") else tr("私有")), color = g.fg)
                 Text(
-                    if (r.isPrivate) tr("改为公开后，任何人都能看到此仓库的代码、Issues 和 PR；已被看到或抓取的内容无法收回。")
-                    else tr("改为私有后，未被授予权限的人将无法访问此仓库，已有的公开链接会失效。"),
+                    if (r.isPrivate) tr("公开后，任何人都能查看仓库代码、Issues 和 PR。已经被人看到或抓取的内容无法收回。")
+                    else tr("设为私有后，只有获得授权的人才能访问仓库，原有的公开链接会失效。"),
                     color = g.fgMuted, fontSize = 13.sp,
                 )
             }
         }
-        "archive" -> GhDialog(if (r.archived) tr("取消归档") else tr("归档仓库"), { confirm = null }, confirm = tr("确认"), danger = true, onConfirm = {
+        "archive" -> GhDialog(if (r.archived) tr("取消归档") else tr("归档仓库"), { confirm = null }, confirm = if (r.archived) tr("取消归档") else tr("归档此仓库"), danger = true, onConfirm = {
             confirm = null
             patch(if (r.archived) tr("已取消归档") else tr("已归档"), "archived" to !r.archived)
-        }) { Text(if (r.archived) tr("取消归档后仓库将恢复可写。") else tr("归档后，Issues、PR、代码等都将变为只读。"), color = g.fg) }
+        }) { Text(if (r.archived) tr("取消归档后，有写入权限的人可以再次修改仓库。") else tr("归档后，仓库的代码、Issues 和 PR 等内容都会变为只读。"), color = g.fg) }
         "rename" -> GhDialog(tr("重命名仓库？"), { confirm = null }, confirm = tr("确认改名"), danger = true, confirmEnabled = !saving, onConfirm = {
             confirm = null
             saveBasics()
         }) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(trf("仓库将从 {0} 改名为 {1}。", r.name, newName.trim()), color = g.fg)
-                Text(tr("改名后仓库地址会变化（旧地址通常会跳转），本地克隆的远程地址、徽章和 Pages 地址需要手动更新。"), color = g.fgMuted, fontSize = 13.sp)
+                Text(tr("改名后仓库地址会改变，旧地址通常会自动跳转。请手动更新本地仓库的远程地址、徽章和 Pages 地址。"), color = g.fgMuted, fontSize = 13.sp)
             }
         }
-        "forking" -> GhDialog(tr("更改 Fork 权限？"), { confirm = null }, confirm = tr("确认"), danger = true, onConfirm = {
+        "forking" -> GhDialog(tr("更改 Fork 权限？"), { confirm = null }, confirm = if (forkTarget) tr("允许 Fork 此仓库") else tr("禁止 Fork 此仓库"), danger = true, onConfirm = {
             confirm = null
             patch(tr("已更新"), "allow_forking" to forkTarget)
         }) {
             Text(
-                if (forkTarget) tr("开启后，有访问权限的人可以 Fork 此仓库，Fork 出的副本不再受此仓库的权限约束。")
-                else tr("关闭后，其他人无法再 Fork 此仓库；对私有仓库关闭 Fork 时，GitHub 可能删除已有的 Fork。"),
+                if (forkTarget) tr("开启后，有访问权限的人就能 Fork 此仓库。生成的副本不再受原仓库的权限限制。")
+                else tr("关闭后，其他人将无法再 Fork 此仓库。如果这是私有仓库，GitHub 还可能删除已有的 Fork。"),
                 color = g.fg,
             )
         }
@@ -1371,22 +1375,22 @@ private fun SettingsForm(r: Repo, reload: () -> Unit) {
             }
         }) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(tr("转移后仓库将由新的所有者管理，请确认目标所有者。"), color = g.fgMuted)
+                Text(tr("转移后，新所有者将接管这个仓库。请核对下方的账号或组织名称。"), color = g.fgMuted)
                 GhField(transferOwner, { transferOwner = it }, tr("新所有者"))
                 GhField(transferName, { transferName = it }, tr("新仓库名称（可选）"))
             }
         }
         "delete" -> TypeToConfirmDialog(
-            title = tr("删除仓库"), expected = r.fullName, ignoreCase = true,
-            hint = tr("输入下面的仓库全名以确认（可长按选择或复制）："), fieldLabel = tr("仓库全名"),
-            confirm = tr("我了解后果，删除此仓库"), busy = deleteBusy,
+            title = tr("永久删除仓库"), expected = r.fullName, ignoreCase = true,
+            hint = tr("请输入下方的仓库全名以确认删除。长按可选择或复制。"), fieldLabel = tr("仓库全名"),
+            confirm = tr("我了解后果，永久删除仓库"), busy = deleteBusy,
             onDismiss = { confirm = null },
             onConfirm = {
                 deleteBusy = true
                 entry.act({
                     deleteBusy = false
                     confirm = null
-                    ctx.toast(if (it.contains("403") || it.contains("404") || it.contains("admin", true)) tr("删除失败：Token 需要 delete_repo 权限；重新登录或新建 Token 勾选该权限后再试") else it)
+                    ctx.toast(if (it.contains("403") || it.contains("404") || it.contains("admin", true)) tr("删除失败。令牌需要 delete_repo 权限，请重新登录或新建有此权限的令牌后重试。") else it)
                 }) {
                     GitHub.deleteRepo(o, r.name)
                     deleteBusy = false
@@ -1396,7 +1400,7 @@ private fun SettingsForm(r: Repo, reload: () -> Unit) {
                 }
             },
         ) {
-            Text(trf("这将永久删除 {0} 的代码、Issues、PR、Wiki 等全部内容。", r.fullName), color = g.fg, fontSize = 14.sp)
+            Text(trf("{0} 的所有内容都将永久删除，包括代码、Issues、PR 和 Wiki，无法恢复。", r.fullName), color = g.fg, fontSize = 14.sp)
         }
     }
 }
@@ -1484,11 +1488,11 @@ fun InviteCollaboratorDialog(
                     fontSize = 15.sp,
                 )
                 if (!targetName.isNullOrBlank()) {
-                    Text(trf("用户昵称/全名：{0}", targetName), color = g.fgMuted, fontSize = 13.sp)
+                    Text(trf("显示名称：{0}", targetName), color = g.fgMuted, fontSize = 13.sp)
                 }
                 Text(
-                    if (selectedPerm != null) trf("分配权限：{0} ({1})", permZh(selectedPerm), selectedPerm)
-                    else tr("分配权限：写入（个人仓库默认）"),
+                    if (selectedPerm != null) trf("授予权限：{0}（{1}）", permZh(selectedPerm), selectedPerm)
+                    else tr("协作者权限：写入（个人仓库默认）"),
                     color = g.accent,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1612,8 +1616,8 @@ fun InviteCollaboratorDialog(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                Text(tr("未搜到精确匹配的用户"), color = g.fgMuted, fontSize = 12.sp)
-                                Text(trf("可以直接点击下一步邀请「{0}」", query.trim().removePrefix("@")), color = g.accent, fontSize = 12.sp)
+                                Text(tr("没有找到完全匹配的用户"), color = g.fgMuted, fontSize = 12.sp)
+                                Text(trf("如果用户名无误，点「下一步」确认是否邀请 {0}。", query.trim().removePrefix("@")), color = g.accent, fontSize = 12.sp)
                             }
                         } else {
                             val searchScroll = rememberLazyListState()
@@ -1670,8 +1674,8 @@ fun InviteCollaboratorDialog(
                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(tr("分配权限：写入（个人仓库默认）"), color = g.fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Text(tr("GitHub 个人账号仓库仅支持默认写入权限，组织仓库支持只读、分拣、维护等细分权限。"), color = g.fgMuted, fontSize = 12.sp)
+                    Text(tr("协作者权限：写入（个人仓库默认）"), color = g.fg, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text(tr("个人仓库只能授予写入权限。组织仓库可选只读、分类管理、写入、维护或管理员权限。"), color = g.fgMuted, fontSize = 12.sp)
                 }
             }
         }
@@ -1705,7 +1709,7 @@ fun CollaboratorsScreen(owner: String, name: String) {
                                 Text(i.invitee?.login ?: tr("邮箱邀请"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(trf("权限：{0}（{1}）", permZh(i.permissions), if (i.expired) tr("已过期") else relTime(i.createdAt)), fontSize = 12.sp, color = if (i.expired) g.attention else g.fgMuted)
                             }
-                            GhButton(tr("撤销"), danger = true) { cancelingInvite = i }
+                            GhButton(tr("撤销邀请"), danger = true) { cancelingInvite = i }
                         }
                     }
                 }
@@ -1747,9 +1751,9 @@ fun CollaboratorsScreen(owner: String, name: String) {
     }
     cancelingInvite?.let { inv ->
         val target = inv.invitee?.login ?: tr("该邮箱地址")
-        GhDialog(tr("撤销邀请？"), { cancelingInvite = null }, confirm = tr("撤销"), danger = true, onConfirm = {
+        GhDialog(tr("撤销邀请？"), { cancelingInvite = null }, confirm = tr("撤销邀请"), danger = true, onConfirm = {
             cancelingInvite = null
             entry.act({ ctx.toast(it) }, ::reload) { GitHub.cancelInvite(owner, name, inv.id) }
-        }) { Text(trf("撤销后，对 {0} 的邀请立即失效，需要重新发送才能协作。", target), color = g.fg) }
+        }) { Text(trf("撤销后，发给 {0} 的邀请会立即失效。如需协作，请重新发送邀请。", target), color = g.fg) }
     }
 }

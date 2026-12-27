@@ -77,7 +77,7 @@ internal object HtmlParser {
     )
     private val WS = Regex("\\s+")
     private val LANG = Regex("language-([\\w+#.-]+)")
-    private val SOURCE_LANG = Regex("highlight-source-([\\w+#.-]+)")
+    private val SOURCE_LANG = Regex("(?:^|\\s)highlight-(?:source|text)-([\\w+#.-]+)")
 
     fun parse(html: String, baseUrl: String): ParsedHtml {
         val body = Jsoup.parseBodyFragment(html).body()
@@ -347,7 +347,7 @@ internal object HtmlParser {
             tag == "pre" -> out += HtmlBlock.Code(languageOf(el), el.wholeText().trimEnd('\n'))
             tag == "div" && el.className().contains("highlight") && el.selectFirst("pre") != null -> {
                 val pre = el.selectFirst("pre")!!
-                val lang = languageOf(pre) ?: SOURCE_LANG.find(el.className())?.groupValues?.get(1)
+                val lang = languageOf(pre) ?: classLanguage(el)
                 out += HtmlBlock.Code(lang, pre.wholeText().trimEnd('\n'))
             }
             tag == "ul" || tag == "ol" -> {
@@ -593,11 +593,20 @@ internal object HtmlParser {
         }
     }
 
-    private fun languageOf(pre: Element): String? {
-        pre.attr("lang").takeIf { it.isNotBlank() }?.let { return it }
-        val cls = pre.selectFirst("code")?.className() ?: return null
-        return LANG.find(cls)?.groupValues?.get(1)
+    private fun classLanguage(el: Element): String? {
+        val classes = el.className()
+        val language = (LANG.find(classes) ?: SOURCE_LANG.find(classes))?.groupValues?.get(1)
+        return when (language) {
+            "html-basic" -> "html"
+            "md", "gfm" -> "markdown"
+            else -> language
+        }
     }
+
+    private fun languageOf(pre: Element): String? =
+        pre.attr("lang").trim().takeIf { it.isNotEmpty() }
+            ?: pre.selectFirst("code")?.let(::classLanguage)
+            ?: classLanguage(pre)
 
     private fun anchorName(id: String) = id.removePrefix("user-content-")
 

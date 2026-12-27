@@ -1,22 +1,10 @@
 package com.mobilegh.ui.components
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import android.content.Context
 import android.content.Intent
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,10 +14,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.mobilegh.R
 import com.mobilegh.data.LinkDefault
 import com.mobilegh.i18n.tr
@@ -37,7 +28,7 @@ import com.mobilegh.ui.theme.Gh
 
 /**
  * 每次启动应用时询问一次「是否用 MobileGH 打开 GitHub 链接」（仅在尚未设为默认时）。
- * 「跳过」下次启动再问；「同意」「拒绝」之后不再问，设置页里仍可手动设置。
+ * 「下次再说」会在下次启动时再次询问。其他选项仍可在设置页更改。
  */
 @Composable
 fun LinkDefaultPrompt() {
@@ -65,23 +56,22 @@ fun LinkDefaultPrompt() {
         title = { Text(tr("用 MobileGH 打开 GitHub 链接？"), color = g.fg, fontSize = 18.sp) },
         text = {
             Text(
-                tr("设为默认后，点开 github.com 链接会直接用 MobileGH 打开，不再交给官方 GitHub App。") + "\n\n" +
-                    tr("系统仍可能先弹出选择框：选择 MobileGH 并勾选「始终」。在接下来打开的系统设置里，部分机型还需要点「添加链接」把 github.com 加进来。"),
+                tr("以后点开 github.com 链接，会用 MobileGH 打开。") + "\n\n" +
+                    tr("如果系统询问用哪个应用打开，选择 MobileGH，再点「始终」。部分手机还需在系统设置中点「添加链接」，勾选 github.com。"),
                 color = g.fgMuted, fontSize = 14.sp, lineHeight = 20.sp,
             )
         },
-        // 三个操作统一使用等高 GhButton：拒绝、跳过为描边，同意为绿色实心
         confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                GhButton(tr("拒绝")) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                GhButton(tr("不再询问")) {
                     show = false
                     LinkDefault.set(LinkDefault.Status.Declined)
                 }
-                GhButton(tr("跳过")) {
+                GhButton(tr("下次再说")) {
                     show = false
                     LinkDefault.set(LinkDefault.Status.Skipped)
                 }
-                GhButton(tr("同意"), primary = true) {
+                GhButton(tr("去设置"), primary = true) {
                     show = false
                     LinkDefault.set(LinkDefault.Status.Accepted)
                     openLinkSettings(ctx)
@@ -105,20 +95,14 @@ fun LinkDefaultRow() {
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
-    val status = LinkDefault.status
     MenuRow(
         R.drawable.oc_link_external,
         tr("默认打开链接"),
-        value = when {
-            isDefault -> tr("已设为默认")
-            status == LinkDefault.Status.Accepted -> tr("已同意，点此设置")
-            status == LinkDefault.Status.Declined -> tr("已拒绝，点此设置")
-            else -> tr("未设置")
-        },
+        value = if (isDefault) tr("已设为默认") else tr("未设置"),
     ) { openLinkSettings(ctx) }
 }
 
 private fun openLinkSettings(ctx: Context) {
     runCatching { ctx.startActivity(LinkDefault.settingsIntent(ctx).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-        .onFailure { ctx.toast(tr("无法打开系统设置，请到应用信息中设置")) }
+        .onFailure { ctx.toast(tr("无法打开系统设置，请在应用信息中设置默认链接。")) }
 }

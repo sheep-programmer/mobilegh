@@ -11,6 +11,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NewIssueDraftTest {
+    @Test fun onlyServerTemplateDefaultsAreRequestedForReaders() {
+        val form = com.mobilegh.data.IssueTemplate("bug.yml", "Bug Report", labels = listOf("bug"), form = true)
+        assertEquals("Bug Report", submissionTemplateName(form, false))
+        assertEquals("Bug Report", submissionTemplateName(form, null))
+        assertNull(submissionTemplateName(form, true))
+        assertNull(submissionTemplateName(null, false))
+        assertNull(submissionTemplateName(form.copy(labels = emptyList()), false))
+        val md = com.mobilegh.data.IssueTemplate("help.md", "Help", assignees = listOf("alice"))
+        assertEquals("Help", submissionTemplateName(md, false))
+    }
+
     @Test fun blankFormHasNoContentToSave() {
         assertTrue(newIssueDraft("", "", NewIssueMeta()).empty)
     }

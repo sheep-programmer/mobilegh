@@ -24,21 +24,21 @@ class ApiErrorMessagesTest {
     @Test fun samlForbiddenPointsAtTheSsoAuthorizationPage() {
         val error = failure(403, """{"message":"Resource protected by organization SAML enforcement"}""")
 
-        assertEquals(tr("该组织启用了 SAML SSO，请在 GitHub 网页上为 Token 授权 SSO"), error.message)
+        assertEquals(tr("这个组织启用了 SAML SSO。请在 GitHub 网页上为当前 Token 授权 SSO"), error.message)
     }
 
     @Test fun missingCodeScanningAnalysisIsNotReportedAsAMissingRepository() {
         val analysis = failure(404, """{"message":"no analysis found for ref refs/heads/main"}""")
         val missing = failure(404, """{"message":"Not Found"}""")
 
-        assertEquals(tr("该仓库还没有代码扫描分析，需要先在仓库里配置 CodeQL 工作流"), analysis.message)
-        assertEquals(tr("未找到内容（可能不存在或 Token 没有权限）"), missing.message)
+        assertEquals(tr("仓库还没有代码扫描结果，请先配置 CodeQL 工作流"), analysis.message)
+        assertEquals(tr("内容不存在，或当前 Token 无权访问"), missing.message)
     }
 
     @Test fun invalidTokenIsReportedOnceWithoutTheEnglishBody() {
         val error = failure(401, """{"message":"Bad credentials"}""")
 
-        assertEquals(tr("认证失败：Token 无效或已过期"), error.message)
+        assertEquals(tr("Token 无效或已过期，请重新登录"), error.message)
     }
 
     @Test fun validationFailureKeepsTheSpecificFieldReason() {

@@ -187,7 +187,7 @@ fun LogsScreen(onBack: (() -> Unit)? = null) {
                 expanded = null
             },
         ) {
-            Text(tr("会删除本机保存的所有 MobileGH 诊断日志，无法恢复。"), color = g.fg)
+            Text(tr("这台设备上的所有 MobileGH 诊断日志都会被删除，无法恢复。"), color = g.fg)
         }
     }
 }

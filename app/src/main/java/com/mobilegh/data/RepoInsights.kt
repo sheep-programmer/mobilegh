@@ -23,7 +23,7 @@ internal object RepoInsights {
                 else -> return Api.decodeJson(path, Api.ensureOk(response).body)
             }
         }
-        throw ApiException(202, tr("GitHub 正在计算统计数据，请稍后下拉刷新"))
+        throw ApiException(202, tr("GitHub 正在统计，请稍后下拉刷新"))
     }
 
     suspend fun contributors(owner: String, name: String, force: Boolean): ContributionSnapshot {
@@ -33,7 +33,7 @@ internal object RepoInsights {
             return saved.data.copy(records = saved.data.records.take(10).map { it.copy(weeks = emptyList()) })
         }
         val page = ContributionStats.firstPage(owner, name, force)
-        if (page.status == ContributionStatus.Unavailable) throw ApiException(503, page.message ?: tr("贡献者暂不可用"))
+        if (page.status == ContributionStatus.Unavailable) throw ApiException(503, page.message ?: tr("暂时无法加载贡献者列表"))
         return page.copy(records = page.records.take(10), nextPage = null)
     }
 
@@ -63,11 +63,11 @@ internal object RepoInsights {
             if (response.code == 204) return empty()
             if (response.code == 422 && path.endsWith("/stats/code_frequency") &&
                 response.body.contains("10000 commits", ignoreCase = true)) {
-                throw ApiException(422, tr("GitHub 不提供万次提交以上仓库的增删行数，可查看上方的提交活跃度。"), ApiException.Kind.Notice)
+                throw ApiException(422, tr("提交次数达到 10,000 次后，GitHub 不再提供增删行数。你可以查看上方的提交活跃度。"), ApiException.Kind.Notice)
             }
             return decode(Api.ensureOk(response).body)
         }
-        throw ApiException(202, tr("GitHub 正在计算统计数据，请稍后下拉刷新"))
+        throw ApiException(202, tr("GitHub 正在统计，请稍后下拉刷新"))
     }
 }
 

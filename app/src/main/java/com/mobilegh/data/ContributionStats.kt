@@ -422,10 +422,10 @@ object ContributionStats {
         // 仅当服务端明确拒绝列出大仓库的贡献者时切换数据源。
         if (response.contributorListTooLarge()) {
             return ContributionSnapshot(source = ContributionSource.ContributorList, status = ContributionStatus.Unavailable,
-                message = tr("仓库过大，GitHub 不提供贡献者列表；点「详细统计」可按最近的提交逐页查看。"))
+                message = tr("仓库太大，GitHub 无法列出所有贡献者。点「详细统计」可逐页查看最近提交的作者。"))
         }
         Api.ensureOk(response)
-        if (response.code != 200) throw ApiException(response.code, trf("贡献者列表尚未就绪 ({0})", response.code))
+        if (response.code != 200) throw ApiException(response.code, trf("暂时无法加载贡献者列表（{0}），请稍后再试", response.code))
         val decoded = decodeContributors(response.body)
         // GitHub 本就按提交数降序返回；这里再排一次，确保展示的是最多的三位。
         // 若排序键缺失，就保持接口顺序，随便取三位即可。
@@ -493,7 +493,7 @@ object ContributionStats {
         }, knownLarge = large)
         if (result.status == ContributionStatus.Unavailable && recent != null && recent.current()) {
             val cached = recent.peek() ?: recent.takeIf { it.mayHaveSnapshot() }?.read()
-            if (cached != null && cached.data.records.isNotEmpty()) throw ApiException(503, result.message ?: tr("贡献者暂不可用"))
+            if (cached != null && cached.data.records.isNotEmpty()) throw ApiException(503, result.message ?: tr("暂时无法加载贡献者列表"))
         }
         if (result.oversized && result.commitPaged && version != null) recent.save(result, version)
         return result
@@ -570,7 +570,7 @@ object ContributionStats {
         if (first.records.isEmpty()) {
             return ContributionSnapshot(source = ContributionSource.ContributorList,
                 status = if (first.hasNext) ContributionStatus.Ready else ContributionStatus.Empty,
-                message = tr("最近提交里没有关联 GitHub 账号的作者。"),
+                message = tr("最近这些提交的作者都没有关联 GitHub 账号。"),
                 truncated = first.hasNext, nextPage = next, commitPaged = true, commitRef = first.commitRef, rateLimited = first.rateLimited)
         }
         return ContributionSnapshot(
@@ -625,7 +625,7 @@ object ContributionStats {
             }
             if (read > 0 && response.code in 500..599) break
             Api.ensureOk(response)
-            if (response.code != 200) throw ApiException(response.code, trf("提交记录尚未就绪 ({0})", response.code))
+            if (response.code != 200) throw ApiException(response.code, trf("暂时无法加载提交记录（{0}），请稍后再试", response.code))
             val rows = withContext(Dispatchers.Default) {
                 Api.json.decodeFromString(ListSerializer(CommitRow.serializer()), response.body)
             }
@@ -674,7 +674,7 @@ object ContributionStats {
     private suspend fun contributorPage(response: Resp): ContributorPage {
         if (response.code == 204) return ContributorPage(emptyList(), hasNext = false)
         Api.ensureOk(response)
-        if (response.code != 200) throw ApiException(response.code, trf("贡献者列表尚未就绪 ({0})", response.code))
+        if (response.code != 200) throw ApiException(response.code, trf("暂时无法加载贡献者列表（{0}），请稍后再试", response.code))
         val records = withContext(Dispatchers.Default) { decodeContributors(response.body) }
         return ContributorPage(records, hasNext = hasNextContributorPage(response.links, records.size), rateLimited = response.pauseRequests)
     }
@@ -682,7 +682,7 @@ object ContributionStats {
     internal fun contributorCount(response: Resp): Int {
         if (response.code == 204) return 0
         Api.ensureOk(response)
-        if (response.code != 200) throw ApiException(response.code, trf("贡献者列表尚未就绪 ({0})", response.code))
+        if (response.code != 200) throw ApiException(response.code, trf("暂时无法加载贡献者列表（{0}），请稍后再试", response.code))
         return countFromFirstPage(response)?.takeIf { it <= Int.MAX_VALUE }?.toInt()
             ?: throw IllegalStateException(tr("GitHub 未提供贡献者总数"))
     }
@@ -817,7 +817,7 @@ object ContributionStats {
     ): Int = withContext(Dispatchers.Default) {
         if (response.code == 204) return@withContext 0
         Api.ensureOk(response)
-        if (response.code != 200) throw ApiException(response.code, trf("提交记录尚未就绪 ({0})", response.code))
+        if (response.code != 200) throw ApiException(response.code, trf("暂时无法加载提交记录（{0}），请稍后再试", response.code))
         val items = try {
             Api.json.decodeFromString(ListSerializer(ActivityCommit.serializer()), response.body)
         } catch (error: SerializationException) {
@@ -850,7 +850,7 @@ object ContributionStats {
         val response = request("/repos/$owner/$name/commits?author=${Api.q(login)}&per_page=1&page=1", force)
         if (response.code == 204) return 0L
         Api.ensureOk(response)
-        if (response.code != 200) throw ApiException(response.code, trf("提交记录尚未就绪 ({0})", response.code))
+        if (response.code != 200) throw ApiException(response.code, trf("暂时无法加载提交记录（{0}），请稍后再试", response.code))
         countFromFirstPage(response)?.let { return it }
         if (hasNextContributorPage(response.links, 1) && !lastRelation.containsMatchIn(response.links.orEmpty()) &&
             !response.pauseRequests) throw MissingLastPage()

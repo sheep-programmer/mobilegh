@@ -21,7 +21,7 @@ import com.mobilegh.ui.components.Page
 fun BlobScreen(owner: String, name: String, rest: String, lines: IntRange?) {
     val resolved = rememberBrowseLoader("blob:$rest", repoGroup(owner, name)) { force ->
         GitLinks.resolve(owner, name, rest, force)
-            ?: throw ApiException(404, tr("未找到该路径（可能不存在，或分支名与路径无法区分）"))
+            ?: throw ApiException(404, tr("找不到这个路径。请检查链接中的分支名和文件路径，尤其是含有斜杠的分支名。"))
     }
     val target = resolved.data
     if (target == null) {

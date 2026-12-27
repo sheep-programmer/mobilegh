@@ -196,7 +196,7 @@ internal fun Resp.unprotectedBranch(): Boolean = code == 404 && governanceMessag
 internal fun Resp.checkAlertResponse(): Resp {
     if (code == 403 || code == 404) {
         val message = governanceMessage().orEmpty()
-        if (message.startsWith("no analysis found")) throw ApiException(code, tr("该仓库还没有代码扫描分析"), ApiException.Kind.Notice)
+        if (message.startsWith("no analysis found")) throw ApiException(code, tr("仓库还没有代码扫描结果"), ApiException.Kind.Notice)
         if (disabledAlertFeature.matches(message)) throw ApiException(code, tr("此仓库未启用该功能"), ApiException.Kind.Notice)
     }
     return Api.ensureOk(this)

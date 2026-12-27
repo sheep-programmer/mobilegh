@@ -57,7 +57,7 @@ fun MergeQueueScreen(owner: String, name: String) {
                 when {
                     info == null -> Text(error.orEmpty(), Modifier.padding(16.dp), fontSize = 13.sp, color = g.danger)
                     !info.enabled -> Text(
-                        tr("这个仓库的默认分支没有启用合并队列。"),
+                        tr("仓库的默认分支未启用合并队列。"),
                         Modifier.padding(16.dp), fontSize = 13.sp, color = g.fgMuted,
                     )
                     info.entries.isEmpty() -> Text(

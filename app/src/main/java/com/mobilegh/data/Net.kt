@@ -286,7 +286,7 @@ object Net {
         if (uri.host.isNullOrBlank()) return tr("地址缺少域名或 IP")
         if (uri.rawUserInfo != null) return tr("地址中不能包含账号信息")
         if (uri.rawQuery != null || uri.rawFragment != null) return tr("登录地址不能包含查询参数或 # 片段")
-        if (!uri.rawPath.isNullOrEmpty() && uri.rawPath != "/") return tr("登录地址只填写域名，不能包含路径")
+        if (!uri.rawPath.isNullOrEmpty() && uri.rawPath != "/") return tr("请去掉登录地址中域名后面的路径")
         return null
     }
 

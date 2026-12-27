@@ -228,7 +228,7 @@ class DiscussionsTest {
         var calls = 0
         val client = DiscussionsClient { _, _ -> calls++; json("""{"createDiscussion":null}""") }
         val error = failure { client.create(DiscussionRepository("repo", true, false), "cat", "title", "body", true) }
-        assertTrue(error.message!!.contains("刷新检查"))
+        assertTrue(error.message!!.contains("请先刷新查看"))
         assertEquals(1, calls)
     }
 

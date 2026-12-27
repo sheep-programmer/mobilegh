@@ -48,8 +48,8 @@ fun OrgDiagnosticsScreen() {
                 Card {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("${Session.login} ($kind)", fontWeight = FontWeight.SemiBold, color = g.fg)
-                        Text(trf("权限：{0}", directory.data?.scopes?.ifBlank { tr("此类 Token 不返回 scopes；请检查资源所有者和授权仓库") } ?: tr("未读取到 scopes")), color = g.fgMuted, fontSize = 13.sp)
-                        Text(tr("登录和两步验证只确认身份。组织应用批准、仓库权限、PAT 策略与 SSO 仍由 GitHub 控制。"), fontSize = 13.sp, color = g.fgMuted)
+                        Text(trf("权限：{0}", directory.data?.scopes?.ifBlank { tr("此类令牌不列出授权范围（scopes）。请检查资源所有者和已授权的仓库。") } ?: tr("暂时无法获取授权范围（scopes）")), color = g.fgMuted, fontSize = 13.sp)
+                        Text(tr("登录和两步验证只能确认你的身份。能否访问组织资源，还取决于 GitHub 上的组织应用审批、仓库权限、PAT 策略和 SSO 授权。"), fontSize = 13.sp, color = g.fgMuted)
                     }
                 }
             }
@@ -57,11 +57,11 @@ fun OrgDiagnosticsScreen() {
             directory.error?.let { msg -> item { InlineError(msg) { directory.refresh() } } }
             directory.data?.warnings.orEmpty().forEach { warning -> item { Text(warning, color = g.attention, fontSize = 13.sp) } }
             item {
-                Text(tr("核对指定组织"), fontWeight = FontWeight.SemiBold, color = g.fg)
+                Text(tr("选择要检查的组织"), fontWeight = FontWeight.SemiBold, color = g.fg)
                 GhField(org, { org = it.trim() }, tr("组织名称"), Modifier.padding(top = 8.dp), placeholder = tr("例如 cursimple"))
                 val names = directory.data?.orgs.orEmpty().map { it.login }
                 if (names.isNotEmpty()) Chips(names, names.indexOf(org)) { org = names[it] }
-                GhButton(if (checking) tr("检查中…") else tr("检查成员与仓库权限"), Modifier.fillMaxWidth().padding(top = 10.dp), primary = true,
+                GhButton(if (checking) tr("检查中…") else tr("检查成员身份和仓库权限"), Modifier.fillMaxWidth().padding(top = 10.dp), primary = true,
                     enabled = !checking && org.matches(Regex("[A-Za-z0-9][A-Za-z0-9-]{0,38}"))) {
                     checking = true; checks = emptyList(); error = null
                     val selected = org
@@ -88,7 +88,7 @@ fun OrgDiagnosticsScreen() {
                     MenuRow(R.drawable.oc_shield_lock, tr("检查 OAuth 组织授权")) {
                         ctx.openBrowser("https://github.com/settings/connections/applications/${BuildConfig.GITHUB_CLIENT_ID}")
                     }
-                    MenuRow(R.drawable.oc_key, tr("检查 Token 权限与 SSO")) { ctx.openBrowser("https://github.com/settings/tokens") }
+                    MenuRow(R.drawable.oc_key, tr("检查令牌权限和 SSO 授权")) { ctx.openBrowser("https://github.com/settings/tokens") }
                     MenuRow(R.drawable.oc_mail, tr("待处理组织邀请")) { nav.push(Screen.Invitations) }
                     MenuRow(R.drawable.oc_key, tr("更换授权")) { nav.push(Screen.Reauthorize) }
                 }

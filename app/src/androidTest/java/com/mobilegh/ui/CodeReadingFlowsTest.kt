@@ -102,7 +102,7 @@ class CodeReadingFlowsTest {
         compose.onNodeWithContentDescription("路径").assertExists()
         compose.onNodeWithContentDescription("文件名").assertExists()
         compose.onNodeWithText("仓库").assertDoesNotExist()
-        compose.onNodeWithText("归属用户或组织").assertDoesNotExist()
+        compose.onNodeWithText("仓库所属用户或组织").assertDoesNotExist()
         compose.onNodeWithText("取消").performClick()
         val field = compose.onNode(hasSetTextAction())
         field.performTextInput("language:Kotlin path:src")
@@ -202,7 +202,7 @@ class CodeReadingFlowsTest {
             }
         }
         compose.setContent { MobileGhTheme { CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.root) { BlameScreen("mona", "repo", "src/Main.kt", "main") } } }
-        compose.onNodeWithText("定位行号（留空查看全部）").performTextInput("4")
+        compose.onNodeWithText("输入行号（留空查看全部）").performTextInput("4")
         compose.onNodeWithText("first change").assertDoesNotExist()
         compose.onNodeWithText("second change").performClick()
         compose.runOnIdle { assertEquals(Screen.CommitDetail("mona", "repo", second), nav.top.screen) }

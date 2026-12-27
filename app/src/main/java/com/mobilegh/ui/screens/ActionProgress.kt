@@ -136,8 +136,8 @@ internal fun JobSteps(
     if (job.steps.isEmpty()) {
         val text = when {
             job.status == "waiting" -> tr("等待审批")
-            actionActive(job.status) -> tr("等待 GitHub 分配执行环境和步骤")
-            else -> tr("GitHub 未返回步骤明细")
+            actionActive(job.status) -> tr("等待 GitHub 分配运行器并列出步骤")
+            else -> tr("GitHub 没有提供步骤详情")
         }
         Text(text, Modifier.padding(14.dp), fontSize = 13.sp, color = colors.fgMuted)
     }
@@ -203,7 +203,7 @@ internal fun RunJobCard(job: Job, expanded: Boolean, toggle: () -> Unit, rerun: 
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.End) {
                     SectionActionChip(if (active) tr("实时终端") else tr("查看日志")) { open(0) }
-                    if (rerun != null) SectionActionChip(tr("重跑此作业"), onClick = rerun)
+                    if (rerun != null) SectionActionChip(tr("重新运行此作业"), onClick = rerun)
                 }
             }
             if (active && job.steps.isNotEmpty()) {
@@ -220,7 +220,7 @@ internal fun RunJobCard(job: Job, expanded: Boolean, toggle: () -> Unit, rerun: 
 @Composable
 internal fun RerunJobDialog(job: Job, dismiss: () -> Unit, submit: (Boolean) -> Unit) {
     var debug by remember(job.id) { mutableStateOf(false) }
-    GhDialog(tr("重跑此作业"), dismiss, confirm = tr("重新运行"), onConfirm = {
+    GhDialog(tr("重新运行此作业"), dismiss, confirm = tr("重新运行"), onConfirm = {
         dismiss()
         submit(debug)
     }) {

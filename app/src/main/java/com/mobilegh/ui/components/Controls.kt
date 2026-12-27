@@ -522,19 +522,21 @@ fun MultiSelectDialog(
                 ) {
                     Oc(R.drawable.oc_search, g.fgMuted, 16.dp)
                     Spacer(Modifier.width(8.dp))
-                    BasicTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        textStyle = TextStyle(color = g.fg, fontSize = 14.sp),
-                        decorationBox = { innerTextField ->
-                            if (query.isEmpty()) {
-                                Text(tr("搜索…"), color = g.fgMuted, fontSize = 14.sp)
-                            }
-                            innerTextField()
-                        },
-                    )
+                    SelectionMenuWindow { menu ->
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            modifier = menu.weight(1f),
+                            singleLine = true,
+                            textStyle = TextStyle(color = g.fg, fontSize = 14.sp),
+                            decorationBox = { innerTextField ->
+                                if (query.isEmpty()) {
+                                    Text(tr("搜索…"), color = g.fgMuted, fontSize = 14.sp)
+                                }
+                                innerTextField()
+                            },
+                        )
+                    }
                     if (query.isNotEmpty()) {
                         Box(
                             modifier = Modifier
@@ -931,31 +933,36 @@ fun GhField(
     shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(10.dp),
 ) {
     val g = Gh.c
+    val sensitive = visualTransformation is androidx.compose.ui.text.input.PasswordVisualTransformation ||
+        keyboardOptions.keyboardType == androidx.compose.ui.text.input.KeyboardType.Password ||
+        keyboardOptions.keyboardType == androidx.compose.ui.text.input.KeyboardType.NumberPassword
     val field: @Composable (Modifier) -> Unit = { m ->
-        OutlinedTextField(
-            value, onValueChange,
-            modifier = m,
-            enabled = enabled,
-            label = if (labelAbove) null else { { Text(label) } },
-            placeholder = placeholder?.let { { Text(it, color = g.fgMuted) } },
-            singleLine = singleLine,
-            minLines = minLines,
-            keyboardOptions = keyboardOptions,
-            keyboardActions = keyboardActions,
-            visualTransformation = visualTransformation,
-            leadingIcon = leading,
-            trailingIcon = trailing,
-            shape = shape,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = g.accent,
-                unfocusedBorderColor = g.borderMuted,
-                focusedContainerColor = g.canvas,
-                unfocusedContainerColor = g.canvasSubtle,
-                focusedLabelColor = g.accent,
-                unfocusedLabelColor = g.fgMuted,
-                cursorColor = g.accent,
-            ),
-        )
+        SelectionMenuWindow(sensitive = sensitive) { menu ->
+            OutlinedTextField(
+                value, onValueChange,
+                modifier = m.then(menu),
+                enabled = enabled,
+                label = if (labelAbove) null else { { Text(label) } },
+                placeholder = placeholder?.let { { Text(it, color = g.fgMuted) } },
+                singleLine = singleLine,
+                minLines = minLines,
+                keyboardOptions = keyboardOptions,
+                keyboardActions = keyboardActions,
+                visualTransformation = visualTransformation,
+                leadingIcon = leading,
+                trailingIcon = trailing,
+                shape = shape,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = g.accent,
+                    unfocusedBorderColor = g.borderMuted,
+                    focusedContainerColor = g.canvas,
+                    unfocusedContainerColor = g.canvasSubtle,
+                    focusedLabelColor = g.accent,
+                    unfocusedLabelColor = g.fgMuted,
+                    cursorColor = g.accent,
+                ),
+            )
+        }
     }
     // 只有常驻标签才包一层 Column；其余调用保持原结构，调用方的 weight/padding/testTag 仍作用在输入框上
     if (labelAbove) {
@@ -984,9 +991,11 @@ fun SwitchRow(title: String, desc: String? = null, checked: Boolean, enabled: Bo
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 15.sp, color = if (enabled) g.fg else g.fgMuted)
-            if (desc != null) Text(desc, fontSize = 12.sp, color = if (enabled) g.fgMuted else g.fgMuted.copy(alpha = 0.65f))
+        Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, fontSize = 15.sp, lineHeight = 21.sp, color = if (enabled) g.fg else g.fgMuted)
+            if (!desc.isNullOrBlank()) {
+                Text(desc, fontSize = 13.sp, lineHeight = 19.sp, color = g.fgMuted)
+            }
         }
         Switch(
             checked, onCheckedChange = null, enabled = enabled,
@@ -1032,6 +1041,12 @@ fun Segmented(
                 val left = (segWidth + gapPx) * position.coerceIn(0f, count - 1f)
                 val corner = CornerRadius(6.dp.toPx())
                 val strokeWidth = 1.dp.toPx()
+                for (i in 1 until count) {
+                    val x = (segWidth + gapPx) * i - gapPx / 2f
+                    if (x < left - gapPx || x > left + segWidth + gapPx) {
+                        drawLine(g.border, Offset(x, size.height * 0.24f), Offset(x, size.height * 0.76f), strokeWidth)
+                    }
+                }
                 drawRoundRect(
                     color = selectedBg,
                     topLeft = Offset(left, 0f),

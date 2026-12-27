@@ -111,7 +111,7 @@ internal fun downloadFailureMessage(reason: Int): String = when (reason) {
     DownloadManager.ERROR_FILE_ERROR -> tr("无法写入文件，请检查下载目录")
     DownloadManager.ERROR_CANNOT_RESUME -> tr("下载中断且无法续传，请重新下载")
     DownloadManager.ERROR_HTTP_DATA_ERROR -> tr("数据传输中断，请检查网络后重试")
-    401 -> tr("需要登录 GitHub 后才能下载")
+    401 -> tr("请登录 GitHub 后再下载")
     403, 404 -> tr("没有下载权限，或资源已经删除")
     407 -> tr("网络代理需要认证，请检查代理设置")
     429 -> tr("请求过于频繁，请稍后重试")
@@ -124,9 +124,9 @@ internal fun downloadFailureMessage(reason: Int): String = when (reason) {
  * 卡住或过慢时界面上的提示。私有下载只有一条直连地址，没有可更换的节点，文案不提「更换节点」。
  */
 internal fun stuckDownloadHint(isPrivate: Boolean, slow: Boolean): String = when {
-    slow -> tr("下载速度过慢，系统仍在继续；可取消或更换节点")
-    isPrivate -> tr("连接 GitHub 没有响应，系统仍在重试；可取消后重新下载")
-    else -> tr("节点无响应，系统仍在重试；可取消或更换节点")
+    slow -> tr("下载还在继续，但速度较慢。可以取消下载，或更换可用节点")
+    isPrivate -> tr("GitHub 暂无响应，正在重试。你也可以取消后重新下载")
+    else -> tr("当前节点没有响应，正在重试。你可以取消下载或更换节点")
 }
 
 /** 慢速判定的窗口：连续监控满这么久，平均速度才算数，短时间的波动不算 */
@@ -377,7 +377,7 @@ object Downloads {
                     it.active && it.managerId != null -> it.copy(state = DownloadState.Failed, message = tr("旧版下载记录已失效，请重新下载"))
                     // 上次正在传输的：进程结束了，保留已下的部分，等用户继续
                     it.state == DownloadState.Running || it.state == DownloadState.Preparing ->
-                        it.copy(state = DownloadState.Waiting, paused = true, message = tr("应用已重启，已暂停，可以继续下载"))
+                        it.copy(state = DownloadState.Waiting, paused = true, message = tr("应用重启后，下载已暂停。你可以继续下载"))
                     else -> it
                 }
             })
@@ -423,7 +423,7 @@ object Downloads {
                 selectedKey = it.key
                 showHistory = false
             } else {
-                if (::context.isInitialized) context.toast(trf("该任务正在下载中：{0}", it.filename))
+                if (::context.isInitialized) context.toast(trf("这个文件正在下载：{0}", it.filename))
             }
             return it.key
         }
@@ -790,7 +790,7 @@ object Downloads {
                         SegmentedTransfer.cleanup(partial)
                         transfers.remove(key)
                         val latest = tasks.firstOrNull { it.key == key && it.state == DownloadState.Running } ?: return
-                        val message = tr("SHA-256 校验不匹配，未保存文件")
+                        val message = tr("SHA-256 校验值不匹配，文件未保存。请重新下载")
                         AppLog.warn("download", "${latest.filename}: $message")
                         if (!rotate(latest.copy(downloaded = 0), message)) {
                             update(latest.copy(state = DownloadState.Failed, downloaded = 0, message = message))
@@ -888,7 +888,7 @@ object Downloads {
         404 -> tr("文件不存在或已被删除")
         429 -> tr("请求太频繁，请稍后重试")
         in 500..599 -> tr("服务器暂时不可用，请稍后重试")
-        else -> if (retryable) tr("网络中断，可以点击重试从断点继续") else tr("下载失败，请检查网络后重试")
+        else -> if (retryable) tr("网络中断，点「重试」可从上次中断处继续下载") else tr("下载失败，请检查网络后重试")
     }
 
     private fun nextTarget(task: DownloadTask): Int? {
@@ -932,7 +932,7 @@ object Downloads {
         val headers = mutableMapOf("User-Agent" to "MobileGH (Android)")
         if (task.isPrivate) {
             val token = Session.token
-            require(!token.isNullOrBlank()) { tr("请先登录 GitHub 后下载") }
+            require(!token.isNullOrBlank()) { tr("请登录 GitHub 后再下载") }
             val (url, authorization) = resolvePrivateUrl(task.url, token)
             authorization?.let { headers["Authorization"] = it }
             if (Uri.parse(url).host == "api.github.com") {
@@ -1067,7 +1067,7 @@ object Downloads {
                 .onSuccess { AppLog.info("download", tr("已请求系统打开：") + task.filename) }
                 .onFailure {
                     AppLog.warn("download", tr("没有应用可以打开 ") + task.filename + "：" + it.message)
-                    ctx.toast(tr("没有可以打开此文件的应用，文件已保存在「下载」文件夹"))
+                    ctx.toast(tr("文件已保存在「下载」文件夹，设备上没有能打开它的应用"))
                 }
         }
     }
@@ -1091,8 +1091,8 @@ object Downloads {
                         .setData(Uri.parse("package:" + ctx.packageName))
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
-            }.onFailure { ctx.toast(tr("请先在系统设置中允许本应用安装应用")) }
-            ctx.toast(tr("请开启「允许安装未知应用」，然后回来再次点击更新"))
+            }.onFailure { ctx.toast(tr("请在系统设置中允许 MobileGH 安装未知应用")) }
+            ctx.toast(tr("请开启「允许安装未知应用」，再回到 MobileGH 点「更新」"))
             return false
         }
         return true
@@ -1184,7 +1184,7 @@ object Downloads {
         for (i in intents) {
             if (runCatching { ctx.startActivity(i) }.isSuccess) return
         }
-        ctx.toast(tr("没有可用的文件管理器，文件保存在「下载」文件夹"))
+        ctx.toast(tr("文件已保存在「下载」文件夹，设备上没有可用的文件管理器"))
     }
 
     /** 删除本地文件（可选择只删文件、保留记录） */
@@ -1323,7 +1323,7 @@ object Downloads {
                 .header("Accept", privateDownloadAccept(url.toString())).build()
             privateHttp.routed().newCall(req).await().use { response ->
                 if (response.code in 300..399) {
-                    val next = response.header("Location")?.let(url::resolve) ?: error(tr("下载跳转缺少地址"))
+                    val next = response.header("Location")?.let(url::resolve) ?: error(tr("找不到跳转后的下载地址，请重新获取下载链接"))
                     require(next.isHttps) { tr("下载跳转必须使用 HTTPS") }
                     url = next
                 } else {

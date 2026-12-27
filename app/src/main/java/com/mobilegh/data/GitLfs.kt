@@ -106,7 +106,7 @@ object GitLfs {
                 val n = it.read(buf)
                 if (n < 0) break
                 count += n
-                if (count > limit) throw ApiException(413, trf("文件超过 {0} MB，超出 Git LFS 的单文件上限", limit / 1024 / 1024))
+                if (count > limit) throw ApiException(413, trf("文件超过 Git LFS 的单文件上限（{0} MB）", limit / 1024 / 1024))
                 md.update(buf, 0, n)
             }
             return LfsDigest(md.digest().joinToString("") { b -> "%02x".format(b) }, count)
@@ -188,11 +188,11 @@ object GitLfs {
     internal fun parseDownload(json: String, pointer: LfsPointer): LfsDownloadAction {
         val root = Api.json.parseToJsonElement(json).jsonObject
         val obj = root["objects"]?.jsonArray?.firstOrNull()?.jsonObject
-            ?: throw ApiException(502, tr("Git LFS 服务端没有返回下载信息，请重试"))
+            ?: throw ApiException(502, tr("获取 Git LFS 下载信息失败，请重试"))
         val error = (obj["error"] as? JsonObject)?.str("message")
         if (error != null) throw ApiException(502, trf("Git LFS 下载被拒绝：{0}", error))
         val action = (obj["actions"] as? JsonObject)?.get("download") as? JsonObject
-            ?: throw ApiException(502, tr("Git LFS 服务端没有返回下载地址，请重试"))
+            ?: throw ApiException(502, tr("获取 Git LFS 下载地址失败，请重试"))
         val href = action.str("href")?.takeIf { it.startsWith("https://", true) }
             ?: throw ApiException(502, tr("Git LFS 返回的下载地址无效，请重试"))
         val headers = (action["header"] as? JsonObject)?.mapValues { it.value.jsonPrimitive.content }.orEmpty()
@@ -221,7 +221,7 @@ object GitLfs {
         if (code !in 200..299) throw ApiException(code, batchFailure(code, body))
         runCatching { parseDownload(body, pointer) }.getOrElse {
             if (it is ApiException) throw it
-            throw ApiException(502, tr("Git LFS 服务端回包无法解析，请重试"))
+            throw ApiException(502, tr("无法读取 Git LFS 返回的数据，请重试"))
         }
     }
 
@@ -246,7 +246,7 @@ object GitLfs {
         for (f in unique) {
             currentCoroutineContext().ensureActive()
             val entry = results.firstOrNull { it.oid == f.oid }
-                ?: throw ApiException(-1, trf("Git LFS 服务端没有返回「{0}」的上传信息，请重试", f.name))
+                ?: throw ApiException(-1, trf("无法获取「{0}」的 Git LFS 上传信息，请重试", f.name))
             entry.error?.let { throw ApiException(-1, rejection(f.name, it)) }
             val upload = entry.upload
             if (upload != null) {
@@ -270,7 +270,7 @@ object GitLfs {
             .build()
         val (code, text) = send(client, request)
         if (code !in 200..299) throw ApiException(code, batchFailure(code, text))
-        return runCatching { parseBatch(text) }.getOrElse { throw ApiException(-1, tr("Git LFS 服务端回包无法解析，请重试")) }
+        return runCatching { parseBatch(text) }.getOrElse { throw ApiException(-1, tr("无法读取 Git LFS 返回的数据，请重试")) }
     }
 
     private suspend fun put(client: OkHttpClient, action: LfsAction, file: LfsFile, onBytes: (Long) -> Unit) {
@@ -310,7 +310,7 @@ object GitLfs {
         action.headers.forEach { (k, v) -> builder.header(k, v) }
         builder.header("Accept", MEDIA)
         val (code, text) = send(client, builder.build())
-        if (code !in 200..299) throw ApiException(code, trf("Git LFS 没有确认「{0}」已收到（HTTP {1}）{2}", file.name, code, hint(text)))
+        if (code !in 200..299) throw ApiException(code, trf("无法确认 Git LFS 是否已收到「{0}」（HTTP {1}）{2}", file.name, code, hint(text)))
     }
 
     private suspend fun send(client: OkHttpClient, request: Request): Pair<Int, String> = try {
@@ -321,13 +321,13 @@ object GitLfs {
 
     private fun batchFailure(code: Int, body: String): String = when (code) {
         401 -> tr("Git LFS 认证失败，请重新登录后再试")
-        403, 404 -> tr("没有权限使用这个仓库的 Git LFS：需要对仓库有写权限，且仓库没有禁用 LFS")
+        403, 404 -> tr("无法使用这个仓库的 Git LFS。请检查仓库是否启用了 LFS，以及你是否有写入权限")
         else -> trf("Git LFS 请求失败（HTTP {0}）{1}", code, hint(body))
     }
 
     private fun rejection(name: String, message: String): String =
         if (message.contains("quota", true) || message.contains("limit", true) || message.contains("budget", true))
-            trf("Git LFS 存储或流量额度不足，无法上传「{0}」。GitHub 免费账号每月 1 GiB，可在 GitHub 购买额度或清理旧的 LFS 数据", name)
+            trf("「{0}」上传失败。Git LFS 存储或流量额度不足，请联系仓库所有者检查用量和预算。", name)
         else trf("Git LFS 拒绝了「{0}」：{1}", name, message)
 
     private fun hint(body: String): String =

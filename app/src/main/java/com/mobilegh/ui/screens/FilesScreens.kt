@@ -666,7 +666,7 @@ private fun FileViewContent(owner: String, name: String, path: String, ref: Stri
             val editable = canPush && ((b is FileBody.Code && b.text.length <= RepoWrite.MAX_EDIT_BYTES) || b is FileBody.Html)
 
             if (b is FileBody.Table || b is FileBody.Notebook || b is FileBody.Svg || b is FileBody.Rich) {
-                OcButton(if (richRaw) R.drawable.oc_book else R.drawable.oc_code, { richRaw = !richRaw }, tint = if (richRaw) g.accent else g.fg, description = if (richRaw) tr("查看预览") else tr("查看源码"))
+                OcButton(if (richRaw) R.drawable.oc_book else R.drawable.oc_code, { richRaw = !richRaw }, tint = if (richRaw) g.accent else g.fg, description = if (richRaw) tr("预览文件") else tr("查看源码"))
             }
 
             // 1. 搜索按钮（代码与 Markdown 源码/渲染均支持全文检索）
@@ -690,7 +690,7 @@ private fun FileViewContent(owner: String, name: String, path: String, ref: Stri
                     if (mdSource) R.drawable.oc_book else R.drawable.oc_code,
                     { toggleMarkdownSource() },
                     tint = if (mdSource) g.accent else g.fg,
-                    description = if (mdSource) tr("查看渲染") else tr("查看原始源码"),
+                    description = if (mdSource) tr("查看 Markdown 预览") else tr("查看 Markdown 源码"),
                 )
             }
 
@@ -718,7 +718,7 @@ private fun FileViewContent(owner: String, name: String, path: String, ref: Stri
                     })
                 }
                 if (b is FileBody.Html) {
-                    add(MenuAction(if (mdSource) tr("查看渲染") else tr("查看原始源码"), icon = if (mdSource) R.drawable.oc_book else R.drawable.oc_code) {
+                    add(MenuAction(if (mdSource) tr("查看 Markdown 预览") else tr("查看 Markdown 源码"), icon = if (mdSource) R.drawable.oc_book else R.drawable.oc_code) {
                         toggleMarkdownSource()
                     })
                 }
@@ -740,7 +740,7 @@ private fun FileViewContent(owner: String, name: String, path: String, ref: Stri
                 if (editable) add(MenuAction(tr("编辑文件"), icon = R.drawable.oc_pencil) { nav.push(Screen.EditFile(owner, name, ref, path)) })
                 if (b is FileBody.Code) {
                     add(MenuAction(tr("复制全部内容"), icon = R.drawable.oc_copy) { ctx.copy(b.text) })
-                    add(MenuAction(tr("生成代码分享图"), icon = R.drawable.oc_share_android) {
+                    add(MenuAction(tr("生成代码分享卡片"), icon = R.drawable.oc_share_android) {
                         val allLines = b.text.lines()
                         val range = focus?.range ?: (1..minOf(24, allLines.size.coerceAtLeast(1)))
                         val start = range.first.coerceIn(1, allLines.size.coerceAtLeast(1))
@@ -758,7 +758,7 @@ private fun FileViewContent(owner: String, name: String, path: String, ref: Stri
                     ctx.downloadFile(repoFileDownloadUrl(owner, name, downloadRef, path, downloadPrivate), fileName, downloadPrivate)
                 })
                 add(MenuAction(tr("文件历史"), icon = R.drawable.oc_history) { nav.push(Screen.Commits(owner, name, ref, path)) })
-                add(MenuAction(tr("逐行归因（Blame）"), icon = R.drawable.oc_people) { nav.push(Screen.Blame(owner, name, path, ref)) })
+                add(MenuAction(tr("查看每行的最后修改（Blame）"), icon = R.drawable.oc_people) { nav.push(Screen.Blame(owner, name, path, ref)) })
                 add(MenuAction(tr("复制路径"), icon = R.drawable.oc_copy) { ctx.copy(path) })
                 addLinkActions(ctx, "https://github.com/$owner/$name/blob/${ref ?: "HEAD"}/$path")
                 if (canPush) add(MenuAction(tr("删除文件"), danger = true, icon = R.drawable.oc_trash) { deleting = true })
@@ -816,7 +816,7 @@ private fun FileViewContent(owner: String, name: String, path: String, ref: Stri
                     }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(trf("{0} 行  {1}", b.lines.size, fmtSize(b.text.length.toLong())), fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.weight(1f))
-                        if (b.text.length > 400_000) Pill(tr("过大，仅显示前 400KB"), g.attention)
+                        if (b.text.length > 400_000) Pill(tr("文件太大，只显示前 400 KB"), g.attention)
                     }
                     HDivider()
                     CodeView(
@@ -967,7 +967,7 @@ private fun LfsPointerCard(
         Text(trf("SHA-256：{0}", pointer.oid), color = Gh.c.fgMuted, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
         GhButton(if (showPointer) tr("隐藏指针原文") else tr("查看指针原文"), Modifier.fillMaxWidth()) { showPointer = !showPointer }
         if (showPointer) Text(source, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Gh.c.fgMuted)
-        Text(tr("下载按钮会使用 GitHub 返回的 LFS 签名地址。"), color = Gh.c.fgMuted, fontSize = 12.sp)
+        Text(tr("原文件通过 GitHub 提供的 LFS 签名链接下载。"), color = Gh.c.fgMuted, fontSize = 12.sp)
         // A pointer itself is safe to download even if the object resolution is
         // unavailable. The real-object action is resolved on image preview.
         GhButton(tr("下载原文件"), Modifier.fillMaxWidth(), enabled = downloadReady && action != null, icon = R.drawable.oc_download) {
@@ -987,7 +987,7 @@ private fun CodeOutlineDialog(path: String, text: String, onDismiss: () -> Unit,
     GhDialog(tr("符号大纲"), onDismiss, confirm = tr("关闭"), onConfirm = onDismiss) {
         Column(Modifier.heightIn(max = 420.dp)) {
             if (symbols.isEmpty()) {
-                Text(tr("未在此文件中识别到类、函数或标题符号。"), fontSize = 13.sp, color = g.fgMuted)
+                Text(tr("没有找到类、函数或标题。"), fontSize = 13.sp, color = g.fgMuted)
             } else {
                 GhField(filter, { filter = it }, tr("筛选符号…"))
                 Spacer(Modifier.height(8.dp))
@@ -1069,7 +1069,7 @@ fun BranchesScreen(owner: String, name: String) {
         actions = {
             if (canPush) OcButton(R.drawable.oc_plus, {
                 if (tab == 1) createTag = true else creatingFrom = r.defaultBranch
-            }, description = if (tab == 1) tr("新建标签") else tr("新建分支"))
+            }, description = if (tab == 1) tr("创建 Git 标签") else tr("新建分支"))
         },
     ) { pad ->
         Column(Modifier.padding(pad)) {
@@ -1189,7 +1189,7 @@ fun BranchesScreen(owner: String, name: String) {
                     (page.bag["ref"] as? RepoRefSelection)?.renamed(branch.name, renamed)
                 }
             }
-            ctx.toast(trf("已重命名为 {0}，GitHub 可能需要一点时间更新分支", renamed))
+            ctx.toast(trf("已改名为 {0}。GitHub 可能要稍后才会显示新名称", renamed))
         }
     }
     deleting?.let { b ->
@@ -1215,7 +1215,7 @@ internal fun NewBranchDialog(
     var error by remember { mutableStateOf<String?>(null) }
     val nameOk = if (tag) com.mobilegh.data.validTagName(branch.trim()) else RepoWrite.validBranch(branch.trim())
     GhDialog(
-        if (tag) tr("新建标签") else if (issueNode != null) tr("新建关联分支") else tr("新建分支"), onDismiss = { if (!busy) onDismiss() },
+        if (tag) tr("创建 Git 标签") else if (issueNode != null) tr("新建关联分支") else tr("新建分支"), onDismiss = { if (!busy) onDismiss() },
         confirm = if (busy) tr("创建中…") else tr("创建"), confirmEnabled = nameOk && source.isNotBlank() && !busy,
         onConfirm = {
             busy = true
@@ -1244,7 +1244,7 @@ internal fun NewBranchDialog(
                 source, { source = it }, tr("来源（分支、标签或提交 SHA）"), enabled = !busy,
                 trailing = { OcButton(R.drawable.oc_git_branch, { picking = true }, g.fgMuted, enabled = !busy) },
             )
-            Text(if (tag) tr("新标签将指向来源当前所在的提交") else tr("新分支将指向来源当前所在的提交"), Modifier.padding(top = 4.dp), fontSize = 12.sp, color = g.fgMuted)
+            Text(if (tag) tr("新标签会指向所选版本的提交") else tr("新分支会从所选版本的提交开始"), Modifier.padding(top = 4.dp), fontSize = 12.sp, color = g.fgMuted)
             error?.let { com.mobilegh.ui.components.InlineError(it) }
         }
     }
@@ -1277,8 +1277,8 @@ internal fun DeleteBranchDialog(owner: String, name: String, b: com.mobilegh.dat
             Text(trf("确定删除分支 {0} 吗？", b.name), fontSize = 14.sp, color = g.fg)
             Spacer(Modifier.height(6.dp))
             Text(
-                if (b.commit.sha.isBlank()) tr("只存在于该分支上的提交在删除后只能通过 SHA 找回；以该分支发起的拉取请求会被关闭。")
-                else trf("最新提交 {0}。只存在于该分支上的提交在删除后只能通过 SHA 找回；以该分支发起的拉取请求会被关闭。", b.commit.sha.take(7)),
+                if (b.commit.sha.isBlank()) tr("删除后，此分支独有的提交只能凭 SHA 找回。从此分支发起的拉取请求都会关闭。")
+                else trf("最新提交为 {0}。删除后，此分支独有的提交只能凭 SHA 找回。从此分支发起的拉取请求都会关闭。", b.commit.sha.take(7)),
                 fontSize = 13.sp, color = g.fgMuted,
             )
             if (b.protected) {

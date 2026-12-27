@@ -434,10 +434,10 @@ class NewFeaturesLiveTest {
             }
         }
         compose.waitUntil(5_000) {
-            compose.onAllNodesWithText("Actions 分钟  已用 305/2000").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText("Actions 已用 305/2000 分钟").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText("UBUNTU: 205m  MACOS: 10m  WINDOWS: 90m").assertIsDisplayed()
-        compose.onNodeWithText("共享存储预估：0.42 GB，本周期剩余 12 天").assertIsDisplayed()
+        compose.onNodeWithText("预计使用 0.42 GB 共享存储，本周期还剩 12 天").assertIsDisplayed()
         compose.onNodeWithText("Packages 流量：已用 0.5/1.0 GB").assertIsDisplayed()
     }
 
@@ -446,22 +446,22 @@ class NewFeaturesLiveTest {
             MobileGhTheme {
                 var selected by remember { mutableIntStateOf(0) }
                 Segmented(
-                    options = listOf("活动", "动态"),
+                    options = listOf("发现项目", "关注动态"),
                     selected = selected,
                 ) { selected = it }
             }
         }
-        compose.onNodeWithText("活动").assertIsSelected()
-        compose.onNodeWithText("动态").assertIsNotSelected()
+        compose.onNodeWithText("发现项目").assertIsSelected()
+        compose.onNodeWithText("关注动态").assertIsNotSelected()
 
-        compose.onNodeWithText("动态").performClick()
+        compose.onNodeWithText("关注动态").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("活动").assertIsNotSelected()
-        compose.onNodeWithText("动态").assertIsSelected()
+        compose.onNodeWithText("发现项目").assertIsNotSelected()
+        compose.onNodeWithText("关注动态").assertIsSelected()
 
-        compose.onNodeWithText("活动").performClick()
+        compose.onNodeWithText("发现项目").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("活动").assertIsSelected()
-        compose.onNodeWithText("动态").assertIsNotSelected()
+        compose.onNodeWithText("发现项目").assertIsSelected()
+        compose.onNodeWithText("关注动态").assertIsNotSelected()
     }
 }

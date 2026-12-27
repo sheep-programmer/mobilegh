@@ -503,7 +503,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
         if (writing) return
         write(onSuccess = {
             relatedPicker = false
-            ctx.toast(tr("已添加相关议题"))
+            ctx.toast(tr("已关联 Issue"))
             related.load(true)
         }) { GitHub.addRelatedIssue(owner, name, number, issue.id) }
     }
@@ -511,7 +511,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
     fun removeRelated(issue: Issue) {
         if (writing) return
         write(onSuccess = {
-            ctx.toast(tr("已移除相关议题"))
+            ctx.toast(tr("已取消 Issue 关联"))
             related.load(true)
         }) { GitHub.removeRelatedIssue(owner, name, number, issue.id) }
     }
@@ -579,11 +579,11 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (confirmed) {
                     Text("$owner/$name#$number  →  $owner/$destination", fontWeight = FontWeight.SemiBold)
-                    Text(tr("转移后会分配新编号，原链接会重定向。评论会保留，目标仓库中不匹配的标签和里程碑会丢失。"))
-                    if (comment.text.isNotBlank()) Text(tr("未发送的评论草稿仍保存在原条目下。"), color = g.attention)
+                    Text(tr("转移后，Issue 会获得新编号，原链接会跳转到新地址。评论会保留。目标仓库中没有对应项的标签和里程碑会丢失。"))
+                    if (comment.text.isNotBlank()) Text(tr("未发送的评论草稿会留在原 Issue 下。"), color = g.attention)
                 } else {
                     GhField(target, { target = it; failure = null }, tr("目标仓库"), Modifier.fillMaxWidth(), placeholder = "$owner/repo")
-                    Text(trf("输入 {0} 名下的其他仓库名或完整路径", owner), color = g.fgMuted, fontSize = 13.sp)
+                    Text(trf("输入 {0} 名下另一个仓库的名称或完整路径", owner), color = g.fgMuted, fontSize = 13.sp)
                 }
                 failure?.let { InlineError(it) }
             }
@@ -607,7 +607,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                 write(onSuccess = { dismissingReview = null }) { ReviewApi.dismiss(owner, name, number, review, reason) }
             }) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(trf("驳回 {0} 的审查后，该审查将不再影响合并。受保护分支可能需要额外权限。", review.user?.login ?: "ghost"))
+                Text(trf("驳回后，{0} 的审查将不再影响合并。受保护的分支可能需要额外权限。", review.user?.login ?: "ghost"))
                 GhField(message, { message = it }, tr("驳回原因"), singleLine = false, minLines = 2, enabled = !writing)
             }
         }
@@ -651,12 +651,12 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
             TranslationMoreMenu(buildList {
                 add(MenuAction(tr("刷新")) { reload() })
                 if (node != null) subscription?.data?.let { subscribed ->
-                    add(MenuAction(if (subscribed) tr("取消订阅") else tr("订阅此对话"), enabled = !writing) {
+                    add(MenuAction(if (subscribed) tr("取消订阅此对话") else tr("订阅此对话"), enabled = !writing) {
                         writing = true
                         entry.act({ writing = false; ctx.toast(it) }) {
                             subscription.accept(GitHub.updateSubscription(node, !subscribed))
                             writing = false
-                            ctx.toast(if (subscribed) tr("已取消订阅") else tr("已订阅此对话"))
+                            ctx.toast(if (subscribed) tr("已取消订阅此对话") else tr("已订阅此对话"))
                         }
                     })
                 }
@@ -742,7 +742,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                             add(MenuAction(if (isPinned) tr("取消置顶") else tr("置顶到仓库")) {
                                 write(onSuccess = {
                                     pinned.accept(!isPinned)
-                                    ctx.toast(if (isPinned) tr("已取消置顶") else tr("已置顶到仓库 Issue 列表顶部"))
+                                    ctx.toast(if (isPinned) tr("已取消置顶") else tr("已置顶到仓库的 Issue 列表"))
                                 }) { GitHub.setIssuePinned(owner, name, nodeId, !isPinned) }
                             })
                         }
@@ -756,12 +756,12 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                         if (open) {
                             if (access.changeState) {
                                 add(MenuAction(tr("关闭（已完成）"), danger = true, enabled = canClose) {
-                                    stateChange = StateChange(tr("关闭 Issue？"), tr("关闭"), tr("关闭后仍可重新开启。"), danger = true) {
+                                    stateChange = StateChange(tr("将 Issue 标为已完成并关闭？"), tr("关闭"), tr("关闭后仍可重新开启。"), danger = true) {
                                         GitHub.setIssueState(owner, name, number, false, "completed")
                                     }
                                 })
-                                add(MenuAction(tr("关闭（不计划）"), danger = true, enabled = canClose) {
-                                    stateChange = StateChange(tr("关闭 Issue？"), tr("关闭"), tr("关闭后仍可重新开启。"), danger = true) {
+                                add(MenuAction(tr("关闭（不计划处理）"), danger = true, enabled = canClose) {
+                                    stateChange = StateChange(tr("以「不计划处理」为由关闭 Issue？"), tr("关闭"), tr("关闭后仍可重新开启。"), danger = true) {
                                         GitHub.setIssueState(owner, name, number, false, "not_planned")
                                     }
                                 })
@@ -1008,7 +1008,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                     val quoted = appendQuotedReply(comment.text, login, text)
                     comment = TextFieldValue(quoted, androidx.compose.ui.text.TextRange(quoted.length))
                     previewComment = false
-                    ctx.toast(tr("已引用到评论框"))
+                    ctx.toast(tr("已将引用插入评论框"))
                 }
                 item(key = "body", contentType = "body") {
                     val body = th.issue.body ?: th.pull?.body
@@ -1114,7 +1114,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
     editing?.let { (cid, text) ->
         key(cid) {
             EditDialog(
-                if (cid == null) trf("编辑{0}", if (effectiveIsPull) " Pull Request" else " Issue") else tr("编辑评论"),
+                if (cid == null) trf("编辑 {0}", if (effectiveIsPull) "Pull Request" else "Issue") else tr("编辑评论"),
                 if (cid == null) t?.issue?.title else null, text, "$owner/$name",
                 onDismiss = { editing = null }, busy = writing,
             ) { newTitle, newBody ->
@@ -1151,8 +1151,8 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
         copilotBusy = true
         entry.act({ copilotBusy = false; ctx.toast(it) }) {
             when (CopilotAssign.assign(owner, name, number)) {
-                CopilotAssign.Result.Assigned -> { ctx.toast(tr("已指派给 Copilot，它会创建分支并提交 Pull Request")); reload() }
-                CopilotAssign.Result.AlreadyAssigned -> ctx.toast(tr("Copilot 已是指派人"))
+                CopilotAssign.Result.Assigned -> { ctx.toast(tr("已指派给 Copilot。它会创建分支并提交 PR。")); reload() }
+                CopilotAssign.Result.AlreadyAssigned -> ctx.toast(tr("这个 Issue 已指派给 Copilot"))
                 CopilotAssign.Result.Unavailable -> copilotUnavailable = true
             }
             copilotBusy = false
@@ -1161,7 +1161,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
         Row(verticalAlignment = Alignment.Top) {
             Oc(R.drawable.oc_copilot, g.fg, 20.dp)
             Spacer(Modifier.width(10.dp))
-            Text(tr("Copilot 编程助手会根据此 Issue 的内容开始工作，完成后提交 Pull Request 并请你审查。每次任务会消耗 Copilot 高级请求额度。"), fontSize = 14.sp, color = g.fg)
+            Text(tr("Copilot 会根据这个 Issue 修改代码，提交 PR 请你审查。任务会消耗 Copilot 额度，可能产生费用。"), fontSize = 14.sp, color = g.fg)
         }
     }
     if (copilotUnavailable) GhDialog(tr("无法指派给 Copilot"), { copilotUnavailable = false }, confirm = tr("查看文档"), onConfirm = {
@@ -1169,7 +1169,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
         ExternalLinkDialog.show(CopilotAssign.DOCS_URL)
     }) {
         Text(
-            tr("此仓库未启用 Copilot 编程助手，或你的账号暂无使用权限。需要 Copilot Pro、Pro+、Business 或 Enterprise 订阅；组织仓库还需管理员在策略中启用 Copilot 编程助手。"),
+            tr("仓库未启用 Copilot 编程助手，或你的账号没有使用权限。你需要订阅 Copilot Pro、Pro+、Business 或 Enterprise。组织仓库还需要管理员在组织策略中启用此功能。"),
             fontSize = 14.sp, color = g.fg,
         )
     }
@@ -1255,7 +1255,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                 } catch (e: Throwable) {
                     e
                 }
-                ctx.toast(if (err == null) trf("已合并，并删除分支 {0}", pr.head.ref) else trf("已合并，但删除分支失败：{0}", err.message))
+                ctx.toast(if (err == null) trf("已合并并删除分支 {0}", pr.head.ref) else trf("已合并，但删除分支失败：{0}", err.message))
             } else {
                 ctx.toast(tr("已合并"))
             }
@@ -1348,7 +1348,7 @@ private fun RelatedCard(
         ) {
             Oc(R.drawable.oc_link, g.fgMuted, 16.dp)
             Spacer(Modifier.width(8.dp))
-            Text(tr("相关"), fontSize = 13.sp, color = g.fg, fontWeight = FontWeight.SemiBold)
+            Text(tr("相关 Issue"), fontSize = 13.sp, color = g.fg, fontWeight = FontWeight.SemiBold)
             if (!expanded && issues.isNotEmpty()) {
                 Spacer(Modifier.width(8.dp))
                 Text(trf("{0} 项", issues.size), fontSize = 12.sp, color = g.fgMuted)
@@ -1364,7 +1364,7 @@ private fun RelatedCard(
             HDivider()
             if (issues.isEmpty()) {
                 Text(
-                    tr("暂无相关议题"),
+                    tr("还没有关联的 Issue"),
                     Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                     fontSize = 13.sp, color = g.fgMuted,
                 )
@@ -1392,7 +1392,7 @@ private fun RelatedCard(
                             Spacer(Modifier.width(4.dp))
                             OcButton(
                                 R.drawable.oc_x_circle, { onRemove(issue) },
-                                tint = g.fgMuted, enabled = !busy, description = tr("移除相关议题"),
+                                tint = g.fgMuted, enabled = !busy, description = tr("取消关联此 Issue"),
                             )
                         }
                     }
@@ -1439,7 +1439,7 @@ private fun RelatedIssuePicker(
     }
 
     GhDialog(
-        tr("添加相关议题"), { if (!busy) onDismiss() },
+        tr("关联 Issue"), { if (!busy) onDismiss() },
         confirm = if (searching) tr("搜索中…") else tr("搜索"),
         confirmEnabled = !searching && !busy,
         onConfirm = { search() },
@@ -1450,7 +1450,7 @@ private fun RelatedIssuePicker(
             val found = results
             when {
                 searching -> Text(tr("搜索中…"), fontSize = 13.sp, color = g.fgMuted)
-                found == null -> Text(tr("输入关键词后点「搜索」，留空列出全部"), fontSize = 13.sp, color = g.fgMuted)
+                found == null -> Text(tr("输入关键词搜索，或留空查看可关联的 Issue"), fontSize = 13.sp, color = g.fgMuted)
                 found.isEmpty() -> Text(tr("没有可添加的 Issue"), fontSize = 13.sp, color = g.fgMuted)
                 else -> ScrollbarLazyColumn(Modifier.heightIn(max = 340.dp)) {
                     items(found, key = { it.id }) { issue ->
@@ -1531,8 +1531,8 @@ private fun ThreadHeader(
                 if (pr.state == "open") {
                     val (txt, c, icon) = when (pr.mergeableState) {
                         "clean" -> Triple(tr("可以合并"), g.success, R.drawable.oc_check)
-                        "dirty" -> Triple(tr("存在冲突，需要解决后才能合并"), g.danger, R.drawable.oc_x)
-                        "blocked" -> Triple(tr("被分支保护规则阻止（需要审查或检查通过）"), g.attention, R.drawable.oc_circle_slash)
+                        "dirty" -> Triple(tr("请先解决冲突再合并"), g.danger, R.drawable.oc_x)
+                        "blocked" -> Triple(tr("分支保护规则要求先通过审查或检查"), g.attention, R.drawable.oc_circle_slash)
                         "behind" -> Triple(tr("落后于目标分支"), g.attention, R.drawable.oc_git_branch)
                         "unstable" -> Triple(tr("有检查未通过"), g.attention, R.drawable.oc_alert)
                         "draft" -> Triple(tr("草稿状态"), g.fgMuted, R.drawable.oc_git_pull_request_draft)
@@ -1550,7 +1550,7 @@ private fun ThreadHeader(
                     Text(trf("已由 {0} 于 {1} 合并", pr.mergedBy?.login ?: "", relTime(pr.mergedAt)), fontSize = 13.sp, color = g.done)
                 }
                 if (pr.draft && pr.state == "open") {
-                    Text(tr("这是一个草稿 PR，标记为可评审后才能合并，并会通知审查者。"), fontSize = 12.sp, color = g.fgMuted)
+                    Text(tr("草稿 PR 需先标记为可评审才能合并。标记后，审查者会收到通知。"), fontSize = 12.sp, color = g.fgMuted)
                     GhButton(tr("标记为可评审"), Modifier.fillMaxWidth(), primary = true, icon = R.drawable.oc_eye, onClick = onReady)
                 }
                 ButtonRowAdaptive {
@@ -1631,7 +1631,7 @@ private fun MergeDialog(pr: Pull, base: com.mobilegh.data.Repo?, busy: Boolean, 
                     }
                 }
             }
-            if (pr.mergeableState == "dirty") Text(tr("注意：存在冲突，合并可能会失败"), color = g.danger, fontSize = 13.sp)
+            if (pr.mergeableState == "dirty") Text(tr("仍有冲突，合并可能失败"), color = g.danger, fontSize = 13.sp)
         }
     }
 }
@@ -1699,7 +1699,7 @@ private fun ReviewDialog(
             GhField(body, { if (!busy) body = it }, tr("审查意见"), singleLine = false, minLines = 3)
             DraftBinding(draft, DraftValue(body = body))
             Spacer(Modifier.height(8.dp))
-            listOf("APPROVE" to tr("批准"), "REQUEST_CHANGES" to tr("请求修改"), "COMMENT" to tr("仅评论")).forEach { (k, v) ->
+            listOf("APPROVE" to tr("批准"), "REQUEST_CHANGES" to tr("要求修改"), "COMMENT" to tr("仅评论")).forEach { (k, v) ->
                 Row(Modifier.fillMaxWidth().clickable(enabled = !busy) { ev = k }, verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(ev == k, { ev = k }, enabled = !busy)
                     Text(v, color = g.fg)
@@ -1746,8 +1746,8 @@ private fun EditHistoryDialog(nodeId: String, title: String, onDismiss: () -> Un
                         result = Result.success(ContentEdits.applyLocalDelete(result?.getOrNull().orEmpty(), target.id, Session.login ?: "mobilegh"))
                         pendingDelete = null
                     } catch (_: WebSessionMissing) {
-                        deleteError = tr("删除编辑记录需要 GitHub 网页会话，请在弹出的页面登录后重试。")
-                        GitHubWebLogin.request(tr("登录 GitHub 网页以删除编辑记录"))
+                        deleteError = tr("要删除编辑记录，请在弹出的网页中登录 GitHub，然后重试。")
+                        GitHubWebLogin.request(tr("登录 GitHub 网页版后再删除编辑记录"))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -1759,7 +1759,7 @@ private fun EditHistoryDialog(nodeId: String, title: String, onDismiss: () -> Un
             },
         ) {
             Column(Modifier.fillMaxWidth()) {
-                Text(tr("删除后该版本的正文记录将被永久清除，但编辑者与时间仍会保留。此操作无法撤销。"), fontSize = 13.sp, color = g.fg)
+                Text(tr("这个版本的正文会被永久删除，无法恢复。编辑者和编辑时间会保留。"), fontSize = 13.sp, color = g.fg)
                 deleteError?.let { err ->
                     Spacer(Modifier.height(8.dp))
                     Text(err, fontSize = 12.sp, color = g.danger)
@@ -1802,7 +1802,7 @@ private fun EditHistoryDialog(nodeId: String, title: String, onDismiss: () -> Un
                         Spacer(Modifier.height(4.dp))
                         if (r.isDeleted) {
                             Text(
-                                tr("此历史版本的正文内容已被删除"),
+                                tr("这个版本的正文已删除"),
                                 fontSize = 13.sp,
                                 fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
                                 color = g.fgMuted,

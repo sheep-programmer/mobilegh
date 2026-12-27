@@ -131,7 +131,7 @@ class LocalStarListsStore internal constructor(
         val lists = transform(readState(account).lists)
         checkLists(lists)
         val encoded = json.encodeToString(StoredStarLists(System.currentTimeMillis(), lists))
-        require(encoded.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { tr("本机列表数据超过存储上限") }
+        require(encoded.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { tr("本机列表内容过多，无法保存") }
         val key = key(account)
         checkAccount(account)
         check(storage.write(key, encoded)) { tr("本机列表保存失败，请重试") }
@@ -142,9 +142,9 @@ class LocalStarListsStore internal constructor(
     private fun readState(account: StarListAccount): StoredStarLists {
         checkAccount(account)
         val raw = storage.read(key(account)) ?: return StoredStarLists()
-        require(raw.length <= MAX_BYTES && raw.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { tr("本机列表数据超过读取上限") }
+        require(raw.length <= MAX_BYTES && raw.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { tr("本机列表内容过多，无法读取") }
         val state = try { json.decodeFromString<StoredStarLists>(raw) } catch (_: Exception) {
-            throw IllegalStateException(tr("本机列表数据无法读取；原数据已保留"))
+            throw IllegalStateException(tr("无法读取本机列表，原有数据已保留"))
         }
         checkLists(state.lists)
         return state
@@ -165,7 +165,7 @@ class LocalStarListsStore internal constructor(
     }
 
     private fun checkUniqueName(lists: List<LocalStarList>, name: String) {
-        require(lists.none { it.name.equals(name, true) }) { tr("已存在同名本机列表") }
+        require(lists.none { it.name.equals(name, true) }) { tr("本机已有同名列表，请换个名称") }
     }
 
     private fun checkRepository(repo: ListedRepository) {
@@ -181,7 +181,7 @@ class LocalStarListsStore internal constructor(
             require(list.id.isNotBlank() && list.id.length <= 64) { tr("无效的本机列表数据") }
             checkedName(list.name)
             checkedDescription(list.description)
-            require(list.repositories.size <= MAX_REPOSITORIES && list.repositories.distinctBy { it.id }.size == list.repositories.size) { tr("本机列表仓库数据超过上限或重复") }
+            require(list.repositories.size <= MAX_REPOSITORIES && list.repositories.distinctBy { it.id }.size == list.repositories.size) { tr("本机列表中的仓库数量超限或有重复") }
             list.repositories.forEach(::checkRepository)
         }
     }

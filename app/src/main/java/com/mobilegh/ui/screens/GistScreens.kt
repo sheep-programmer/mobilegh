@@ -280,7 +280,7 @@ fun GistDetailScreen(id: String) {
                     }
                 }
                 add(MenuAction(tr("刷新")) { gist.refresh(); starState.load(true); comments.refresh() })
-                add(MenuAction(tr("修订历史")) { showHistory = true })
+                add(MenuAction(tr("修订记录")) { showHistory = true })
                 add(MenuAction(tr("Forks")) { showForks = true })
                 addLinkActions(ctx, url)
                 if (mine) add(MenuAction(tr("删除 Gist"), danger = true) { confirmDelete = true })
@@ -327,7 +327,7 @@ fun GistDetailScreen(id: String) {
                             Oc(R.drawable.oc_file_code, g.fgMuted)
                             Spacer(Modifier.width(8.dp))
                             Text(fname, fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = g.fg, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                            if (fname.substringAfterLast('.', "").equals("md", true)) OcButton(R.drawable.oc_book, { previewFile = previewFile.takeUnless { it == fname } }, g.fgMuted, description = tr("Markdown 预览"))
+                            if (fname.substringAfterLast('.', "").equals("md", true)) OcButton(R.drawable.oc_book, { previewFile = previewFile.takeUnless { it == fname } }, g.fgMuted, description = tr("Markdown 预览效果"))
                             OcButton(R.drawable.oc_copy, { ctx.copy(d.files[fname]?.content.orEmpty()) }, g.fgMuted)
                         }
                         HDivider()
@@ -355,7 +355,7 @@ fun GistDetailScreen(id: String) {
                 when {
                     rows.isEmpty() && comments.end -> item(key = "comments:empty") {
                         Text(
-                            if (signedIn) tr("还没有评论，在下方发表第一条评论") else tr("还没有评论"),
+                            if (signedIn) tr("还没有评论。可以在下方留言。") else tr("还没有评论"),
                             Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 13.sp, color = g.fgMuted,
                         )
                     }
@@ -407,7 +407,7 @@ fun GistDetailScreen(id: String) {
             },
         ) { Text(tr("将永久删除这个 Gist 及其全部文件、评论和修订历史，无法恢复。"), color = g.fg) }
     }
-    if (showHistory) GhDialog(tr("修订历史"), { showHistory = false }) {
+    if (showHistory) GhDialog(tr("修订记录"), { showHistory = false }) {
         val history = rememberBrowseLoader("gist-history:$id", "gists") { GitHub.gistCommits(id, it) }
         Column(Modifier.verticalScroll(rememberScrollState())) {
             history.data.orEmpty().forEach { commit -> Text(commit.toString(), color = g.fg, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.padding(vertical = 6.dp)) }
@@ -484,7 +484,7 @@ fun GistEditorScreen(id: String?) {
         GhDialog(tr("放弃修改？"), { confirmLeave = false }, confirm = tr("放弃"), danger = true, onConfirm = {
             confirmLeave = false
             nav.pop()
-        }) { Text(if (id == null) tr("尚未创建的 Gist 内容不会保存。") else tr("未保存的修改将会丢失。"), color = g.fg) }
+        }) { Text(if (id == null) tr("离开后，刚填写的 Gist 内容不会保存。") else tr("未保存的修改将会丢失。"), color = g.fg) }
     }
 
     Page(
@@ -527,21 +527,21 @@ fun GistEditorScreen(id: String?) {
             Column(Modifier.fillMaxSize().imePadding().verticalScrollWithBar().padding(vertical = 12.dp)) {
                 GhField(
                     state.description, { if (!busy) state.description = it }, tr("描述（可选）"),
-                    Modifier.padding(horizontal = 16.dp), placeholder = tr("这个 Gist 是做什么的"),
+                    Modifier.padding(horizontal = 16.dp), placeholder = tr("简单介绍一下这个 Gist"),
                 )
                 if (id == null) {
                     SectionTitle(tr("可见性"))
                     Column(Modifier.padding(horizontal = 16.dp)) {
-                        RadioRow(!state.public, tr("私密（Secret）"), tr("不会出现在搜索和你的主页中，但拿到链接的人都能查看"), enabled = !busy) { state.public = false }
-                        RadioRow(state.public, tr("公开"), tr("所有人都能看到，会出现在搜索和你的主页中"), enabled = !busy) { state.public = true }
+                        RadioRow(!state.public, tr("私密（Secret）"), tr("任何拿到链接的人都能查看。不会出现在搜索结果或你的主页上。"), enabled = !busy) { state.public = false }
+                        RadioRow(state.public, tr("公开"), tr("所有人都能查看，也能在搜索结果和你的主页上找到。"), enabled = !busy) { state.public = true }
                     }
                 } else {
                     Text(
-                        trf("这是{0} Gist，请在 GitHub 网页上修改可见性。", if (state.public) tr("公开") else tr("私密")),
+                        trf("当前可见性为「{0}」。如需更改，请在 GitHub 网页上操作。", if (state.public) tr("公开") else tr("私密")),
                         Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontSize = 12.sp, color = g.fgMuted,
                     )
                 }
-                SectionTitle(trf("文件 {0}", state.files.size))
+                SectionTitle(trf("文件（{0}）", state.files.size))
                 state.files.forEachIndexed { i, f ->
                     GistFileEditor(
                         f, enabled = !busy, removable = state.files.size > 1,
@@ -615,7 +615,7 @@ private fun GistFileEditor(
             HDivider()
             if (file.truncated) {
                 Text(
-                    tr("文件过大，内容未完整返回，只能改名或删除；修改内容请在 GitHub 网页上进行。"),
+                    tr("文件太大，只加载了部分内容。在这里可以改名或删除文件。如需编辑内容，请前往 GitHub 网页。"),
                     Modifier.padding(12.dp), fontSize = 13.sp, color = g.fgMuted,
                 )
             } else {

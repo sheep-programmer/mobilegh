@@ -71,7 +71,7 @@ data class MobileApprovalPollResult(
 internal object MobileApprovalProtocol {
     fun signingMessage(request: MobileApprovalRequest, digits: String): ByteArray {
         val challenge = Base64.getDecoder().decode(request.payload)
-        require(challenge.isNotEmpty()) { tr("GitHub 返回了空的验证请求") }
+        require(challenge.isNotEmpty()) { tr("GitHub 验证请求为空，请在浏览器重新发起验证") }
         val prefix = "1|".toByteArray(Charsets.UTF_8) + challenge
         if (!request.challengeRequired) return prefix
         require(digits.matches(Regex("[0-9]{1,5}"))) { tr("请输入浏览器显示的数字") }
@@ -106,7 +106,7 @@ internal object MobileApprovalProtocol {
     fun parseBundle(text: String): JsonObject {
         require(text.length <= 65536) { tr("设备配置文件过大") }
         val bundle = Json.parseToJsonElement(text).jsonObject
-        require(bundle["version"]?.jsonPrimitive?.intOrNull == 1) { tr("设备配置版本不支持") }
+        require(bundle["version"]?.jsonPrimitive?.intOrNull == 1) { tr("不支持这个版本的设备配置，请检查导入的文件") }
         require(bundle["login"]?.jsonPrimitive?.content?.matches(Regex("[A-Za-z0-9][A-Za-z0-9-]{0,38}")) == true) { tr("设备配置的账号无效") }
         for (key in listOf("token", "privateKey", "certificate", "fcmToken", "encryptionKey", "hmacKey")) {
             require(!bundle[key]?.jsonPrimitive?.contentOrNull.isNullOrBlank()) { trf("设备配置缺少 {0}", key) }
@@ -158,7 +158,7 @@ object MobileApproval {
     suspend fun activate(context: Context, token: String, expectedLogin: String? = null, checkSession: () -> Unit = {}): MobileApprovalDevice = withContext(Dispatchers.IO) {
         val viewer = graph(token, "query { viewer { login mobileAuthStatus { hasValidDeviceAuthKey } } }").getValue("viewer").jsonObject
         val login = viewer.getValue("login").jsonPrimitive.content
-        require(expectedLogin == null || expectedLogin.equals(login, true)) { trf("请授权当前账号 @{0}", expectedLogin) }
+        require(expectedLogin == null || expectedLogin.equals(login, true)) { trf("请用当前账号 @{0} 完成授权", expectedLogin) }
         checkSession()
         val suffix = MessageDigest.getInstance("SHA-256").digest(token.toByteArray()).take(12).joinToString("") { "%02x".format(it) }
         val alias = "mobilegh_2fa_${login.lowercase()}_$suffix"
@@ -182,7 +182,7 @@ object MobileApproval {
             put("publicKey", Base64.getEncoder().encodeToString(pem.toByteArray()))
             put("message", verification); put("signature", sign(alias, verification.toByteArray()))
             put("name", "MobileGH · ${Build.MODEL}"); put("model", Build.MODEL); put("hardware", hardware)
-        }).also { check(it["addMobileDevicePublicKey"] is JsonObject) { tr("GitHub 未接受验证设备注册") } }
+        }).also { check(it["addMobileDevicePublicKey"] is JsonObject) { tr("GitHub 未确认这台设备已注册，请重试") } }
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val previous = if (device(context)?.alias == alias) runCatching { credentials(context, MobileApprovalDevice(login, alias)) }.getOrNull() else null
         val push = previous?.takeIf { it["fcmToken"] != null } ?: MobilePushRegistration.register()
@@ -238,9 +238,9 @@ object MobileApproval {
     }
 
     private fun credentials(context: Context, expected: MobileApprovalDevice): JsonObject {
-        check(device(context) == expected) { tr("设备账号已更换，请重新读取请求") }
+        check(device(context) == expected) { tr("设备上的账号已更换，请重新加载验证请求") }
         val encrypted = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("credentials", null)
-            ?: error(tr("请先导入数字批准设备"))
+            ?: error(tr("请先导入数字审批设备的配置"))
         return Api.plain.parseToJsonElement(Crypto.decrypt(encrypted)).jsonObject
     }
 
@@ -249,9 +249,9 @@ object MobileApproval {
         val login = bundle.getValue("login").jsonPrimitive.content
         val token = bundle.getValue("token").jsonPrimitive.content
         val viewer = graph(token, STATUS_QUERY).getValue("viewer").jsonObject
-        require(viewer.getValue("login").jsonPrimitive.content.equals(login, true)) { tr("配置令牌与设备账号不一致") }
+        require(viewer.getValue("login").jsonPrimitive.content.equals(login, true)) { tr("配置中的令牌与设备账号不匹配，请检查导入的文件") }
         val status = viewer.getValue("mobileAuthStatus").jsonObject
-        check(status.getValue("hasValidDeviceAuthKey").jsonPrimitive.boolean) { tr("请先在脚本中注册数字批准设备") }
+        check(status.getValue("hasValidDeviceAuthKey").jsonPrimitive.boolean) { tr("请先用脚本注册数字审批设备") }
         val key = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(
             Base64.getDecoder().decode(bundle.getValue("privateKey").jsonPrimitive.content))) as ECPrivateKey
         require(key.params.curve.field.fieldSize == 256) { tr("设备密钥必须是 P-256") }
@@ -293,7 +293,7 @@ object MobileApproval {
             put("hmacKey", c.getValue("hmacKey"))
         })
         check(result["addMobileDeviceToken"]?.jsonObject?.get("success")?.jsonPrimitive?.booleanOrNull == true) {
-            tr("GitHub 未接受验证请求接收配置")
+            tr("GitHub 未能启用这台设备的验证提醒，请重试")
         }
     }
 
@@ -311,7 +311,7 @@ object MobileApproval {
         val viewer = graph(token, STATUS_QUERY).getValue("viewer").jsonObject
         check(viewer.getValue("login").jsonPrimitive.content.equals(login, true)) { tr("验证账号不一致") }
         val status = viewer.getValue("mobileAuthStatus").jsonObject
-        check(status.getValue("hasValidDeviceAuthKey").jsonPrimitive.boolean) { tr("批准设备已失效，请重新注册并导入") }
+        check(status.getValue("hasValidDeviceAuthKey").jsonPrimitive.boolean) { tr("审批设备已失效，请重新注册并导入设备配置") }
         val email = MobileApprovalProtocol.parseViewerEmail(viewer)
         val expired = status["hasExpiredAuthRequest"]?.jsonPrimitive?.booleanOrNull == true
         return MobileApprovalPollResult(
@@ -330,7 +330,7 @@ object MobileApproval {
         val signature = withContext(Dispatchers.IO) { sign(device.alias, message) }
         credentials(context, device) // The account must still be the one the user confirmed.
         val result = graph(token, APPROVE_QUERY, buildJsonObject { put("requestId", expected.id); put("signature", signature) })
-        check(result["approveMobileAuthDeviceRequest"] is JsonObject) { tr("GitHub 未返回批准结果") }
+        check(result["approveMobileAuthDeviceRequest"] is JsonObject) { tr("无法确认是否已批准，请在浏览器查看验证结果") }
     }
 
     /** 对应官方 `RejectMobileAuthDeviceRequest($requestId: Int!)`（无需 ECDSA 签名），直接向服务端拒绝本次验证请求。 */
@@ -342,7 +342,7 @@ object MobileApproval {
         }
         credentials(context, device)
         val result = graph(token, REJECT_QUERY, buildJsonObject { put("requestId", expected.id) })
-        check(result["rejectMobileAuthDeviceRequest"] is JsonObject) { tr("GitHub 未返回拒绝结果") }
+        check(result["rejectMobileAuthDeviceRequest"] is JsonObject) { tr("无法确认是否已拒绝，请在浏览器查看验证结果") }
     }
 
     internal fun sign(alias: String, message: ByteArray): String {
@@ -366,8 +366,8 @@ object MobileApproval {
                 val errors = data["errors"] as? JsonArray
                 if (!errors.isNullOrEmpty()) {
                     val message = errors.first().jsonObject["message"]?.jsonPrimitive?.content.orEmpty()
-                    error(if (message.contains("number you entered did not match")) tr("数字不匹配，请重新发起验证并输入新数字")
-                          else if (message.contains("doesn't exist") || message.contains("not defined")) tr("此授权令牌不支持数字批准，请导入脚本导出的设备配置")
+                    error(if (message.contains("number you entered did not match")) tr("数字不匹配。请在浏览器重新发起验证，再输入新数字")
+                          else if (message.contains("doesn't exist") || message.contains("not defined")) tr("当前令牌不支持数字审批，请导入脚本导出的设备配置")
                           else message.take(180).ifBlank { tr("GitHub 未接受验证请求") })
                 }
                 data.getValue("data").jsonObject

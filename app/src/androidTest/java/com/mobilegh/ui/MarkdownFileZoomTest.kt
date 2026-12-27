@@ -187,10 +187,10 @@ class MarkdownFileZoomTest {
                     assertEquals(originalBounds.left, restored.left, 1f)
                     assertEquals(originalBounds.height, restored.height, 1f)
                 }
-                for (action in listOf(tr("查看原始源码"), tr("在文件内搜索"))) {
+                for (action in listOf(tr("查看 Markdown 源码"), tr("在文件内搜索"))) {
                     compose.onNodeWithContentDescription(action).performClick()
                     reset.assertDoesNotExist()
-                    compose.onNodeWithContentDescription(tr("查看渲染")).performClick()
+                    compose.onNodeWithContentDescription(tr("查看 Markdown 预览")).performClick()
                     checkRestored()
                 }
                 for (next in listOf(guide.copy(path = "Notes.markdown"), guide.copy(ref = "dev"))) {

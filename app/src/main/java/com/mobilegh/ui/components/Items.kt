@@ -641,7 +641,7 @@ internal fun describeEvent(event: Event, repo: Screen.Repo): EventDesc {
                 tone = EventTone.Accent,
                 action = tr("Fork 了仓库"),
                 title = forkFull ?: repoDisplay,
-                detail = forkDesc ?: trf("从 {0} Fork 该仓库", "${repo.owner}/${repo.name}"),
+                detail = forkDesc ?: trf("从 {0} Fork 而来", "${repo.owner}/${repo.name}"),
                 actionLabel = tr("查看 Fork 仓库"),
                 target = forkTarget,
                 allowRepoDescFallback = forkDesc == null,
@@ -734,7 +734,7 @@ internal fun describeEvent(event: Event, repo: Screen.Repo): EventDesc {
                 refName == null && count != null -> trf("推送了 {0} 个提交", count)
                 refName == null -> tr("推送了代码")
                 count == null -> trf("推送代码到{0} {1}", kind, refName)
-                else -> trf("推送了 {0} 个提交到{1} {2}", count, kind, refName)
+                else -> trf("向{1} {2} 推送了 {0} 个提交", count, kind, refName)
             }
             val previews = commits.orEmpty().asSequence().mapNotNull { commit ->
                 val message = commit.str("message")?.take(240)?.lineSequence()?.firstOrNull()?.trim()

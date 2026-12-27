@@ -118,7 +118,7 @@ data class IssueHierarchy(
             replaceParent: Boolean = false,
             graphql: HierarchyGraphQL = { q, v, f -> Api.graphql(q, v, f) },
         ) {
-            require(issueNodeId != subIssueNodeId) { "Issue 不能添加为自身的子 Issue" }
+            require(issueNodeId != subIssueNodeId) { tr("Issue 不能添加为自身的子 Issue") }
             mutate(ADD_MUTATION, "addSubIssue", issueNodeId, subIssueNodeId, replaceParent, graphql)
         }
 
@@ -163,8 +163,8 @@ data class IssueHierarchy(
                 query,
                 mapOf("issueId" to issueId, "subIssueId" to subIssueId, "replaceParent" to replaceParent),
                 false,
-            ).obj(payloadName) ?: throw ApiException(403, tr("操作失败（可能没有权限）"))
-            payload.obj("issue") ?: throw ApiException(403, tr("操作失败（可能没有权限）"))
+            ).obj(payloadName) ?: throw ApiException(403, tr("操作未完成，请检查当前账号的权限"))
+            payload.obj("issue") ?: throw ApiException(403, tr("操作未完成，请检查当前账号的权限"))
         }
     }
 }

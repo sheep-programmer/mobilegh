@@ -87,7 +87,7 @@ internal fun ProjectWorkflowsScreen(id: String, title: String) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(tr("GitHub 工作流"), fontWeight = FontWeight.SemiBold, color = Gh.c.fg)
-                        Text(if (!data.editable) tr("只读") else tr("当前接口支持查看和删除工作流，暂不支持编辑触发条件。"),
+                        Text(if (!data.editable) tr("只读") else tr("这里可以查看和删除工作流，暂时不能修改触发条件。"),
                             fontSize = 13.sp, color = Gh.c.fgMuted)
                         if (data.rules.isEmpty()) Text(tr("暂无工作流"), color = Gh.c.fgMuted)
                     }
@@ -141,9 +141,9 @@ private fun LocalRuleEditor(data: ProjectWorkflows, store: RuleStore, active: ()
     Card {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(tr("本机规则"), fontWeight = FontWeight.SemiBold, color = Gh.c.fg)
-            Text(tr("打开项目时自动检查已加载的条目。确认后才会修改 GitHub 上的字段。"), color = Gh.c.fgMuted, fontSize = 13.sp)
+            Text(tr("打开项目时，本机会检查已加载的条目。你确认后才会更新 GitHub 上的字段。"), color = Gh.c.fgMuted, fontSize = 13.sp)
             if (saved != null) Text(valid?.let(saved::summary) ?: tr("字段或选项已失效，请重新设置。"), color = Gh.c.fg)
-            if (data.editable && data.fields.isEmpty()) Text(tr("需要至少有两个选项的单选字段。"), color = Gh.c.fgMuted)
+            if (data.editable && data.fields.isEmpty()) Text(tr("请先在项目中添加一个至少有两个选项的单选字段。"), color = Gh.c.fgMuted)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (data.editable && data.fields.isNotEmpty()) GhButton(if (saved == null) tr("设置规则") else tr("编辑")) { editing = true }
                 if (saved != null) GhButton(tr("停用")) { if (active()) store.save(null) }
@@ -167,7 +167,7 @@ private fun LocalRuleEditor(data: ProjectWorkflows, store: RuleStore, active: ()
             Dropdown(field.name, data.fields.map { it.name }, { field = data.fields[it] }, Modifier.fillMaxWidth())
             Dropdown(trf("从 {0}", start.name), field.options.map { it.name }, { start = field.options[it] }, Modifier.fillMaxWidth())
             Dropdown(trf("改为 {0}", end.name), targets.map { it.name }, { end = targets[it] }, Modifier.fillMaxWidth())
-            Text(tr("仅在这台设备上预览，不会创建后台工作流。"), color = Gh.c.fgMuted, fontSize = 13.sp)
+            Text(tr("规则只在本机预览，不会在后台创建工作流。"), color = Gh.c.fgMuted, fontSize = 13.sp)
         }
     }
 }
@@ -185,13 +185,13 @@ internal fun ProjectRulePreview(detail: ProjectDetail, all: List<ProjectItem>, o
     var preview by remember(rule) { mutableStateOf(emptyList<ProjectItem>()) }
     var busy by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
-    if (matches.isNotEmpty()) SectionActionChip(trf("本机规则匹配 {0} 项，查看", matches.size)) {
+    if (matches.isNotEmpty()) SectionActionChip(trf("查看符合本机规则的 {0} 项", matches.size)) {
         preview = matches.take(10)
         failure = null
     }
     if (preview.isEmpty()) return
     fun current() = entry.sameAccount() && !Session.authExpired && nav.top === entry && store.rule == rule
-    GhDialog(tr("确认更新项目字段"), { if (!busy) preview = emptyList() }, confirm = trf("应用到 {0} 项", preview.size),
+    GhDialog(tr("更新 GitHub 项目字段？"), { if (!busy) preview = emptyList() }, confirm = trf("应用到 {0} 项", preview.size),
         confirmEnabled = !busy, dismissEnabled = !busy, onConfirm = {
             if (!busy && current()) {
                 busy = true
@@ -199,7 +199,7 @@ internal fun ProjectRulePreview(detail: ProjectDetail, all: List<ProjectItem>, o
                 entry.write(onError = { failure = it; busy = false }, onDone = { count: Int ->
                     busy = false
                     preview = emptyList()
-                    if (current()) context.toast(trf("已更新 {0} 项，状态有变化的条目已跳过", count))
+                    if (current()) context.toast(trf("已更新 {0} 项，跳过了状态已变化的条目", count))
                 }) {
                     val client = ProjectWorkflowsClient()
                     var count = 0
@@ -223,6 +223,12 @@ internal fun ProjectRulePreview(detail: ProjectDetail, all: List<ProjectItem>, o
         }) {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(rule.summary(field), fontWeight = FontWeight.SemiBold)
+            if (matches.size > preview.size && !busy && failure == null) {
+                Text(
+                    trf("共有 {0} 项符合规则，本次只更新以下 {1} 项。", matches.size, preview.size),
+                    fontSize = 13.sp, color = Gh.c.fgMuted,
+                )
+            }
             preview.forEach { item -> Text(listOfNotNull(item.reference, item.title).joinToString("  "), fontSize = 13.sp) }
             failure?.let { InlineError(it) }
         }

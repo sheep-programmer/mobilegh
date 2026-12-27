@@ -52,7 +52,7 @@ class ExperienceRegressionTest {
         compose.setContent {
             MobileGhTheme { SearchFilterDialog(0, SearchFilters(), {}, { dismissed++ }) }
         }
-        compose.onNodeWithContentDescription("归属用户或组织").performClick().performTextInput("JetBrains")
+        compose.onNodeWithContentDescription("仓库所属用户或组织").performClick().performTextInput("JetBrains")
         compose.waitForIdle()
         compose.onNodeWithText("取消").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(1, dismissed) }

@@ -75,7 +75,7 @@ object Web {
             if (!response.isSuccessful) throw ApiException(response.code, trf("公开网页加载失败 ({0})", response.code))
             val finalUrl = response.request.url
             if (finalUrl.host != "github.com" || finalUrl.pathSegments.firstOrNull() in setOf("login", "session", "sessions")) {
-                throw ApiException(403, tr("此内容需要 GitHub 网页登录；这里只读取公开内容"))
+                throw ApiException(403, tr("这里只显示公开内容。请登录 GitHub 网页查看这项内容"))
             }
             val body = response.body
             if (body.contentType()?.subtype?.contains("html") != true) {

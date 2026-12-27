@@ -46,17 +46,17 @@ class LoginComprehensiveTest {
         compose.onNodeWithText("Token 登录").assertExists()
         compose.onNodeWithText("GitHub 授权").assertExists()
 
-        // Card content
-        compose.onNodeWithText("使用 GitHub 账号").assertExists()
-        compose.onNodeWithText("登录后自动启用数字审批，验证请求会弹窗并通知你。").assertExists()
+        compose.onNodeWithText("登录 GitHub").assertIsDisplayed()
+        compose.onNodeWithText("允许管理 Codespaces").assertExists()
+        compose.onNodeWithText("授权后会开启数字审批。收到登录请求时，请核对浏览器上的数字。").assertExists()
 
-        // Primary "继续" button is present and enabled
-        val continueBtn = compose.onNodeWithText("继续")
+        // Primary "前往 GitHub 授权" button is present and enabled
+        val continueBtn = compose.onNodeWithText("前往 GitHub 授权")
         continueBtn.assertExists()
         continueBtn.assertIsEnabled()
 
-        // Secondary "网页授权" button is present and enabled
-        val webAuthBtn = compose.onNodeWithText("网页授权")
+        // Secondary "使用设备码登录" button is present and enabled
+        val webAuthBtn = compose.onNodeWithText("使用设备码登录")
         webAuthBtn.assertExists()
         webAuthBtn.assertIsEnabled()
 
@@ -102,9 +102,9 @@ class LoginComprehensiveTest {
         compose.onNodeWithText("GitHub 授权").performClick()
         compose.waitForIdle()
 
-        compose.onNodeWithText("使用 GitHub 账号").assertExists()
-        compose.onNodeWithText("继续").assertExists().assertIsEnabled()
-        compose.onNodeWithText("网页授权").assertExists().assertIsEnabled()
+        compose.onNodeWithText("允许管理 Codespaces").assertExists()
+        compose.onNodeWithText("前往 GitHub 授权").assertExists().assertIsEnabled()
+        compose.onNodeWithText("使用设备码登录").assertExists().assertIsEnabled()
     }
 
     @Test
@@ -125,7 +125,7 @@ class LoginComprehensiveTest {
         compose.onNodeWithText("检查更新").assertExists()
         compose.onNodeWithText("详细日志").assertExists()
         compose.onNodeWithText("应用网络代理").assertExists()
-        compose.onNodeWithText("两步验证与数字批准").assertExists()
+        compose.onNodeWithText("两步验证与数字审批").assertExists()
         compose.onNodeWithText("登录帮助").assertExists()
 
         // Click 登录帮助
@@ -142,7 +142,7 @@ class LoginComprehensiveTest {
         compose.waitForIdle()
 
         // Back to LoginScreen
-        compose.onNodeWithText("使用 GitHub 账号").assertExists()
+        compose.onNodeWithText("允许管理 Codespaces").assertExists()
     }
 
     @Test
@@ -156,8 +156,8 @@ class LoginComprehensiveTest {
             }
         }
 
-        // Click 继续
-        compose.onNodeWithText("继续").performClick()
+        // Click 前往 GitHub 授权
+        compose.onNodeWithText("前往 GitHub 授权").performClick()
         compose.waitForIdle()
 
         // GitHubWebLogin dialog is now visible
@@ -174,19 +174,19 @@ class LoginComprehensiveTest {
         assertFalse("MobileApprovalOAuth state must be reset after dialog close", MobileApprovalOAuth.state.value.busy)
         assertFalse("Waiting for browser must be reset", MobileApprovalOAuth.state.value.waitingForBrowser)
 
-        // "继续" button must be immediately enabled again!
-        val continueBtn = compose.onNodeWithText("继续")
+        // "前往 GitHub 授权" button must be immediately enabled again!
+        val continueBtn = compose.onNodeWithText("前往 GitHub 授权")
         continueBtn.assertExists()
         continueBtn.assertIsEnabled()
 
         // No naked text on screen
         compose.onNodeWithText("正在等待 GitHub 授权").assertDoesNotExist()
 
-        // Click 继续 again to ensure seamless re-entry
-        compose.onNodeWithText("继续").performClick()
+        // Click 前往 GitHub 授权 again to ensure seamless re-entry
+        compose.onNodeWithText("前往 GitHub 授权").performClick()
         compose.waitForIdle()
 
-        assertTrue("Second tap on 继续 should open auth URL smoothly", GitHubWebLogin.url != null)
+        assertTrue("Second tap on 前往 GitHub 授权 should open auth URL smoothly", GitHubWebLogin.url != null)
 
         // Clean up
         compose.runOnUiThread {

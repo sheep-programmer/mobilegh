@@ -71,7 +71,7 @@ class RepoPanelsTest {
         val disabled = panel(403, "Dependabot alerts are disabled for this repository.")
         val noAnalysis = panel(404, "No analysis found")
         assertEquals(tr("此仓库未启用该功能"), disabled.panelNotice())
-        assertEquals(tr("该仓库还没有代码扫描分析"), noAnalysis.panelNotice())
+        assertEquals(tr("仓库还没有代码扫描结果"), noAnalysis.panelNotice())
         for (loader in listOf(disabled, noAnalysis)) {
             assertFalse(loader.panelHidden())
             assertNull(loader.panelFailure())

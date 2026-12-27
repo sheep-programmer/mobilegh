@@ -142,10 +142,8 @@ private class UploadState {
  * 上传文件（夹）：文件对象用 git 自己的传输（packfile）推进仓库，再用 Data API 在基准树上
  * 生成新树与**一个**提交，最后快进分支，等同于电脑上的 `git add` + `commit` + `push`。
  *
- * 文件不限数量，也可以直接选文件夹，文件夹会连同里面的层级一起上传；
- * 上限就是 GitHub 仓库的单文件硬上限 100 MiB（实测 101 MiB 会被 GH001 拒），
- * 超出的项会留在列表里并写明原因，不会偷偷进提交。不拿 REST 写接口当上限：
- * 那三条路径在 40 MiB 就拒收，会把本来能传的文件拦住。
+ * 选择文件夹时保留目录层级。选择数量由 UploadSource 限制，
+ * 超过普通 Git 文件大小限制的条目由 GitUpload.triage 标为 LFS 或跳过。
  */
 @Composable
 @Suppress("CyclomaticComplexMethod")
@@ -185,7 +183,7 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
             GitUpload.pathOf(path, segs.dropLast(1), segs.last())?.let { UploadItem(e.uri, segs.last(), it, e.size) }
         })
         st.note = group.note
-        if (group.entries.isEmpty()) ctx.toast(group.note ?: tr("没有读到可上传的文件"))
+        if (group.entries.isEmpty()) ctx.toast(group.note ?: tr("没有找到可上传的文件"))
     }
 
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -235,14 +233,16 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
                 st.busy = false
                 st.progress = null
                 st.doneMsg = trf("{0} 个文件已提交到 {1}（{2}）", r.written, r.branch, r.sha.take(7)) +
-                    (if (r.unchanged > 0) trf("；另有 {0} 个与仓库内容相同，没有重复写入", r.unchanged) else "") +
-                    tr("。仓库里没选中的文件都没有动。")
+                    (if (r.unchanged > 0) trf("。另有 {0} 个文件与仓库中的内容相同，已跳过", r.unchanged) else "") +
+                    tr("。未选中的文件不受影响。")
                 st.clearAll()
                 if (asNew && openPr) nav.replace(Screen.NewPull(owner, name, r.branch, t.prBase, summary.trim(), description.trim()))
             } catch (e: CancellationException) {
                 st.busy = false
                 st.progress = null
-                st.error = tr("已取消上传。") + (st.commit?.let { trf("提交 {0} 已经生成，但分支更新结果未确认，请先查看分支和提交历史。", it.take(7)) } ?: tr("GitHub 上还没有产生提交。"))
+                st.error = st.commit?.let {
+                    trf("已取消上传。提交 {0} 已创建，但无法确认分支是否更新。请先检查分支和提交历史。", it.take(7))
+                } ?: tr("已取消上传，GitHub 上尚未创建提交。")
                 throw e
             } catch (e: Throwable) {
                 st.busy = false
@@ -266,8 +266,8 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
                     Column(Modifier.weight(1f)) {
                         Text(st.lineSummary(), fontSize = 12.sp, color = g.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (st.skipped > 0 || st.dropped > 0) Text(
-                            (if (st.skipped > 0) tr("不上传的项在列表里标了原因") else "") +
-                                if (st.dropped > 0) (if (st.skipped > 0) "；" else "") + trf("{0} 项路径重复或无效，已去掉", st.dropped) else "",
+                            (if (st.skipped > 0) tr("未上传的原因见文件列表") else "") +
+                                if (st.dropped > 0) (if (st.skipped > 0) "；" else "") + trf("已移除 {0} 个路径重复或无效的项目", st.dropped) else "",
                             fontSize = 11.sp, color = g.attention, maxLines = 2, overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -286,7 +286,7 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
                     Column {
                         if (!t.canPush) NoPushNotice(t.repo)
                         if (emptyRepo) Text(
-                            trf("这是一个空仓库：上传会把选中的内容直接建成 {0} 的第一个提交。", t.baseRef),
+                            trf("仓库还是空的。所选文件将直接提交到 {0}，作为仓库的首次提交。", t.baseRef),
                             Modifier.padding(horizontal = 16.dp, vertical = 4.dp), fontSize = 12.sp, lineHeight = 17.sp, color = g.fgMuted,
                         )
                         if (t.canPush) ButtonRowAdaptive(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -306,28 +306,28 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
                         }
                         st.note?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), fontSize = 12.sp, lineHeight = 17.sp, color = g.attention) }
                         Text(
-                            tr("文件可以多选（数量不限），也可以选文件夹：文件夹按名字在仓库里建目录并递归带上里面的内容。") +
-                                trf("单个文件最大 {0} MB（GitHub 仓库的硬上限，超过的项不会进入提交）；", GitUpload.MAX_FILE_BYTES / 1024 / 1024) +
-                                trf("一次最多带 {0} 个文件。", GitUpload.MAX_FOLDER_FILES) +
-                                tr("走的是和 git push 相同的传输，一次上传只产生一个提交，仓库里没选中的文件不受影响。"),
-                            Modifier.padding(horizontal = 16.dp, vertical = 4.dp), fontSize = 11.sp, lineHeight = 16.sp, color = g.fgMuted,
+                            trf(
+                                "每次最多选择 {0} 个文件，文件夹会保留原有目录结构。超过 {1} MiB 的文件会尝试通过 Git LFS 上传。\n本次上传只生成一个提交，未选中的文件不受影响。",
+                                GitUpload.MAX_FOLDER_FILES, GitUpload.MAX_FILE_BYTES / 1024 / 1024,
+                            ),
+                            Modifier.padding(horizontal = 16.dp, vertical = 4.dp), fontSize = 12.sp, lineHeight = 17.sp, color = g.fgMuted,
                         )
 
                         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                             GhField(summary, { summary = it }, tr("提交信息"), labelAbove = true, placeholder = tr("例如 Add logo.png"))
                             Spacer(Modifier.height(8.dp))
-                            GhField(description, { description = it }, tr("扩展描述（可选）"), singleLine = false, minLines = 2, labelAbove = true)
+                            GhField(description, { description = it }, tr("补充说明（可选）"), singleLine = false, minLines = 2, labelAbove = true)
                             Spacer(Modifier.height(10.dp))
                             RadioRow(!newBranch, trf("直接提交到 {0}", t.baseRef),
                                 when {
-                                    emptyRepo -> tr("空仓库：这会成为它的第一个提交")
-                                    t.branch == null -> trf("{0} 不是分支，不能直接提交", t.baseRef)
+                                    emptyRepo -> tr("这是仓库的首次提交")
+                                    t.branch == null -> trf("{0} 不是分支，无法直接提交", t.baseRef)
                                     t.branch.protected -> tr("该分支受保护，推送可能被 GitHub 拒绝")
-                                    else -> tr("先把文件写完，最后才把分支移动过去（相当于 push）")
+                                    else -> tr("所有文件上传成功后才会更新分支")
                                 },
                                 enabled = (t.branch != null || emptyRepo) && !st.busy,
                             ) { st.useNewBranch = false }
-                            RadioRow(newBranch, tr("新建分支并推送"), trf("从 {0} 创建", t.baseRef), enabled = !st.busy && !emptyRepo) { st.useNewBranch = true }
+                            RadioRow(newBranch, tr("新建分支并推送"), trf("从 {0} 新建分支", t.baseRef), enabled = !st.busy && !emptyRepo) { st.useNewBranch = true }
                             if (newBranch) {
                                 Spacer(Modifier.height(4.dp))
                                 GhField(branchInput, { branchInput = it }, tr("新分支名称"), placeholder = suggestedBranch)
@@ -354,12 +354,24 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
                                 fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = g.fg,
                             )
                             val lfsCount = st.items.count { it.lfs && it.skip == null }
-                            if (lfsCount > 0) Text(
-                                trf("其中 {0} 个文件超过 100 MB，会先上传到 Git LFS，再在仓库里提交指针文件并自动更新 .gitattributes。", lfsCount) +
-                                    tr("GitHub 免费账号的 LFS 额度是 1 GiB 存储和每月 1 GiB 流量，超出需要购买额度。"),
-                                Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
-                                fontSize = 12.sp, lineHeight = 17.sp, color = g.fgMuted,
-                            )
+                            if (lfsCount > 0) {
+                                Text(
+                                    trf("{0} 个文件超过 100 MiB，将上传到 Git LFS。提交会包含指针文件，并更新 .gitattributes。", lfsCount),
+                                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                    fontSize = 12.sp, lineHeight = 17.sp, color = g.fgMuted,
+                                )
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                                        .background(g.attention.copy(alpha = 0.1f)).padding(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Oc(R.drawable.oc_alert, g.attention, 16.dp)
+                                    Text(
+                                        tr("Git LFS 占用仓库所有者的存储额度。超出套餐额度后，可能收费或暂停上传。"),
+                                        fontSize = 13.sp, lineHeight = 18.sp, color = g.fg,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -377,12 +389,13 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
         st.confirmClear = false
         st.clearAll()
         st.note = null
-    }) { Text(tr("只清空本机这份清单，GitHub 上的文件不受影响。"), fontSize = 14.sp, color = g.fg) }
+    }) { Text(tr("只会清空本机的已选列表，不会删除 GitHub 上的文件。"), fontSize = 14.sp, color = g.fg) }
 
     if (st.confirmLeave) GhDialog(
-        if (st.busy) tr("上传正在进行") else tr("离开上传页？"),
+        if (st.busy) tr("取消上传并离开？") else tr("离开上传页？"),
         { st.confirmLeave = false },
-        confirm = if (st.busy) tr("取消上传并离开") else tr("离开并丢弃"),
+        confirm = if (st.busy) tr("取消上传并离开") else tr("清空选择并离开"),
+        dismissText = if (st.busy) tr("继续上传") else tr("保留选择"),
         danger = st.busy,
         onConfirm = {
             st.confirmLeave = false
@@ -391,12 +404,10 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
         },
     ) {
         Text(
-            if (st.busy) tr("取消后已经写到 GitHub 的文件对象不会清理，但不会产生半个提交：分支只有在全部成功后才会移动。")
-            else trf("上传还没开始。离开会丢掉已选的 {0} 项（GitHub 上什么都没有改动）。", st.items.size),
+            if (st.busy) tr("所有文件上传成功后才会更新分支。取消不会产生不完整的提交，但已上传到 GitHub 的文件对象会保留。")
+            else trf("还没开始上传。离开会清空已选的 {0} 项，GitHub 上的文件不受影响。", st.items.size),
             fontSize = 14.sp, color = g.fg,
         )
-        if (!st.busy) Spacer(Modifier.height(8.dp))
-        if (!st.busy) Text(tr("想继续上传就点「取消」，清单会留在本页。"), fontSize = 12.sp, color = g.fgMuted)
     }
 
     st.doneMsg?.let { msg ->
@@ -451,7 +462,7 @@ private fun UploadRow(item: UploadItem, busy: Boolean, onRemove: () -> Unit) {
             Text(item.name, fontSize = 13.sp, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(item.path, fontSize = 11.sp, color = g.fgMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
             item.skip?.let { Text(it, fontSize = 11.sp, lineHeight = 15.sp, color = g.attention) }
-            if (item.lfs && item.skip == null) Text(tr("超过 100 MB，将通过 Git LFS 上传（仓库里保存指针文件）"), fontSize = 11.sp, lineHeight = 15.sp, color = g.accent)
+            if (item.lfs && item.skip == null) Text(tr("超过 100 MiB，原文件保存在 Git LFS，仓库里只提交指针文件"), fontSize = 11.sp, lineHeight = 15.sp, color = g.accent)
         }
         Spacer(Modifier.width(8.dp))
         if (item.skip == null && item.size > 0) Text(fmtSize(item.size), fontSize = 11.sp, color = g.fgMuted)

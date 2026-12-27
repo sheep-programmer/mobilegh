@@ -96,7 +96,7 @@ internal fun RunnersSettings(owner: String, name: String) {
             )
             SectionActionChip(tr("筛选"), onClick = { filter = nameInput.trim() })
         }
-        RunnerCacheList(runners, tr("暂无 Runners")) { items ->
+        RunnerCacheList(runners, tr("未找到 Runner")) { items ->
             items.forEach { runner -> RunnerRow(runner) { deleting = runner } }
         }
     }
@@ -186,7 +186,7 @@ private fun RunnerRegistrationDialog(owner: String, name: String, onDismiss: () 
                         )
                     }
                     Text(trf("过期时间：{0}", current.expiresAt), color = Gh.c.fgMuted, fontSize = 12.sp)
-                    Text(tr("关闭后令牌将被丢弃"), color = Gh.c.fgMuted, fontSize = 12.sp)
+                    Text(tr("请在关闭前复制令牌。关闭后这里不会保留副本。"), color = Gh.c.fgMuted, fontSize = 12.sp)
                 }
                 error != null -> Text(error!!, color = Gh.c.danger, fontSize = 12.sp)
                 else -> Loading(Modifier.fillMaxWidth().height(64.dp))
@@ -256,12 +256,12 @@ internal fun CachesSettings(owner: String, name: String) {
     var deletingByKey by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        SectionTitle(tr("Caches"), trailing = {
-            SectionActionChip(tr("按 key 删除"), onClick = { deletingByKey = true })
+        SectionTitle(tr("Actions 缓存"), trailing = {
+            SectionActionChip(tr("按缓存键删除"), onClick = { deletingByKey = true })
         })
         usage.data?.let {
             Text(
-                trf("活跃缓存：{0}（{1}）", it.activeCachesCount, formatActionBytes(it.activeCachesSizeInBytes)),
+                trf("{0} 个活跃缓存，共 {1}", it.activeCachesCount, formatActionBytes(it.activeCachesSizeInBytes)),
                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
         }
@@ -272,18 +272,18 @@ internal fun CachesSettings(owner: String, name: String) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            GhField(keyInput, { keyInput = it }, tr("Cache key"), Modifier.weight(1f))
+            GhField(keyInput, { keyInput = it }, tr("缓存键"), Modifier.weight(1f))
             GhField(refInput, { refInput = it }, tr("Git ref"), Modifier.weight(1f))
             SectionActionChip(tr("筛选"), onClick = { filter = keyInput.trim() to refInput.trim() })
         }
-        RunnerCacheList(caches, tr("暂无 Caches")) { items ->
+        RunnerCacheList(caches, tr("暂无缓存")) { items ->
             items.forEach { cache -> CacheRow(cache) { deleting = cache } }
         }
 
         if (retention.httpErrorCode == 402 || storage.httpErrorCode == 402) {
             SectionTitle(tr("缓存限制"))
             Text(
-                tr("GitHub 要求仓库所有者配置有效的付款方式后才能编辑缓存限制。缓存列表和删除不受影响。"),
+                tr("要修改缓存限制，仓库所有者需先在 GitHub 添加有效的付款方式。你仍可查看和删除缓存。"),
                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 color = Gh.c.fgMuted,
             )
@@ -301,7 +301,7 @@ internal fun CachesSettings(owner: String, name: String) {
 
     deleting?.let { cache ->
         RunnerCacheDeleteDialog(
-            title = tr("删除 Cache？"),
+            title = tr("删除缓存？"),
             itemName = cache.key,
             onDismiss = { deleting = null },
             onDelete = { GitHub.deleteActionCache(owner, name, cache.id) },
@@ -336,7 +336,7 @@ private fun CacheRow(cache: ActionCache, onDelete: () -> Unit) {
             R.drawable.oc_trash,
             onDelete,
             Gh.c.danger,
-            description = trf("删除 Cache {0}", cache.key),
+            description = trf("删除缓存 {0}", cache.key),
         )
     }
     HDivider()
@@ -349,9 +349,9 @@ private fun CacheRetentionSetting(
     loader: Loader<ActionCacheRetentionLimit>,
 ) {
     var editing by remember { mutableStateOf(false) }
-    SectionTitle(tr("缓存保留"), trailing = {
+    SectionTitle(tr("缓存最长保留时间"), trailing = {
         if (loader.data != null) {
-            OcButton(R.drawable.oc_pencil, { editing = true }, description = tr("编辑缓存保留"))
+            OcButton(R.drawable.oc_pencil, { editing = true }, description = tr("修改缓存保留时间"))
         }
     })
     when {
@@ -366,7 +366,7 @@ private fun CacheRetentionSetting(
     if (editing) {
         loader.data?.let { original ->
             CacheLimitDialog(
-                title = tr("缓存保留"),
+                title = tr("缓存最长保留时间"),
                 initialValue = original.maxCacheRetentionDays,
                 onDismiss = { editing = false },
                 onSave = {
@@ -386,9 +386,9 @@ private fun CacheStorageSetting(
     loader: Loader<ActionCacheStorageLimit>,
 ) {
     var editing by remember { mutableStateOf(false) }
-    SectionTitle(tr("缓存大小"), trailing = {
+    SectionTitle(tr("缓存容量上限"), trailing = {
         if (loader.data != null) {
-            OcButton(R.drawable.oc_pencil, { editing = true }, description = tr("编辑缓存大小"))
+            OcButton(R.drawable.oc_pencil, { editing = true }, description = tr("修改缓存容量上限"))
         }
     })
     when {
@@ -403,7 +403,7 @@ private fun CacheStorageSetting(
     if (editing) {
         loader.data?.let { original ->
             CacheLimitDialog(
-                title = tr("缓存大小"),
+                title = tr("缓存容量上限"),
                 initialValue = original.maxCacheSizeGb,
                 onDismiss = { editing = false },
                 onSave = {
@@ -482,7 +482,7 @@ private fun CacheKeyDeleteDialog(
     var deleting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     GhDialog(
-        title = tr("按 key 删除"),
+        title = tr("按缓存键删除"),
         onDismiss = onDismiss,
         confirm = tr(if (deleting) "删除中…" else "删除"),
         danger = true,
@@ -510,8 +510,9 @@ private fun CacheKeyDeleteDialog(
         },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            GhField(key, { key = it }, tr("Cache key"), enabled = !deleting)
+            GhField(key, { key = it }, tr("缓存键"), enabled = !deleting)
             GhField(ref, { ref = it }, tr("Git ref"), enabled = !deleting)
+            Text(tr("只删除与该键匹配的缓存。Git ref 留空时，会删除所有分支和标签下匹配的缓存。"), color = Gh.c.fgMuted, fontSize = 12.sp)
             error?.let { Text(it, color = Gh.c.danger, fontSize = 12.sp) }
         }
     }

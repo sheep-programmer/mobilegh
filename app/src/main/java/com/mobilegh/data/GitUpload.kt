@@ -138,7 +138,7 @@ object GitUpload {
                 when {
                     !seen.add(i.path) -> { dropped++; null }
                     !CodeReading.validPath(i.path) -> { dropped++; null }
-                    i.size > GitLfs.MAX_BYTES -> base.copy(skip = trf("超过 Git LFS 的 {0} GB 单文件上限，无法上传", GitLfs.MAX_BYTES / 1024 / 1024 / 1024))
+                    i.size > GitLfs.MAX_BYTES -> base.copy(skip = trf("文件超过 Git LFS 的单文件上限（{0} GB），无法上传", GitLfs.MAX_BYTES / 1024 / 1024 / 1024))
                     // 超过仓库 100 MiB 上限的文件自动走 Git LFS
                     i.size > MAX_FILE_BYTES -> base.copy(lfs = true)
                     else -> base
@@ -239,7 +239,7 @@ object GitUpload {
     }
 
     private fun tooBigMessage(limit: Long) =
-        trf("文件超过 {0} MB，超出 GitHub 的单文件上限，仓库会直接拒绝这个提交（大文件请用 Git LFS）", limit / 1024 / 1024)
+        trf("文件超过 GitHub 的单文件上限（{0} MB），无法提交。请改用 Git LFS", limit / 1024 / 1024)
 
     private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
 
@@ -285,7 +285,7 @@ object GitUpload {
     /** 覆盖文件时必须有完整基准树，否则无法可靠保留现有权限位。 */
     fun completeSnapshot(index: TreeIndex): Map<String, RepoBlob> {
         if (index.truncated)
-            throw ApiException(409, tr("无法完整读取基准目录，为避免改变现有文件权限，请稍后重试"))
+            throw ApiException(409, tr("未能加载完整的仓库目录。为保留文件权限，上传已停止，请稍后再试"))
         return index.blobs
     }
 
@@ -295,7 +295,7 @@ object GitUpload {
         val login = Session.login
         return {
             if (Session.generation != generation || Session.login != login)
-                throw ApiException(409, tr("账号已切换，上传已停止；请在新账号下重新选择并上传"))
+                throw ApiException(409, tr("账号已切换，上传已停止。请用新账号重新选择文件再上传"))
         }
     }
 
@@ -318,27 +318,27 @@ object GitUpload {
         val saved = commit?.takeIf { it.isNotEmpty() }?.let {
             val uncertain = raw.isBlank() || listOf("timeout", "network", "socket", "connection", tr("网络"), tr("连接"), tr("中断"))
                 .any { word -> raw.contains(word, true) }
-            if (uncertain) trf("内容已经生成提交 {0}，但分支更新结果未确认；请先查看分支和提交历史再重试。", it.take(7))
-            else trf("内容已经生成提交 {0}，但分支没有更新。", it.take(7))
+            if (uncertain) trf("已创建提交 {0}，但还不能确认分支是否已更新。重试前请先查看分支和提交记录。", it.take(7))
+            else trf("已创建提交 {0}，但分支没有更新。", it.take(7))
         } ?: ""
         val hint = when {
             raw.contains("not a fast forward", true) || raw.contains("cannot lock ref", true) ->
-                tr("这个分支在你上传期间有了新提交。重新上传一次即可，会基于最新内容。")
+                tr("上传时这个分支有了新提交。请重新上传，改动会加到最新版本上。")
             raw.contains("pre-receive hook declined", true) || raw.contains("Large files detected", true) ->
-                trf("GitHub 拒收了这次传输。常见原因是单个文件超过 {0} MB 的仓库硬上限；超大的文件请用 Git LFS。", MAX_FILE_BYTES / 1024 / 1024)
+                trf("GitHub 拒绝了上传。请检查是否有文件超过 {0} MB 的单文件上限。大文件请用 Git LFS。", MAX_FILE_BYTES / 1024 / 1024)
             raw.contains("index-pack failed", true) ->
-                tr("打包数据没被接受（可能是选中的文件在上传期间被改了）。重新选一次再上传。")
+                tr("GitHub 拒绝了这批文件，可能有文件在上传时被修改。请重新选择文件再上传。")
             raw.contains("protected", true) || raw.contains("blocked", true) ->
-                tr("该分支受保护。请在仓库设置里允许你的角色推送，或改为新建分支后发起拉取请求。")
+                tr("这个分支受保护。请在仓库设置中允许你的角色推送，或新建分支后发起拉取请求。")
             raw.contains("SAML", true) -> tr("该组织启用了 SAML SSO，请先在网页上为本应用授权 SSO。")
             raw.contains("Resource not accessible", true) || raw.contains("admin rights", true) ->
                 tr("你对这个仓库或分支没有推送权限。")
             raw.contains("BadObjectState", true) ->
-                tr("路径冲突：仓库里同名的位置已经是文件或目录。换个路径再传。")
+                tr("仓库中已有同名文件或目录，请换个路径再上传。")
             raw.isNotBlank() -> raw
             else -> tr("请检查网络后重试")
         }
-        return trf("上传未完成。{0}{1}", saved, hint)
+        return trf("未能完成上传。{0}{1}", saved, hint)
     }
 
     /**
@@ -392,7 +392,7 @@ object GitUpload {
         // 1) 流式算 sha，确定哪些文件真的要写入
         val scanned0 = scan(files, open, snapshot) { d, b, n -> done = d; bytesDone = b; step(n) }
         if (scanned0.writes.isEmpty())
-            throw ApiException(400, trf("所选文件与 {0} 上的内容完全一致，没有需要提交的改动", baseRef))
+            throw ApiException(400, trf("所选文件与 {0} 上的内容相同，没有改动可提交", baseRef))
         // 有大文件走 LFS：先读到现有的 .gitattributes，读不到就停下，绝不盲写覆盖别人的规则
         val attributesBlob = snapshot[ATTRIBUTES]
         val scanned = if (scanned0.lfs.isEmpty() || attributesBlob == null) withAttributes(scanned0, null, files)
@@ -403,7 +403,7 @@ object GitUpload {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                throw ApiException(-1, trf("无法读取仓库里现有的 .gitattributes，为避免覆盖已有规则，已停止上传：{0}", e.message ?: tr("请重试")))
+                throw ApiException(-1, trf("无法读取仓库中的 .gitattributes。为保留原有规则，已停止上传。{0}", e.message ?: tr("请重试")))
             }
             withAttributes(scanned0, text, files)
         }
@@ -413,7 +413,7 @@ object GitUpload {
         // 2) 用 git 传输把 blob 推进仓库：借一条确实存在的 ref 发空操作指令（实测不会动到分支）
         checkAccount()
         val ref = GitPack.pickRef(GitPack.advertise(owner, name), baseRef)
-            ?: throw ApiException(409, tr("仓库状态变了（现在没有可借用的分支），请重新打开本页再上传"))
+            ?: throw ApiException(409, tr("仓库已变更，找不到可用的分支。请重新打开此页再上传"))
         val groups = packGroups(scanned.pending)
         for ((i, part) in groups.withIndex()) {
             val batchNote = if (groups.size > 1) trf("（第 {0}/{1} 批）", i + 1, groups.size) else ""
@@ -445,7 +445,7 @@ object GitUpload {
                     GitHub.createTree(owner, name, tree, part.map { it.payload() })
                 } catch (e: ApiException) {
                     if (e.message.contains("not a valid blob", true))
-                        throw ApiException(e.code, tr("GitHub 说文件对象还不存在（上传可能没完成），请重新上传一次"))
+                        throw ApiException(e.code, tr("GitHub 找不到刚上传的文件，上传可能没有完成。请重新上传"))
                     throw e
                 }
             }
@@ -610,7 +610,7 @@ object GitUpload {
         // 「上传未完成。上传未完成。」
         receipt.failure?.let { throw ApiException(-1, it) }
         if (!receipt.refUpdated)
-            throw ApiException(-1, receipt.detail ?: trf("分支 {0} 没有建出来", targetBranch))
+            throw ApiException(-1, receipt.detail ?: trf("未能创建分支 {0}", targetBranch))
         return UploadResult(plan.commitSha, plan.written, plan.unchanged, targetBranch)
     }
 

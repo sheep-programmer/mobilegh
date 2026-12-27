@@ -46,7 +46,10 @@ import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Checkbox
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -1152,23 +1155,36 @@ private fun buildInlineText(inlines: List<Inline>, accent: Color, codeBg: Color,
     val links = mutableListOf<LinkSpan>()
     // 连续的带链接文字合并成一段：一个链接里的多段文字（粗体、代码等）算作同一个范围
     var open: LinkSpan? = null
+    fun AnnotatedString.Builder.task(index: Int, checked: Boolean) {
+        val id = "task$index"
+        content[id] = InlineTextContent(Placeholder(20.sp, 20.sp, PlaceholderVerticalAlign.TextCenter)) {
+            Box(
+                Modifier.fillMaxSize()
+                    .toggleable(checked, enabled = onTasklistToggle != null, role = Role.Checkbox) {
+                        onTasklistToggle?.invoke(index)
+                    }
+                    .drawBehind {
+                        val side = size.minDimension * 0.76f
+                        val inset = (size.minDimension - side) / 2
+                        drawRoundRect(
+                            accent, Offset(inset, inset), Size(side, side), CornerRadius(side * 0.2f),
+                            style = Stroke(side * 0.1f),
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (checked) Oc(R.drawable.oc_check, tint = accent, modifier = Modifier.fillMaxSize(0.65f))
+            }
+        }
+        appendInlineContent(id, if (checked) "[x]" else "[ ]")
+        append(" ")
+    }
     val text = buildAnnotatedString {
         inlines.forEachIndexed { index, item ->
             when (item) {
                 is Inline.Text -> {
                     if (item.taskIndex != null) {
-                        val id = "task${item.taskIndex}"
-                        content[id] = InlineTextContent(Placeholder(20.sp, 20.sp, PlaceholderVerticalAlign.TextCenter)) { _ ->
-                            Row(
-                                Modifier.size(20.dp).then(if (onTasklistToggle != null) Modifier.clickable { onTasklistToggle(item.taskIndex) } else Modifier),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                            ) {
-                                Text(if (item.taskChecked) "☑" else "☐", color = accent, fontSize = 18.sp)
-                            }
-                        }
-                        appendInlineContent(id, "task ${item.taskIndex}")
-                        append(" ")
+                        task(item.taskIndex, item.taskChecked)
                         return@forEachIndexed
                     }
                     val s = item.style
@@ -1223,20 +1239,7 @@ private fun buildInlineText(inlines: List<Inline>, accent: Color, codeBg: Color,
                         open = null
                     }
                 }
-                is Inline.TaskCheckbox -> {
-                    val id = "task${item.index}"
-                    content[id] = InlineTextContent(Placeholder(20.sp, 20.sp, PlaceholderVerticalAlign.TextCenter)) { _ ->
-                        Row(
-                            Modifier.size(20.dp).then(if (onTasklistToggle != null) Modifier.clickable { onTasklistToggle(item.index) } else Modifier),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Text(if (item.checked) "☑" else "☐", color = accent, fontSize = 18.sp)
-                        }
-                    }
-                    appendInlineContent(id, "task ${item.index}")
-                    append(" ")
-                }
+                is Inline.TaskCheckbox -> task(item.index, item.checked)
                 Inline.Break -> append("\n")
             }
         }
@@ -1264,7 +1267,7 @@ private fun HtmlText(
     val onTasklistToggle = LocalTasklistToggle.current
     val onLink by rememberUpdatedState(htmlLinkOpener())
     val blockAlign = LocalBlockAlign.current
-    val built = remember(inlines, g.dark) {
+    val built = remember(inlines, g.accent, g.dark, onTasklistToggle) {
         buildInlineText(inlines, g.accent, if (g.dark) Color(0x33656C76) else Color(0x1F818B98), onTasklistToggle)
     }
     val text = built.text

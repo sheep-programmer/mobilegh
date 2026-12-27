@@ -161,7 +161,7 @@ fun LineChart(
             listOf(labels.getOrElse(selected) { "" }, "$nameA ${a[selected]}", "$nameB ${b.getOrElse(selected) { 0 }}"),
             leftPad + selected * stepX, minOf(yOf(a[selected]), yOf(b.getOrElse(selected) { 0 })),
             g.canvas, g.fg, borderColor = g.border,
-        ) else drawText(measurer, tr("点按或长按图表查看每天的数值"), Offset(leftPad, 4.dp.toPx()), style)
+        ) else drawText(measurer, tr("轻点或长按图表查看当天的数据"), Offset(leftPad, 4.dp.toPx()), style)
     }
 }
 
@@ -302,7 +302,7 @@ fun CodeFrequencyChart(weeks: List<CodeFrequencyWeek>, modifier: Modifier = Modi
             val week = weeks[selected]
             drawValueBubble(measurer, listOf(labels[selected], "+${week.additions}", "-${abs(week.deletions)}"), (selected + .5f) * slot, baseline - half, palette.canvas, palette.fg, palette.border)
         } else {
-            drawText(measurer, tr("点按或拖动查看每周新增与删除行数"), Offset(4.dp.toPx(), 4.dp.toPx()), TextStyle(fontSize = 10.sp, color = palette.fgMuted))
+            drawText(measurer, tr("轻点或拖动，查看每周增删的行数"), Offset(4.dp.toPx(), 4.dp.toPx()), TextStyle(fontSize = 10.sp, color = palette.fgMuted))
         }
     }
 }

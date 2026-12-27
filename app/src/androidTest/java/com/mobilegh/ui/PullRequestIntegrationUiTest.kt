@@ -15,6 +15,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
@@ -75,10 +76,11 @@ class PullRequestIntegrationUiTest {
         nav: Navigator,
         repos: List<Repo> = emptyList(),
         query: String = "",
+        descending: Boolean = true,
         revision: Long = StarListCache.starRevision,
         fetch: suspend (Int, Boolean) -> List<Repo> = { _, _ -> error("Unexpected Star feed request") },
     ) {
-        val key = "rl-starred:$TEST_LOGIN:$TEST_LOGIN:0:true:$query:true:session:${Session.generation}"
+        val key = "rl-starred:$TEST_LOGIN:$TEST_LOGIN:0:$descending:$query:true:session:${Session.generation}"
         nav.root.bag[key] = Pager(nav.root.scope, fetch = fetch).apply {
             restoreFrom(repos, pages = 1, ended = true)
         }
@@ -154,7 +156,7 @@ class PullRequestIntegrationUiTest {
         val metadataBounds = metadata.getUnclippedBoundsInRoot()
         assertTrue("列表标签不能压住名称：title=$titleBounds, metadata=$metadataBounds", metadataBounds.top >= titleBounds.bottom)
         row.performClick()
-        compose.onNodeWithText("移除分类不会取消 Star。").assertIsDisplayed()
+        compose.onNodeWithText("从列表移出仓库不会取消 Star。").assertIsDisplayed()
         val repoLabel = "${repo.owner.login} / ${repo.name}"
         compose.onNode(hasScrollAction()).performScrollToNode(hasText(repoLabel))
         compose.onNodeWithText(repoLabel).assertIsDisplayed()
@@ -195,7 +197,7 @@ class PullRequestIntegrationUiTest {
         }
 
         fun assertFeedLayout() {
-            val search = compose.onNodeWithContentDescription("搜索 Star").assertIsDisplayed().getUnclippedBoundsInRoot()
+            val search = compose.onNodeWithContentDescription("搜索已 Star 的仓库").assertIsDisplayed().getUnclippedBoundsInRoot()
             val sort = compose.onNodeWithText("倒序", useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
             val title = compose.onNodeWithText("octocat / layout-fixture").assertIsDisplayed().getUnclippedBoundsInRoot()
             assertTrue("Search must end before the sort row: search=$search, sort=$sort", search.bottom <= sort.top)
@@ -207,6 +209,38 @@ class PullRequestIntegrationUiTest {
         compose.onNodeWithText("Layout fixture list").assertIsDisplayed()
         compose.onNodeWithText("全部 Star").performClick()
         assertFeedLayout()
+    }
+
+    @Test fun starQueryAndDirectionSurviveAVisitToLists() {
+        val list = GitHubStarList("reading", "Read later", "", false, "reading", TEST_LOGIN, 1)
+        val repo = Repo(42, "sample", "octocat/sample", User(login = "octocat"))
+        val nav = compose.runOnUiThread {
+            signInFixture().also {
+                seedStarFeed(it)
+                seedStarFeed(it, query = "sample")
+                seedStarFeed(it, listOf(repo), query = "sample", descending = false)
+                seedStarLists(it, list)
+            }
+        }
+        compose.setContent {
+            MobileGhTheme {
+                CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.root) {
+                    StarredRepoPage(TEST_LOGIN, "", isRootTab = true)
+                }
+            }
+        }
+        val search = compose.onNodeWithContentDescription("搜索已 Star 的仓库")
+        search.performTextReplacement("sample")
+        search.performImeAction()
+        compose.onNodeWithContentDescription("倒序，点按改为正序").performClick()
+        compose.onNodeWithText("octocat / sample").assertIsDisplayed()
+        compose.onNodeWithText("列表").performClick()
+        compose.onNodeWithText(list.name).assertIsDisplayed()
+        compose.onNodeWithText("全部 Star").performClick()
+        compose.onNodeWithText("sample").assertIsDisplayed()
+        compose.onNodeWithContentDescription("正序，点按改为倒序").assertIsDisplayed()
+        compose.onNodeWithText("octocat / sample").assertIsDisplayed()
+        compose.onNodeWithContentDescription("清空搜索").assertIsDisplayed()
     }
 
     @Test fun disabledSortsDoNotReact() {
@@ -278,7 +312,7 @@ class PullRequestIntegrationUiTest {
                     pager,
                     autoLoad = autoPageStarFeed(query = "missing", searching = false),
                     itemFilter = { false },
-                    filteredEmpty = "已加载的 Star 中没有匹配的仓库",
+                    filteredEmpty = "已加载的仓库里没有匹配的结果",
                 ) { Text(it.name) }
             }
         }
@@ -287,7 +321,7 @@ class PullRequestIntegrationUiTest {
         compose.onNodeWithText("加载更多").performClick()
         compose.waitForIdle()
         assertEquals(2, requests.get())
-        compose.onNodeWithText("已加载的 Star 中没有匹配的仓库").assertIsDisplayed()
+        compose.onNodeWithText("已加载的仓库里没有匹配的结果").assertIsDisplayed()
     }
 
     @Test fun localListDetailSearchPagesOnlyAfterAnExplicitRequest() {
@@ -322,10 +356,10 @@ class PullRequestIntegrationUiTest {
         compose.onNode(hasScrollAction()).performScrollToNode(hasText(list.name))
         compose.onNodeWithText(list.name).performClick()
         compose.onNodeWithText("octocat / Hello-1-0").assertIsDisplayed()
-        compose.onNodeWithContentDescription("搜索列表内仓库").performTextReplacement("missing")
+        compose.onNodeWithContentDescription("搜索列表中的仓库").performTextReplacement("missing")
         compose.onNodeWithText("octocat / Hello-1-0").assertDoesNotExist()
         compose.runOnUiThread { detail.loading = false }
-        compose.onNodeWithText("列表中没有匹配的仓库").assertIsDisplayed()
+        compose.onNodeWithText("已加载的仓库里没有匹配的结果").assertIsDisplayed()
         val loadMore = compose.onNodeWithText("加载更多").assertIsDisplayed()
         assertEquals("列表内本地搜索不能自动请求下一页", listOf(1), requestedPages.toList())
         loadMore.performClick()
@@ -353,7 +387,7 @@ class PullRequestIntegrationUiTest {
         compose.onNodeWithContentDescription("Fork 此仓库").performClick()
         compose.onNodeWithText("Fork 到组织").performClick()
         compose.onNodeWithText("组织成员身份：读取失败", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("当前授权没有返回可用的组织").assertDoesNotExist()
+        compose.onNodeWithText("当前授权下没有可选的组织").assertDoesNotExist()
     }
 
     @Test fun onlyTheDisplayedRetainedStarFeedRefreshes() {

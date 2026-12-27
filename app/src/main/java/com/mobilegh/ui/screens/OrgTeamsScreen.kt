@@ -40,7 +40,7 @@ private data class TeamEdit(val member: OrgTeamMember? = null, val remove: Boole
 
 private fun OrgTeamRole.label() = if (this == OrgTeamRole.Maintainer) tr("维护者") else tr("成员")
 
-private fun teamVisibility(secret: Boolean) = if (secret) tr("秘密团队") else tr("组织内可见")
+private fun teamVisibility(secret: Boolean) = if (secret) tr("私密团队") else tr("组织内可见")
 
 @Composable
 fun OrgTeamsScreen(org: String, slug: String?) {
@@ -225,12 +225,12 @@ private fun TeamEditDialog(
                 Segmented(listOf(teamVisibility(false), teamVisibility(true)), if (secret) 1 else 0,
                     Modifier.fillMaxWidth(), enabled = !busy) { secret = it == 1 }
             } else if (edit.remove && member != null) {
-                Text(trf("确认将 {0} 从 {1} 移除？对方可能失去通过该团队获得的仓库访问权限。", "@${member.user.login}", "@$org/$slug"))
+                Text(trf("确定将 {0} 从 {1} 移除吗？对方可能会失去这个团队授予的仓库访问权限。", "@${member.user.login}", "@$org/$slug"))
             } else {
                 if (member == null) {
                     GhField(input, { input = it }, tr("GitHub 用户名"), Modifier.fillMaxWidth(), enabled = !busy)
                     if (input.isNotBlank() && !valid) Text(tr("GitHub 用户名格式无效"), color = Gh.c.danger, fontSize = 13.sp)
-                    Text(tr("组织所有者添加组织外用户时，GitHub 会发送邀请。"), color = Gh.c.fgMuted, fontSize = 13.sp)
+                    Text(tr("如果组织所有者添加了组织外的用户，GitHub 会向对方发送邀请。"), color = Gh.c.fgMuted, fontSize = 13.sp)
                 } else {
                     Text("@${member.user.login}", fontWeight = FontWeight.SemiBold)
                 }

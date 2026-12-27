@@ -97,8 +97,8 @@ class ComponentUsabilityTest {
     }
 
     @Test fun repositoryMenuShowsAllActionsWhenTheyFit() {
-        val labels = listOf("刷新", "复制链接", "分享", "克隆地址…", "下载源码 zip",
-            "加入 Star 列表…", "保存到稍后阅读", "加入收藏", "生成仓库名片图", "仓库设置")
+        val labels = listOf("刷新", "复制链接", "分享", "克隆地址…", "下载源码（ZIP）",
+            "加入 Star 列表…", "保存到稍后阅读", "加入收藏", "生成仓库名片", "仓库设置")
         compose.setContent {
             MobileGhTheme {
                 Box {

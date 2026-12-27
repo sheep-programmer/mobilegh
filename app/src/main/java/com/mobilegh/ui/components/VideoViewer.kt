@@ -352,7 +352,7 @@ private fun YouTubeUnavailable(id: String, title: String) {
     ) {
         Text(tr("这个视频无法在应用内播放"), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(8.dp))
-        Text(tr("视频所有者可能禁止了网页嵌入，可以到 YouTube 上观看。"), color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
+        Text(tr("视频可能不允许嵌入播放。请在 YouTube 打开。"), color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
         Spacer(Modifier.height(16.dp))
         GhButton(tr("在浏览器打开"), primary = true, icon = R.drawable.oc_link_external) {
             ExternalLinkDialog.show("https://youtu.be/$id", title)

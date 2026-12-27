@@ -33,7 +33,7 @@ import kotlin.math.roundToInt
 internal fun ExploreLanguagesSheet(repos: List<Repo>, onDismiss: () -> Unit, open: (Repo) -> Unit) {
     val stats = remember(repos) { languageBreakdown(repos) }
     BreakdownSheet(
-        stats, tr("项目语言分布"), trf("当前分类已加载 {0} 个仓库，按主语言统计", stats.total),
+        stats, tr("项目语言分布"), trf("按主语言统计此分类中已加载的 {0} 个仓库", stats.total),
         tr("按 Star 数排序"), tr("仓库"), onDismiss,
         label = { it.ifBlank { tr("未标注") } }, color = { name, _ -> langColor(name) },
         format = { it.toString() },
@@ -49,7 +49,7 @@ internal fun DirectorySizeSheet(rows: List<Content>, onDismiss: () -> Unit, open
     val g = Gh.c
     val palette = listOf(g.accent, g.done, g.success, g.severe, g.sponsors, g.attention)
     BreakdownSheet(
-        stats, tr("目录空间分布"), trf("本层已加载 {0} 个文件，不含子目录和链接", stats.rows.size),
+        stats, tr("目录空间分布"), trf("只统计当前目录已加载的 {0} 个文件，不含子目录和链接", stats.rows.size),
         tr("按文件大小排序"), tr("总大小"), onDismiss,
         label = { if (it.isBlank()) tr("无扩展名") else ".$it" },
         color = { _, i -> palette[i] }, format = ::fmtSize,
@@ -74,7 +74,7 @@ private fun <T> BreakdownSheet(
     }
     FilterSheet(title, subtitle, tr("关闭"), onDismiss, scrollContent = false, footer = null) {
         if (rows.isEmpty()) {
-            Text(tr("本层没有可统计的文件"), Modifier.padding(vertical = 18.dp), color = g.fgMuted)
+            Text(tr("当前目录没有可统计的文件"), Modifier.padding(vertical = 18.dp), color = g.fgMuted)
             return@FilterSheet
         }
         ScrollbarLazyColumn(Modifier.fillMaxWidth()) {

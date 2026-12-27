@@ -71,7 +71,7 @@ object CopilotAssign {
         val issueId = issue.str("id") ?: throw ApiException(404, tr("Issue 不存在"))
         val ids = actorIds(parseActors(issue.obj("assignedActors").arr("nodes")), bot) ?: return Result.AlreadyAssigned
         val done = Api.graphql(MUTATION, mapOf("assignableId" to issueId, "actorIds" to JsonArray(ids.map(::JsonPrimitive))))
-        if (done.obj("replaceActorsForAssignable") == null) throw ApiException(403, tr("指派失败：可能没有此仓库的写入权限"))
+        if (done.obj("replaceActorsForAssignable") == null) throw ApiException(403, tr("未能指派给 Copilot，请检查你是否有仓库写入权限"))
         return Result.Assigned
     }
 }

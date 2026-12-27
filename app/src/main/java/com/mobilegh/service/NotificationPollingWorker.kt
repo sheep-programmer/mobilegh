@@ -76,7 +76,7 @@ object GitHubNotificationDelivery {
         if (!MobileApprovalNotifications.allowed(ctx)) return false
         val manager = ctx.getSystemService(NotificationManager::class.java) ?: return false
         manager.createNotificationChannel(NotificationChannel(CHANNEL, tr("GitHub 收件箱"), NotificationManager.IMPORTANCE_DEFAULT).apply {
-            description = tr("Issue、PR 等未读通知更新时提醒")
+            description = tr("有新的未读通知时提醒你，包括 Issue 和 PR 的更新")
             lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         })
         val repo = n.repository.fullName.ifBlank {

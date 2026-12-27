@@ -35,19 +35,19 @@ internal object ApprovalOAuthProtocol {
 
     fun callback(url: String, expectedState: String, base: String = ApprovalOAuthProtocol.GITHUB_BASE): String {
         val uri = URI(url)
-        require(uri.scheme == "github" && uri.rawAuthority == "com.github.android" && uri.path == "/oauth" && uri.fragment == null) { tr("授权回调地址无效") }
+        require(uri.scheme == "github" && uri.rawAuthority == "com.github.android" && uri.path == "/oauth" && uri.fragment == null) { tr("返回的授权地址无效，请重新授权") }
         val pairs = uri.rawQuery.orEmpty().split('&').filter { it.isNotEmpty() }.map {
             val split = it.split('=', limit = 2)
             URLDecoder.decode(split[0], "UTF-8") to URLDecoder.decode(split.getOrElse(1) { "" }, "UTF-8")
         }
-        require(pairs.map { it.first }.distinct().size == pairs.size) { tr("授权回调参数无效") }
+        require(pairs.map { it.first }.distinct().size == pairs.size) { tr("返回的授权信息无效，请重新授权") }
         val params = pairs.toMap()
         // iss 必须是登录站点同源的 /login/oauth，例如 https://github.com/login/oauth
         val issuer = params["iss"]
-        require(issuer == null || Net.isLoginUrl(issuer, "/login/oauth", base)) { tr("授权提供方不匹配") }
-        require(MessageDigest.isEqual(params["state"].orEmpty().toByteArray(), expectedState.toByteArray())) { tr("授权请求不匹配，请重新开始") }
+        require(issuer == null || Net.isLoginUrl(issuer, "/login/oauth", base)) { tr("授权站点与登录站点不匹配，请检查登录地址") }
+        require(MessageDigest.isEqual(params["state"].orEmpty().toByteArray(), expectedState.toByteArray())) { tr("授权请求不匹配，请重新发起授权") }
         check(params["error"] == null) { tr("GitHub 授权已取消") }
-        return params["code"]?.takeIf { it.isNotBlank() } ?: error(tr("GitHub 未返回授权码"))
+        return params["code"]?.takeIf { it.isNotBlank() } ?: error(tr("没能获取 GitHub 授权码，请重新授权"))
     }
 }
 
@@ -120,7 +120,7 @@ object MobileApprovalOAuth {
                     return@launch
                 }
                 val pending = Api.plain.parseToJsonElement(Crypto.decrypt(encrypted)).jsonObject
-                check(System.currentTimeMillis() - pending.getValue("createdAt").jsonPrimitive.long in 0..900_000) { tr("授权请求已过期") }
+                check(System.currentTimeMillis() - pending.getValue("createdAt").jsonPrimitive.long in 0..900_000) { tr("授权请求已过期，请重新授权") }
                 // 旧版本保存的请求没有 loginBase，回退为 github.com
                 val base = pending["loginBase"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: ApprovalOAuthProtocol.GITHUB_BASE
                 val code = ApprovalOAuthProtocol.callback(url, pending.getValue("state").jsonPrimitive.content, base)
@@ -140,7 +140,7 @@ object MobileApprovalOAuth {
                 val user = MobileApproval.user(token)
                 checkSession()
                 val expectedLogin = if (purpose == ApprovalOAuthPurpose.SignIn) null else startingLogin
-                check(expectedLogin == null || expectedLogin.equals(user.login, true)) { trf("请授权当前账号 @{0}", expectedLogin) }
+                check(expectedLogin == null || expectedLogin.equals(user.login, true)) { trf("请用当前账号 @{0} 完成授权", expectedLogin) }
                 stage = "registration"
                 AppLog.info("2fa_setup", tr("开始自动注册本机验证设备"))
                 MobileApproval.activate(app, token, expectedLogin, ::checkSession)

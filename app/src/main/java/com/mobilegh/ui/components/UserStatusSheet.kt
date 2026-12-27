@@ -130,14 +130,16 @@ fun UserStatusBottomSheet(
                     if (message.isEmpty()) {
                         Text(tr("正在忙什么？"), color = g.fgMuted, fontSize = 15.sp)
                     }
-                    BasicTextField(
-                        value = message,
-                        onValueChange = { message = it },
-                        textStyle = TextStyle(color = g.fg, fontSize = 15.sp),
-                        cursorBrush = SolidColor(g.accent),
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                    )
+                    SelectionMenuWindow { menu ->
+                        BasicTextField(
+                            value = message,
+                            onValueChange = { message = it },
+                            textStyle = TextStyle(color = g.fg, fontSize = 15.sp),
+                            cursorBrush = SolidColor(g.accent),
+                            modifier = menu.fillMaxWidth(),
+                            singleLine = true,
+                        )
+                    }
                 }
                 if (emoji.isNotBlank() || message.isNotBlank()) {
                     IconButton(onClick = { emoji = ""; message = "" }, modifier = Modifier.size(24.dp)) {
@@ -214,7 +216,7 @@ fun UserStatusBottomSheet(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(tr("标记为忙碌（Busy）"), fontSize = 15.sp, fontWeight = FontWeight.Medium, color = g.fg)
-                    Text(tr("他人将能看到你当前处理事务受限"), fontSize = 12.sp, color = g.fgMuted)
+                    Text(tr("别人会看到你正忙，可能无法及时回复。"), fontSize = 12.sp, color = g.fgMuted)
                 }
                 Switch(
                     checked = busy,

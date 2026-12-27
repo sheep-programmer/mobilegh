@@ -351,7 +351,7 @@ object GitPack {
          */
         val failure: String?
             get() = if (!declined) null
-            else detail ?: if (code in 200..299) tr("服务端回包没能解析，请重试一次") else trf("服务端拒绝（HTTP {0}）", code)
+            else detail ?: if (code in 200..299) tr("无法确认上传结果，请检查仓库后再试") else trf("服务端拒绝（HTTP {0}）", code)
     }
 
     /** advertise-refs 里的一行 */

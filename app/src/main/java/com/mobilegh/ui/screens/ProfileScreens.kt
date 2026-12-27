@@ -186,7 +186,7 @@ fun ContributionBody(state: ContribState, full: Boolean) {
     Column(Modifier.padding(vertical = 12.dp)) {
         Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                if (c == null) tr("贡献") else trf("{0} {1} 次贡献", state.year?.let { trf("{0} 年", it) } ?: tr("最近一年"), fmtCount(c.contributionCalendar.totalContributions)),
+                if (c == null) tr("贡献") else trf("{0} · {1} 次贡献", state.year?.let { trf("{0} 年", it) } ?: tr("最近一年"), fmtCount(c.contributionCalendar.totalContributions)),
                 fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = g.fg, modifier = Modifier.weight(1f),
             )
             if (state.loader.loading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = g.fgMuted)
@@ -229,12 +229,12 @@ fun ContributionBody(state: ContribState, full: Boolean) {
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                         ContributionBreakdown(state.login, c, year = state.year)
                         if (c.restrictedContributionsCount > 0) {
-                            Text(trf("另有 {0} 次私有贡献（对你不可见）", c.restrictedContributionsCount), fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.padding(top = 4.dp))
+                            Text(trf("另有 {0} 次私有贡献，你无法查看详情", c.restrictedContributionsCount), fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.padding(top = 4.dp))
                         }
                         st.best?.let { Text(trf("单日最高：{0}，{1} 次", it.date, it.contributionCount), fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.padding(top = 4.dp)) }
 
                         Spacer(Modifier.height(14.dp))
-                        Text(tr("一周中的活跃分布"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = g.fg)
+                        Text(tr("按星期统计贡献次数"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = g.fg)
                         Spacer(Modifier.height(8.dp))
                         val openWeekday: (Int) -> Unit = { nav.push(Screen.ContributionWeekday(state.login, state.year, it)) }
                         BarChart(
@@ -348,12 +348,12 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
                 buildList {
                     add(MenuAction(tr("刷新")) { refreshProfile() })
                     if (canReadPackages(Session.grantedScopes)) add(MenuAction(tr("软件包"), icon = R.drawable.oc_package) { nav.push(Screen.Packages(ProjectOwnerKind.User, login)) })
-                    if (canManageBlocks(Session.grantedScopes) && !isSelf && blockedState?.data != null) add(MenuAction(if (blockedState.data == true) tr("取消屏蔽") else tr("屏蔽此用户"), danger = blockedState.data == true) {
+                    if (canManageBlocks(Session.grantedScopes) && !isSelf && blockedState?.data != null) add(MenuAction(if (blockedState.data == true) tr("解除屏蔽") else tr("屏蔽该用户"), danger = blockedState.data == true) {
                         entry.act({ ctx.toast(it) }) {
                             val willBlock = blockedState.data != true
                             if (willBlock) AccountExtras.block(login) else AccountExtras.unblock(login)
                             blockedState.accept(willBlock)
-                            ctx.toast(if (willBlock) tr("已屏蔽用户") else tr("已取消屏蔽"))
+                            ctx.toast(if (willBlock) tr("已屏蔽此用户") else tr("已解除屏蔽"))
                         }
                     })
                     addLinkActions(ctx, "https://github.com/$login")
@@ -584,7 +584,7 @@ private fun ProfileHeader(
             // 状态未知时：查询中禁用；查询失败则允许直接关注（PUT 是幂等的，已关注时也只会确认），并提供重试
             else GhButton(tr("关注"), Modifier.fillMaxWidth(), primary = true, enabled = !followBusy && (following != null || followFailed)) { onFollow(true) }
             if (following == null && followFailed) Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(tr("关注状态读取失败"), Modifier.weight(1f), fontSize = 13.sp, color = g.fgMuted)
+                Text(tr("无法查看关注状态"), Modifier.weight(1f), fontSize = 13.sp, color = g.fgMuted)
                 SectionActionChip(tr("重试"), onClick = onRetryFollow)
             }
         }
@@ -708,7 +708,7 @@ internal fun ProfileDetailsCard(u: User, isSelf: Boolean, initiallyExpanded: Boo
                                         color = g.fg,
                                     )
                                     if (u.siteAdmin) Pill("GitHub Staff", g.done)
-                                    if (u.hireable == true) Pill(tr("可受雇"), g.success)
+                                    if (u.hireable == true) Pill(tr("接受工作机会"), g.success)
                                 }
                             }
                             if (isSelf) {
@@ -717,8 +717,8 @@ internal fun ProfileDetailsCard(u: User, isSelf: Boolean, initiallyExpanded: Boo
                                 if (owned != null || total != null) {
                                     val counts = when {
                                         owned == null -> total.toString()
-                                        total == null -> trf("{0} 个自有", owned)
-                                        else -> trf("{0} 个自有 / {1} 个总计", owned, total)
+                                        total == null -> trf("自己拥有 {0} 个", owned)
+                                        else -> trf("共 {1} 个，其中 {0} 个归你所有", owned, total)
                                     }
                                     ProfileDetailRow(R.drawable.oc_repo, tr("私有仓库"), counts)
                                 }
@@ -863,7 +863,7 @@ fun OrgScreen(login: String) {
             MoreMenu(buildList {
                 if (isAdmin) add(MenuAction(tr("编辑组织信息")) { nav.push(Screen.EditOrg(login)) })
                 if (isAdmin) add(MenuAction(tr("组织邀请"), icon = R.drawable.oc_mail) { showInvitations = true })
-                if (publicMember?.data != null && Session.login != null) add(MenuAction(if (publicMember.data == true) tr("隐藏组织成员身份") else tr("公开组织成员身份")) {
+                if (publicMember?.data != null && Session.login != null) add(MenuAction(if (publicMember.data == true) tr("隐藏我的组织成员身份") else tr("公开我的组织成员身份")) {
                     val makePublic = publicMember.data != true
                     scope.launch { runCatching { if (makePublic) AccountExtras.publicizeMembership(login, Session.login!!) else AccountExtras.concealMembership(login, Session.login!!) }.onSuccess { publicMember.accept(makePublic) }.onFailure { ctx.toast(it.message ?: tr("操作失败")) } }
                 })
@@ -940,10 +940,16 @@ fun OrgScreen(login: String) {
                     Text(invitation.login ?: invitation.email.orEmpty(), Modifier.weight(1f), color = g.fg)
                     com.mobilegh.ui.components.OcButton(R.drawable.oc_x, {
                         scope.launch { runCatching { AccountExtras.deleteOrgInvitation(login, invitation.id) }.onSuccess { invitations?.load(true) }.onFailure { ctx.toast(it.message ?: tr("操作失败")) } }
-                    }, description = tr("删除邀请"))
+                    }, description = trf("撤回发给 {0} 的邀请", invitation.login ?: invitation.email.orEmpty()))
                 }
             }
-            if (invitations?.data.orEmpty().isEmpty()) Text(tr("暂无待处理邀请"), color = g.fgMuted)
+            if (invitations?.data.orEmpty().isEmpty()) {
+                when {
+                    invitations?.loading == true -> Loading(Modifier.fillMaxWidth().height(80.dp))
+                    invitations?.error != null -> com.mobilegh.ui.components.InlineError(invitations.error!!) { invitations.load(true) }
+                    else -> Text(tr("没有待处理的邀请"), color = g.fgMuted)
+                }
+            }
         }
     }
 }
@@ -955,8 +961,8 @@ fun UsersScreen(kind: UserKind, a: String, b: String) {
     val title = when (kind) {
         UserKind.Followers -> tr("关注者")
         UserKind.Following -> tr("关注中")
-        UserKind.Stargazers -> tr("Star 用户")
-        UserKind.Watchers -> tr("Watch 用户")
+        UserKind.Stargazers -> tr("Star 了此仓库的人")
+        UserKind.Watchers -> tr("订阅此仓库的人")
         UserKind.Contributors -> return ContributorsScreen(a, b)
         UserKind.Members -> tr("成员")
     }
@@ -993,14 +999,14 @@ fun UsersScreen(kind: UserKind, a: String, b: String) {
         if (restriction != null) {
             val count = trf("{0} Star", fmtCount(restriction))
             EmptyState(
-                "$count\n\n${tr("GitHub 仅向仓库管理员和协作者开放此名单。")}",
+                "$count\n\n${tr("只有仓库管理员和协作者能在 GitHub 上查看这份名单。")}",
                 R.drawable.oc_lock,
                 Modifier.fillMaxSize().padding(pad),
             )
         } else {
             val empty = when (kind) {
-                UserKind.Watchers -> tr("暂无仓库关注者")
-                UserKind.Stargazers -> tr("暂无 Star 用户")
+                UserKind.Watchers -> tr("还没有人订阅这个仓库")
+                UserKind.Stargazers -> tr("还没有人 Star 这个仓库")
                 else -> tr("暂无内容")
             }
             PagedList(pager, Modifier.padding(pad), state = state, empty = empty, itemKey = { user ->

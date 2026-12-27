@@ -86,7 +86,7 @@ fun DeploymentReviewCard(
             Text(tr("部署审批"), color = g.fg, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
         }
         if (reviews.isEmpty()) {
-            Text(tr("当前没有待审批环境"), Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = g.fgMuted, fontSize = 13.sp)
+            Text(tr("没有等待审批的环境"), Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = g.fgMuted, fontSize = 13.sp)
         } else reviews.forEachIndexed { index, review ->
             if (index > 0) HDivider(Modifier.padding(start = 12.dp))
             val enabled = review.canApprove && !workflowRunNodeId.isNullOrBlank() && !busy
@@ -115,9 +115,9 @@ fun DeploymentReviewCard(
             }
         }
         if (workflowRunNodeId.isNullOrBlank()) {
-            Text(tr("缺少 WorkflowRun Node ID，无法提交部署审批"), Modifier.padding(horizontal = 12.dp, vertical = 6.dp), color = g.attention, fontSize = 12.sp)
+            Text(tr("缺少工作流运行的节点 ID，无法提交部署审批"), Modifier.padding(horizontal = 12.dp, vertical = 6.dp), color = g.attention, fontSize = 12.sp)
         } else if (reviews.isNotEmpty() && reviews.none { it.canApprove }) {
-            Text(tr("当前账号没有这些环境的审批权限，只能查看待审批请求"), Modifier.padding(horizontal = 12.dp, vertical = 6.dp), color = g.fgMuted, fontSize = 12.sp)
+            Text(tr("你只能查看这些部署请求，没有审批权限"), Modifier.padding(horizontal = 12.dp, vertical = 6.dp), color = g.fgMuted, fontSize = 12.sp)
         }
         if (reviews.any { it.canApprove }) {
             GhField(

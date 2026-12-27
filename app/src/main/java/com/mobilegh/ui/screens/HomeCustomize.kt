@@ -169,8 +169,8 @@ fun HomeCustomizeScreen() {
     }
 
     val subtitle = when {
-        cloudDash.syncing -> tr("同步官方首页配置中…")
-        cloudDash.support == MobileCloudSupport.Supported -> tr("官方入口与快捷键已与 GitHub 同步")
+        cloudDash.syncing -> tr("正在同步 GitHub 首页设置…")
+        cloudDash.support == MobileCloudSupport.Supported -> tr("快捷入口与 GitHub 同步")
         else -> tr("仅保存在本机")
     }
     Page(
@@ -180,19 +180,19 @@ fun HomeCustomizeScreen() {
         actions = {
             MoreMenu(
                 listOf(
-                    MenuAction(tr("同步官方首页配置"), icon = R.drawable.oc_sync, enabled = !cloudDash.syncing) {
+                    MenuAction(tr("同步 GitHub 首页设置"), icon = R.drawable.oc_sync, enabled = !cloudDash.syncing) {
                         scope.launch {
                             val res = OfficialDashboard.syncFromCloud(force = true)
                             snackbar.showSnackbar(
                                 when {
                                     res.lastError != null -> trf("同步失败：{0}", res.lastError)
-                                    res.support == MobileCloudSupport.Unavailable -> tr("当前授权方式不支持官方首页同步，已使用本机配置")
-                                    else -> tr("已与 GitHub 官方首页配置同步")
+                                    res.support == MobileCloudSupport.Unavailable -> tr("当前授权无法同步 GitHub 首页设置，已改用本机设置")
+                                    else -> tr("已同步 GitHub 首页设置")
                                 },
                             )
                         }
                     },
-                    MenuAction(tr("新建快捷键")) { nav.push(Screen.NewShortcut) },
+                    MenuAction(tr("新建快捷入口")) { nav.push(Screen.NewShortcut) },
                     MenuAction(tr("恢复默认入口")) { confirmReset = true },
                 ),
             )
@@ -212,8 +212,8 @@ fun HomeCustomizeScreen() {
                     .padding(vertical = 12.dp),
             ) {
                 // 1. 工作区（首页展示的入口）
-                SectionTitle(tr("我的工作（工作区）"))
-                Hint(tr("首页当前展示的块。拖动调整位置，点击 － 或拖出工作区即可移出。"))
+                SectionTitle(tr("我的工作"))
+                if (activeItems.isNotEmpty()) Hint(tr("长按并拖动可排序。点 × 或拖到下方「未添加」可隐藏入口。"))
                 Spacer(Modifier.height(10.dp))
 
                 Card(
@@ -235,7 +235,7 @@ fun HomeCustomizeScreen() {
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    tr("工作区暂无入口，从下方「未添加功能」点击 ＋ 或拖入即可显示"),
+                                    tr("从下方选择要在首页显示的入口"),
                                     fontSize = 13.sp,
                                     color = g.fgMuted,
                                     textAlign = TextAlign.Center,
@@ -302,8 +302,8 @@ fun HomeCustomizeScreen() {
                 Spacer(Modifier.height(20.dp))
 
                 // 2. 未添加功能区域
-                SectionTitle(tr("未添加功能"))
-                Hint(tr("点击 ＋ 或拖入上方工作区，即可在首页「我的工作」显示。"))
+                SectionTitle(tr("未添加"))
+                if (inactiveItems.isNotEmpty() && activeItems.isNotEmpty()) Hint(tr("点按入口或把它拖到上方，就能添加到「我的工作」。"))
                 Spacer(Modifier.height(10.dp))
 
                 Card(
@@ -325,7 +325,7 @@ fun HomeCustomizeScreen() {
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    tr("所有功能都已在工作区中"),
+                                    tr("所有入口都已添加"),
                                     fontSize = 13.sp,
                                     color = g.fgMuted,
                                 )
@@ -406,14 +406,14 @@ fun HomeCustomizeScreen() {
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                tr("新建快捷键"),
+                                tr("新建快捷入口"),
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = g.fg,
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                tr("定制 Issues、PR 或特定条件的快捷入口"),
+                                tr("把常用的 Issue 或 PR 搜索条件保存到首页"),
                                 fontSize = 12.sp,
                                 color = g.fgMuted,
                             )
@@ -429,7 +429,7 @@ fun HomeCustomizeScreen() {
                 SectionTitle(
                     tr("收藏仓库"),
                     trailing = {
-                        SectionActionChip(tr("同步官方"), tooltip = tr("与官方 GitHub App 收藏同步"), enabled = !syncingFavs) {
+                        SectionActionChip(tr("同步"), tooltip = tr("同步 GitHub Mobile 收藏"), enabled = !syncingFavs) {
                             if (Session.login == null || syncingFavs) return@SectionActionChip
                             syncingFavs = true
                             scope.launch {
@@ -438,8 +438,9 @@ fun HomeCustomizeScreen() {
                                     snackbar.showSnackbar(
                                         when {
                                             res.lastError != null -> trf("同步失败：{0}", res.lastError)
-                                            res.items.isNotEmpty() -> trf("已与官方同步 {0} 个收藏仓库", res.items.size)
-                                            else -> tr("已同步：官方云端当前暂无收藏仓库")
+                                            res.support == CloudFavoritesSupport.Unavailable -> tr("当前授权无法同步 GitHub 收藏，已改用本机收藏")
+                                            res.items.isNotEmpty() -> trf("已与 GitHub 同步 {0} 个收藏仓库", res.items.size)
+                                            else -> tr("已同步，GitHub 上还没有收藏的仓库")
                                         },
                                     )
                                 } catch (e: CancellationException) {
@@ -454,9 +455,9 @@ fun HomeCustomizeScreen() {
                     },
                 )
                 if (layout.favorites.isEmpty()) {
-                    Hint(tr("与官方 GitHub App 收藏实时同步，也可在仓库页右上角菜单选择「加入收藏」。"))
+                    Hint(tr("在仓库页右上角的菜单里选「加入收藏」。支持同步时，收藏也会出现在 GitHub Mobile。"))
                 } else {
-                    Hint(tr("拖动左侧手柄或长按仓库排序，松手后自动同步至 GitHub 官方收藏。"))
+                    Hint(tr("拖动左侧手柄或长按仓库可排序。支持同步时，松手后会自动更新 GitHub 上的收藏顺序。"))
                     Spacer(Modifier.height(8.dp))
                     FreeDraggableFavoritesList(
                         favorites = layout.favorites,
@@ -464,7 +465,7 @@ fun HomeCustomizeScreen() {
                         onMove = { from, to ->
                             scope.launch {
                                 runCatching { com.mobilegh.data.OfficialFavorites.move(from, to) }
-                                    .onFailure { snackbar.showSnackbar(trf("同步排序失败：{0}", it.friendly())) }
+                                    .onFailure { snackbar.showSnackbar(trf("收藏顺序同步失败：{0}", it.friendly())) }
                             }
                         },
                         onRemove = { index, repo -> removeFavoriteWithUndo(scope, snackbar, index, repo) },
@@ -650,7 +651,7 @@ private fun ShortcutBlock(
                     )
                     .clickable(role = Role.Button, onClick = onAction)
                     .semantics {
-                        contentDescription = (if (isActive) tr("移出工作区") else tr("加入工作区")) + " " + item.label
+                        contentDescription = (if (isActive) tr("从首页隐藏") else tr("添加到首页")) + " " + item.label
                     },
                 contentAlignment = Alignment.Center,
             ) {
@@ -758,7 +759,7 @@ private fun ShortcutOrderDialog(
                 }
             }
             GhButton(
-                tr("移出工作区"),
+                tr("从首页隐藏"),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 onRemove()
@@ -810,8 +811,8 @@ fun NewShortcutScreen() {
             try {
                 val res = OfficialDashboard.addSearch(name, icon, query)
                 ctx.toast(
-                    if (res.syncedToCloud) tr("已创建快捷键并同步到 GitHub")
-                    else tr("已创建快捷键并添加到首页「我的工作」"),
+                    if (res.syncedToCloud) tr("快捷入口已添加到首页并同步到 GitHub")
+                    else tr("快捷入口已添加到首页「我的工作」"),
                 )
                 nav.pop()
             } catch (e: CancellationException) {
@@ -825,7 +826,7 @@ fun NewShortcutScreen() {
     }
 
     Page(
-        tr("新建快捷键"),
+        tr("新建快捷入口"),
         back = true,
         actions = {
             GhButton(
@@ -852,7 +853,7 @@ fun NewShortcutScreen() {
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        tr("首页预览"),
+                        tr("快捷入口预览"),
                         fontSize = 12.sp,
                         color = g.fgMuted,
                         fontWeight = FontWeight.Medium,
@@ -869,7 +870,7 @@ fun NewShortcutScreen() {
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        name.ifBlank { tr("快捷键名称") },
+                        name.ifBlank { tr("快捷入口名称") },
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = if (name.isBlank()) g.fgMuted else g.fg,
@@ -911,7 +912,7 @@ fun NewShortcutScreen() {
                         name,
                         { name = it.take(HomeLayout.MAX_NAME + 8) },
                         tr("名称"),
-                        placeholder = tr("例如：待处理 Bug、我的 PR"),
+                        placeholder = tr("如待处理的 Bug、我的 PR"),
                     )
 
                     Row(
@@ -957,11 +958,11 @@ fun NewShortcutScreen() {
                     GhField(
                         repo,
                         { repo = it },
-                        tr("指定仓库（可选）"),
+                        tr("仓库（可选）"),
                         placeholder = "owner/name",
                     )
                     if (!repoOk) {
-                        Text(tr("格式应为 owner/name"), fontSize = 12.sp, color = g.danger)
+                        Text(tr("请按 owner/name 的格式填写"), fontSize = 12.sp, color = g.danger)
                     }
                 }
             }
@@ -978,7 +979,7 @@ fun NewShortcutScreen() {
 
                     if (repoText.isEmpty()) {
                         Column {
-                            Text(tr("与我相关"), fontSize = 13.sp, color = g.fgMuted)
+                            Text(tr("我的参与方式"), fontSize = 13.sp, color = g.fgMuted)
                             Spacer(Modifier.height(6.dp))
                             Segmented(
                                 kinds.map { it.label },
@@ -999,15 +1000,15 @@ fun NewShortcutScreen() {
                     GhField(
                         text,
                         { text = it },
-                        tr("关键词与筛选（可选）"),
-                        placeholder = tr("支持 label:bug 等高级搜索语法"),
+                        tr("关键词或筛选条件（可选）"),
+                        placeholder = tr("可用 label:bug 等搜索语法"),
                     )
                 }
             }
 
             // 5. 底部保存大按钮
             GhButton(
-                tr("保存并添加到工作区"),
+                tr("保存到首页"),
                 Modifier.fillMaxWidth(),
                 primary = true,
                 enabled = valid,
@@ -1029,7 +1030,7 @@ private fun ConfirmResetShortcutsDialog(onDismiss: () -> Unit) {
         ctx.toast(tr("已恢复默认入口"))
         onDismiss()
     }) {
-        Text(tr("首页入口的顺序和显示开关会回到默认设置。"), color = g.fg)
+        Text(tr("首页会恢复默认的入口和排列顺序。"), color = g.fg)
     }
 }
 

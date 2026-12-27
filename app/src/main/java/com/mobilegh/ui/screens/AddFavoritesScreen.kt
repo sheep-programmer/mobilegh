@@ -136,10 +136,10 @@ fun AddFavoritesScreen() {
                 val res = OfficialFavorites.toggle(owner, name, nodeId)
                 ctx.toast(
                     when {
-                        res.added && res.syncedToCloud -> trf("已加入收藏并同步：{0}", fullName)
-                        res.added -> trf("已加入收藏：{0}", fullName)
-                        res.syncedToCloud -> trf("已移出收藏并同步：{0}", fullName)
-                        else -> trf("已移出收藏：{0}", fullName)
+                        res.added && res.syncedToCloud -> trf("已收藏 {0} 并同步到 GitHub", fullName)
+                        res.added -> trf("已收藏 {0}", fullName)
+                        res.syncedToCloud -> trf("已将 {0} 移出收藏并同步到 GitHub", fullName)
+                        else -> trf("已将 {0} 移出收藏", fullName)
                     },
                 )
             } catch (e: CancellationException) {
@@ -153,8 +153,8 @@ fun AddFavoritesScreen() {
     }
 
     val syncLabel = when {
-        cloudState.syncing -> tr("同步官方收藏中…")
-        cloudState.support == CloudFavoritesSupport.Supported -> trf("已收藏 {0} 个仓库 · 与官方同步", layout.favorites.size)
+        cloudState.syncing -> tr("正在同步 GitHub 收藏…")
+        cloudState.support == CloudFavoritesSupport.Supported -> trf("已收藏 {0} 个仓库 · 与 GitHub 同步", layout.favorites.size)
         else -> trf("已收藏 {0} 个仓库", layout.favorites.size)
     }
 
@@ -167,11 +167,15 @@ fun AddFavoritesScreen() {
                 {
                     scope.launch {
                         val res = OfficialFavorites.syncFromCloud(force = true)
-                        ctx.toast(res.lastError ?: tr("已与 GitHub 官方收藏同步"))
+                        ctx.toast(
+                            res.lastError ?: if (res.support == CloudFavoritesSupport.Unavailable) {
+                                tr("当前授权无法同步 GitHub 收藏，已改用本机收藏")
+                            } else tr("已同步 GitHub 收藏"),
+                        )
                     }
                 },
                 enabled = !cloudState.syncing,
-                description = tr("同步官方收藏"),
+                description = tr("同步 GitHub 收藏"),
             )
         },
     ) { pad ->
@@ -282,9 +286,9 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
                 val res = OfficialFavorites.syncFromCloud(force = true)
                 when {
                     res.lastError != null -> snackbar.showSnackbar(trf("同步失败：{0}", res.lastError))
-                    res.support == CloudFavoritesSupport.Unavailable -> snackbar.showSnackbar(tr("当前授权方式不支持官方云端收藏同步，已使用本机列表"))
-                    res.items.isNotEmpty() -> snackbar.showSnackbar(trf("已与官方同步 {0} 个收藏仓库", res.items.size))
-                    else -> snackbar.showSnackbar(tr("已同步：官方云端当前暂无收藏仓库"))
+                    res.support == CloudFavoritesSupport.Unavailable -> snackbar.showSnackbar(tr("当前授权无法同步 GitHub 收藏，已改用本机收藏"))
+                    res.items.isNotEmpty() -> snackbar.showSnackbar(trf("已与 GitHub 同步 {0} 个收藏仓库", res.items.size))
+                    else -> snackbar.showSnackbar(tr("已同步，GitHub 上还没有收藏的仓库"))
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -299,21 +303,21 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
     fun persistMove(from: Int, to: Int) {
         scope.launch {
             runCatching { OfficialFavorites.move(from, to) }
-                .onFailure { snackbar.showSnackbar(trf("同步排序失败：{0}", it.friendly())) }
+                .onFailure { snackbar.showSnackbar(trf("收藏顺序同步失败：{0}", it.friendly())) }
         }
     }
 
     fun persistMoveBy(index: Int, delta: Int) {
         scope.launch {
             runCatching { OfficialFavorites.moveBy(index, delta) }
-                .onFailure { snackbar.showSnackbar(trf("同步排序失败：{0}", it.friendly())) }
+                .onFailure { snackbar.showSnackbar(trf("收藏顺序同步失败：{0}", it.friendly())) }
         }
     }
 
     val isSyncing = busySync || cloudState.syncing
     val subtitle = when {
-        isSyncing -> tr("正在同步官方收藏…")
-        cloudState.support == CloudFavoritesSupport.Supported -> trf("共 {0} 个仓库 · 已与官方同步", layout.favorites.size)
+        isSyncing -> tr("正在同步 GitHub 收藏…")
+        cloudState.support == CloudFavoritesSupport.Supported -> trf("共 {0} 个仓库 · 与 GitHub 同步", layout.favorites.size)
         cloudState.support == CloudFavoritesSupport.Unavailable -> trf("共 {0} 个仓库 · 仅本机保存", layout.favorites.size)
         else -> trf("共 {0} 个仓库", layout.favorites.size)
     }
@@ -328,7 +332,7 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
             }
             MoreMenu(
                 listOf(
-                    MenuAction(tr("同步官方收藏"), icon = R.drawable.oc_sync, enabled = !isSyncing) { syncCloud() },
+                    MenuAction(tr("同步 GitHub 收藏"), icon = R.drawable.oc_sync, enabled = !isSyncing) { syncCloud() },
                     MenuAction(tr("添加收藏"), icon = R.drawable.oc_plus) { nav.push(Screen.AddFavorites) },
                 ),
             )
@@ -346,17 +350,17 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
                     Text(tr("还没有收藏的仓库"), color = g.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        tr("把常用仓库加入收藏，打开 App 就能一键进入，并自动与官方 GitHub App 的 Favorites 实时同步。"),
+                        tr("收藏后，可以直接从首页打开仓库。"),
                         color = g.fgMuted,
                         fontSize = 13.sp,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(18.dp))
                     ButtonRowAdaptive(spacing = 10.dp) {
-                        GhButton(tr("同步官方收藏"), icon = R.drawable.oc_sync, primary = true, enabled = !isSyncing) {
+                        GhButton(tr("添加仓库"), icon = R.drawable.oc_plus, primary = true) { nav.push(Screen.AddFavorites) }
+                        GhButton(tr("同步 GitHub 收藏"), icon = R.drawable.oc_sync, enabled = !isSyncing) {
                             syncCloud()
                         }
-                        GhButton(tr("手动添加"), icon = R.drawable.oc_plus) { nav.push(Screen.AddFavorites) }
                     }
                 }
             } else {
@@ -397,8 +401,8 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
                             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            SectionActionChip(tr("同步官方收藏"), enabled = !isSyncing) { syncCloud() }
-                            SectionActionChip(tr("添加更多收藏")) { nav.push(Screen.AddFavorites) }
+                            SectionActionChip(tr("同步 GitHub 收藏"), enabled = !isSyncing) { syncCloud() }
+                            SectionActionChip(tr("添加收藏")) { nav.push(Screen.AddFavorites) }
                         }
                     }
                 }
@@ -557,7 +561,7 @@ internal fun FreeDraggableFavoritesList(
                         Modifier
                             .width(handleWidth)
                             .height(44.dp)
-                            .semantics { contentDescription = tr("调整收藏") + " " + f.fullName },
+                            .semantics { contentDescription = tr("调整收藏顺序") + " " + f.fullName },
                         contentAlignment = Alignment.Center,
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -590,8 +594,8 @@ internal fun FreeDraggableFavoritesList(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    OcButton(R.drawable.oc_arrow_up, { onMove(i, i - 1) }, g.fgMuted, i > 0, description = trf("上移{0}", f.name))
-                    OcButton(R.drawable.oc_arrow_down, { onMove(i, i + 1) }, g.fgMuted, i < favorites.lastIndex, description = trf("下移{0}", f.name))
+                    OcButton(R.drawable.oc_arrow_up, { onMove(i, i - 1) }, g.fgMuted, i > 0, description = trf("上移 {0}", f.name))
+                    OcButton(R.drawable.oc_arrow_down, { onMove(i, i + 1) }, g.fgMuted, i < favorites.lastIndex, description = trf("下移 {0}", f.name))
                     OcButton(R.drawable.oc_trash, { onRemove(i, f) }, g.fgMuted, description = trf("移出收藏 {0}", "${f.owner} / ${f.name}"))
                 }
             }

@@ -249,11 +249,12 @@ class GitUploadTest {
             ApiException(-1, "timeout"),
             "0123456789abcdef0123456789abcdef01234567",
         )
-        assertTrue(uncertain, uncertain.contains("结果未确认"))
+        assertTrue(uncertain, uncertain.contains("还不能确认分支是否已更新"))
         assertFalse(uncertain, uncertain.contains("分支没有更新"))
 
         val conflict = GitUpload.explain(ApiException(422, "GitRPC::BadObjectState"), null)
-        assertTrue(conflict, conflict.contains("路径冲突"))
+        assertTrue(conflict, conflict.contains("同名文件或目录"))
+        assertTrue(conflict, conflict.contains("换个路径"))
 
         // 空仓库现在能直接上传（本地建树与建提交），所以不该再出现「请先新建文件」这种话
         val noRef = GitUpload.explain("refs/heads/main cannot lock ref", null)
@@ -265,9 +266,9 @@ class GitUploadTest {
         val network = GitUpload.explain(ApiException(-1, ""), null)
         assertTrue(network, network.contains("网络"))
 
-        // 每条都必须承认「上传未完成」
+        // 每条都要说明上传没有完成。
         listOf(stale, lock, protectedBranch, hook, indexPack, partial, conflict, sso, network).forEach {
-            assertTrue(it, it.startsWith("上传未完成"))
+            assertTrue(it, it.startsWith("未能完成上传"))
         }
     }
 
@@ -276,7 +277,7 @@ class GitUploadTest {
         assertEquals(blobs, GitUpload.completeSnapshot(TreeIndex(blobs, truncated = false)))
         val e = capture { GitUpload.completeSnapshot(TreeIndex(blobs, truncated = true)) }
         assertTrue(e is ApiException)
-        assertTrue(e.message!!, e.message!!.contains("基准目录"))
+        assertTrue(e.message!!, e.message!!.contains("未能加载完整的仓库目录"))
     }
 
     @Test fun accountGuardRejectsSwitchBeforeNextWrite() {

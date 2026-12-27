@@ -74,7 +74,7 @@ internal class OrgTeamsClient(
         check(active() && viewer.isNotBlank()) { tr("账号已切换或登录已过期，请重新打开页面") }
     }
 
-    private fun invalid(): Nothing = error(tr("数据格式异常，请稍后重试"))
+    private fun invalid(): Nothing = error(tr("无法读取返回的数据，请稍后再试"))
 
     private fun slug(value: String?): String = value?.takeIf {
         it != "." && it != ".." && SLUG.matches(it)
@@ -138,11 +138,11 @@ internal class OrgTeamsClient(
         return OrgTeamPage(org, selected, !inherited && container[permission] == JsonPrimitive(true), rows, total, next)
     }
 
-    private fun unavailable(): Nothing = throw ApiException(404, tr("未找到内容（可能不存在或 Token 没有权限）"))
+    private fun unavailable(): Nothing = throw ApiException(404, tr("内容不存在，或当前 Token 无权访问"))
 
     private fun path(page: OrgTeamPage): String {
         checkAccount()
-        check(page.writable) { tr("当前登录授权权限不足") }
+        check(page.writable) { tr("当前账号权限不足") }
         require(ORG.matches(page.org)) { tr("组织名称格式无效") }
         return "/orgs/${page.org}/teams"
     }

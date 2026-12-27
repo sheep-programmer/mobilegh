@@ -102,8 +102,8 @@ fun WatchedRepositoriesScreen() {
         }
         return
     }
-    Page(title, subtitle = loader.data?.let { trf("正在关注 {0} 个仓库", it.size) }, actions = {
-        OcButton(R.drawable.oc_sync, ::refresh, enabled = busy == null && !loading())
+    Page(title, subtitle = loader.data?.let { trf("已订阅 {0} 个仓库", it.size) }, actions = {
+        OcButton(R.drawable.oc_sync, ::refresh, enabled = busy == null && !loading(), description = tr("刷新"))
     }) { pad ->
         LoadBox(loader, Modifier.padding(pad).fillMaxSize(), onRefresh = ::refresh, refreshError = error) { repos ->
             val ids = remember(repos) { repos.mapTo(hashSetOf()) { it.id } }
@@ -143,7 +143,7 @@ fun WatchedRepositoriesScreen() {
                 pending = null
                 change(repo, false)
             }) {
-            Text(trf("取消后，{0} 仍会发送你参与的讨论和提及你的通知。", repo.fullName))
+            Text(trf("取消订阅 {0} 后，你参与的对话有更新或有人 @ 你时，你仍会收到通知。", repo.fullName))
         }
     }
 }

@@ -62,14 +62,14 @@ fun AuthenticatorScreen(onBack: (() -> Unit)? = null) {
             item {
                 Column(Modifier.padding(horizontal = 4.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(tr("验证器验证码"), color = g.fg, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                    Text(tr("选择 GitHub 的「验证器应用」，复制这里的六位码完成验证。"), color = g.fgMuted, fontSize = 13.sp)
+                    Text(tr("在 GitHub 选择「验证器应用」，再填入这里的六位验证码。"), color = g.fgMuted, fontSize = 13.sp)
                 }
             }
             if (accounts.isEmpty()) item {
                 Card {
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(tr("添加 GitHub 验证器"), color = g.fg, fontWeight = FontWeight.SemiBold)
-                        Text(tr("扫码导入 GitHub 两步验证设置页的二维码，或手动粘贴密钥 / otpauth 链接。"), color = g.fgMuted, fontSize = 14.sp)
+                        Text(tr("扫描 GitHub 两步验证页面上的二维码，或粘贴密钥、otpauth 链接。"), color = g.fgMuted, fontSize = 14.sp)
                         ButtonRowAdaptive {
                             GhButton(tr("扫码导入"), primary = true, icon = R.drawable.oc_scan) { scanning = true }
                             GhButton(tr("手动添加"), icon = R.drawable.oc_key) { editingSecret = null; editing = true }
@@ -114,7 +114,7 @@ fun AuthenticatorScreen(onBack: (() -> Unit)? = null) {
     deleting?.let { login ->
         GhDialog(tr("移除验证器"), { deleting = null }, confirm = tr("移除"), danger = true, onConfirm = {
             Session.setTotpSecret(login, null); accounts = Session.totpAccounts(); deleting = null
-        }) { Text(trf("只移除本机 {0} 的密钥，不会关闭 GitHub 两步验证。请确保你还保留恢复方式。", login), fontSize = 14.sp) }
+        }) { Text(trf("只会删除这台设备上 {0} 的密钥。GitHub 两步验证仍然开启，请先确认还有其他登录或恢复方式。", login), fontSize = 14.sp) }
     }
     if (editing) {
         AddAuthenticatorDialog(
@@ -139,7 +139,7 @@ internal fun authenticatorDraftProblem(login: String, secret: String): String? =
     login.isBlank() -> tr("请填写 GitHub 用户名")
     !login.matches(LOGIN_PATTERN) -> tr("用户名只能包含字母、数字和连字符，最多 39 个字符")
     secret.isBlank() -> tr("请粘贴密钥或 otpauth 链接")
-    !Totp.isValid(secret) -> tr("密钥格式无效，仅支持 GitHub 的 SHA1 / 6 位 / 30 秒 TOTP。")
+    !Totp.isValid(secret) -> tr("密钥格式不对。仅支持 GitHub 使用的 6 位 TOTP，每 30 秒更新一次，算法为 SHA1。")
     else -> null
 }
 
@@ -161,7 +161,7 @@ private fun AddAuthenticatorDialog(initialSecret: String?, onDismiss: () -> Unit
         onSaved()
     }) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(tr("请确认这个验证器属于哪个 GitHub 账号。"), color = g.fgMuted, fontSize = 13.sp)
+            Text(tr("请选择使用这个验证器的 GitHub 账号。"), color = g.fgMuted, fontSize = 13.sp)
             GhField(login, { login = it.trim() }, tr("GitHub 用户名"))
             GhField(secret, { value ->
                 secret = value
@@ -170,11 +170,11 @@ private fun AddAuthenticatorDialog(initialSecret: String?, onDismiss: () -> Unit
             }, tr("密钥或 otpauth 链接"), visualTransformation = PasswordVisualTransformation())
             // 密钥框是密码样式看不到内容，用末四位让用户核对扫到的是哪一个密钥
             if (normalized != null && Totp.isValid(normalized)) {
-                Text(trf("密钥末四位：{0}，请与 GitHub 页面核对。", normalized.takeLast(4)), color = g.fgMuted, fontSize = 13.sp)
+                Text(trf("请核对 GitHub 上的密钥是否以 {0} 结尾。", normalized.takeLast(4)), color = g.fgMuted, fontSize = 13.sp)
             }
             problem?.let { Text(it, color = g.attention, fontSize = 13.sp) }
             if (normalized != null && Totp.isValid(normalized)) {
-                Text(tr("自检：输入 GitHub 网页当前要求的六位码，确认两端一致。"), color = g.fgMuted, fontSize = 13.sp)
+                Text(tr("输入 GitHub 要求的六位验证码，检查是否与本机一致。"), color = g.fgMuted, fontSize = 13.sp)
                 GhField(verifyInput, { verifyInput = it.filter(Char::isDigit).take(6) }, tr("六位验证码"),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
                 if (verifyInput.length == 6) {
@@ -183,14 +183,14 @@ private fun AddAuthenticatorDialog(initialSecret: String?, onDismiss: () -> Unit
                     Text(
                         when (verifyResult) {
                             true -> tr("两端一致，密钥有效。")
-                            false -> tr("验证码不一致：请确认密钥来自当前账号，且手机时间已自动同步。")
+                            false -> tr("验证码不匹配。请检查密钥对应的账号，并开启手机的自动校时。")
                             null -> ""
                         },
                         color = if (verifyResult == true) g.success else g.danger, fontSize = 13.sp,
                     )
                 }
             }
-            Text(tr("保存后在 GitHub 输入生成的码完成启用。密钥通过 Android Keystore 加密。"), color = g.fgMuted, fontSize = 13.sp)
+            Text(tr("保存后，把生成的验证码填回 GitHub，完成设置。密钥由 Android Keystore 加密保护。"), color = g.fgMuted, fontSize = 13.sp)
         }
     }
 }

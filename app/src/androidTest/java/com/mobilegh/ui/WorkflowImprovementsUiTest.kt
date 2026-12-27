@@ -328,14 +328,14 @@ class WorkflowImprovementsUiTest {
         show(Screen.JobLog("fixture", "pinned", 56, "Build Android", stepNumber = 42)) {
             JobLogScreen("fixture", "pinned", 56, "Build Android", stepNumber = 42)
         }
-        compose.waitUntil(8_000) { compose.onNodeWithText(trf("GitHub 尚未返回步骤 #{0}", 42)).isDisplayed() }
+        compose.waitUntil(8_000) { compose.onNodeWithText(trf("GitHub 还没有提供第 {0} 步的详情", 42)).isDisplayed() }
         assertTrue(api.requests.none { "/steps/42/logs" in it })
-        compose.onNodeWithText(tr("步骤正在运行。GitHub 可能在步骤结束后才提供日志，可先展开已完成的步骤查看输出。")).assertIsDisplayed()
+        compose.onNodeWithText(tr("这一步还在运行，GitHub 可能要等它结束后才会显示日志。你可以先展开已完成的步骤查看输出。")).assertIsDisplayed()
         compose.onNodeWithText("Checkout repository").performClick()
         compose.waitUntil(8_000) { compose.onNodeWithText("Previous output").isDisplayed() }
         compose.onNodeWithText("Checkout repository").performClick()
         compose.onNodeWithText("Previous output").assertDoesNotExist()
-        compose.onNodeWithText(tr("步骤正在运行。GitHub 可能在步骤结束后才提供日志，可先展开已完成的步骤查看输出。")).assertIsDisplayed()
+        compose.onNodeWithText(tr("这一步还在运行，GitHub 可能要等它结束后才会显示日志。你可以先展开已完成的步骤查看输出。")).assertIsDisplayed()
         assertEquals(1, api.requests.count { it.endsWith("/steps/2/logs") })
     }
 
@@ -355,7 +355,7 @@ class WorkflowImprovementsUiTest {
         show(Screen.JobLog("fixture", "build", 56, "Build Android")) { JobLogScreen("fixture", "build", 56, "Build Android") }
         val output = compose.onNodeWithText("> Task :app:compileDebugKotlin", substring = true)
         compose.waitUntil(8_000) { output.isDisplayed() }
-        compose.onNodeWithText(tr("网页实时终端")).assertDoesNotExist()
+        compose.onNodeWithText(tr("在 GitHub 网页上查看实时日志")).assertDoesNotExist()
         compose.onNodeWithContentDescription(tr("刷新")).assertIsDisplayed()
         compose.onNodeWithText("Checkout repository").performClick()
         compose.waitUntil(8_000) { compose.onNodeWithText("Checkout complete").isDisplayed() }
@@ -382,7 +382,7 @@ class WorkflowImprovementsUiTest {
             }
         }
         show(Screen.JobLog("fixture", "access", 56, "Job #56")) { JobLogScreen("fixture", "access", 56, "Job #56") }
-        compose.waitUntil(8_000) { compose.onNodeWithText(tr("GitHub 拒绝了日志请求，请检查 Actions 读取权限和请求额度。")).isDisplayed() }
+        compose.waitUntil(8_000) { compose.onNodeWithText(tr("GitHub 拒绝了日志请求。请检查 Actions 读取权限和剩余请求额度。")).isDisplayed() }
         compose.onNodeWithText("Checkout repository").assertIsDisplayed()
         compose.onNodeWithText("Build Android").assertIsDisplayed()
         allowed.set(1)
@@ -465,16 +465,16 @@ class WorkflowImprovementsUiTest {
             }
         }
         show(Screen.JobLog("fixture", "pending", 56, "Build Android")) { JobLogScreen("fixture", "pending", 56, "Build Android") }
-        compose.waitUntil(8_000) { compose.onNodeWithText(tr("步骤正在运行。GitHub 可能在步骤结束后才提供日志，可先展开已完成的步骤查看输出。")).isDisplayed() }
-        compose.onNodeWithText(tr("网页实时终端")).assertIsDisplayed()
+        compose.waitUntil(8_000) { compose.onNodeWithText(tr("这一步还在运行，GitHub 可能要等它结束后才会显示日志。你可以先展开已完成的步骤查看输出。")).isDisplayed() }
+        compose.onNodeWithText(tr("在 GitHub 网页上查看实时日志")).assertIsDisplayed()
         compose.onNodeWithText("Checkout repository").performClick()
         compose.waitUntil(8_000) { compose.onNodeWithText("Checked out main").isDisplayed() }
         ready.set(1)
         compose.mainClock.advanceTimeBy(12_100)
         compose.waitUntil(8_000) { compose.onNodeWithText("Running tasks").isDisplayed() }
         compose.onNodeWithText("Checked out main").assertIsDisplayed()
-        compose.onNodeWithText(tr("步骤正在运行。GitHub 可能在步骤结束后才提供日志，可先展开已完成的步骤查看输出。")).assertDoesNotExist()
-        compose.onNodeWithText(tr("网页实时终端")).assertDoesNotExist()
+        compose.onNodeWithText(tr("这一步还在运行，GitHub 可能要等它结束后才会显示日志。你可以先展开已完成的步骤查看输出。")).assertDoesNotExist()
+        compose.onNodeWithText(tr("在 GitHub 网页上查看实时日志")).assertDoesNotExist()
     }
 
     @Test fun filtersStayAppliedWhenAWorkflowIsDisabled() {
@@ -547,12 +547,12 @@ class WorkflowImprovementsUiTest {
         }
         show(Screen.RunDetail("fixture", "attempt", 8)) { RunDetailScreen("fixture", "attempt", 8) }
         compose.waitUntil(8_000) { compose.onNodeWithText("Latest job").isDisplayed() }
-        compose.onNodeWithText(trf("第 {0} 次尝试", 3)).performClick()
-        compose.onNodeWithText(trf("第 {0} 次尝试", 1)).performClick()
+        compose.onNodeWithText(trf("第 {0} 次运行", 3)).performClick()
+        compose.onNodeWithText(trf("第 {0} 次运行", 1)).performClick()
         compose.waitUntil(8_000) { compose.onNodeWithText("First job").isDisplayed() }
         compose.onNodeWithText("Latest job").assertDoesNotExist()
-        compose.onNodeWithText(trf("第 {0} 次尝试", 1)).performClick()
-        compose.onNodeWithText(trf("第 {0} 次尝试", 3)).performClick()
+        compose.onNodeWithText(trf("第 {0} 次运行", 1)).performClick()
+        compose.onNodeWithText(trf("第 {0} 次运行", 3)).performClick()
         compose.waitUntil(8_000) { compose.onNodeWithText("Latest job").isDisplayed() }
     }
 
@@ -570,7 +570,7 @@ class WorkflowImprovementsUiTest {
             JobLogScreen("fixture", "terminal", 91, "Compile")
         }
         compose.waitUntil(8_000) { compose.onNodeWithText(tr("切换作业")).isDisplayed() }
-        val banner = compose.onNodeWithText(trf("{0} 条标注：{1} 错误 · {2} 警告 · {3} 提示", 1, 0, 1, 0))
+        val banner = compose.onNodeWithText(trf("{0} 条标注：错误 {1} · 警告 {2} · 提示 {3}", 1, 0, 1, 0))
         compose.waitUntil(5_000) { banner.isDisplayed() }
         banner.performClick()
         compose.onNodeWithText("src/Build.kt:7").assertIsDisplayed()

@@ -156,7 +156,7 @@ fun NotebookPreview(cells: List<NotebookCell>) {
                     val title = when (cell.type) {
                         "code" -> cell.executionCount?.let { "In [$it]" } ?: "In [ ]"
                         "markdown" -> tr("Markdown")
-                        else -> tr("原始文本")
+                        else -> tr("原始文本单元")
                     }
                     Text(title, color = Gh.c.accent, fontSize = 12.sp)
                     if (cell.type == "markdown") {

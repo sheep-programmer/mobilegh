@@ -1,5 +1,6 @@
 package com.mobilegh.data
 
+import com.mobilegh.i18n.tr
 import java.io.File
 import java.io.Writer
 
@@ -8,7 +9,7 @@ object LogExport {
     fun write(directory: File, kind: String, content: String): File = write(directory, kind) { it.write(content) }
 
     fun write(directory: File, kind: String, content: (Writer) -> Unit): File {
-        check((directory.exists() || directory.mkdirs()) && directory.isDirectory) { "日志导出目录不可用" }
+        check((directory.exists() || directory.mkdirs()) && directory.isDirectory) { tr("日志导出目录不可用") }
         val file = File.createTempFile("mobilegh-$kind-${System.currentTimeMillis()}-", ".log", directory)
         return try {
             file.bufferedWriter(Charsets.UTF_8).use(content)

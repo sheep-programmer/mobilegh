@@ -226,7 +226,7 @@ private fun ImageViewerContent(url: String, title: String) {
                 ctx.toast(
                     when {
                         where == null -> tr("保存失败")
-                        exported.convertedToGif -> trf("已转换为 GIF 动图并保存到 {0}", where)
+                        exported.convertedToGif -> trf("已转换为 GIF，保存到 {0}", where)
                         else -> trf("已保存到 {0}", where)
                     },
                 )
@@ -241,7 +241,7 @@ private fun ImageViewerContent(url: String, title: String) {
         if (granted && request != null) save(request)
         else {
             busy = false
-            if (request != null) ctx.toast(tr("保存到相册需要存储权限，请在系统设置中允许后重试"))
+            if (request != null) ctx.toast(tr("请在系统设置中允许访问存储空间，再保存到相册。"))
         }
     }
 

@@ -61,7 +61,7 @@ internal class ProjectWorkflowsClient(
                     project.bool("viewerCanUpdate") == true && project.bool("closed") == false, fields)
             }
             cursor = info.str("endCursor")
-            check(!cursor.isNullOrBlank() && cursors.add(cursor)) { tr("GitHub 返回的分页游标无效，请刷新重试") }
+            check(!cursor.isNullOrBlank() && cursors.add(cursor)) { tr("无法加载下一页，请刷新后再试") }
         }
     }
 
@@ -71,7 +71,7 @@ internal class ProjectWorkflowsClient(
         check(snapshot.editable && workflow in snapshot.rules && current()) { tr("工作流或权限已变化，请刷新后重试") }
         val result = request(DELETE, mapOf("workflow" to workflow.id)).obj("deleteProjectV2Workflow")
         check(result.str("deletedWorkflowId") == workflow.id && result.obj("projectV2").str("id") == id) {
-            tr("GitHub 未确认删除成功，请刷新后查看")
+            tr("无法确认是否已删除，请刷新查看")
         }
     }
 
@@ -91,7 +91,7 @@ internal class ProjectWorkflowsClient(
             .obj("updateProjectV2ItemFieldValue").obj("projectV2Item")
         check(changed.str("id") == item.id && changed.obj("fieldValues").arr("nodes")?.objects()?.any {
             it.obj("field").str("id") == rule.field && it.str("optionId") == rule.to
-        } == true) { tr("GitHub 未确认更改，请刷新检查") }
+        } == true) { tr("无法确认改动是否已生效，请刷新查看") }
         return true
     }
 

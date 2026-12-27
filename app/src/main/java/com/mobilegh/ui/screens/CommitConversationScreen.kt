@@ -125,7 +125,7 @@ private fun CommitLinePicker(
     var target by remember { mutableStateOf<CommitCommentLine?>(null) }
     val line = target
     if (line != null) {
-        val label = if (line.kind == '-') trf("评论删除的第 {0} 行", line.oldNo) else trf("评论第 {0} 行", line.newNo)
+        val label = if (line.kind == '-') trf("评论已删除的第 {0} 行", line.oldNo) else trf("评论第 {0} 行", line.newNo)
         val path = if (line.path.length > 36) "…${line.path.takeLast(36)}" else line.path
         EditDialog("$label\n$path", null, "", "$owner/$name", onDismiss = { target = null }, busy = busy) { _, body ->
             onSave(line, body)
@@ -133,7 +133,7 @@ private fun CommitLinePicker(
         return
     }
     GhDialog(
-        if (file == null) tr("选择文件") else tr("点按新增行或删除行"),
+        if (file == null) tr("选择文件") else tr("选择新增或删除的代码行"),
         { if (file == null) onDismiss() else selected = null },
         dismissText = if (file == null) tr("关闭") else tr("返回"),
     ) {

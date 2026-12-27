@@ -14,11 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.contextmenu.builder.item
-import androidx.compose.foundation.text.contextmenu.data.TextContextMenuItem
-import androidx.compose.foundation.text.contextmenu.data.TextContextMenuKeys
-import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
-import androidx.compose.foundation.text.contextmenu.modifier.filterTextContextMenuComponents
 import androidx.compose.foundation.text.selection.SelectionContainer as FoundationSelectionContainer
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -49,6 +44,7 @@ import com.mobilegh.data.TranslationEngine
 import com.mobilegh.data.TranslationProviderKind
 import com.mobilegh.i18n.I18n
 import com.mobilegh.i18n.tr
+import com.mobilegh.i18n.trc
 import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -89,38 +85,8 @@ private class SelectionClipboard(private val delegate: Clipboard) : Clipboard by
     }
 }
 
-private val LocalTranslateSelection = staticCompositionLocalOf<((String) -> Unit)?> { null }
+internal val LocalTranslateSelection = staticCompositionLocalOf<((String) -> Unit)?> { null }
 private val LocalMenuView = staticCompositionLocalOf<android.view.View?> { null }
-private object TranslateKey
-
-private fun Modifier.selectionMenu(clipboard: SelectionClipboard, show: (String) -> Unit): Modifier {
-    // Builders run bottom up, then filters visit components in order. Bind only this menu's
-    // Copy callback and release it with the menu. Passwords and empty selections have no Copy.
-    var bindCopy: ((TextContextMenuItem) -> Unit)? = null
-    var hasCopy = false
-    return appendTextContextMenuComponents {
-        hasCopy = false
-        var copy: TextContextMenuItem? = null
-        bindCopy = { copy = it }
-        item(TranslateKey, tr("翻译")) {
-            val selected = clipboard.capture.extract { copy?.onClick?.invoke(this) }
-            // Foundation's Copy action closes its context menu before returning.
-            selected?.let(show)
-        }
-    }.filterTextContextMenuComponents { component ->
-        when (component.key) {
-            TextContextMenuKeys.CopyKey -> if (component is TextContextMenuItem) {
-                hasCopy = true
-                bindCopy?.invoke(component)
-            }
-            TranslateKey -> {
-                bindCopy = null
-                return@filterTextContextMenuComponents hasCopy
-            }
-        }
-        true
-    }
-}
 
 @Composable
 internal fun SelectionTranslationHost(content: @Composable () -> Unit) {
@@ -150,28 +116,29 @@ internal fun SelectionTranslationHost(content: @Composable () -> Unit) {
 @Composable
 internal fun SelectionMenuWindow(
     show: ((String) -> Unit)? = LocalTranslateSelection.current,
+    sensitive: Boolean = false,
     content: @Composable (Modifier) -> Unit,
 ) {
+    // Keep normal editing commands even when a user reveals a password or token.
+    if (sensitive) {
+        SelectionToolbarHost(capture = null, translate = null, content)
+        return
+    }
     val view = LocalView.current
+    if (LocalMenuView.current === view) {
+        content(Modifier)
+        return
+    }
     val system = LocalClipboard.current
     val clipboard = remember(system) { SelectionClipboard(system) }
-    val install = show != null && LocalMenuView.current !== view
-    val menu = remember(clipboard, show, install) {
-        if (install) Modifier.selectionMenu(clipboard, show) else Modifier
+    CompositionLocalProvider(LocalMenuView provides view, LocalClipboard provides clipboard) {
+        SelectionToolbarHost(clipboard.capture, show, content)
     }
-    CompositionLocalProvider(
-        LocalMenuView provides view,
-        LocalClipboard provides if (install) clipboard else system,
-    ) { content(menu) }
 }
 
 @Composable
 internal fun SelectionContainer(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    if (LocalMenuView.current === LocalView.current || LocalTranslateSelection.current == null) {
-        FoundationSelectionContainer(modifier, content)
-    } else {
-        SelectionMenuWindow { menu -> FoundationSelectionContainer(modifier.then(menu), content) }
-    }
+    SelectionMenuWindow { menu -> FoundationSelectionContainer(modifier.then(menu), content) }
 }
 
 internal fun selectionTarget(source: String, preferred: String): String =
@@ -232,26 +199,32 @@ private fun TranslationComparison(text: String, dismiss: () -> Unit) {
     val scope = remember(activeProvider, TranslationEngine.configRevision) {
         "${Net.apiHost}:${Session.login.orEmpty()}:${activeProvider.name}:${TranslationEngine.configRevision}"
     }
-    var state by remember(requested, providerOverride, attempt, preferred) {
+    var progress by remember(text, requested, scope, attempt, preferred) { mutableStateOf("") }
+    var state by remember(text, requested, scope, attempt, preferred) {
         mutableStateOf<ComparisonState>(ComparisonState.Loading)
     }
 
-    LaunchedEffect(requested, providerOverride, attempt, preferred) {
+    LaunchedEffect(text, requested, scope, attempt, preferred) {
         try {
             val from = detectedSource
             val to = requested ?: selectionTarget(from, preferred)
             var usedProvider: TranslationProviderKind? = activeProvider
             var remoteDetected: String? = null
             val res = withContext(Dispatchers.Default) {
+                val prefix = StringBuilder()
                 compareSelection(text, if (requested != null) "" else from, to) { part ->
                     val cacheKey = TranslationParagraphCache.Key(scope, "auto", to, part)
-                    cache.read(cacheKey) ?: run {
-                        val out = TranslationEngine.translate(part, target = to, providerOverride = providerOverride, immediate = true)
+                    val translated = cache.read(cacheKey) ?: run {
+                        val out = TranslationEngine.translate(part, target = to, providerOverride = providerOverride, immediate = true) {
+                            progress = prefix.toString() + it
+                        }
                         usedProvider = out.provider
                         remoteDetected = out.detectedSource ?: remoteDetected
                         val src = out.detectedSource ?: from
                         polishTranslation(part, out.text, src, to).also { cache.write(cacheKey, it) }
                     }
+                    prefix.append(translated)
+                    translated
                 }
             }
             if (remoteDetected != null) detectedSource = remoteDetected!!
@@ -342,10 +315,7 @@ private fun TranslationComparison(text: String, dismiss: () -> Unit) {
                 }
             }
             when (val result = state) {
-                ComparisonState.Loading -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(tr("正在翻译…"), color = g.fgMuted, fontSize = 13.sp)
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                }
+                ComparisonState.Loading -> TranslationProgress(progress)
                 is ComparisonState.Ready -> {
                     BilingualBlockFrame {
                         SelectionContainer { Text(result.translation, color = g.fg, fontSize = 14.sp, lineHeight = 21.sp) }
@@ -357,7 +327,7 @@ private fun TranslationComparison(text: String, dismiss: () -> Unit) {
                     }
                 }
                 is ComparisonState.Failure -> {
-                    Text(result.message ?: tr("翻译失败，请检查网络或切换翻译引擎"), color = g.danger, fontSize = 13.sp)
+                    Text(result.message ?: tr("翻译失败，请检查网络或换个翻译引擎"), color = g.danger, fontSize = 13.sp)
                     SectionActionChip(tr("重试")) { attempt++ }
                 }
             }
@@ -375,15 +345,17 @@ private fun QuickTranslateDialog(initialText: String, dismiss: () -> Unit) {
     var target by remember { mutableStateOf(preferred) }
     var providerOverride by remember { mutableStateOf<TranslationProviderKind?>(null) }
     var submitSeq by remember { mutableIntStateOf(if (initialText.isNotBlank()) 1 else 0) }
-    var state by remember { mutableStateOf<ComparisonState?>(null) }
+    val revision = TranslationEngine.configRevision
+    var progress by remember(submitSeq, target, providerOverride, revision) { mutableStateOf("") }
+    var state by remember(submitSeq, target, providerOverride, revision) { mutableStateOf<ComparisonState?>(null) }
 
-    LaunchedEffect(submitSeq, target, providerOverride) {
+    LaunchedEffect(submitSeq, target, providerOverride, revision) {
         val text = input.trim()
         if (submitSeq == 0 || text.isEmpty()) return@LaunchedEffect
         state = ComparisonState.Loading
         try {
             val out = withContext(Dispatchers.Default) {
-                TranslationEngine.translate(text, target = target, providerOverride = providerOverride, immediate = true)
+                TranslationEngine.translate(text, target = target, providerOverride = providerOverride, immediate = true) { progress = it }
             }
             val src = out.detectedSource ?: TranslationEngine.detectLanguageLocally(text) ?: "en"
             state = ComparisonState.Ready(polishTranslation(text, out.text, src, target), out.provider, src)
@@ -398,7 +370,7 @@ private fun QuickTranslateDialog(initialText: String, dismiss: () -> Unit) {
     GhDialog(
         tr("快捷翻译"),
         dismiss,
-        confirm = tr("翻译"),
+        confirm = trc("翻译", "action"),
         confirmEnabled = input.isNotBlank() && state != ComparisonState.Loading,
         dismissText = tr("关闭"),
         onConfirm = { submitSeq++ },
@@ -418,7 +390,7 @@ private fun QuickTranslateDialog(initialText: String, dismiss: () -> Unit) {
             }
             GhField(
                 value = input,
-                onValueChange = { input = it },
+                onValueChange = { input = it; submitSeq = 0 },
                 label = tr("输入或粘贴要翻译的文本"),
                 singleLine = false,
                 minLines = 3,
@@ -426,10 +398,7 @@ private fun QuickTranslateDialog(initialText: String, dismiss: () -> Unit) {
             )
             when (val res = state) {
                 null -> Unit
-                ComparisonState.Loading -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(tr("正在翻译…"), color = g.fgMuted, fontSize = 13.sp)
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                }
+                ComparisonState.Loading -> TranslationProgress(progress)
                 is ComparisonState.Ready -> {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(tr("译文"), Modifier.weight(1f), color = g.fgMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
@@ -444,11 +413,20 @@ private fun QuickTranslateDialog(initialText: String, dismiss: () -> Unit) {
                     }
                 }
                 is ComparisonState.Failure -> {
-                    Text(res.message ?: tr("翻译失败，请检查网络或切换翻译引擎"), color = g.danger, fontSize = 13.sp)
+                    Text(res.message ?: tr("翻译失败，请检查网络或换个翻译引擎"), color = g.danger, fontSize = 13.sp)
                     SectionActionChip(tr("重试")) { submitSeq++ }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TranslationProgress(text: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (text.isBlank()) Text(tr("正在翻译…"), color = Gh.c.fgMuted, fontSize = 13.sp)
+        else BilingualBlockFrame { Text(text, color = Gh.c.fg, fontSize = 14.sp, lineHeight = 21.sp) }
+        LinearProgressIndicator(Modifier.fillMaxWidth())
     }
 }
 

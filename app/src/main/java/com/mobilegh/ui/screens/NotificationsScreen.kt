@@ -400,7 +400,7 @@ private fun BulkBanner(label: String, finished: Int, total: Int, onCancel: (() -
                 if (total <= 0) trf("正在{0}…", label) else trf("正在{0}：{1}/{2}", label, finished, total),
                 Modifier.weight(1f), fontSize = 12.sp, color = g.fg,
             )
-            if (onCancel != null) SectionActionChip(tr("取消")) { onCancel() }
+            if (onCancel != null) SectionActionChip(tr("停止")) { onCancel() }
         }
         Spacer(Modifier.height(6.dp))
         if (total <= 0) {
@@ -604,9 +604,9 @@ private fun NotificationRow(
                         if (cloudSavedSupported) {
                             add(MenuAction(if (saved) tr("取消保存通知") else tr("保存通知"), onClick = onToggleSaved))
                         }
-                        add(MenuAction(tr("完成"), onClick = onDone))
-                        add(MenuAction(tr("取消订阅此线程"), onClick = onUnsubscribe))
-                        add(MenuAction(tr("忽略此线程"), danger = true, onClick = onIgnore))
+                        add(MenuAction(tr("标为已完成"), onClick = onDone))
+                        add(MenuAction(tr("取消订阅此对话"), onClick = onUnsubscribe))
+                        add(MenuAction(tr("忽略此对话"), danger = true, onClick = onIgnore))
                         if (canRestore) add(MenuAction(tr("恢复订阅"), onClick = onRestore))
                     },
                     tint = g.fgMuted,
@@ -666,8 +666,8 @@ private fun DoneView(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    if (cloudSynced) tr("已与 GitHub 云端同步已完成通知，可随时撤销移回收件箱")
-                    else tr("当前展示本机已完成通知；启用本机数字审批或 GitHub 移动端登录后可跨设备同步"),
+                    if (cloudSynced) tr("已完成的通知会与 GitHub 同步。点「撤销」可移回收件箱。")
+                    else tr("这里只显示本机已完成的通知。要跨设备同步，请在本机启用数字审批，或使用 GitHub 移动端登录。"),
                     fontSize = 11.sp, color = g.fgMuted, modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(8.dp))
@@ -721,8 +721,8 @@ private fun SavedThreadsView(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    if (cloudSupported) tr("与 GitHub 网页及官方 App 的已保存通知实时同步")
-                    else tr("当前授权不支持读取 GitHub 云端已保存通知，请在设置中授权数字审批或使用移动端登录"),
+                    if (cloudSupported) tr("已保存的通知会与 GitHub 网页版和 GitHub Mobile 同步。")
+                    else tr("当前授权无法读取 GitHub 上保存的通知。请在设置中启用数字审批，或使用 GitHub 移动端登录。"),
                     fontSize = 11.sp, color = g.fgMuted, modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(8.dp))
@@ -737,7 +737,7 @@ private fun SavedThreadsView(
         } else if (items.isEmpty()) {
             item {
                 EmptyState(
-                    if (cloudSupported) tr("暂无已保存的通知") else tr("暂未启用云端通知同步"),
+                    if (cloudSupported) tr("暂无已保存的通知") else tr("无法同步已保存的通知"),
                     R.drawable.oc_bookmark,
                     Modifier.fillMaxWidth().height(240.dp),
                 )
@@ -924,7 +924,7 @@ fun NotificationsScreen() {
                 val result = try {
                     withTimeout(UNDO_MS) {
                         snackbar.showSnackbar(
-                            trf("已完成「{0}」", n.subject.title.take(24)),
+                            trf("已将「{0}」标为已完成", n.subject.title.take(24)),
                             actionLabel = tr("撤销"),
                             withDismissAction = true,
                             duration = SnackbarDuration.Indefinite,
@@ -946,7 +946,7 @@ fun NotificationsScreen() {
                 } catch (e: Throwable) {
                     // 服务端失败：本地也撤回，条目回到列表
                     restoreDone(n.id)
-                    ctx.toast(trf("完成失败：{0}", e.friendly()))
+                    ctx.toast(trf("没能标为已完成，通知已移回收件箱。{0}", e.friendly()))
                 }
             } finally {
                 // Entry cancellation must not leave a permanently hidden, pending row.
@@ -992,7 +992,7 @@ fun NotificationsScreen() {
                     val synced = com.mobilegh.data.OfficialNotifications.markUnread(n.id)
                     ctx.toast(
                         if (synced) tr("已标为未读（已同步至 GitHub）")
-                        else tr("已在本机标为未读（当前授权不支持远程标为未读）"),
+                        else tr("已在本机标为未读，当前授权无法同步到 GitHub"),
                     )
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     state.rollbackRead(n.id, wasRead, wasUnread)
@@ -1018,9 +1018,9 @@ fun NotificationsScreen() {
                 val (nowSaved, synced) = com.mobilegh.data.OfficialNotifications.toggleSaved(n.id)
                 if (synced) {
                     if (!nowSaved) cloudSavedItems = cloudSavedItems.filterNot { it.id == n.id }
-                    ctx.toast(if (nowSaved) tr("已保存通知（已同步至 GitHub）") else tr("已取消保存通知（已同步）"))
+                    ctx.toast(if (nowSaved) tr("通知已保存到 GitHub") else tr("已在 GitHub 上取消保存这条通知"))
                 } else {
-                    ctx.toast(tr("当前授权不支持云端保存通知"))
+                    ctx.toast(tr("当前授权无法将通知保存到 GitHub"))
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -1045,7 +1045,7 @@ fun NotificationsScreen() {
                     ctx.toast(tr("已移回收件箱（已同步至 GitHub）"))
                     pager.refreshSilently()
                 } else {
-                    ctx.toast(tr("当前授权不支持远程撤销完成"))
+                    ctx.toast(tr("当前授权无法将 GitHub 通知移回收件箱"))
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -1096,7 +1096,7 @@ fun NotificationsScreen() {
                     if (id !in state.unsubscribed) state.unsubscribed.add(id)
                     if (ignore && id !in state.ignored) state.ignored.add(id)
                 }
-                ctx.toast(if (ignore) tr("已忽略所选线程") else tr("已取消订阅所选线程"))
+                ctx.toast(if (ignore) tr("已忽略此对话") else tr("已取消订阅此对话"))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -1169,9 +1169,9 @@ fun NotificationsScreen() {
         state.busyCancelRequested = false
         fun report(res: BulkResult, verb: String) = ctx.toast(
             when {
-                res.skipped > 0 -> trf("已取消：已{0} {1} 条，{2} 条未处理，{3} 条失败", verb, res.ok, res.skipped, res.failed)
+                res.skipped > 0 -> trf("已停止批量操作。已{0} {1} 条，{2} 条未处理，{3} 条失败", verb, res.ok, res.skipped, res.failed)
                 res.failed == 0 -> trf("已{0} {1} 条", verb, res.ok)
-                else -> trf("已{0} {1} 条，{2} 条失败：{3}", verb, res.ok, res.failed, res.firstError ?: "")
+                else -> trf("已{0} {1} 条，另有 {2} 条失败。{3}", verb, res.ok, res.failed, res.firstError ?: "")
             },
         )
         entry.scope.launch {
@@ -1261,7 +1261,7 @@ fun NotificationsScreen() {
             selection -> null
             busy -> if (state.busyTotal <= 0) trf("正在{0}…", state.busyLabel) else trf("正在{0}：{1}/{2}", state.busyLabel, state.busyDone, state.busyTotal)
             matched.isEmpty() -> null
-            hasActiveFilter -> trf("已筛选：显示 {0} 条（已加载 {1} 条）", matched.size, visible.size)
+            hasActiveFilter -> trf("已加载 {1} 条，筛选后剩 {0} 条", matched.size, visible.size)
             filter == 0 -> trf("{0} 条未读", matched.count { state.unread(it) })
             else -> trf("{0} 条", matched.size)
         },
@@ -1275,7 +1275,7 @@ fun NotificationsScreen() {
                         else {
                             selected.addAll(ids.filterNot { it in selected })
                             // 全选只作用于已加载的条目：还有未加载的页时明确告知，避免误以为是全部
-                            if (!pager.end && ids.isNotEmpty()) ctx.toast(trf("仅已加载的 {0} 条", ids.size))
+                            if (!pager.end && ids.isNotEmpty()) ctx.toast(trf("只选中了已加载的 {0} 条通知", ids.size))
                         }
                     }
                     val canAct = selected.isNotEmpty() && !busy && state.writing.isEmpty()
@@ -1283,7 +1283,7 @@ fun NotificationsScreen() {
                         runBatch(BulkKind.Read, visible.filter { it.id in selected })
                         clearSelection()
                     }, enabled = canAct, description = tr("标为已读"))
-                    OcButton(R.drawable.oc_check, { askBulk = BulkKind.Done }, enabled = canAct, description = tr("完成"))
+                    OcButton(R.drawable.oc_check, { askBulk = BulkKind.Done }, enabled = canAct, description = tr("标为已完成"))
                     MoreMenu(
                         listOf(
                             MenuAction(tr("标为已读"), enabled = canAct) {
@@ -1292,7 +1292,7 @@ fun NotificationsScreen() {
                                     clearSelection()
                                 }
                             },
-                            MenuAction(tr("完成"), enabled = canAct) { if (canAct) askBulk = BulkKind.Done },
+                            MenuAction(tr("标为已完成"), enabled = canAct) { if (canAct) askBulk = BulkKind.Done },
                             MenuAction(tr("标为未读"), enabled = canAct) {
                                 if (!canAct) return@MenuAction
                                 val items = visible.filter { it.id in selected }
@@ -1312,7 +1312,7 @@ fun NotificationsScreen() {
                                     }
                                 }
                             },
-                            MenuAction(tr("忽略所选线程"), danger = true, enabled = canAct) { if (canAct) askBulk = BulkKind.Ignore },
+                            MenuAction(tr("忽略所选对话"), danger = true, enabled = canAct) { if (canAct) askBulk = BulkKind.Ignore },
                             MenuAction(tr("取消")) { clearSelection() },
                         ),
                     )
@@ -1329,7 +1329,7 @@ fun NotificationsScreen() {
                     OcButton(
                         R.drawable.oc_bell_slash, { muteDialog = true },
                         if (com.mobilegh.data.NotificationMuteRules.config.isActive) g.accent else g.fg,
-                        description = tr("降噪规则"),
+                        description = tr("提醒与静音"),
                     )
                     OcButton(
                         R.drawable.oc_checklist, { confirmAll = true },
@@ -1385,10 +1385,10 @@ fun NotificationsScreen() {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (cloudNotif.filters.isNotEmpty()) {
-                    val cloudFilterOptions = listOf(tr("云端视图：默认")) + cloudNotif.filters.map { cf ->
+                    val cloudFilterOptions = listOf(tr("GitHub 筛选器（默认）")) + cloudNotif.filters.map { cf ->
                         if (cf.unreadCount > 0) "${cf.name} (${cf.unreadCount})" else cf.name
                     }
-                    val activeFilterLabel = selectedCloudFilter?.name ?: tr("云端视图")
+                    val activeFilterLabel = selectedCloudFilter?.name ?: tr("GitHub 筛选器")
                     Dropdown(
                         label = activeFilterLabel,
                         options = cloudFilterOptions,
@@ -1510,7 +1510,7 @@ fun NotificationsScreen() {
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    trf("云端视图：{0}（{1}）", activeCloudFilter.name, activeCloudFilter.queryString),
+                                    trf("GitHub 筛选器「{0}」（{1}）", activeCloudFilter.name, activeCloudFilter.queryString),
                                     fontSize = 11.sp, color = g.fgMuted, modifier = Modifier.weight(1f),
                                 )
                                 SectionActionChip(tr("刷新"), enabled = !cloudViewLoading) { refreshCloudView(filter, activeCloudFilter) }
@@ -1522,7 +1522,7 @@ fun NotificationsScreen() {
                         if (cloudViewLoading && cloudFiltered.isEmpty()) {
                             item { Loading(Modifier.fillMaxWidth().height(160.dp)) }
                         } else if (cloudFiltered.isEmpty()) {
-                            item { EmptyState(tr("该云端筛选下暂无通知"), R.drawable.oc_bell, Modifier.fillMaxWidth().height(240.dp)) }
+                            item { EmptyState(tr("没有符合此 GitHub 筛选条件的通知"), R.drawable.oc_bell, Modifier.fillMaxWidth().height(240.dp)) }
                         } else {
                             boxedItems(cloudFiltered, key = { it.id }) { n ->
                                 NotificationRow(
@@ -1554,7 +1554,7 @@ fun NotificationsScreen() {
                     state = listState,
                     empty = when {
                         hasActiveFilter -> noMatches
-                        filter == 0 -> tr("没有未读通知，全部处理完了")
+                        filter == 0 -> tr("没有未读通知")
                         else -> tr("暂无通知")
                     },
                     emptyIcon = R.drawable.oc_bell,
@@ -1573,7 +1573,7 @@ fun NotificationsScreen() {
                     extraItems = extraUnread,
                     // 和数量、全选共用去重后的匹配结果，已读条目仍留在列表。
                     itemFilter = { it.id in matchedIds },
-                    filteredEmpty = if (hasActiveFilter && !pager.end) tr("已加载的通知中没有匹配项") else noMatches,
+                    filteredEmpty = if (hasActiveFilter && !pager.end) tr("已加载的通知里没有匹配的结果") else noMatches,
                     groupKey = if (grouped) { n -> n.repository.id } else null,
                     groupHeader = { list ->
                         RepoHeader(
@@ -1632,7 +1632,7 @@ fun NotificationsScreen() {
     }
 
     if (confirmAll) {
-        GhDialog(tr("全部标为已读"), { confirmAll = false }, confirmEnabled = !busy && state.writing.isEmpty() && state.pending.isEmpty(), onConfirm = {
+        GhDialog(tr("全部标为已读"), { confirmAll = false }, confirm = tr("标为已读"), confirmEnabled = !busy && state.writing.isEmpty() && state.pending.isEmpty(), onConfirm = {
             if (state.busyLabel != null || state.writing.isNotEmpty() || state.pending.isNotEmpty()) return@GhDialog
             confirmAll = false
             state.busyLabel = tr("全部标为已读")
@@ -1663,9 +1663,10 @@ fun NotificationsScreen() {
         val items = visible.filter { it.id in selected }
         if (items.isNotEmpty()) {
             GhDialog(
-                if (kind == BulkKind.Done) tr("完成所选通知") else tr("忽略所选线程"),
+                if (kind == BulkKind.Done) tr("将所选通知标为已完成？") else tr("忽略所选对话？"),
                 onDismiss = { askBulk = null },
-                confirm = kind.label,
+                confirm = if (kind == BulkKind.Done) tr("标为已完成") else kind.label,
+                danger = kind == BulkKind.Ignore,
                 onConfirm = {
                     askBulk = null
                     runBatch(kind, items)
@@ -1674,9 +1675,15 @@ fun NotificationsScreen() {
             ) {
                 Text(
                     if (kind == BulkKind.Done) {
-                        trf("将把所选 {0} 条通知从收件箱移除（DELETE /notifications/threads/{id}）。批量完成无法逐条撤销。", items.size)
+                        when (cloudNotif.support) {
+                            com.mobilegh.data.MobileCloudSupport.Supported ->
+                                trf("这 {0} 条通知会从收件箱移到「已完成」。无法批量撤销，但可以在「已完成」里逐条移回。", items.size)
+                            com.mobilegh.data.MobileCloudSupport.Unavailable ->
+                                trf("这 {0} 条通知会从收件箱移到「已完成」。当前授权不支持移回收件箱，批量操作后无法撤销。", items.size)
+                            else -> trf("这 {0} 条通知会从收件箱移到「已完成」，无法批量撤销。只有支持 GitHub 同步时，才能在「已完成」里逐条移回。", items.size)
+                        }
                     } else {
-                        trf("将忽略所选 {0} 个线程（PUT .../subscription {ignored:true}），之后即使被 @ 也不再收到通知。", items.size)
+                        trf("你将不再收到这 {0} 个对话的通知，即使有人 @ 你。要重新接收通知，请在各条通知的菜单里选「恢复订阅」。", items.size)
                     },
                     color = g.fg,
                 )
@@ -1686,16 +1693,17 @@ fun NotificationsScreen() {
 
     askIgnore?.let { target ->
         GhDialog(
-            tr("忽略此线程？"),
+            tr("忽略此对话？"),
             onDismiss = { askIgnore = null },
             confirm = tr("忽略"),
+            danger = true,
             onConfirm = {
                 askIgnore = null
                 unsubscribe(listOf(target.id), true)
             },
         ) {
             Text(
-                trf("将忽略「{0}」。之后即使被 @ 也不再收到该线程的通知；可在该条目的菜单中「恢复订阅」撤销。", target.subject.title.take(60)),
+                trf("你将不再收到「{0}」的通知，即使有人 @ 你。要重新接收通知，请在这条通知的菜单里选「恢复订阅」。", target.subject.title.take(60)),
                 color = g.fg,
             )
         }
@@ -1744,7 +1752,7 @@ fun NotificationsScreen() {
                     OcButton(R.drawable.oc_arrow_left, { muteDialog = false }, description = tr("关闭"))
                     Spacer(Modifier.width(4.dp))
                     Text(
-                        tr("通知提醒与降噪"),
+                        tr("通知提醒与静音"),
                         fontSize = 18.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = g.fg,
@@ -1768,11 +1776,11 @@ fun NotificationsScreen() {
                             .border(1.dp, g.border, cardShape)
                             .padding(horizontal = 14.dp, vertical = 6.dp),
                     ) {
-                        SwitchRow(tr("Issue 提醒"), tr("开启后，有新的或更新的 Issue 通知时发送系统提醒（默认关闭）"), notifyIssues) { notifyIssues = it }
+                        SwitchRow(tr("Issue 提醒"), tr("收到新的或更新的 Issue 通知时发送系统提醒（默认关闭）"), notifyIssues) { notifyIssues = it }
                         HDivider()
-                        SwitchRow(tr("Pull Request 提醒"), tr("开启后，有新的或更新的 PR 通知时发送系统提醒（默认关闭）"), notifyPrs) { notifyPrs = it }
+                        SwitchRow(tr("Pull Request 提醒"), tr("收到新的或更新的 PR 通知时发送系统提醒（默认关闭）"), notifyPrs) { notifyPrs = it }
                         HDivider()
-                        SwitchRow(tr("自动静音 Bot 通知"), tr("过滤 dependabot、renovate、github-actions 等机器人通知"), muteBots) { muteBots = it }
+                        SwitchRow(tr("自动静音机器人通知"), tr("包括 Dependabot、Renovate 和 GitHub Actions 等机器人。"), muteBots) { muteBots = it }
                     }
                     MuteRuleListSection(
                         title = tr("静音仓库"),
@@ -1880,7 +1888,7 @@ private fun MuteRuleListSection(
                         horizontalArrangement = Arrangement.Center,
                     ) {
                         Text(
-                            trf("另有 {0} 项已折叠，点击查看全部", items.size - MUTE_RULE_PREVIEW_LIMIT),
+                            trf("还有 {0} 项，点按查看全部", items.size - MUTE_RULE_PREVIEW_LIMIT),
                             fontSize = 12.sp,
                             color = g.accent,
                             fontWeight = FontWeight.Medium,

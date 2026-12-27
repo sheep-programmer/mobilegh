@@ -69,7 +69,8 @@ fun SavedScreen() {
             Spacer(Modifier.height(8.dp))
             if (filtered.isEmpty()) {
                 EmptyState(
-                    msg = tr("暂无稍后阅读内容，可以在 Issue、PR、讨论或仓库的右上角菜单中选择「保存到稍后阅读」。"),
+                    msg = if (all.isEmpty()) tr("在 Issue、PR、讨论或仓库的菜单里选「保存到稍后阅读」，就能在这里找到它。")
+                    else tr("这个类型还没有保存的内容"),
                     icon = R.drawable.oc_bookmark,
                     modifier = Modifier.weight(1f),
                 )

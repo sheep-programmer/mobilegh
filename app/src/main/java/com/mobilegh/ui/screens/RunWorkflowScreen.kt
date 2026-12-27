@@ -57,7 +57,6 @@ import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.SwitchRow
 import com.mobilegh.ui.components.rememberCtx
 import com.mobilegh.ui.components.toast
-import com.mobilegh.ui.theme.CodeStyle
 import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -127,7 +126,7 @@ fun RunWorkflowScreen(owner: String, name: String, workflowId: Long, path: Strin
             ) {
                 Oc(R.drawable.oc_git_branch, g.fgMuted)
                 Spacer(Modifier.width(10.dp))
-                Text(tr("运行分支 / 标签"), Modifier.weight(1f), fontSize = 15.sp, color = g.fg)
+                Text(tr("分支或标签"), Modifier.weight(1f), fontSize = 15.sp, color = g.fg)
                 Text(ref, fontSize = 14.sp, color = g.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.width(4.dp))
                 Oc(R.drawable.oc_chevron_down, g.fgMuted, 12.dp)
@@ -144,17 +143,15 @@ fun RunWorkflowScreen(owner: String, name: String, workflowId: Long, path: Strin
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        trf("{0} 在 {1} 上没有声明 workflow_dispatch 触发器。请换一个分支或标签，或在仓库里为该工作流添加 on.workflow_dispatch。", path, ref),
+                        trf("{1} 上的 {0} 没有配置 workflow_dispatch。请选择其他分支或标签，或在工作流文件中添加 on.workflow_dispatch。", path, ref),
                         fontSize = 13.sp, lineHeight = 19.sp, color = g.fgMuted,
                     )
-                    Spacer(Modifier.height(6.dp))
-                    Text(path, fontSize = 12.sp, color = g.fgMuted, style = CodeStyle)
                 }
-                s.inputs.isEmpty() -> Text(tr("该工作流没有输入参数，直接运行即可。"), Modifier.padding(16.dp), fontSize = 13.sp, color = g.fgMuted)
+                s.inputs.isEmpty() -> Text(tr("不用填写参数，可以直接运行。"), Modifier.padding(16.dp), fontSize = 13.sp, color = g.fgMuted)
                 else -> Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     if (usePreset && savedPreset != null) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(tr("已自动填入上次运行参数"), Modifier.weight(1f), fontSize = 12.sp, color = g.fgMuted)
+                            Text(tr("已填入上次运行时的参数"), Modifier.weight(1f), fontSize = 12.sp, color = g.fgMuted)
                             SectionActionChip(tr("恢复默认")) {
                                 usePreset = false
                                 values.clear()
@@ -167,7 +164,7 @@ fun RunWorkflowScreen(owner: String, name: String, workflowId: Long, path: Strin
             }
             Column(Modifier.padding(horizontal = 16.dp)) {
                 if (missing.isNotEmpty()) Text(trf("请填写：{0}", missing.joinToString("、") { it.name }), fontSize = 12.sp, color = g.attention)
-                if (badNumber.isNotEmpty()) Text(trf("需要填写数字：{0}", badNumber.joinToString("、") { it.name }), fontSize = 12.sp, color = g.danger)
+                if (badNumber.isNotEmpty()) Text(trf("以下参数需要填数字：{0}", badNumber.joinToString("、") { it.name }), fontSize = 12.sp, color = g.danger)
                 error?.let { InlineError(it) }
                 Spacer(Modifier.height(12.dp))
                 GhButton(if (busy) tr("运行中…") else tr("运行工作流"), Modifier.fillMaxWidth(), primary = true, enabled = s?.enabled == true && missing.isEmpty() && badNumber.isEmpty() && !busy) {

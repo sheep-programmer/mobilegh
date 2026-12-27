@@ -280,6 +280,7 @@ internal fun WebHtmlView(
     }
     // 渲染进程退出后换一个 key 重建 WebView；最多重建两次，避免某个页面反复崩溃时无限循环
     key(renderEpoch) {
+        val createWebView = rememberDocumentWebViewFactory()
         Box(
             modifier
                 .fillMaxWidth()
@@ -299,7 +300,7 @@ internal fun WebHtmlView(
         }
         AndroidView(
             factory = { c ->
-                WebView(c).apply {
+                createWebView(c).apply {
                     webRef[0] = this
                     setBackgroundColor(0)
                     // 内容排版完成前保持透明，再淡入：否则滚动时能看见未排版的半成品页面（列表里的闪烁）
@@ -317,7 +318,7 @@ internal fun WebHtmlView(
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
                     settings.textZoom = textZoom
-                    // 长按正文里的链接：弹出复制 / 分享 / 浏览器打开。其它长按（选中文字等）保持 WebView 原来的行为
+                    // 长按正文里的链接：弹出复制 / 分享 / 浏览器打开。正文选词交给应用内菜单
                     setOnLongClickListener {
                         val hit = hitTestResult
                         val target = hit.extra
@@ -648,9 +649,10 @@ internal fun DiagramZoomDialog(kind: String, source: String, dark: Boolean, onDi
                     }
                 }
             } else {
+                val createWebView = rememberDocumentWebViewFactory()
                 AndroidView(
                     factory = { c ->
-                        WebView(c).apply {
+                        createWebView(c).apply {
                             setBackgroundColor(0)
                             isVerticalScrollBarEnabled = false
                             isHorizontalScrollBarEnabled = false

@@ -110,7 +110,7 @@ object ContentEdits {
                 throw WebSessionMissing()
             }
             if (!resp.isSuccessful) {
-                throw IOException(trf("删除失败（HTTP {0}）", resp.code))
+                throw IOException(trf("删除这条编辑记录失败（HTTP {0}）", resp.code))
             }
         }
     }

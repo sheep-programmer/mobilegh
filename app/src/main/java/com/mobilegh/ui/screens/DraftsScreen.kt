@@ -69,7 +69,7 @@ internal fun draftLabel(context: String): String {
 internal fun draftPreview(entry: DraftEntry): String {
     val v = entry.value
     return v.title.ifBlank { v.body.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty() }.trim().take(200)
-        .ifBlank { if (v.answers.isNotEmpty()) tr("表单已填写部分内容") else tr("（只有标签、指派人等设置）") }
+        .ifBlank { if (v.answers.isNotEmpty()) tr("表单已填写部分内容") else tr("只设置了标签、指派人等信息") }
 }
 
 @Composable
@@ -83,13 +83,13 @@ fun DraftsScreen() {
     val list = remember(login, version) { login?.let { runCatching { store.list(it) }.getOrDefault(emptyList()) }.orEmpty() }
     var clearAll by remember { mutableStateOf(false) }
     Page(
-        tr("草稿"), subtitle = trf("{0} 条未发送的内容", list.size),
+        tr("草稿"), subtitle = trf("{0} 条草稿", list.size),
         actions = {
             if (list.isNotEmpty()) MoreMenu(listOf(MenuAction(tr("清空全部草稿"), danger = true) { clearAll = true }))
         },
     ) { pad ->
         if (list.isEmpty()) {
-            EmptyState(tr("没有草稿。写到一半的 Issue、评论、PR 等会自动保存在这里"), R.drawable.oc_pencil, Modifier.padding(pad).fillMaxSize())
+            EmptyState(tr("还没有草稿。未写完的 Issue、评论和 PR 等会自动保存在这里。"), R.drawable.oc_pencil, Modifier.padding(pad).fillMaxSize())
         } else {
             ScrollbarLazyColumn(Modifier.padding(pad).fillMaxSize()) {
                 items(list, key = { it.key }) { entry ->
@@ -98,7 +98,7 @@ fun DraftsScreen() {
                     Row(
                         Modifier.fillMaxWidth()
                             .clickable {
-                                if (target != null) nav.push(target) else ctx.toast(tr("这条草稿来自旧版本，无法定位原页面"))
+                                if (target != null) nav.push(target) else ctx.toast(tr("这是旧版本保存的草稿，无法打开原页面"))
                             }
                             .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,

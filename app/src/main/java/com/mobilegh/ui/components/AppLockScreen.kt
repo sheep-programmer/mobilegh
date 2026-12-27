@@ -110,7 +110,7 @@ fun AppLockScreen() {
         if (!Biometrics.available(a)) {
             // 设备已移除锁屏密码：应用锁失去意义，自动关闭以免无法进入
             AppLock.setLockEnabled(false)
-            ctx.toast(tr("设备未设置锁屏密码，应用锁已关闭"))
+            ctx.toast(tr("这台设备没有锁屏密码，应用锁已关闭"))
             return
         }
         error = null

@@ -367,7 +367,7 @@ fun arrangedShortcuts(layout: HomeLayout, builtins: List<HomeShortcut>, onSearch
 fun HomeFavoriteRow(repo: FavoriteRepo, canUp: Boolean, canDown: Boolean, onOpen: () -> Unit, onMove: (Int) -> Unit, onRemove: () -> Unit) {
     val g = Gh.c
     var menu by remember(repo.fullName) { mutableStateOf(false) }
-    val adjust = tr("调整收藏")
+    val adjust = tr("调整收藏顺序")
     Row(
         Modifier.fillMaxWidth()
             .combinedClickable(
@@ -514,7 +514,7 @@ fun HomeLists(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(tr("列表暂时无法读取"), Modifier.weight(1f), fontSize = 13.sp, color = g.fgMuted)
+            Text(tr("暂时无法加载 Star 列表"), Modifier.weight(1f), fontSize = 13.sp, color = g.fgMuted)
             SectionActionChip(tr("重试"), onClick = onRetry)
         }
         return
@@ -527,10 +527,10 @@ fun HomeLists(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Oc(R.drawable.oc_checklist, g.fgMuted, 20.dp)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(tr("新建 Star 列表"), fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
-                Text(tr("整理喜欢的仓库"), fontSize = 13.sp, lineHeight = 18.sp, color = g.fgMuted)
-            }
+            Text(
+                tr("新建 Star 列表"), Modifier.weight(1f),
+                fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, color = g.fg,
+            )
             Oc(R.drawable.oc_plus, g.accent, 16.dp)
         }
         return
@@ -664,8 +664,8 @@ fun removeFavoriteWithUndo(scope: CoroutineScope, snackbar: SnackbarHostState, i
             snackbar.showSnackbar(trf("移出收藏失败：{0}", e.friendly()))
             return@launch
         }
-        val msg = if (synced) trf("已移出收藏「{0} / {1}」（已同步）", repo.owner, repo.name)
-        else trf("已移出收藏「{0} / {1}」", repo.owner, repo.name)
+        val msg = if (synced) trf("已将 {0}/{1} 移出收藏并同步到 GitHub", repo.owner, repo.name)
+        else trf("已将 {0}/{1} 移出收藏", repo.owner, repo.name)
         if (snackbar.offerUndo(msg)) {
             runCatching { com.mobilegh.data.OfficialFavorites.restore(index, repo) }
                 .onFailure { snackbar.showSnackbar(trf("恢复收藏失败：{0}", it.friendly())) }
@@ -689,7 +689,7 @@ fun ConfirmDeleteSearchDialog(search: SavedSearch, onDismiss: () -> Unit) {
         }
         onDismiss()
     }) {
-        Text(trf("「{0}」会从首页「我的工作」中移除。", search.name), color = g.fg)
+        Text(trf("删除后，首页将不再保留「{0}」这个搜索入口。", search.name), color = g.fg)
     }
 }
 

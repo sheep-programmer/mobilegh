@@ -6,7 +6,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -125,7 +124,7 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
         // 添加新账号时先暂存旧账号 Cookie 并清空 WebView，避免自动沿用旧账号会话
         if (adding && !reauthorizing) Session.prepareWebCookiesForNewLogin()
         // 自动复制验证码并在应用内无缝打开授权页面
-        ctx.copy(device.userCode, trf("验证码 {0} 已复制，请在页面粘贴", device.userCode))
+        ctx.copy(device.userCode, trf("已复制授权码 {0}，请粘贴到 GitHub 授权页", device.userCode))
         GitHubWebLogin.request(tr("输入授权码"), device.verificationUri, onDismiss = {
             flow.cancel()
             if (adding && !reauthorizing) Session.restoreActiveWebCookies()
@@ -175,10 +174,9 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
         Spacer(Modifier.height(if (device == null) 32.dp else 12.dp))
         Oc(R.drawable.oc_mark_github, g.fg, if (device == null) 56.dp else 32.dp)
         Spacer(Modifier.height(if (device == null) 16.dp else 12.dp))
-        Text(if (device != null) tr("连接 GitHub") else if (reauthorizing) tr("重新授权 GitHub 账号") else if (adding) tr("添加 GitHub 账号") else tr("欢迎使用 mobilegh"),
+        Text(if (device != null) tr("连接 GitHub") else if (reauthorizing) tr("重新授权 GitHub 账号") else if (adding) tr("添加 GitHub 账号") else tr("登录 GitHub"),
             fontSize = if (device == null) 24.sp else 22.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
-        if (device == null) Text(tr("代码、协作与动态，随时掌握"), Modifier.padding(top = 8.dp), fontSize = 14.sp, color = g.fgMuted)
-        Spacer(Modifier.height(if (device == null) 28.dp else 20.dp))
+        Spacer(Modifier.height(20.dp))
         if (device == null) {
             Chips(listOf(tr("Token 登录"), tr("GitHub 授权")), method, enabled = !busy) { if (!busy) method = it }
             Spacer(Modifier.height(16.dp))
@@ -197,31 +195,14 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
                     ctx.openBrowser(TOKEN_URL)
                 }
             } else {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Oc(R.drawable.oc_shield_lock, g.accent, 28.dp)
-                        Text(tr("使用 GitHub 账号"), fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(g.canvasSubtle)
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Oc(R.drawable.oc_shield_lock, g.accent, 16.dp)
-                            Text(
-                                tr("登录后自动启用数字审批，验证请求会弹窗并通知你。"),
-                                color = g.fgMuted,
-                                fontSize = 13.sp,
-                                lineHeight = 18.sp,
-                            )
-                        }
-                        SwitchRow(tr("Codespaces 工作区"), tr("可选：允许管理工作区，创建或运行可能产生费用。"),
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Card {
+                        SwitchRow(tr("允许管理 Codespaces"), tr("创建或运行工作区可能产生费用。"),
                             checked = codespaces, enabled = !busy && !approvalSetup.busy && !isStartingAuth) { codespaces = it }
+                    }
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         GhButton(
-                            text = if (isStartingAuth) tr("正在打开授权…") else tr("继续"),
+                            text = if (isStartingAuth) tr("正在打开授权…") else tr("前往 GitHub 授权"),
                             modifier = Modifier.fillMaxWidth(),
                             primary = true,
                             icon = R.drawable.oc_mark_github,
@@ -247,9 +228,13 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
                                 )
                             }.onFailure { err ->
                                 isStartingAuth = false
-                                approvalStartError = err.message?.takeIf { m -> m.isNotBlank() } ?: tr("无法开始 GitHub 授权，请重试")
+                                approvalStartError = err.message?.takeIf { m -> m.isNotBlank() } ?: tr("无法打开 GitHub 授权页，请重试")
                             }
                         }
+                        Text(
+                            tr("授权后会开启数字审批。收到登录请求时，请核对浏览器上的数字。"),
+                            color = g.fgMuted, fontSize = 13.sp, lineHeight = 19.sp,
+                        )
                         if (approvalSetup.busy) {
                             Row(
                                 modifier = Modifier
@@ -280,7 +265,7 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
                             InlineError(it, retry = if (approvalSetup.canRetry) ({ MobileApprovalOAuth.retry(ctx) }) else null)
                         }
                         GhButton(
-                            text = if (busy) tr("正在连接…") else tr("网页授权"),
+                            text = if (busy) tr("正在连接…") else tr("使用设备码登录"),
                             modifier = Modifier.fillMaxWidth(),
                             primary = false,
                             icon = R.drawable.oc_globe,
@@ -308,10 +293,10 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Oc(R.drawable.oc_info, g.accent, 14.dp)
-                        Text(tr("此码填写在浏览器；验证数字可在下方输入并批准。"), color = g.fgMuted, fontSize = 12.sp)
+                        Text(tr("请在浏览器里填入授权码。若 GitHub 提示确认数字，请在下方输入。"), color = g.fgMuted, fontSize = 12.sp)
                     }
                     GhButton(tr("在应用内打开授权"), Modifier.fillMaxWidth(), primary = true, enabled = !flow.confirming, icon = R.drawable.oc_shield_lock) {
-                        ctx.copy(d.userCode, trf("验证码 {0} 已复制，请在页面粘贴", d.userCode))
+                        ctx.copy(d.userCode, trf("已复制授权码 {0}，请粘贴到 GitHub 授权页", d.userCode))
                         GitHubWebLogin.request(tr("输入授权码"), d.verificationUri, onDismiss = { flow.cancel() })
                     }
                     ButtonRowAdaptive(Modifier.fillMaxWidth()) {
@@ -336,7 +321,7 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
                         CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = g.accent)
                         Column(Modifier.weight(1f)) {
                             Text(
-                                if (flow.confirming) tr("GitHub 已授权，正在连接账号…") else tr("等待 GitHub 授权…"),
+                                if (flow.confirming) tr("已授权，正在登录 GitHub…") else tr("等待 GitHub 授权…"),
                                 color = g.fg, fontSize = 13.sp, fontWeight = FontWeight.Medium,
                             )
                             flow.notice?.let { Text(it, color = g.fgMuted, fontSize = 12.sp) }
@@ -351,24 +336,19 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
         }
         if (busy && device == null) com.mobilegh.ui.components.Loading(Modifier.fillMaxWidth().height(48.dp))
         flow.error?.let { InlineError(it, Modifier.padding(vertical = 4.dp)) }
-        Spacer(Modifier.height(if (device == null) 24.dp else 12.dp))
+        Spacer(Modifier.height(12.dp))
         // 设备授权码流程里才需要验证器验证码，随手可点；其余入口都收进右上角菜单
         if (device != null) {
             GhButton(tr("使用验证器验证码"), Modifier.fillMaxWidth(), primary = false, icon = R.drawable.oc_key) { authenticator = true }
         }
         if (device == null) {
             Row(
-                modifier = Modifier
-                    .padding(top = 16.dp, bottom = 32.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(g.canvasSubtle)
-                    .border(1.dp, g.border, RoundedCornerShape(16.dp))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.padding(top = 4.dp, bottom = 24.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Oc(R.drawable.oc_lock, g.fgMuted, 13.dp)
-                Text(tr("凭据仅加密保存在本机"), color = g.fgMuted, fontSize = 12.sp)
+                Text(tr("登录信息加密保存在本机"), color = g.fgMuted, fontSize = 13.sp)
             }
         } else {
             Spacer(Modifier.height(16.dp))
@@ -383,10 +363,10 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
 private fun LoginHelpDialog(onDismiss: () -> Unit) {
     GhDialog(tr("登录帮助"), onDismiss, confirm = tr("知道了"), onConfirm = onDismiss) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(tr("Token：查看组织需 read:org，私有仓库需 repo。有效期由 GitHub 设置决定。"), fontSize = 14.sp)
-            Text(tr("OAuth：使用系统浏览器登录，支持 GitHub 提供的验证器、通行密钥等两步验证方式。"), fontSize = 14.sp)
-            Text(tr("数字审批：GitHub 登录后自动注册本机，收到请求时在弹窗输入浏览器显示的数字。"), fontSize = 14.sp)
-            Text(tr("组织仓库仍受应用批准、Token 策略和 SSO 限制，可在设置的组织访问诊断中检查。"), fontSize = 14.sp)
+            Text(tr("使用经典 Token 时，查看组织需要 read:org，访问私有仓库需要 repo。到期时间在 GitHub 设置。"), fontSize = 14.sp)
+            Text(tr("用浏览器登录 GitHub 时，可以使用验证器或通行密钥。"), fontSize = 14.sp)
+            Text(tr("开启数字审批后，登录时请在手机弹窗里输入浏览器上的数字。"), fontSize = 14.sp)
+            Text(tr("看不到组织仓库？在「组织访问诊断」中检查应用授权、Token 策略和 SSO。"), fontSize = 14.sp)
         }
     }
 }
@@ -411,30 +391,18 @@ private fun LoginMenuPage(
                     value = if (Update.checking) tr("检查中…") else if (Update.available != null) tr("发现新版本") else "v${BuildConfig.VERSION_NAME}",
                     onClick = onUpdate,
                 )
-                MenuRow(R.drawable.oc_log, tr("详细日志"), g.fgMuted, value = tr("导出"), onClick = onLogs)
+                MenuRow(R.drawable.oc_log, tr("详细日志"), g.fgMuted, onClick = onLogs)
             }
             SectionTitle(tr("连接"))
             MenuGroup {
                 MenuRow(R.drawable.oc_globe, tr("应用网络代理"), g.success, value = AppNetwork.config.mode.label, onClick = onNetwork)
-                MenuRow(R.drawable.oc_shield_lock, tr("两步验证与数字批准"), g.done, onClick = onAuthenticator)
+                MenuRow(R.drawable.oc_shield_lock, tr("两步验证与数字审批"), g.done, onClick = onAuthenticator)
             }
             SectionTitle(tr("帮助"))
             MenuGroup {
                 MenuRow(R.drawable.oc_question, tr("登录帮助"), g.severe, onClick = onHelp)
             }
             Spacer(Modifier.height(24.dp))
-            Row(
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .clip(CircleShape)
-                    .background(g.canvasSubtle)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Oc(R.drawable.oc_lock, g.fgMuted, 13.dp)
-                Text(tr("凭据仅加密保存在本机"), color = g.fgMuted, fontSize = 12.sp)
-            }
             Spacer(Modifier.height(32.dp))
         }
     }

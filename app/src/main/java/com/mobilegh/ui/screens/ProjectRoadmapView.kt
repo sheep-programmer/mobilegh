@@ -197,7 +197,7 @@ private fun RoadmapItem(
     val item = entry.item
     val (icon, tint) = projectItemIcon(item)
     val label = when {
-        entry.malformed -> tr("请修正日期范围")
+        entry.malformed -> tr("日期范围无效")
         entry.start != null && entry.end != null -> "${entry.start} – ${entry.end}"
         entry.start != null -> trf("开始：{0}", entry.start)
         entry.end != null -> trf("结束：{0}", entry.end)

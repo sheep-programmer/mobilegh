@@ -249,7 +249,7 @@ fun ActionsScreen(owner: String, name: String, workflow: String? = null) {
                     }
                 }
                 Spacer(Modifier.height(6.dp))
-                Text(tr("只有声明了 workflow_dispatch 触发器的工作流可以手动运行，下一步会读取工作流文件中的输入参数。"), fontSize = 12.sp, color = g.fgMuted)
+                Text(tr("只有配置了 workflow_dispatch 的工作流才能手动运行。选好后可在下一步填写参数。"), fontSize = 12.sp, color = g.fgMuted)
             }
         }
     }
@@ -306,10 +306,10 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
     }
     val attempts = latest.data?.runAttempt ?: 1
     if (chooseAttempt) {
-        GhDialog(tr("选择运行尝试"), { chooseAttempt = false }) {
+        GhDialog(tr("选择运行记录"), { chooseAttempt = false }) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 for (number in attempts downTo 1) {
-                    Text(trf("第 {0} 次尝试", number), Modifier.fillMaxWidth().clickable {
+                    Text(trf("第 {0} 次运行", number), Modifier.fillMaxWidth().clickable {
                         selectedAttempt = number.takeUnless { it == attempts }
                         chooseAttempt = false
                     }.padding(vertical = 12.dp), color = if (number == (attempt ?: attempts)) g.accent else g.fg)
@@ -358,10 +358,10 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
         if (waitingNode != null) deployments.load(true)
     }
     artifactToDelete?.let { artifactId ->
-        GhDialog(tr("删除产物"), { artifactToDelete = null }, confirm = tr("删除"), danger = true, onConfirm = {
+        GhDialog(tr("删除工作流产物"), { artifactToDelete = null }, confirm = tr("删除"), danger = true, onConfirm = {
             artifactToDelete = null
             entry.act({ ctx.toast(it) }) { GitHub.deleteArtifact(owner, name, artifactId); arts.refresh(true) }
-        }) { Text(tr("确定删除这个 Actions 产物吗？"), color = g.fg) }
+        }) { Text(tr("确定删除这个工作流产物吗？删除后无法恢复。"), color = g.fg) }
     }
     fun openJob(job: Job, step: Int, focusFailure: Boolean = false) {
         if (entry.generation == Session.generation) nav.openJob(Screen.RunDetail(owner, name, runId), job, step, focusFailure)
@@ -404,23 +404,23 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
     var rerunDebug by remember { mutableStateOf(false) }
     rerunFailedOnly?.let { failedOnly ->
         GhDialog(
-            if (failedOnly) tr("重跑失败任务？") else tr("重新运行？"),
+            if (failedOnly) tr("重新运行失败的作业？") else tr("重新运行？"),
             { rerunFailedOnly = null },
-            confirm = if (failedOnly) tr("重跑失败任务") else tr("重新运行"),
+            confirm = if (failedOnly) tr("重新运行失败的作业") else tr("重新运行"),
             onConfirm = {
                 val debug = rerunDebug
                 rerunFailedOnly = null
                 entry.act({ ctx.toast(it) }) {
                     AppLog.info("actions", (if (failedOnly) tr("重跑失败任务 Run #") else tr("重新运行 Run #")) + runId + " (debug=$debug)")
                     GitHub.rerun(owner, name, runId, failedOnly, debug)
-                    ctx.toast(if (failedOnly) tr("已重跑失败任务") else tr("已重新运行"))
+                    ctx.toast(if (failedOnly) tr("已开始重新运行失败的作业") else tr("已重新运行"))
                     delay(2000)
                     reload()
                 }
             },
         ) {
             Column {
-                Text(tr("重跑会使用当前工作流和提交，调试日志仅对这次重跑启用。"), color = g.fg)
+                Text(tr("这次仍使用原来的工作流和提交。勾选后，只为这次运行记录调试日志。"), color = g.fg)
                 Row(
                     Modifier.fillMaxWidth().clickable { rerunDebug = !rerunDebug }.padding(top = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -434,17 +434,17 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
     if (askCancel) GhDialog(tr("取消运行？"), { askCancel = false }, confirm = tr("取消运行"), danger = true, onConfirm = {
         askCancel = false
         entry.act({ ctx.toast(it) }) { AppLog.info("actions", tr("取消 Run #") + runId); GitHub.cancelRun(owner, name, runId); ctx.toast(tr("已请求取消")); reload() }
-    }) { Text(tr("取消后本次运行会停止，已完成的步骤不会回滚，之后只能重新运行。"), color = g.fg) }
+    }) { Text(tr("本次运行会停止，已完成的步骤不会回滚。之后只能重新运行。"), color = g.fg) }
     Page(
         r?.let { "${it.name} #${it.runNumber}" } ?: tr("运行详情"), subtitle = "$owner/$name",
         actions = {
             MoreMenu(buildList {
-                if (attempt != null) add(MenuAction(tr("返回最新尝试")) { selectedAttempt = null })
+                if (attempt != null) add(MenuAction(tr("查看最近一次运行")) { selectedAttempt = null })
                 if (canRun && attempt == null && r?.status == "completed") {
                     add(MenuAction(tr("删除运行日志"), danger = true) { deleteAction = RunDeletion.Logs })
                     add(MenuAction(tr("删除运行记录"), danger = true) { deleteAction = RunDeletion.Record })
                 }
-                if (canRun && running) add(MenuAction(tr("强制取消运行"), danger = true) {
+                if (canRun && running) add(MenuAction(tr("强制停止运行"), danger = true) {
                     entry.act({ ctx.toast(it) }) { GitHub.forceCancelRun(owner, name, runId); reload() }
                 })
                 r?.let { addLinkActions(ctx, it.htmlUrl) }
@@ -463,8 +463,8 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
                         if (canRun && rr.status == "action_required") {
                             Card(Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(12.dp)) {
-                                    Text(tr("此 Fork Pull Request 运行需要批准"), color = g.attention, fontWeight = FontWeight.SemiBold)
-                                    GhButton(tr("批准运行"), primary = true, onClick = {
+                                    Text(tr("这个 PR 来自 Fork，工作流需获批后才能运行。"), color = g.attention, fontWeight = FontWeight.SemiBold)
+                                    GhButton(tr("批准此次运行"), primary = true, onClick = {
                                         entry.act({ ctx.toast(it) }) { GitHub.approveRun(owner, name, runId); reload() }
                                     })
                                 }
@@ -477,14 +477,14 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
                             ActionDuration(rr.runStartedAt ?: rr.createdAt, if (running) null else rr.updatedAt, running)
                         }
                         timing.data?.takeIf { it.isNotEmpty() }?.let { value ->
-                            Card(Modifier.fillMaxWidth()) { Text(trf("计费耗时：{0}", value.toString()), color = g.fgMuted, fontSize = 12.sp, modifier = Modifier.padding(10.dp)) }
+                            Card(Modifier.fillMaxWidth()) { Text(trf("计费时长：{0}", value.toString()), color = g.fgMuted, fontSize = 12.sp, modifier = Modifier.padding(10.dp)) }
                         }
                         MdText(rr.displayTitle ?: rr.name.orEmpty(), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                         MetadataRow {
                             rr.headBranch?.let { IconText(R.drawable.oc_git_branch, it, g.accent) }
                             if (rr.headSha.isNotBlank()) IconText(R.drawable.oc_git_commit, rr.headSha.take(7), g.accent,
                                 Modifier.clickable { nav.push(Screen.CommitDetail(owner, name, rr.headSha)) })
-                            if (attempts > 1) Pill(trf("第 {0} 次尝试", attempt ?: attempts), g.accent,
+                            if (attempts > 1) Pill(trf("第 {0} 次运行", attempt ?: attempts), g.accent,
                                 Modifier.clickable { chooseAttempt = true })
                         }
                         if (canRun && attempt == null) ButtonRowAdaptive(Modifier.fillMaxWidth()) {
@@ -493,7 +493,7 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
                                     rerunDebug = false
                                     rerunFailedOnly = false
                                 }
-                                if (rr.conclusion == "failure") GhButton(tr("重跑失败任务")) {
+                                if (rr.conclusion == "failure") GhButton(tr("重新运行失败的作业")) {
                                     rerunDebug = false
                                     rerunFailedOnly = true
                                 }
@@ -540,7 +540,7 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
                             Column(Modifier.fillMaxWidth().clickable {
                                 openJob(failedJob, failedStep?.number ?: 0, focusFailure = true)
                             }.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(tr("定位首个失败"), color = g.danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(tr("跳到首个失败的作业"), color = g.danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 Text(listOfNotNull(failedJob.name, failedStep?.name).joinToString(" / "), color = g.fg, fontSize = 13.sp)
                             }
                         }
@@ -548,7 +548,7 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
                 }
                 val js = jobs.data
                 if (run.silentErrorCode != null || jobs.silentErrorCode != null) item {
-                    InlineError(tr("进度更新失败，当前显示上次获取的状态。"), Modifier.padding(horizontal = 16.dp), retry = { reload() })
+                    InlineError(tr("进度更新失败，暂时显示上次的状态。"), Modifier.padding(horizontal = 16.dp), retry = { reload() })
                 }
                 if (js == null && jobs.error == null) item { Loading(Modifier.fillMaxWidth().height(120.dp)) }
                 jobs.error?.let { message ->
@@ -587,7 +587,7 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
                 }
                 val a = arts.data.orEmpty()
                 if (attempt == null && a.isNotEmpty()) {
-                    item { SectionTitle(tr("产物 Artifacts")) }
+                    item { SectionTitle(tr("工作流产物")) }
                     itemsIndexed(a, key = { _, art -> "artifact:${art.id}" }) { _, art ->
                         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Oc(R.drawable.oc_package, g.fgMuted)
@@ -607,7 +607,7 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
                                     openDialog = true,
                                 )
                             })
-                            if (canRun) OcButton(R.drawable.oc_trash, { artifactToDelete = art.id }, description = tr("删除产物"))
+                            if (canRun) OcButton(R.drawable.oc_trash, { artifactToDelete = art.id }, description = tr("删除工作流产物"))
                         }
                     }
                 }

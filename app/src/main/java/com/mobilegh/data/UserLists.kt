@@ -127,7 +127,7 @@ class UserListsClient internal constructor(
         currentCoroutineContext().ensureActive()
         checkAccount(account)
         // viewer is a Query field. Mutations validate the owner in their own payload below.
-        if (query.startsWith("query ")) require(data.requiredObject("viewer").requiredString("login").equals(account.login, true)) { tr("GitHub 列表返回了其他账号的数据") }
+        if (query.startsWith("query ")) require(data.requiredObject("viewer").requiredString("login").equals(account.login, true)) { tr("GitHub 返回的列表属于其他账号，请检查登录账号") }
         return data
     }
 
@@ -146,12 +146,12 @@ class UserListsClient internal constructor(
         do {
             val page = lists(account, login, cursor)
             // 读的时候按翻页上限卡，不按新建上限卡：账号里真有几个超额的列表也要能显示出来
-            require(page.totalCount <= PAGE_SIZE) { trf("GitHub 列表超过 {0} 个读取上限，请在网页中查看", PAGE_SIZE) }
-            require(result.size + page.items.size <= PAGE_SIZE && page.items.all { seenIds.add(it.id) }) { tr("GitHub 列表分页重复或超过上限，请刷新") }
+            require(page.totalCount <= PAGE_SIZE) { trf("GitHub 列表超过 {0} 个，请到 GitHub 网页查看全部列表", PAGE_SIZE) }
+            require(result.size + page.items.size <= PAGE_SIZE && page.items.all { seenIds.add(it.id) }) { tr("GitHub 列表有重复或超过读取上限，请刷新") }
             result += page.items
             cursor = page.nextCursor
-            if (cursor != null) require(seenCursors.add(cursor)) { tr("GitHub 列表分页游标重复，请刷新") }
-            else require(result.size == page.totalCount) { tr("GitHub 列表读取不完整，请刷新") }
+            if (cursor != null) require(seenCursors.add(cursor)) { tr("GitHub 重复返回了同一页列表，请刷新") }
+            else require(result.size == page.totalCount) { tr("GitHub 列表没有加载完整，请刷新") }
         } while (cursor != null)
         return result
     }
@@ -175,7 +175,7 @@ class UserListsClient internal constructor(
         val query = "query MobileGHListItems(\$id:ID!,\$cursor:String) { viewer { login } node(id:\$id) { ... on UserList { id user { login } items($args) { $PAGE_FIELDS nodes { ... on Repository { $REPO_FIELDS } } } } } }"
         val data = call(account, query, buildJsonObject { put("id", list.id); put("cursor", cursor?.let(::JsonPrimitive) ?: JsonNull) })
         val node = data.requiredObject("node")
-        require(node.requiredString("id") == list.id && node.requiredObject("user").requiredString("login").equals(list.owner, true)) { tr("GitHub 列表已变化，请刷新") }
+        require(node.requiredString("id") == list.id && node.requiredObject("user").requiredString("login").equals(list.owner, true)) { tr("工作区列表已变化，请刷新") }
         val result = page(node.requiredObject("items"), fromEnd = descending) { value ->
             val fullName = value.requiredString("nameWithOwner")
             val owner = value.requiredObject("owner")
@@ -204,16 +204,16 @@ class UserListsClient internal constructor(
     }
 
     suspend fun update(account: StarListAccount, list: GitHubStarList, name: String, description: String, isPrivate: Boolean): GitHubStarList = mutationLock.withLock {
-        require(list.owner.equals(account.login, true)) { tr("只能管理本人 GitHub 列表") }
+        require(list.owner.equals(account.login, true)) { tr("只能管理你自己的 GitHub 列表") }
         val input = JsonObject(metadata(name, description, isPrivate) + ("listId" to JsonPrimitive(list.id)))
         val data = call(account, "mutation MobileGHUpdateList(\$input:UpdateUserListInput!) { updateUserList(input:\$input) { list { $LIST_FIELDS } } }", buildJsonObject { put("input", input) })
-        parseList(data.requiredObject("updateUserList").requiredObject("list"), account.login).also { require(it.id == list.id) { tr("GitHub 返回了其他列表") } }
+        parseList(data.requiredObject("updateUserList").requiredObject("list"), account.login).also { require(it.id == list.id) { tr("GitHub 返回的列表和你选择的不一致，请刷新核对") } }
     }
 
     suspend fun delete(account: StarListAccount, list: GitHubStarList) = mutationLock.withLock {
-        require(list.owner.equals(account.login, true)) { tr("只能管理本人 GitHub 列表") }
+        require(list.owner.equals(account.login, true)) { tr("只能管理你自己的 GitHub 列表") }
         val data = call(account, "mutation MobileGHDeleteList(\$input:DeleteUserListInput!) { deleteUserList(input:\$input) { user { login } } }", buildJsonObject { put("input", buildJsonObject { put("listId", list.id) }) })
-        require(data.requiredObject("deleteUserList").requiredObject("user").requiredString("login").equals(account.login, true)) { tr("GitHub 未确认列表删除，请刷新后查看") }
+        require(data.requiredObject("deleteUserList").requiredObject("user").requiredString("login").equals(account.login, true)) { tr("无法确认列表是否已删除，请刷新查看") }
     }
 
     /**
@@ -248,9 +248,9 @@ class UserListsClient internal constructor(
         val data = call(account, REPOSITORY_LISTS, buildJsonObject { put("owner", owner); put("name", name) })
         val repository = data.requiredObject("repository")
         val lists = repository.requiredObject("lists").requiredArray("nodes")
-            .map { parseList(it as? JsonObject ?: error(tr("GitHub 列表归属节点不完整；分类未更改")), account.login) }
+            .map { parseList(it as? JsonObject ?: error(tr("无法确认仓库已加入哪些列表，未更改任何分类")), account.login) }
         require(lists.map { it.id }.distinct().size == lists.size) { tr("GitHub 列表重复，请刷新") }
-        require(lists.size <= PAGE_SIZE) { trf("GitHub 列表读取超过 {0} 个上限，请刷新", PAGE_SIZE) }
+        require(lists.size <= PAGE_SIZE) { trf("一次最多读取 {0} 个 GitHub 列表，请刷新后再试", PAGE_SIZE) }
         return RepositoryListMemberships(
             repository.requiredString("id"),
             repository.requiredBoolean("viewerHasStarred"),
@@ -316,16 +316,16 @@ class UserListsClient internal constructor(
         val pending = LinkedHashMap<String, Pagination>()
         batch.forEachIndexed { index, list ->
             val node = data.requiredObject("l$index")
-            require(node.requiredString("id") == list.id) { tr("GitHub 列表已变化；未更改任何分类") }
-            require(node.requiredObject("user").requiredString("login").equals(account.login, true)) { tr("GitHub 列表已变化；未更改任何分类") }
+            require(node.requiredString("id") == list.id) { tr("GitHub 列表有变动，未更改任何分类。请刷新后再试") }
+            require(node.requiredObject("user").requiredString("login").equals(account.login, true)) { tr("GitHub 列表有变动，未更改任何分类。请刷新后再试") }
             val itemPage = page(node.requiredObject("items")) { it.requiredString("id") }
-            require(itemPage.items.toSet().size == itemPage.items.size) { tr("GitHub 仓库分页重复；未更改任何分类") }
+            require(itemPage.items.toSet().size == itemPage.items.size) { tr("GitHub 返回了重复的仓库记录，未更改任何分类。请刷新后再试") }
             require(itemPage.totalCount <= MAX_LIST_ITEMS && records.addAndGet(itemPage.items.size) <= MAX_SCAN_ITEMS) { incompleteMessage() }
             val next = itemPage.nextCursor
             when {
                 repositoryId in itemPage.items -> memberships += list.id
                 next != null -> pending[list.id] = Pagination(itemPage.totalCount, next, itemPage.items.size, itemPage.items.toSet())
-                else -> require(itemPage.items.size == itemPage.totalCount) { tr("GitHub 列表仓库读取不完整；未更改任何分类") }
+                else -> require(itemPage.items.size == itemPage.totalCount) { tr("未能加载列表里的所有仓库，未更改任何分类。请刷新后再试") }
             }
         }
         return BatchScan(memberships, pending)
@@ -346,20 +346,20 @@ class UserListsClient internal constructor(
         val cursors = HashSet<String>()
         while (true) {
             require(pages.incrementAndGet() <= MAX_SCAN_PAGES) { incompleteMessage() }
-            require(cursors.add(after)) { tr("GitHub 仓库分页重复；未更改任何分类") }
+            require(cursors.add(after)) { tr("GitHub 返回了重复的仓库记录，未更改任何分类。请刷新后再试") }
             val data = call(account, LIST_CONTAINS_REPOSITORY, buildJsonObject { put("id", list.id); putCursor(after) })
             val node = data.requiredObject("node")
-            require(node.requiredString("id") == list.id) { tr("GitHub 列表已变化；未更改任何分类") }
-            require(node.requiredObject("user").requiredString("login").equals(account.login, true)) { tr("GitHub 列表已变化；未更改任何分类") }
+            require(node.requiredString("id") == list.id) { tr("GitHub 列表有变动，未更改任何分类。请刷新后再试") }
+            require(node.requiredObject("user").requiredString("login").equals(account.login, true)) { tr("GitHub 列表有变动，未更改任何分类。请刷新后再试") }
             val itemPage = page(node.requiredObject("items")) { it.requiredString("id") }
-            require(itemPage.totalCount == start.total) { tr("GitHub 列表已变化；未更改任何分类，请刷新") }
+            require(itemPage.totalCount == start.total) { tr("GitHub 列表有变动，未更改任何分类。请刷新后再试") }
             require(itemPage.totalCount <= MAX_LIST_ITEMS && records.addAndGet(itemPage.items.size) <= MAX_SCAN_ITEMS) { incompleteMessage() }
-            itemPage.items.forEach { itemId -> require(seen.add(itemId)) { tr("GitHub 仓库分页重复；未更改任何分类") } }
+            itemPage.items.forEach { itemId -> require(seen.add(itemId)) { tr("GitHub 返回了重复的仓库记录，未更改任何分类。请刷新后再试") } }
             if (repositoryId in itemPage.items) return true
             read += itemPage.items.size
             after = itemPage.nextCursor ?: break
         }
-        require(start.read + read == start.total) { tr("GitHub 列表仓库读取不完整；未更改任何分类") }
+        require(start.read + read == start.total) { tr("未能加载列表里的所有仓库，未更改任何分类。请刷新后再试") }
         return false
     }
 
@@ -413,7 +413,7 @@ class UserListsClient internal constructor(
         account: StarListAccount, owner: String, name: String, desired: Set<String>, allowUnstarred: Boolean = false,
     ) = mutationLock.withLock {
         require(LOGIN.matches(owner) && NAME.matches(name) && name !in setOf(".", "..")) { tr("无效的仓库信息") }
-        require(desired.size <= MAX_LISTS) { trf("GitHub 列表超过 {0} 个，请在网页中管理", MAX_LISTS) }
+        require(desired.size <= MAX_LISTS) { trf("选择的列表超过 {0} 个，请到 GitHub 网页管理", MAX_LISTS) }
         val probe = call(account, REPOSITORY_PROBE, buildJsonObject { put("owner", owner); put("name", name) })
         val node = probe.requiredObject("repository")
         val repositoryId = node.requiredString("id")
@@ -432,15 +432,15 @@ class UserListsClient internal constructor(
         val owner = payload.requiredObject("user").requiredString("login")
         require(owner.equals(account.login, true)) { tr("GitHub 返回了其他账号的列表") }
         val item = payload.requiredObject("item").requiredString("id")
-        require(item == repositoryId) { tr("GitHub 未确认分类更新，请刷新后查看") }
+        require(item == repositoryId) { tr("无法确认分类是否已更新，请刷新查看") }
         val returned = payload.requiredArray("lists")
-            .map { (it as? JsonObject)?.requiredString("id") ?: error(tr("GitHub 分类确认节点不完整，请刷新后查看")) }
+            .map { (it as? JsonObject)?.requiredString("id") ?: error(tr("GitHub 返回的分类不完整，请刷新查看保存结果")) }
             .toSet()
-        require(returned == expected) { tr("GitHub 分类结果与选择不一致，请刷新后查看") }
+        require(returned == expected) { tr("GitHub 上的分类与你选择的不一致，请刷新核对") }
     }
 
     internal fun replacementMemberships(available: Set<String>, current: Set<String>, added: Set<String>, removed: Set<String>): Set<String> {
-        require(added.all { it in available } && current.all { it in available }) { tr("列表已被删除或读取不完整，请重新选择") }
+        require(added.all { it in available } && current.all { it in available }) { tr("列表已删除或未完全加载，请重新选择") }
         return (current + added) - removed
     }
 
@@ -469,12 +469,12 @@ class UserListsClient internal constructor(
         val info = connection.requiredObject("pageInfo")
         val more = info.requiredBoolean(if (fromEnd) "hasPreviousPage" else "hasNextPage")
         val raw = info.stringOrEmpty(if (fromEnd) "startCursor" else "endCursor").takeIf { it.isNotBlank() }
-        require(!more || raw != null) { tr("GitHub 分页结果不完整，请刷新") }
+        require(!more || raw != null) { tr("无法继续加载下一页，请刷新") }
         val nodes = connection.requiredArray("nodes")
-        require(nodes.size <= PAGE_SIZE) { tr("GitHub 分页超过读取上限") }
-        return UserListPage(nodes.map { parse(it as? JsonObject ?: error(tr("GitHub 列表节点不可读取；分类未更改"))) }, connection.requiredInt("totalCount"), raw.takeIf { more })
+        require(nodes.size <= PAGE_SIZE) { tr("这一页的内容超过读取上限，无法全部加载") }
+        return UserListPage(nodes.map { parse(it as? JsonObject ?: error(tr("无法读取 GitHub 列表，未更改任何分类。请刷新后再试"))) }, connection.requiredInt("totalCount"), raw.takeIf { more })
     }
-    private fun incompleteMessage() = trf("分类读取超过上限（{0} 个列表、{1} 条记录、{2} 页）；为保留其他分类，未更改任何列表。请在 GitHub 网页中管理。", PAGE_SIZE, MAX_SCAN_ITEMS, MAX_SCAN_PAGES)
+    private fun incompleteMessage() = trf("读取分类时超过上限（{0} 个列表、{1} 条记录、{2} 页）。为保留已有分类，没有更改任何列表。请到 GitHub 网页管理。", PAGE_SIZE, MAX_SCAN_ITEMS, MAX_SCAN_PAGES)
 }
 
 /** Strict GraphQL transport rejects partial errors and pins the account token for each request. */
@@ -498,7 +498,7 @@ object UserLists {
             check((!requireSessionTokenMatch || Session.token == token) && account.matches(StarListAccount.current())) { tr("账号已切换或退出") }
             return http.routed().newCall(request).await().use { response ->
                 val source = response.body.source()
-                require(!source.request(MAX_RESPONSE_BYTES + 1)) { tr("GitHub 列表响应超过读取上限") }
+                require(!source.request(MAX_RESPONSE_BYTES + 1)) { tr("GitHub 列表数据过多，无法全部加载") }
                 Resp(response.code, source.readUtf8(), response.headers)
             }
         }
@@ -511,7 +511,7 @@ object UserLists {
                 response = send()
             }
             val raw = Api.ensureOk(response).body
-            strictGraphqlData(json.parseToJsonElement(raw) as? JsonObject ?: error(tr("GitHub 列表响应无法解析")))
+            strictGraphqlData(json.parseToJsonElement(raw) as? JsonObject ?: error(tr("无法读取 GitHub 列表，请刷新后再试")))
         }
         check(account.matches(StarListAccount.current())) { tr("账号已切换或退出") }
         return data
@@ -540,7 +540,7 @@ object UserLists {
         val errors = root["errors"] as? JsonArray
         if (!errors.isNullOrEmpty()) {
             val message = (errors.firstOrNull() as? JsonObject)?.stringOrEmpty("message")?.take(240)
-            throw ApiException(400, DeviceAuth.insufficientScopes(message) ?: message?.takeIf { it.isNotBlank() } ?: tr("GitHub 列表请求未完成，请刷新后确认状态"))
+            throw ApiException(400, DeviceAuth.insufficientScopes(message) ?: message?.takeIf { it.isNotBlank() } ?: tr("未能完成 GitHub 列表操作，请刷新查看结果"))
         }
         return root.requiredObject("data")
     }
@@ -585,15 +585,15 @@ object UserLists {
             throw cancelled
         } catch (failure: Exception) {
             val reason = failure.networkHint() ?: failure.message ?: tr("请求失败")
-            throw IllegalStateException(trf("已完成 {0} 个仓库；{1}。请刷新后查看，重试会保留已有分类。", completed, reason), failure)
+            throw IllegalStateException(trf("已处理 {0} 个仓库。请刷新查看结果，已有分类会在重试时保留。{1}", completed, reason), failure)
         }
     }
 }
 
 private fun kotlinx.serialization.json.JsonObjectBuilder.putCursor(cursor: String?) { put("after", cursor?.let(::JsonPrimitive) ?: JsonNull) }
-private fun JsonObject.requiredObject(name: String) = this[name] as? JsonObject ?: error(trf("GitHub 列表字段 {0} 不完整，请刷新", name))
-private fun JsonObject.requiredArray(name: String) = this[name] as? JsonArray ?: error(trf("GitHub 列表字段 {0} 不完整，请刷新", name))
-private fun JsonObject.requiredString(name: String) = (this[name] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: error(trf("GitHub 列表字段 {0} 不完整，请刷新", name))
+private fun JsonObject.requiredObject(name: String) = this[name] as? JsonObject ?: error(trf("GitHub 列表信息不完整（{0}），请刷新", name))
+private fun JsonObject.requiredArray(name: String) = this[name] as? JsonArray ?: error(trf("GitHub 列表信息不完整（{0}），请刷新", name))
+private fun JsonObject.requiredString(name: String) = (this[name] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: error(trf("GitHub 列表信息不完整（{0}），请刷新", name))
 private fun JsonObject.stringOrEmpty(name: String) = (this[name] as? JsonPrimitive)?.contentOrNull.orEmpty()
-private fun JsonObject.requiredBoolean(name: String) = (this[name] as? JsonPrimitive)?.booleanOrNull ?: error(trf("GitHub 列表字段 {0} 不完整，请刷新", name))
-private fun JsonObject.requiredInt(name: String) = (this[name] as? JsonPrimitive)?.intOrNull?.takeIf { it >= 0 } ?: error(trf("GitHub 列表字段 {0} 不完整，请刷新", name))
+private fun JsonObject.requiredBoolean(name: String) = (this[name] as? JsonPrimitive)?.booleanOrNull ?: error(trf("GitHub 列表信息不完整（{0}），请刷新", name))
+private fun JsonObject.requiredInt(name: String) = (this[name] as? JsonPrimitive)?.intOrNull?.takeIf { it >= 0 } ?: error(trf("GitHub 列表信息不完整（{0}），请刷新", name))

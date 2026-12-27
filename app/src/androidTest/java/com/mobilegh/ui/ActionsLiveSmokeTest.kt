@@ -75,17 +75,17 @@ class ActionsLiveSmokeTest {
                     MobileGhTheme { ActionsSettingsScreen(owner, name) }
                 }
             }
-            listOf("编辑 Actions", "编辑保留", "编辑访问", "编辑私有 Fork", "编辑 Workflow").forEach { label ->
+            listOf("修改 Actions 权限", "修改保留时间", "修改工作流访问权限", "修改私有仓库的 Fork 工作流设置", "修改工作流权限").forEach { label ->
                 await(label)
                 compose.onNodeWithText(label).performScrollTo().performClick()
                 compose.onNodeWithText("保存").performClick()
                 awaitDialogClosed()
             }
-            compose.onNodeWithText("Fork PR 审批").assertDoesNotExist()
+            compose.onNodeWithText("来自 Fork 的 PR 审批").assertDoesNotExist()
             val originalPermissions = runBlocking { GitHub.actionPermissions(owner, name, force = true) }
             assertTrue(originalPermissions.enabled && originalPermissions.allowedActions == "all")
             try {
-                compose.onNodeWithText("编辑 Actions").performScrollTo().performClick()
+                compose.onNodeWithText("修改 Actions 权限").performScrollTo().performClick()
                 compose.onNode(hasText("all") and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
                 compose.onNodeWithText("selected").performClick()
                 compose.onNodeWithText("保存").performClick()
@@ -93,7 +93,7 @@ class ActionsLiveSmokeTest {
                 assertEquals("selected", runBlocking { GitHub.actionPermissions(owner, name, force = true) }.allowedActions)
                 await("编辑允许范围")
                 compose.onNodeWithText("编辑允许范围").performScrollTo().performClick()
-                compose.onNodeWithText("Actions 模式（每行一个）").assertDoesNotExist()
+                compose.onNodeWithText("Actions 匹配规则（每行一条）").assertDoesNotExist()
                 compose.onNodeWithText("保存").performClick()
                 awaitDialogClosed()
             } finally {
@@ -104,41 +104,41 @@ class ActionsLiveSmokeTest {
             }
 
             switch("通用权限", "Secrets")
-            await("仓库 Secrets")
-            compose.onNodeWithText("组织 Secrets").assertDoesNotExist()
-            compose.onNodeWithText("新建 Secret").performClick()
-            compose.onNodeWithText("Secret 名称").performTextReplacement(fixtureName)
-            compose.onNodeWithText("Secret 值").performTextReplacement("mobilegh-smoke-placeholder")
+            await("仓库机密")
+            compose.onNodeWithText("组织机密").assertDoesNotExist()
+            compose.onNodeWithText("新建机密").performClick()
+            compose.onNodeWithText("机密名称").performTextReplacement(fixtureName)
+            compose.onNodeWithText("机密值").performTextReplacement("mobilegh-smoke-placeholder")
             compose.onNodeWithText("保存").performClick()
             awaitDialogClosed()
             await(fixtureName)
-            compose.onNodeWithContentDescription("覆盖 Secret $fixtureName").performScrollTo().performClick()
-            compose.onNodeWithText("Secret 值").performTextReplacement("mobilegh-smoke-placeholder-updated")
+            compose.onNodeWithContentDescription("覆盖机密 $fixtureName").performScrollTo().performClick()
+            compose.onNodeWithText("机密值").performTextReplacement("mobilegh-smoke-placeholder-updated")
             compose.onNodeWithText("保存").performClick()
             awaitDialogClosed()
-            compose.onNodeWithContentDescription("删除 Secret $fixtureName").performScrollTo().performClick()
+            compose.onNodeWithContentDescription("删除机密 $fixtureName").performScrollTo().performClick()
             compose.onNodeWithText("删除").performClick()
             awaitGone(fixtureName)
 
             switch("Secrets", "Variables")
-            compose.onNodeWithText("新建 Variable").performClick()
-            compose.onNodeWithText("Variable 名称").performTextReplacement(fixtureName)
-            compose.onNodeWithText("Variable 值").performTextReplacement("mobilegh-create")
+            compose.onNodeWithText("新建变量").performClick()
+            compose.onNodeWithText("变量名称").performTextReplacement(fixtureName)
+            compose.onNodeWithText("变量值").performTextReplacement("mobilegh-create")
             compose.onNodeWithText("保存").performClick()
             awaitDialogClosed()
             await(fixtureName)
-            compose.onNodeWithContentDescription("编辑 Variable $fixtureName").performScrollTo().performClick()
-            compose.onNodeWithText("Variable 值").performTextReplacement("mobilegh-update")
+            compose.onNodeWithContentDescription("编辑变量 $fixtureName").performScrollTo().performClick()
+            compose.onNodeWithText("变量值").performTextReplacement("mobilegh-update")
             compose.onNodeWithText("保存").performClick()
             awaitDialogClosed()
             await("mobilegh-update")
             assertEquals("mobilegh-update", runBlocking { GitHub.actionVariables(owner, name, force = true) }.first { it.name == fixtureName }.value)
-            compose.onNodeWithContentDescription("删除 Variable $fixtureName").performScrollTo().performClick()
+            compose.onNodeWithContentDescription("删除变量 $fixtureName").performScrollTo().performClick()
             compose.onNodeWithText("删除").performClick()
             awaitGone(fixtureName)
 
             switch("Variables", "Runners")
-            await("暂无 Runners")
+            await("未找到 Runner")
             compose.onNodeWithText("下载 Runner").performScrollTo().performClick()
             compose.waitUntil(25_000) {
                 compose.onAllNodes(hasText("SHA-256:", substring = true) and hasAnyAncestor(isDialog()))
@@ -153,17 +153,17 @@ class ActionsLiveSmokeTest {
             awaitDialogClosed()
 
             switch("Runners", "Caches")
-            await("暂无 Caches")
-            await("活跃缓存：", substring = true)
+            await("暂无缓存")
+            await("个活跃缓存，共", substring = true)
             val cacheLimitStatus = runBlocking {
                 runCatching { GitHub.actionCacheRetentionLimit(owner, name, force = true) }.exceptionOrNull()
             }
             if (cacheLimitStatus is ApiException && cacheLimitStatus.code == 402) {
-                await("配置有效的付款方式", substring = true)
-                compose.onNodeWithText("配置有效的付款方式", substring = true).performScrollTo().assertIsDisplayed()
+                await("添加有效的付款方式", substring = true)
+                compose.onNodeWithText("添加有效的付款方式", substring = true).performScrollTo().assertIsDisplayed()
             } else {
                 check(cacheLimitStatus == null) { "Unexpected cache retention API status" }
-                await("缓存保留")
+                await("缓存最长保留时间")
             }
             switch("Caches", "通用权限")
             compose.onNodeWithText("Actions 设置").assertIsDisplayed()

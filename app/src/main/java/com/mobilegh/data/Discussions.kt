@@ -206,7 +206,7 @@ open class DiscussionsClient(
             put("body", body)
         }
         val node = graphql(CREATE_MUTATION, mapOf("input" to input)).obj("createDiscussion")?.obj("discussion")
-            ?: throw ApiException(400, tr("GitHub 未确认讨论发表成功；请刷新检查后再提交"))
+            ?: throw ApiException(400, tr("还不能确认讨论是否已发布。请先刷新查看，以免重复发布"))
         return parseDiscussion(node)
     }
 
@@ -227,7 +227,7 @@ open class DiscussionsClient(
             if (replyToId != null) put("replyToId", replyToId)
         }
         val node = graphql(REPLY_MUTATION, mapOf("input" to input)).obj("addDiscussionComment")?.obj("comment")
-            ?: throw ApiException(400, tr("GitHub 未确认回复发表成功；请刷新检查后再提交"))
+            ?: throw ApiException(400, tr("还不能确认回复是否已发出。请先刷新查看，以免重复发送"))
         return parseComment(node)
     }
 
@@ -236,7 +236,7 @@ open class DiscussionsClient(
         require(subjectId.isNotBlank())
         val field = if (on) "addUpvote" else "removeUpvote"
         val subject = graphql(if (on) ADD_UPVOTE_MUTATION else REMOVE_UPVOTE_MUTATION, mapOf("input" to idInput("subjectId", subjectId)))
-            .obj(field)?.obj("subject") ?: throw ApiException(400, tr("GitHub 未确认点赞结果，请刷新后查看"))
+            .obj(field)?.obj("subject") ?: throw ApiException(400, tr("无法确认点赞状态，请刷新查看"))
         return subject.requiredInt("upvoteCount") to subject.requiredBoolean("viewerHasUpvoted")
     }
 
@@ -245,7 +245,7 @@ open class DiscussionsClient(
         require(commentId.isNotBlank())
         val field = if (on) "markDiscussionCommentAsAnswer" else "unmarkDiscussionCommentAsAnswer"
         val discussion = graphql(if (on) MARK_ANSWER_MUTATION else UNMARK_ANSWER_MUTATION, mapOf("input" to idInput("id", commentId)))
-            .obj(field)?.obj("discussion") ?: throw ApiException(400, tr("GitHub 未确认采纳结果，请刷新后查看"))
+            .obj(field)?.obj("discussion") ?: throw ApiException(400, tr("无法确认回答是否已采纳，请刷新查看"))
         return discussion.bool("isAnswered") ?: on
     }
 
@@ -258,7 +258,7 @@ open class DiscussionsClient(
             put("body", body)
         }
         graphql(UPDATE_MUTATION, mapOf("input" to input)).obj("updateDiscussion")?.obj("discussion")
-            ?: throw ApiException(400, tr("GitHub 未确认保存成功，请刷新后查看"))
+            ?: throw ApiException(400, tr("无法确认改动是否已保存，请刷新查看"))
     }
 
     enum class CloseReason { RESOLVED, DUPLICATE, OUTDATED }
@@ -275,13 +275,13 @@ open class DiscussionsClient(
         val query = "mutation ChangeDiscussionState(\$input: $type!) { $field(input: \$input) { discussion { id closed } } }"
         val result = graphql(query, mapOf("input" to input)).obj(field)?.obj("discussion")
         if (result == null || result.str("id") != discussionId || result.bool("closed") != closing) {
-            throw ApiException(400, tr("GitHub 未确认讨论状态，请刷新后查看"))
+            throw ApiException(400, tr("无法确认讨论是否已关闭，请刷新查看"))
         }
     }
 
     suspend fun delete(discussionId: String) {
         graphql(DELETE_MUTATION, mapOf("input" to idInput("id", discussionId))).obj("deleteDiscussion")
-            ?: throw ApiException(400, tr("GitHub 未确认删除成功，请刷新后查看"))
+            ?: throw ApiException(400, tr("无法确认是否已删除，请刷新查看"))
     }
 
     suspend fun updateComment(commentId: String, body: String) {
@@ -291,12 +291,12 @@ open class DiscussionsClient(
             put("body", body)
         }
         graphql(UPDATE_COMMENT_MUTATION, mapOf("input" to input)).obj("updateDiscussionComment")?.obj("comment")
-            ?: throw ApiException(400, tr("GitHub 未确认保存成功，请刷新后查看"))
+            ?: throw ApiException(400, tr("无法确认改动是否已保存，请刷新查看"))
     }
 
     suspend fun deleteComment(commentId: String) {
         graphql(DELETE_COMMENT_MUTATION, mapOf("input" to idInput("id", commentId))).obj("deleteDiscussionComment")
-            ?: throw ApiException(400, tr("GitHub 未确认删除成功，请刷新后查看"))
+            ?: throw ApiException(400, tr("无法确认是否已删除，请刷新查看"))
     }
 
     private fun idInput(key: String, id: String) = buildJsonObject { put(key, id) }
@@ -361,7 +361,7 @@ open class DiscussionsClient(
         val info = node.requiredObject("pageInfo")
         val next = info.str("endCursor")
         val hasNext = info.requiredBoolean("hasNextPage")
-        if (hasNext && (next.isNullOrBlank() || next == after)) throw ApiException(502, tr("GitHub 返回的分页游标无效，请刷新重试"))
+        if (hasNext && (next.isNullOrBlank() || next == after)) throw ApiException(502, tr("无法加载下一页，请刷新后再试"))
         val items = nodes.mapNotNull {
             when (it) {
                 JsonNull -> null

@@ -25,7 +25,7 @@ object OrganizationAccess {
                 for (page in 1..20) {
                     val r = Api.call("GET", "$path${if ('?' in path) '&' else '?'}per_page=100&page=$page", force = force)
                     r.headers["x-oauth-scopes"]?.let { scopes = it }
-                    if (r.headers["x-github-sso"] != null) warnings += trf("{0}：GitHub 提示需要检查 SSO 授权", label)
+                    if (r.headers["x-github-sso"] != null) warnings += trf("{0}：请检查 GitHub 的 SSO 授权", label)
                     Api.ensureOk(r)
                     val list = decode(r.body)
                     succeeded++
@@ -54,7 +54,7 @@ object OrganizationAccess {
         if (succeeded == 0) throw ApiException(-1, warnings.joinToString("\n"))
         val scopeSet = scopes?.split(',')?.map { it.trim() }?.toSet()
         if (scopeSet != null && scopeSet.none { it in setOf("read:org", "write:org", "admin:org", "repo") }) {
-            warnings += tr("当前授权未包含 read:org；组织成员身份可能不完整")
+            warnings += tr("缺少 read:org 权限，可能无法列出你加入的所有组织")
         }
         return OrganizationDirectory(orgs.values.sortedBy { it.login.lowercase(Locale.ROOT) }, warnings.distinct(), scopes)
     }
@@ -70,15 +70,15 @@ object OrganizationAccess {
                 val url = sso?.substringAfter("url=", "")?.substringBefore(';')?.trim()
                     ?.takeIf { it.startsWith("https://github.com/") }
                 val message = when {
-                    sso?.startsWith("required") == true -> tr("需要为当前授权完成组织 SSO")
-                    r.code == 403 -> tr("GitHub 拒绝访问，请检查应用批准、Token 策略、权限或 API 配额")
-                    r.code == 404 -> tr("当前授权无法确认此组织或成员身份（不存在、非成员或不可见）")
+                    sso?.startsWith("required") == true -> tr("请先通过组织的 SSO 验证，为当前账号授权")
+                    r.code == 403 -> tr("GitHub 拒绝了访问。请检查组织是否已批准此应用，以及 Token 策略、权限和 API 配额")
+                    r.code == 404 -> tr("无法确认成员身份。组织可能不存在，你可能还没加入，或当前账号无权查看")
                     r.code in 200..299 -> if (label == tr("成员身份")) {
                         val member = Api.json.decodeFromString(OrgMembership.serializer(), r.body)
                         "${if (member.state == "active") tr("已加入") else trf("状态：{0}", member.state)}  ${member.role}"
                     } else {
                         val count = Api.json.decodeFromString(ListSerializer(Repo.serializer()), r.body).size
-                        if (count > 0) tr("可读取仓库；这不代表拥有组织内所有仓库权限") else tr("接口成功，但没有返回仓库；访问范围可能受限")
+                        if (count > 0) tr("能查看仓库，但不一定能访问组织内的全部仓库") else tr("没有查到仓库，可能是访问权限有限")
                     }
                     else -> trf("请求失败（{0}）", r.code)
                 }

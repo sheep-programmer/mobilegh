@@ -58,6 +58,7 @@ object LinkMenu {
 fun LinkMenuHost() {
     val url = LinkMenu.url ?: return
     val label = LinkMenu.text
+    val translate = LocalTranslateSelection.current
     val ctx = LocalContext.current
     val nav = LocalNav.current
     val g = Gh.c
@@ -99,6 +100,14 @@ fun LinkMenuHost() {
                     MenuRow(R.drawable.oc_copy, tr("复制链接文字")) {
                         LinkMenu.close()
                         ctx.copy(label, tr("已复制链接文字"))
+                    }
+                    if (translate != null && !label.startsWith("https://", ignoreCase = true) &&
+                        !label.startsWith("http://", ignoreCase = true)
+                    ) {
+                        MenuRow(R.drawable.oc_translate, tr("翻译链接文字")) {
+                            LinkMenu.close()
+                            translate(label)
+                        }
                     }
                 }
                 MenuRow(R.drawable.oc_share_android, tr("分享")) {
@@ -148,7 +157,7 @@ fun ExternalLinkDialogHost() {
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
-                tr("即将离开应用并在系统浏览器中打开以下链接："),
+                tr("要在浏览器里打开这个链接吗？"),
                 fontSize = 13.sp,
                 color = g.fgMuted,
             )

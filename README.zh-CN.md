@@ -2,19 +2,24 @@
 
 MobileGH 是用 Kotlin 和 Jetpack Compose 开发的 Android GitHub 客户端。在手机或平板上发现项目、沿提交树图追踪改动、审查 Pull Request，还能接着看这次改动的构建结果。
 
-[English](README.md) · [下载 v0.45.0](https://github.com/sheep-programmer/mobilegh/releases/tag/v0.45.0) · [更新说明](docs/RELEASE_v0.45.0.md) · [反馈问题](https://github.com/sheep-programmer/mobilegh/issues)
+[English](README.md) · [下载 v0.46.0](https://github.com/sheep-programmer/mobilegh/releases/tag/v0.46.0) · [更新说明](docs/RELEASE_v0.46.0.md) · [反馈问题](https://github.com/sheep-programmer/mobilegh/issues)
 
-## v0.45.0 新变化
+## v0.46.0 新变化
 
-- **探索**在常见手机尺寸上默认显示双列图文瀑布流。点顶栏图标即可切换列表，切回时保留阅读位置。已有缓存的 README 预览会先显示，再在后台检查更新。
-- **贡献者**页面打开大型仓库时先显示近期作者，累计排名在后台加载。可以按日期筛选，也能点按周趋势图查看某一周的提交量。
-- **下载记录**显示传输速度和预计剩余时间，能单独筛出失败任务。点下载通知可回到对应任务。
+- **翻译**有了全局开关。只想看一句话的意思，长按选中文字，再点「翻译」，就能在当前页面对照原文和译文。
+- **Star 列表**选好后会在后台保存，可以马上返回继续浏览。快速滚动探索页时，略过的仓库不再逐个加载 README 预览。
+- **Issue** 里的代码块会按语言高亮，并使用等宽字体。任务框的下边缘也能完整显示。[浅色示例](docs/screenshots/zh/issue-markdown.png) · [深色大字示例](docs/screenshots/zh/issue-markdown-large-dark.png)
 
 ## 界面预览
 
-以下截图来自运行 MobileGH v0.45.0 的 Android 14 模拟器，使用示例账号和本地数据。点击截图可查看原图。
+截图来自 Android 14 模拟器，使用示例账号和本地数据。第一行展示 v0.46.0 的翻译功能，其余截图来自 v0.45.0。点击截图可查看原图。
 
 <table>
+  <tr>
+    <td align="center" valign="top"><a href="docs/screenshots/zh/translation-switch.png"><img src="docs/screenshots/zh/translation-switch.png" alt="全局开关、译文模式和目标语言" width="240"></a><br>全局翻译</td>
+    <td align="center" valign="top"><a href="docs/screenshots/zh/selection-menu.png"><img src="docs/screenshots/zh/selection-menu.png" alt="长按 README 选中文字，点翻译" width="240"></a><br>划词菜单</td>
+    <td align="center" valign="top"><a href="docs/screenshots/zh/selection-translation.png"><img src="docs/screenshots/zh/selection-translation.png" alt="在原页面对照选中的文字和译文" width="240"></a><br>翻译对照</td>
+  </tr>
   <tr>
     <td align="center" valign="top"><a href="docs/screenshots/zh/01-home.png"><img src="docs/screenshots/zh/01-home.png" alt="收藏仓库、主页置顶和工作快捷入口" width="240"></a><br>首页</td>
     <td align="center" valign="top"><a href="docs/screenshots/zh/28-explore.png"><img src="docs/screenshots/zh/28-explore.png" alt="双列仓库卡片、语言、话题和稍后阅读入口" width="240"></a><br>图文探索</td>
@@ -62,12 +67,12 @@ MobileGH 是用 Kotlin 和 Jetpack Compose 开发的 Android GitHub 客户端。
 
 | 设备 | 下载 |
 | --- | --- |
-| 64 位 ARM 手机和平板 | [`app-arm64-v8a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.45.0/app-arm64-v8a-release.apk) |
-| 32 位 ARM 设备 | [`app-armeabi-v7a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.45.0/app-armeabi-v7a-release.apk) |
-| x86-64 设备和模拟器 | [`app-x86_64-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.45.0/app-x86_64-release.apk) |
-| 通用版 | [`app-universal-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.45.0/app-universal-release.apk) |
+| 64 位 ARM 手机和平板 | [`app-arm64-v8a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.0/app-arm64-v8a-release.apk) |
+| 32 位 ARM 设备 | [`app-armeabi-v7a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.0/app-armeabi-v7a-release.apk) |
+| x86-64 设备和模拟器 | [`app-x86_64-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.0/app-x86_64-release.apk) |
+| 通用版 | [`app-universal-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.0/app-universal-release.apk) |
 
-下载后可用 [`SHA256SUMS.txt`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.45.0/SHA256SUMS.txt) 核对安装包的 SHA-256。支持 GitHub 授权和个人访问令牌（PAT）登录。可用操作取决于账号权限、令牌授权范围和组织策略。[认证与权限说明](docs/AUTH_CAPABILITIES.md)
+下载后可用 [`SHA256SUMS.txt`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.46.0/SHA256SUMS.txt) 核对安装包的 SHA-256。支持 GitHub 授权和个人访问令牌（PAT）登录。可用操作取决于账号权限、令牌授权范围和组织策略。[认证与权限说明](docs/AUTH_CAPABILITIES.md)
 
 ## 主要功能
 
@@ -91,9 +96,11 @@ MobileGH 是用 Kotlin 和 Jetpack Compose 开发的 Android GitHub 客户端。
 
 ### 翻译
 
-在仓库内点顶栏翻译图标，可切换双语对照或仅译文模式。只有屏幕上实际出现译文时图标才会高亮。代码和已是目标语言的段落保留原样。
+点顶栏的翻译图标或悬浮球，打开「全局翻译」，再选双语对照或仅译文。图标亮起表示开关已打开，切换页面后仍然生效。长按图标可以直接开关。代码和已是目标语言的段落会保留原文。
 
-翻译默认关闭。可在「设置 → 翻译」中选择目标语言、翻译服务或开启悬浮球。在线翻译会把待翻译文本发送给所选服务，无需另装插件。
+只想翻译几个词时，长按选中文字，点「翻译」。这次操作不会改变全局开关。长按链接还可以单独翻译它显示的文字。
+
+全局翻译默认关闭。可在「设置 → 翻译」中选择目标语言、翻译服务，也可以关闭划词翻译。在线翻译会把待翻译的文本发送给所选服务，无需另装插件。
 
 ### 下载与更新
 

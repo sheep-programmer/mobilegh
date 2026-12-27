@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
@@ -44,7 +45,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -86,10 +86,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -99,7 +97,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -111,10 +108,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import com.mobilegh.R
-import com.mobilegh.data.TranslationDisplayMode
 import com.mobilegh.nav.LocalNav
-import com.mobilegh.nav.Screen
-import com.mobilegh.nav.isRepoScope
 import com.mobilegh.nav.Loader
 import com.mobilegh.nav.Pager
 import com.mobilegh.ui.theme.Gh
@@ -261,7 +255,6 @@ fun Page(
     val registry = LocalPageTranslationRegistry.current
     val currentEntry = com.mobilegh.nav.LocalEntry.current
     val entryId = if (registry != null && showTranslateButton) currentEntry.id else null
-    val isRepoPage = currentEntry.screen.isRepoScope()
     // 页面内的主列表登记到这里（见 RegisterScrollTop），右下角的「回到顶部」按钮据此显示和回滚
     val scrollTop = remember { ScrollTopTarget() }
     val translation = remember(currentEntry.id) { PageTranslation() }
@@ -305,7 +298,7 @@ fun Page(
                         },
                         actions = {
                             if (showTranslateButton && com.mobilegh.data.TranslationEngine.topBarButtonEnabled) {
-                                PageTranslationButton(translation, settingsMode = !isRepoPage)
+                                PageTranslationButton(translation)
                             }
                             actions()
                         },
@@ -327,428 +320,6 @@ fun Page(
             contentWindowInsets = contentWindowInsets ?: androidx.compose.material3.ScaffoldDefaults.contentWindowInsets,
             content = content,
         )
-    }
-}
-
-/** 仓库内轻触打开翻译菜单，仓库外进入设置。长按切换全局翻译。 */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-internal fun PageTranslationButton(
-    translation: PageTranslation,
-    settingsMode: Boolean = false,
-) {
-    val g = Gh.c
-    val nav = LocalNav.current
-    val haptic = LocalHapticFeedback.current
-    val quickTranslate = LocalQuickTranslate.current
-    var menuOpen by remember { mutableStateOf(false) }
-    var showTargetPicker by remember { mutableStateOf(false) }
-    fun openTranslationSettings() {
-        if (nav.top.screen !is Screen.TranslationSettings) {
-            nav.push(Screen.TranslationSettings)
-        }
-    }
-    val displayedMode = translation.displayedMode
-    val showingTranslation = displayedMode != TranslationDisplayMode.Off
-    val desc = when (displayedMode) {
-        TranslationDisplayMode.Off -> if (settingsMode) tr("翻译设置") else tr("双语翻译")
-        TranslationDisplayMode.Bilingual -> if (settingsMode) tr("双语对照中 · 翻译设置") else tr("双语对照中")
-        TranslationDisplayMode.Translated -> if (settingsMode) tr("仅译文中 · 翻译设置") else tr("仅译文中")
-    }
-    Box {
-        Box(
-            Modifier
-                .minimumInteractiveComponentSize()
-                .size(40.dp)
-                .clip(CircleShape)
-                .testTag("translation-topbar-button")
-                .semantics { selected = showingTranslation }
-                .combinedClickable(
-                    role = Role.Button,
-                    onClickLabel = desc,
-                    onClick = {
-                        if (settingsMode) {
-                            openTranslationSettings()
-                        } else {
-                            translation.activateIfOff()
-                            menuOpen = true
-                        }
-                    },
-                    onLongClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        translation.toggleQuick()
-                    },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Oc(R.drawable.oc_translate, if (showingTranslation) g.accent else g.fg, 20.dp, contentDescription = desc)
-        }
-        if (menuOpen) {
-            TranslationPopoverMenu(
-                translation = translation,
-                onDismiss = { menuOpen = false },
-                onPickLanguage = {
-                    menuOpen = false
-                    showTargetPicker = true
-                },
-                onQuickTranslate = quickTranslate?.let { open ->
-                    {
-                        menuOpen = false
-                        open("")
-                    }
-                },
-                onOpenSettings = {
-                    menuOpen = false
-                    openTranslationSettings()
-                },
-            )
-        }
-    }
-    if (showTargetPicker) {
-        val options = com.mobilegh.data.TranslationEngine.targetLanguageOptions
-        val selectedCode = translation.selectedTargetCode
-        GhDialog(tr("选择目标语言"), onDismiss = { showTargetPicker = false }) {
-            Column(Modifier.verticalScrollWithBar()) {
-                options.forEach { opt ->
-                    RadioRow(
-                        selected = selectedCode == opt.code,
-                        title = com.mobilegh.data.TranslationEngine.languageLabel(opt.code),
-                        desc = opt.nativeName.takeUnless { opt.code == "auto" || it == com.mobilegh.data.TranslationEngine.languageLabel(opt.code) },
-                    ) {
-                        translation.selectTarget(opt.code, activateIfOff = true)
-                        showTargetPicker = false
-                    }
-                }
-            }
-        }
-    }
-}
-
-private val topBarQuickLanguages = listOf(
-    "zh" to "中文",
-    "en" to "EN",
-    "ja" to "日本語",
-    "ko" to "한국어",
-)
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun TranslationPopoverMenu(
-    translation: PageTranslation,
-    onDismiss: () -> Unit,
-    onPickLanguage: () -> Unit,
-    onQuickTranslate: (() -> Unit)?,
-    onOpenSettings: () -> Unit,
-) {
-    val g = Gh.c
-    val showingTranslation = translation.displayedMode != TranslationDisplayMode.Off
-    val currentTarget = translation.effectiveTarget()
-    val engineLabel = com.mobilegh.data.TranslationEngine.shortProviderLabel(com.mobilegh.data.TranslationEngine.provider)
-    DropdownMenu(
-        expanded = true,
-        onDismissRequest = onDismiss,
-        modifier = Modifier.width(264.dp).testTag("translation-topbar-menu"),
-        shape = RoundedCornerShape(14.dp),
-        containerColor = if (g.dark) g.canvasSubtle else g.canvas,
-        border = BorderStroke(1.dp, g.border),
-        shadowElevation = 4.dp,
-    ) {
-        Column(
-            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            // 顶栏标题 + 当前翻译引擎徽章
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Oc(R.drawable.oc_translate, if (showingTranslation) g.accent else g.fgMuted, 16.dp)
-                Text(
-                    tr("翻译"),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = g.fg,
-                )
-                Spacer(Modifier.weight(1f))
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(g.canvasSubtle)
-                        .border(1.dp, g.borderMuted, RoundedCornerShape(50))
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        engineLabel,
-                        fontSize = 11.sp,
-                        color = g.fgMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            HDivider()
-
-            // 显示模式单选区：明确蓝色底色 + 描边 + 右侧对勾
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    tr("显示模式"),
-                    Modifier.padding(horizontal = 4.dp),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = g.fgMuted,
-                )
-                TranslationModeMenuOption(
-                    icon = R.drawable.oc_translate,
-                    label = tr("双语对照"),
-                    selected = translation.mode == TranslationDisplayMode.Bilingual,
-                    onClick = {
-                        translation.mode = TranslationDisplayMode.Bilingual
-                        onDismiss()
-                    },
-                )
-                TranslationModeMenuOption(
-                    icon = R.drawable.oc_book,
-                    label = tr("仅显示译文"),
-                    selected = translation.mode == TranslationDisplayMode.Translated,
-                    onClick = {
-                        translation.mode = TranslationDisplayMode.Translated
-                        onDismiss()
-                    },
-                )
-                TranslationModeMenuOption(
-                    icon = R.drawable.oc_file,
-                    label = tr("显示原文"),
-                    selected = translation.mode == TranslationDisplayMode.Off,
-                    onClick = {
-                        translation.mode = TranslationDisplayMode.Off
-                        onDismiss()
-                    },
-                )
-            }
-
-            HDivider()
-
-            // 目标语言快选胶囊：当前语言蓝色高亮 + 对勾，支持展开更多语言
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        tr("目标语言"),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = g.fgMuted,
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Row(
-                        Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(onClick = onPickLanguage)
-                            .padding(horizontal = 4.dp, vertical = 1.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(tr("更多"), fontSize = 11.sp, color = g.accent, fontWeight = FontWeight.Medium)
-                        Oc(R.drawable.oc_chevron_right, g.accent, 12.dp)
-                    }
-                }
-                FlowRow(
-                    Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    val hasCustomTarget = topBarQuickLanguages.none { it.first == currentTarget }
-                    topBarQuickLanguages.forEach { (code, label) ->
-                        val selected = currentTarget == code
-                        TranslationLangChip(label = label, selected = selected) {
-                            translation.selectTarget(code, activateIfOff = true)
-                            onDismiss()
-                        }
-                    }
-                    if (hasCustomTarget) {
-                        TranslationLangChip(
-                            label = com.mobilegh.data.TranslationEngine.languageLabel(currentTarget),
-                            selected = true,
-                            onClick = onPickLanguage,
-                        )
-                    }
-                }
-                if (!showingTranslation && translation.active) {
-                    Text(
-                        trf("已是{0}的内容会保留原文", com.mobilegh.data.TranslationEngine.languageLabel(currentTarget)),
-                        Modifier.padding(horizontal = 4.dp),
-                        fontSize = 12.sp,
-                        color = g.fgMuted,
-                    )
-                }
-            }
-
-            HDivider()
-
-            // 工具与设置操作区
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                if (onQuickTranslate != null) {
-                    TranslationUtilityMenuRow(
-                        icon = R.drawable.oc_pencil,
-                        label = tr("快捷翻译文本…"),
-                        onClick = onQuickTranslate,
-                    )
-                }
-                val ballEnabled = com.mobilegh.data.TranslationEngine.floatingBallEnabled
-                val ballHidden = com.mobilegh.data.TranslationEngine.floatingBallHiddenForSession
-                val ballActive = ballEnabled && !ballHidden
-                val ballStatus = when {
-                    !ballEnabled -> tr("已关闭")
-                    ballHidden -> tr("已隐藏")
-                    else -> tr("已开启")
-                }
-                TranslationUtilityMenuRow(
-                    icon = R.drawable.oc_translate,
-                    label = tr("悬浮翻译球"),
-                    badge = ballStatus,
-                    badgeAccent = ballActive,
-                    onClick = {
-                        when {
-                            !ballEnabled -> com.mobilegh.data.TranslationEngine.chooseFloatingBallEnabled(true)
-                            ballHidden -> com.mobilegh.data.TranslationEngine.restoreFloatingBallForSession()
-                            else -> com.mobilegh.data.TranslationEngine.chooseFloatingBallEnabled(false)
-                        }
-                        onDismiss()
-                    },
-                )
-                TranslationUtilityMenuRow(
-                    icon = R.drawable.oc_gear,
-                    label = tr("翻译设置"),
-                    trailingChevron = true,
-                    onClick = onOpenSettings,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun TranslationModeMenuOption(
-    @DrawableRes icon: Int,
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val g = Gh.c
-    val shape = RoundedCornerShape(10.dp)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(if (selected) g.accentSubtle else Color.Transparent)
-            .then(if (selected) Modifier.border(1.dp, g.accent.copy(alpha = 0.35f), shape) else Modifier)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Oc(icon, if (selected) g.accent else g.fgMuted, 16.dp)
-        Text(
-            label,
-            Modifier.weight(1f),
-            fontSize = 14.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) g.accent else g.fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (selected) {
-            Oc(R.drawable.oc_check, g.accent, 16.dp)
-        } else {
-            Spacer(Modifier.size(16.dp))
-        }
-    }
-}
-
-@Composable
-private fun TranslationLangChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val g = Gh.c
-    val shape = RoundedCornerShape(50)
-    Row(
-        Modifier
-            .clip(shape)
-            .background(if (selected) g.accentSubtle else g.canvasSubtle)
-            .border(1.dp, if (selected) g.accent else g.borderMuted, shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        Text(
-            label,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) g.accent else g.fg,
-            maxLines = 1,
-        )
-        if (selected) {
-            Oc(R.drawable.oc_check, g.accent, 12.dp)
-        }
-    }
-}
-
-@Composable
-private fun TranslationUtilityMenuRow(
-    @DrawableRes icon: Int,
-    label: String,
-    badge: String? = null,
-    badgeAccent: Boolean = false,
-    trailingChevron: Boolean = false,
-    onClick: () -> Unit,
-) {
-    val g = Gh.c
-    val shape = RoundedCornerShape(9.dp)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Oc(icon, g.fgMuted, 15.dp)
-        Text(
-            label,
-            Modifier.weight(1f),
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            color = g.fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (badge != null) {
-            val pill = RoundedCornerShape(50)
-            Box(
-                Modifier
-                    .clip(pill)
-                    .background(if (badgeAccent) g.accentSubtle else g.canvasSubtle)
-                    .border(1.dp, if (badgeAccent) g.accent.copy(alpha = 0.35f) else g.borderMuted, pill)
-                    .padding(horizontal = 7.dp, vertical = 2.dp),
-            ) {
-                Text(
-                    badge,
-                    fontSize = 11.sp,
-                    fontWeight = if (badgeAccent) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (badgeAccent) g.accent else g.fgMuted,
-                )
-            }
-        }
-        if (trailingChevron) {
-            Oc(R.drawable.oc_chevron_right, g.fgMuted, 14.dp)
-        }
     }
 }
 
@@ -778,7 +349,8 @@ fun ErrorState(
     Column(modifier.padding(horizontal = 24.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Oc(R.drawable.oc_alert, Gh.c.attention, 26.dp)
         Spacer(Modifier.height(8.dp))
-        Text(msg, color = Gh.c.fgMuted, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+        Text(msg, Modifier.widthIn(max = 440.dp), color = Gh.c.fg, style = MaterialTheme.typography.bodyMedium,
+            lineHeight = 21.sp, textAlign = TextAlign.Center)
         if (action != null && onAction != null) {
             Spacer(Modifier.height(16.dp))
             GhButton(action, primary = true, onClick = onAction)
@@ -797,7 +369,8 @@ fun InlineError(msg: String, modifier: Modifier = Modifier, retry: (() -> Unit)?
     Row(modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Oc(R.drawable.oc_alert, g.attention, 16.dp)
         Spacer(Modifier.width(8.dp))
-        Text(msg, Modifier.weight(1f), color = g.fgMuted, fontSize = 13.sp)
+        Text(msg, Modifier.weight(1f).padding(end = if (retry == null) 0.dp else 10.dp),
+            color = g.fgMuted, fontSize = 13.sp, lineHeight = 19.sp)
         if (retry != null) SectionActionChip(tr("重试"), onClick = retry)
     }
 }
@@ -811,10 +384,10 @@ fun EmptyState(
     action: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
-    Column(modifier.padding(horizontal = 32.dp, vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Oc(icon, Gh.c.fgMuted, 32.dp)
+    Column(modifier.padding(horizontal = 24.dp, vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        Oc(icon, Gh.c.fgMuted, 28.dp)
         Spacer(Modifier.height(12.dp))
-        Text(msg, color = Gh.c.fgMuted, textAlign = TextAlign.Center)
+        Text(msg, Modifier.widthIn(max = 400.dp), color = Gh.c.fg, fontSize = 15.sp, lineHeight = 22.sp, textAlign = TextAlign.Center)
         if (action != null && onAction != null) {
             Spacer(Modifier.height(16.dp))
             GhButton(action, onClick = onAction)
@@ -948,15 +521,7 @@ fun <T> PagedList(
     item: @Composable LazyItemScope.(T) -> Unit,
 ) {
     RegisterScrollTop(state)
-    LaunchedEffect(pager, state, autoLoad) {
-        if (!autoLoad) return@LaunchedEffect
-        snapshotFlow {
-            val li = state.layoutInfo
-            pager.canLoadMore && pager.error == null && li.totalItemsCount > 0 &&
-                (li.visibleItemsInfo.lastOrNull()?.index ?: 0) >= li.totalItemsCount - 10
-        }.collect { if (it) pager.loadMore() }
-    }
-    val shown by remember(pager, extraItems, leadingItems, itemFilter, itemSort, itemReverse, itemKey) {
+    val visibleItems = remember(pager, extraItems, leadingItems, itemFilter, itemSort, itemReverse, itemKey) {
         derivedStateOf {
             val snapshot = if (leadingItems.isEmpty()) pager.items.toList() else leadingItems + pager.items
             val combined = if (extraItems.isEmpty()) snapshot else snapshot + extraItems
@@ -965,6 +530,16 @@ fun <T> PagedList(
             val directed = if (itemReverse) ordered.asReversed() else ordered
             if (itemKey == null) directed else directed.distinctBy(itemKey)
         }
+    }
+    LaunchedEffect(pager, state, autoLoad, visibleItems) {
+        if (!autoLoad) return@LaunchedEffect
+        snapshotFlow {
+            val li = state.layoutInfo
+            val last = li.visibleItemsInfo.lastOrNull()
+            // 第一页刚提交时 layoutInfo 可能仍只有加载占位，不能据此连发下一页。
+            pager.canLoadMore && pager.error == null && last != null &&
+                li.totalItemsCount > visibleItems.value.size && last.index >= li.totalItemsCount - 10
+        }.collect { if (it) pager.loadMore() }
     }
     val refresh = {
         onRefresh()
@@ -975,7 +550,7 @@ fun <T> PagedList(
     RefreshBox(pager.refreshing, refresh, modifier.clipToBounds(), pager.error.takeIf { pager.items.isNotEmpty() }) {
         ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = contentPadding) {
             header()
-            val visibleRows = shown
+            val visibleRows = visibleItems.value
             fun rows(list: List<T>) = itemsIndexed(
                 list,
                 key = if (itemKey == null) null else { _, value -> itemKey(value) },
@@ -1399,18 +974,19 @@ fun MenuRow(
     onClick: () -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 11.dp),
+        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         MenuIcon(icon, iconBg ?: Gh.c.fgMuted)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 15.sp, color = Gh.c.fg)
+            Text(title, fontSize = 15.sp, lineHeight = 21.sp, color = Gh.c.fg)
             if (!value.isNullOrBlank()) Text(
                 value,
                 Modifier.padding(top = 3.dp),
                 color = Gh.c.fgMuted,
                 fontSize = 13.sp,
+                lineHeight = 19.sp,
             )
         }
         if (count != null) {
@@ -1612,7 +1188,7 @@ fun Context.openBrowser(url: String) {
     val ordered = matches.sortedBy { if (it == preferred) 0 else 1 }
     val targets = ordered.map { name -> Intent(Intent.ACTION_VIEW, url.toUri()).addCategory(Intent.CATEGORY_BROWSABLE).setPackage(name) }
     if (targets.isEmpty()) {
-        toast(tr("没有可用的浏览器，请先安装或启用浏览器"))
+        toast(tr("请先安装或启用浏览器"))
         return
     }
     val intent = if (targets.size == 1 || targets[0].`package` == preferred) targets[0]

@@ -355,11 +355,11 @@ fun DiscussionsScreen(
                                     Modifier.weight(1f),
                                 )
                                 Spacer(Modifier.width(8.dp))
-                                GhButton(tr("新讨论"), enabled = allowed && categories.items.isNotEmpty()) { composing = true }
+                                GhButton(tr("发起讨论"), enabled = allowed && categories.items.isNotEmpty()) { composing = true }
                             }
                             CursorFooter(categories, tr("加载更多分类"), tr("分类"))
-                            CompactSearchField(query, { query = it }, tr("搜索已加载讨论"), hint = tr("搜索标题、作者、分类或编号"))
-                            if (!allowed) Text(if (repo.archived) tr("仓库已归档，仅可阅读") else tr("当前账号仅可阅读讨论"), color = g.fgMuted, fontSize = 12.sp)
+                            CompactSearchField(query, { query = it }, tr("搜索已加载的讨论"), hint = tr("搜索标题、作者、分类或编号"))
+                            if (!allowed) Text(if (repo.archived) tr("仓库已归档，只能查看讨论") else tr("你的账号只能查看讨论"), color = g.fgMuted, fontSize = 12.sp)
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Chips(listOf(tr("全部"), tr("未解答"), tr("已解答")), answeredFilter, Modifier.weight(1f)) { answeredFilter = it }
@@ -381,9 +381,9 @@ fun DiscussionsScreen(
                         HDivider()
                     }
                     if (shown.isEmpty() && discussions.loaded && discussions.error == null && !discussions.loading) {
-                        if (query.isNotBlank()) emptyItem(listState, tr("已加载讨论中没有匹配项"), R.drawable.oc_search, tr("清除搜索")) { query = "" }
-                        else if (allowed && categories.items.isNotEmpty()) emptyItem(listState, tr("此筛选下没有已加载的讨论"), R.drawable.oc_comment_discussion, tr("发起新讨论")) { composing = true }
-                        else emptyItem(listState, tr("此筛选下没有已加载的讨论"), R.drawable.oc_comment_discussion)
+                        if (query.isNotBlank()) emptyItem(listState, tr("已加载的讨论里没有匹配的结果"), R.drawable.oc_search, tr("清除搜索")) { query = "" }
+                        else if (allowed && categories.items.isNotEmpty()) emptyItem(listState, tr("已加载的讨论里没有符合条件的内容"), R.drawable.oc_comment_discussion, tr("发起新讨论")) { composing = true }
+                        else emptyItem(listState, tr("已加载的讨论里没有符合条件的内容"), R.drawable.oc_comment_discussion)
                     }
                     item { CursorFooter(discussions, tr("加载更多讨论"), tr("讨论"), Modifier.padding(12.dp)) }
                     item { Spacer(Modifier.height(24.dp)) }
@@ -391,7 +391,7 @@ fun DiscussionsScreen(
                 if (composing) {
                     DiscussionComposeDialog(
                         draftKey = "new-discussion:${owner.lowercase()}/${name.lowercase()}",
-                        title = tr("新讨论"), categories = categories.items, initialCategory = categoryId,
+                        title = tr("发起讨论"), categories = categories.items, initialCategory = categoryId,
                         enabled = allowed, onDismiss = { composing = false },
                         contextRepo = "$owner/$name",
                         onSubmit = { category, title, body ->
@@ -627,10 +627,10 @@ fun DiscussionDetailScreen(
                         }
                     }
                     if (!allowed) Text(when {
-                        data.repository.archived -> tr("仓库已归档，仅可阅读")
+                        data.repository.archived -> tr("仓库已归档，只能查看讨论")
                         discussion.locked -> tr("讨论已锁定")
                         discussion.closed -> tr("讨论已关闭")
-                        else -> tr("当前账号仅可阅读讨论")
+                        else -> tr("你的账号只能查看讨论")
                     }, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = g.fgMuted, fontSize = 12.sp)
                 }
                 val answer = data.answer
@@ -660,7 +660,7 @@ fun DiscussionDetailScreen(
                             when {
                                 full && replies.loading -> Loading(Modifier.fillMaxWidth().height(40.dp))
                                 full && replies.error != null -> InlineError(replies.error!!) { replies.retry() }
-                                full && replies.limited -> Text(tr("已达到回复加载上限，更多回复可在 GitHub 查看。"), color = g.fgMuted, fontSize = 12.sp)
+                                full && replies.limited -> Text(tr("已达到回复加载上限。其余回复请到 GitHub 查看。"), color = g.fgMuted, fontSize = 12.sp)
                                 more -> SectionActionChip(trf("查看更多回复（共 {0} 条）", comment.replyCount)) {
                                     if (full) replies.loadMore()
                                     else {
@@ -822,7 +822,7 @@ private fun <T> CursorFooter(pager: DiscussionCursorPager<T>, more: String, noun
         when {
             pager.loading -> Loading(Modifier.fillMaxWidth().height(48.dp))
             pager.error != null -> InlineError(pager.error!!) { pager.retry() }
-            pager.limited -> Text(trf("已达到本页{0}加载上限；刷新可从头加载，更多内容可在 GitHub 查看。", noun), color = g.fgMuted, fontSize = 12.sp)
+            pager.limited -> Text(trf("本页已达到{0}的加载上限。刷新可从头加载，或到 GitHub 查看更多。", noun), color = g.fgMuted, fontSize = 12.sp)
             pager.hasMore -> GhButton(more) { pager.loadMore() }
         }
     }
@@ -880,7 +880,7 @@ private fun DiscussionComposeDialog(
                     if (!sending) category = categories[it].id
                 })
                 categories.find { it.id == category }?.let { c ->
-                    if (c.isAnswerable) Text(tr("问答分类：可以把有帮助的回复采纳为答案"), color = Gh.c.fgMuted, fontSize = 12.sp)
+                    if (c.isAnswerable) Text(tr("这是问答分类，你可以把回复采纳为答案。"), color = Gh.c.fgMuted, fontSize = 12.sp)
                 }
                 GhField(subject, { if (!sending) subject = it }, tr("标题"))
             }
@@ -890,7 +890,7 @@ private fun DiscussionComposeDialog(
                 contextRepo = contextRepo, minLines = 6,
             )
             DraftBinding(draft, DraftValue(subject, body.text, category))
-            if (!enabled) Text(tr("当前无法发表，请检查账号权限或刷新讨论。"), color = Gh.c.fgMuted, fontSize = 12.sp)
+            if (!enabled) Text(tr("暂时无法发表，请检查账号权限或刷新讨论。"), color = Gh.c.fgMuted, fontSize = 12.sp)
             error?.let { Text(it, color = Gh.c.danger, fontSize = 13.sp) }
         }
     }

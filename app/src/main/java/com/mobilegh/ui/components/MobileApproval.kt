@@ -49,8 +49,8 @@ fun MobileApprovalCard(modifier: Modifier = Modifier) {
             Text(tr("GitHub 数字审批"), color = g.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             val device = state.device
             if (device == null) {
-                Text(if (Session.token == null) tr("登录 GitHub 后自动启用。收到验证请求时，直接输入浏览器显示的数字。")
-                    else tr("当前登录方式未注册本机验证设备，验证请求不会弹窗。授权一次即可启用。"), color = g.fgMuted, fontSize = 13.sp)
+                Text(if (Session.token == null) tr("登录后自动开启数字审批。请在手机上输入浏览器显示的数字。")
+                    else tr("这台设备还收不到验证请求。授权后，登录时会弹出确认提示。"), color = g.fgMuted, fontSize = 13.sp)
                 GhButton(if (setup.busy) tr("正在启用…") else if (Session.token == null) tr("登录并启用") else tr("授权启用"), primary = true, enabled = !setup.busy) {
                     runCatching { MobileApprovalOAuth.begin(ctx) }.onSuccess { authUrl ->
                         GitHubWebLogin.request(tr("GitHub 授权登录"), authUrl, onDismiss = { MobileApprovalOAuth.cancel(ctx) })
@@ -59,16 +59,16 @@ fun MobileApprovalCard(modifier: Modifier = Modifier) {
                 if (setup.waitingForBrowser) SectionActionChip(tr("取消授权")) { MobileApprovalOAuth.cancel(ctx) }
             } else {
                 Text("@${device.login}", color = g.fg, fontWeight = FontWeight.Medium)
-                SwitchRow(tr("自动检测 2FA 请求"), tr("收到请求自动弹窗（应用在后台时才发通知）"), state.enabled) { MobileApprovalMonitor.setEnabled(ctx, it) }
+                SwitchRow(tr("自动检测 2FA 请求"), tr("收到请求时会弹窗。应用在后台时改用通知提醒。"), state.enabled) { MobileApprovalMonitor.setEnabled(ctx, it) }
                 val pendingReq = state.request
                 Text(if (!state.enabled) tr("数字审批已关闭")
-                    else if (state.approvedId != null) tr("验证已批准，返回浏览器继续登录。")
-                    else if (state.rejectedId != null) tr("已向 GitHub 拒绝该验证请求。")
+                    else if (state.approvedId != null) tr("已批准，请回到浏览器继续登录。")
+                    else if (state.rejectedId != null) tr("已拒绝这次登录请求。")
                     else if (pendingReq != null) {
                         val t = formatApprovalTimestamp(pendingReq.effectiveTimeMs)
-                        if (t != null) trf("有一条验证请求等待确认（{0}）", t) else tr("有一条验证请求等待确认")
-                    } else if (state.hasExpiredRequest) tr("最近一条验证请求已过期，请在浏览器重新发起。")
-                    else if (state.connected) tr("已开启，正在自动检测验证请求")
+                        if (t != null) trf("有一条登录请求待确认（{0}）", t) else tr("有一条验证请求等待确认")
+                    } else if (state.hasExpiredRequest) tr("验证请求已过期，请回到浏览器重新登录。")
+                    else if (state.connected) tr("正在等待验证请求")
                     else tr("正在连接 GitHub…"),
                     color = when {
                         state.approvedId != null -> g.success
@@ -237,7 +237,7 @@ internal fun MobileApprovalDialog(
                 }
                 if (!hasSourceMeta) {
                     Text(
-                        tr("GitHub 2FA 查询接口未返回来源设备与 IP，仅在推送附带时展示；请核对浏览器上的操作与数字。"),
+                        tr("这次请求没有附带设备或 IP 地址。请核对浏览器里的操作和数字，只批准自己发起的登录。"),
                         color = g.fgMuted,
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
@@ -328,7 +328,7 @@ private fun ApprovalSetupPrompt() {
             GitHubWebLogin.request(tr("GitHub 授权登录"), authUrl, onDismiss = { MobileApprovalOAuth.cancel(ctx) })
         }.onFailure { ctx.toast(it.message ?: tr("无法开始授权")) }
     }) {
-        Text(tr("当前登录方式没有注册本机验证设备，GitHub 两步验证请求不会弹窗。授权一次后自动启用，之后可在「设置 → 两步验证与数字批准」中管理。"), color = Gh.c.fgMuted, fontSize = 14.sp)
+        Text(tr("这台设备还收不到 GitHub 验证请求。授权后，可在「设置」的「两步验证与数字审批」中管理。"), color = Gh.c.fgMuted, fontSize = 14.sp)
     }
 }
 
@@ -373,28 +373,28 @@ fun ApprovalSettingsRows() {
     else {
         val status = when {
             !state.enabled -> tr("已关闭，验证请求不会弹窗")
-            state.request != null -> trf("@{0} 有一条验证请求等待确认", device.login)
-            state.connected -> trf("正在检测 @{0} 的请求，收到后自动弹窗", device.login)
+            state.request != null -> trf("@{0} 有一条登录请求待确认", device.login)
+            state.connected -> trf("收到 @{0} 的验证请求时会弹窗提醒", device.login)
             state.error != null -> "@${device.login}: ${state.error}"
-            else -> trf("正为 @{0} 连接 GitHub…", device.login)
+            else -> trf("正在连接 @{0} 的 GitHub 账号…", device.login)
         }
         SwitchRow(tr("自动检测 2FA 请求"), status, state.enabled) { MobileApprovalMonitor.setEnabled(ctx, it) }
-        if (state.enabled && !state.connected && state.error != null) ApprovalSetupRow(setup, tr("连接失败，重新授权可恢复检测"), tr("重新授权"))
+        if (state.enabled && !state.connected && state.error != null) ApprovalSetupRow(setup, tr("连接失败，请重新授权"), tr("重新授权"))
     }
-    SwitchRow(tr("系统通知"), if (notificationsAllowed) tr("已允许，应用在后台时提醒验证请求") else tr("开启后可在后台收到验证提醒"), notificationsAllowed) {
+    SwitchRow(tr("系统通知"), if (notificationsAllowed) tr("应用在后台时，通过通知提醒你验证登录。") else tr("开启后可在后台收到验证提醒"), notificationsAllowed) {
         runCatching { ctx.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)) }
-            .onFailure { ctx.toast(tr("请在系统设置中开启 mobilegh 通知")) }
+            .onFailure { ctx.toast(tr("请在系统设置中允许 MobileGH 发送通知")) }
     }
     SwitchRow(tr("允许后台运行"), tr("保持息屏时的验证提醒"), backgroundAllowed) {
         val intent = if (backgroundAllowed) Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
             else Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}"))
-        runCatching { ctx.startActivity(intent) }.onFailure { ctx.toast(tr("请在系统设置中允许 mobilegh 后台运行")) }
+        runCatching { ctx.startActivity(intent) }.onFailure { ctx.toast(tr("请在系统设置中允许 MobileGH 在后台运行")) }
     }
 }
 
 /** 未注册本机验证设备（或需重新授权）时显示真实状态和授权入口，而不是一个不起作用的开关 */
 @Composable
-private fun ApprovalSetupRow(setup: ApprovalSetupState, idle: String = tr("授权一次后，验证请求会自动弹窗并通知"), action: String = tr("授权启用")) {
+private fun ApprovalSetupRow(setup: ApprovalSetupState, idle: String = tr("授权后，这台设备就能收到登录验证请求。"), action: String = tr("授权启用")) {
     val ctx = rememberCtx()
     val g = Gh.c
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {

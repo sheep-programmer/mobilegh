@@ -85,8 +85,8 @@ internal fun searchFields(type: Int, filters: SearchFilters, scoped: Boolean = f
     fun choice(key: String, title: String, icon: Int, value: Int, choices: List<String>, change: (Int) -> SearchFilters) {
         options(key, title, icon, value, choices, change) { select -> ChoicePicker(title, choices, value, select) }
     }
-    val owner = tr("归属用户或组织")
-    val ownerHint = tr("未填写仓库时生效")
+    val owner = tr("仓库所属用户或组织")
+    val ownerHint = tr("留空仓库名时才生效")
     when (type) {
         SearchType.COMMIT -> {
             text("repo", tr("仓库"), R.drawable.oc_repo, filters.commitRepo, "owner/name") { filters.copy(commitRepo = it) }
@@ -102,9 +102,9 @@ internal fun searchFields(type: Int, filters: SearchFilters, scoped: Boolean = f
         SearchType.TOPIC -> choice("featured", tr("主题标签（Topics）"), R.drawable.oc_tag, filters.topicFeatured, listOf(tr("不限"), tr("精选主题"))) { filters.copy(topicFeatured = it) }
         SearchType.REPO -> {
             language("language", filters.repoLanguage) { filters.copy(repoLanguage = it) }
-            number("stars", tr("最少 Star"), R.drawable.oc_star, filters.minStars, listOf(0, 10, 100, 500, 1000, 5000, 10000)) { filters.copy(minStars = it) }
-            number("forks", tr("最少 Fork"), R.drawable.oc_repo_forked, filters.minForks, listOf(0, 10, 50, 100, 500, 1000)) { filters.copy(minForks = it) }
-            text("topic", "Topic", R.drawable.oc_tag, filters.topic, tr("单个 topic，如 android")) { filters.copy(topic = it) }
+            number("stars", tr("最少 Star 数"), R.drawable.oc_star, filters.minStars, listOf(0, 10, 100, 500, 1000, 5000, 10000)) { filters.copy(minStars = it) }
+            number("forks", tr("最少 Fork 数"), R.drawable.oc_repo_forked, filters.minForks, listOf(0, 10, 50, 100, 500, 1000)) { filters.copy(minForks = it) }
+            text("topic", "Topic", R.drawable.oc_tag, filters.topic, tr("填写一个主题，如 android")) { filters.copy(topic = it) }
             text("owner", owner, R.drawable.oc_organization, filters.repoOwner, tr("如 JetBrains")) { filters.copy(repoOwner = it) }
             choice("archived", tr("归档状态"), R.drawable.oc_archive, filters.archived, listOf(tr("不限"), tr("仅归档"), tr("排除归档"))) { filters.copy(archived = it) }
         }
@@ -112,11 +112,11 @@ internal fun searchFields(type: Int, filters: SearchFilters, scoped: Boolean = f
             choice("userType", tr("账号类型"), R.drawable.oc_person, filters.userType, listOf(tr("不限"), tr("用户"), tr("组织"))) { filters.copy(userType = it) }
             text("location", tr("所在地"), R.drawable.oc_location, filters.location, tr("如 China / Tokyo")) { filters.copy(location = it) }
             language("userLanguage", filters.userLanguage) { filters.copy(userLanguage = it) }
-            number("followers", tr("最少关注者"), R.drawable.oc_people, filters.minFollowers, listOf(0, 10, 50, 100, 1000)) { filters.copy(minFollowers = it) }
+            number("followers", tr("最少关注者人数"), R.drawable.oc_people, filters.minFollowers, listOf(0, 10, 50, 100, 1000)) { filters.copy(minFollowers = it) }
         }
         SearchType.CODE -> {
             if (!scoped) {
-                text("repo", tr("仓库"), R.drawable.oc_repo, filters.codeRepo, tr("owner/name，可留空搜索全站")) { filters.copy(codeRepo = it) }
+                text("repo", tr("仓库"), R.drawable.oc_repo, filters.codeRepo, tr("owner/name，留空可跨仓库搜索")) { filters.copy(codeRepo = it) }
                 text("codeOwner", owner, R.drawable.oc_organization, filters.codeOwner, ownerHint) { filters.copy(codeOwner = it) }
             }
             language("codeLanguage", filters.codeLanguage) { filters.copy(codeLanguage = it) }
@@ -127,10 +127,10 @@ internal fun searchFields(type: Int, filters: SearchFilters, scoped: Boolean = f
             choice("state", tr("状态"), R.drawable.oc_issue_opened, filters.state, listOf(tr("不限"), tr("开放"), tr("已关闭"))) { filters.copy(state = it) }
             text("repo", tr("仓库"), R.drawable.oc_repo, filters.issueRepo, "owner/name") { filters.copy(issueRepo = it) }
             text("author", tr("作者"), R.drawable.oc_person, filters.author, tr("GitHub 用户名")) { filters.copy(author = it) }
-            text("labels", tr("标签"), R.drawable.oc_tag, filters.labels, tr("多个用英文逗号分隔")) { filters.copy(labels = it) }
+            text("labels", tr("标签"), R.drawable.oc_tag, filters.labels, tr("多个标签用英文逗号分隔")) { filters.copy(labels = it) }
             text("issueOwner", owner, R.drawable.oc_organization, filters.issueOwner, ownerHint) { filters.copy(issueOwner = it) }
             language("issueLanguage", filters.issueLanguage) { filters.copy(issueLanguage = it) }
-            number("comments", tr("最少评论"), R.drawable.oc_comment, filters.minComments, listOf(0, 5, 10, 20, 50)) { filters.copy(minComments = it) }
+            number("comments", tr("最少评论数"), R.drawable.oc_comment, filters.minComments, listOf(0, 5, 10, 20, 50)) { filters.copy(minComments = it) }
             number("updated", tr("更新时间"), R.drawable.oc_clock, filters.updatedDays, listOf(0, 7, 30, 90, 365), tr("天内")) { filters.copy(updatedDays = it) }
         }
     }

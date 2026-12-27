@@ -56,7 +56,7 @@ fun EnterprisePoliciesScreen(enterprise: String?) {
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            PolicyNote(tr("需要企业所有者使用带 admin:enterprise 权限的 OAuth 令牌或经典 PAT。"))
+            PolicyNote(tr("请使用企业所有者账号，并提供具有 admin:enterprise 权限的 OAuth 令牌或经典 PAT。"))
             when {
                 accessError != null -> InlineError(accessError)
                 current == null -> {
@@ -85,7 +85,7 @@ private fun EnterprisePolicies(client: EnterprisePoliciesClient, onRefresh: () -
     val actions = EnterprisePolicyGroup.Actions
     PolicyLoad(tr("Actions 权限"), { client.load(actions) }) { source ->
         PolicyCard {
-            PolicyNote(tr("企业按组织启用 Actions。组织和仓库可以进一步限制使用范围。"))
+            PolicyNote(tr("企业可以指定哪些组织能使用 Actions。组织和仓库还能进一步限制使用范围。"))
             PolicyRows(client, actions, source, onRefresh)
         }
         val enabled = EnterprisePolicy.Organizations.value(source)
@@ -119,7 +119,7 @@ private fun <Value : Any> PolicyLoad(
     val error = loader.error
     when {
         error != null -> {
-            val message = if (loader.httpErrorCode == 404) tr("请核对企业 slug、访问权限和策略是否可用") else error
+            val message = if (loader.httpErrorCode == 404) tr("请检查企业 slug 和访问权限，并确认企业支持这项策略。") else error
             InlineError(trf("{0}：{1}", label, message)) { loader.load(true) }
         }
         value == null || loader.loading -> Loading(Modifier.fillMaxWidth().height(38.dp))
@@ -154,7 +154,7 @@ private fun PolicyRows(
             Column(Modifier.weight(1f).padding(end = 8.dp)) {
                 Text(policy.title(), color = Gh.c.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Text(
-                    value?.let { policy.label(it) } ?: tr("未返回，无法编辑"),
+                    value?.let { policy.label(it) } ?: tr("GitHub 未提供当前设置，无法修改"),
                     color = Gh.c.fgMuted, fontSize = 13.sp, lineHeight = 18.sp,
                     maxLines = 3, overflow = TextOverflow.Ellipsis,
                 )
@@ -170,14 +170,14 @@ private fun PolicyRows(
 private fun EnterprisePolicy.title(): String = when (this) {
     EnterprisePolicy.Organizations -> tr("可使用 Actions 的组织")
     EnterprisePolicy.Allowed -> tr("允许的 Actions")
-    EnterprisePolicy.Pinning -> tr("要求 Actions 固定到完整提交 SHA")
+    EnterprisePolicy.Pinning -> tr("要求将 Actions 固定到完整的提交 SHA")
     EnterprisePolicy.GitHubOwned -> tr("允许 GitHub 创建的 Actions")
-    EnterprisePolicy.Verified -> tr("允许 Verified 创建者的 Actions")
-    EnterprisePolicy.Patterns -> tr("Actions 模式（每行一个）")
+    EnterprisePolicy.Verified -> tr("允许已验证的创建者发布的 Actions")
+    EnterprisePolicy.Patterns -> tr("Actions 匹配规则（每行一条）")
     EnterprisePolicy.Token -> tr("GITHUB_TOKEN 默认权限")
     EnterprisePolicy.PullRequests -> tr("允许工作流创建和批准拉取请求")
     EnterprisePolicy.ForkApproval -> tr("公开仓库的 Fork PR 审批")
-    EnterprisePolicy.Days -> tr("产物和日志保留")
+    EnterprisePolicy.Days -> tr("产物和日志保留时间")
     EnterprisePolicy.Runners -> tr("禁止所有组织使用自托管运行器")
 }
 
@@ -193,8 +193,8 @@ private fun EnterprisePolicy.label(value: String): String = when (this) {
         "write" -> tr("读取和写入")
         "true" -> tr("已开启")
         "false" -> tr("已禁用")
-        "first_time_contributors_new_to_github" -> tr("首次向 GitHub 贡献的新用户需要审批")
-        "first_time_contributors" -> tr("首次向此仓库贡献的用户需要审批")
+        "first_time_contributors_new_to_github" -> tr("刚加入 GitHub 且首次贡献的用户需审批")
+        "first_time_contributors" -> tr("首次为此仓库做贡献的用户需审批")
         "all_external_contributors" -> tr("所有外部贡献者均需审批")
         else -> value
     }
@@ -219,11 +219,11 @@ private fun PolicyEditor(
         if (policy.group == EnterprisePolicyGroup.Actions && policy != EnterprisePolicy.Organizations) {
             val organizations = EnterprisePolicy.Organizations
             val scope = organizations.value(source) ?: return@EnterpriseConfirmation
-            PolicyNote(trf("同时提交当前组织范围（接口必填）：{0}", organizations.label(scope)))
+            PolicyNote(trf("保存时需一并提交当前的组织范围：{0}", organizations.label(scope)))
         }
         when (policy) {
             EnterprisePolicy.Patterns -> {
-                PolicyNote(tr("保存会替换全部规则，留空会清空规则。"))
+                PolicyNote(tr("保存会替换所有规则。留空保存会删除全部规则。"))
                 GhField(input, { input = it }, policy.title(), singleLine = false, minLines = 3, enabled = enabled)
             }
             EnterprisePolicy.Days -> GhField(input, { input = it }, tr("保留天数"), enabled = enabled)
@@ -234,7 +234,7 @@ private fun PolicyEditor(
         error?.let { InlineError(it) }
         if (changed && error == null) PolicyNote("${policy.label(original)} → ${policy.label(input)}")
         if (policy == EnterprisePolicy.Organizations && input == "selected" && changed) {
-            PolicyNote(tr("未选中的组织将停用 Actions。保存后可逐个添加组织。"))
+            PolicyNote(tr("未选中的组织将无法使用 Actions。保存后可以逐个添加组织。"))
         }
     }
 }
@@ -321,7 +321,7 @@ private fun EnterpriseConfirmation(
                         throw cancelled
                     } catch (error: Exception) {
                         failure = if (error is ApiException && error.code == 404)
-                            tr("请核对企业 slug、访问权限和策略是否可用") else error.friendly()
+                            tr("请检查企业 slug 和访问权限，并确认企业支持这项策略。") else error.friendly()
                     } finally {
                         busy = false
                     }
@@ -332,7 +332,7 @@ private fun EnterpriseConfirmation(
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             content(enabled)
             Text(
-                trf("更改会影响企业 {0} 下的工作流。输入企业 slug 确认。", slug),
+                trf("这会影响企业 {0} 下的工作流。请输入企业 slug 确认更改。", slug),
                 color = Gh.c.danger, fontSize = 13.sp, lineHeight = 18.sp,
             )
             GhField(typed, { typed = it }, tr("企业 slug"), enabled = enabled)

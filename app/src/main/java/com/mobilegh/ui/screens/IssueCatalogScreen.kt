@@ -139,7 +139,7 @@ internal fun IssueCatalogScreen(owner: String, name: String, milestones: Boolean
                         milestone.dueOn?.let { Text(trf("截止日期：{0}", it.take(10)), color = Gh.c.fgMuted, fontSize = 12.sp) }
                         milestone.description?.takeIf { it.isNotBlank() }?.let { MdText(it, fontSize = 13.sp, maxLines = 3) }
                         LinearProgressIndicator(progress = { progress }, Modifier.fillMaxWidth(), color = Gh.c.success, trackColor = Gh.c.neutralMuted)
-                        Text(trf("{0}% 完成，{1} 个开放，{2} 个已关闭", (progress * 100).toInt(), milestone.openIssues, milestone.closedIssues),
+                        Text(trf("已完成 {0}%，{1} 个仍开放，{2} 个已关闭", (progress * 100).toInt(), milestone.openIssues, milestone.closedIssues),
                             fontSize = 12.sp, color = Gh.c.fgMuted)
                     }
                     Actions(item)
@@ -168,14 +168,14 @@ internal fun IssueCatalogScreen(owner: String, name: String, milestones: Boolean
                     GhField(color, { color = it.removePrefix("#") }, tr("颜色（6 位十六进制）"), enabled = !busy)
                     if (valid && title.isNotBlank()) LabelChip(title, color)
                 }
-                if (!valid) Text(if (milestones) tr("请输入有效日期 YYYY-MM-DD") else tr("请输入 6 位颜色值"), color = Gh.c.danger)
+                if (!valid) Text(if (milestones) tr("请输入有效日期，格式为 YYYY-MM-DD") else tr("请输入 6 位十六进制颜色值"), color = Gh.c.danger)
             }
         }
     }
     remove?.let { item ->
-        GhDialog(tr("确认删除"), { if (!busy) remove = null }, confirm = tr("删除"), danger = true, confirmEnabled = !busy,
+        GhDialog(if (milestones) tr("删除里程碑？") else tr("删除标签？"), { if (!busy) remove = null }, confirm = tr("删除"), danger = true, confirmEnabled = !busy,
             dismissEnabled = !busy, onConfirm = { change { IssueCatalog.delete(owner, name, item.label, item.milestone) } }) {
-            Text(trf("删除「{0}」会移除所有关联的 Issue 和 PR 上的这项标记，不会删除 Issue 或 PR。", item.title))
+            Text(trf("所有关联的 Issue 和 PR 都会移除「{0}」。Issue 和 PR 本身会保留。", item.title))
         }
     }
 }
@@ -187,8 +187,8 @@ internal fun LockConversationDialog(lock: Boolean, busy: Boolean, dismiss: () ->
     GhDialog(title, { if (!busy) dismiss() }, confirm = title, confirmEnabled = !busy, dismissEnabled = !busy,
         onConfirm = { confirm(IssueCatalog.reasons[reason]) }) {
         if (lock) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(tr("锁定后，只有拥有写入权限的协作者可以继续评论。"))
+            Text(tr("锁定后，只有具备写入权限的协作者能继续评论。"))
             ChoicePicker(tr("锁定原因"), listOf(tr("不指定"), tr("偏离主题"), tr("讨论过激"), tr("已解决"), tr("垃圾内容")), reason) { reason = it }
-        } else Text(tr("解锁后，其他用户可以继续参与对话。"))
+        } else Text(tr("解锁后，其他人也能继续评论。"))
     }
 }

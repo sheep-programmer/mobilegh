@@ -31,7 +31,7 @@ internal suspend fun loadWikiContent(
         } catch (_: SerializationException) {
             false
         }
-        val reason = if (disabled) tr("此仓库未启用 Wiki") else tr("未找到此 Wiki 页面，可能不存在或当前账号无权查看")
+        val reason = if (disabled) tr("此仓库未启用 Wiki") else tr("找不到这个 Wiki 页面。页面可能不存在，或你没有查看权限")
         throw ApiException(failure.code, reason)
     }
     if (markdown.isBlank()) return ""

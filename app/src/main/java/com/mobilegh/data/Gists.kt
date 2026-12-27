@@ -42,7 +42,7 @@ fun gistFilesError(files: List<GistDraftFile>, removed: Collection<String> = emp
     val taken = files.mapNotNull { it.original } + removed
     files.forEach { f ->
         val name = f.filename.trim()
-        if (name != f.original && name in taken) return trf("文件名「{0}」与被改名或删除的文件冲突，请先保存一次再改", name)
+        if (name != f.original && name in taken) return trf("刚改名或删除的文件用过「{0}」这个名称。请先保存改动，再用这个文件名", name)
     }
     return null
 }

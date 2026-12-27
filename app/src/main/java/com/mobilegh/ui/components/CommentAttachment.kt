@@ -14,6 +14,13 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import com.mobilegh.data.CommentAttachments
 import com.mobilegh.data.Session
+import com.mobilegh.data.WebSessionMissing
+import com.mobilegh.nav.Entry
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import com.mobilegh.nav.LocalEntry
@@ -51,38 +58,33 @@ fun rememberCommentAttachments(
     var items by remember { mutableStateOf<List<UploadedAttachment>>(emptyList()) }
 
     fun start(uri: Uri) {
+        if (uploading != null) return
         val resolver = ctx.contentResolver
-        val (name, size) = describe(resolver, uri)
-        if (!CommentAttachments.isAllowed(name)) {
-            ctx.toast(tr("只支持图片和视频附件"))
-            return
-        }
-        uploading = name
+        uploading = tr("读取附件…")
         onUploadingChange(true)
-        entry.act({
-            uploading = null
-            onUploadingChange(false)
-            ctx.toast(trf("附件上传失败：{0}", it))
-        }) {
-            require(repoId != null && repoId > 0) { tr("无法确定所属仓库，请稍后重试") }
-            val url = CommentAttachments.upload(repoId, name, size) {
-                resolver.openInputStream(uri) ?: throw IllegalStateException(tr("无法读取所选文件"))
+        entry.act({ ctx.toast(trf("附件上传失败：{0}", it)) }) {
+            try {
+                require(repoId != null && repoId > 0) { tr("无法确定所属仓库，请稍后重试") }
+                val (name, bytes) = withContext(Dispatchers.IO) { readSelection(resolver, uri) }
+                require(CommentAttachments.isAllowed(name)) { tr("只支持图片和视频附件") }
+                uploading = name
+                val url = entry.uploadWithLogin { webOnly ->
+                    CommentAttachments.upload(repoId, name, bytes, webOnly)
+                } ?: return@act
+                val isVideo = CommentAttachments.VIDEO_EXT.contains(name.substringAfterLast('.', "").lowercase())
+                items = items.filterNot { it.url == url } + UploadedAttachment(url, name, isVideo, uri.toString())
+                onUploaded(url, name)
+                ctx.toast(tr("附件已插入"))
+            } finally {
+                uploading = null
+                onUploadingChange(false)
             }
-            val isVideo = CommentAttachments.VIDEO_EXT.contains(name.substringAfterLast('.', "").lowercase())
-            items = (items.filterNot { it.url == url } + UploadedAttachment(url, name, isVideo, uri.toString()))
-            uploading = null
-            onUploadingChange(false)
-            onUploaded(url, name)
-            ctx.toast(tr("附件已插入"))
         }
     }
 
-    // 系统选择器不按 MIME 过滤（部分文件管理器会把视频隐藏），选完后再按扩展名校验
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) start(uri)
     }
-    // uploading 状态需要暴露给界面：包一层 state
-    // Token 会话可以直接打开选择器，未登录时才先进入网页会话登录。
     val openPicker: () -> Unit = {
         pick.launch(arrayOf("image/*", "video/*"))
     }
@@ -92,18 +94,53 @@ fun rememberCommentAttachments(
     return remember(uploading, items) { CommentAttachmentState(uploading, items, openPicker, removeItem) }
 }
 
-/** 读取所选文件的显示名与大小；大小未知时按 0 处理，由服务端拒绝 */
-private fun describe(resolver: ContentResolver, uri: Uri): Pair<String, Long> {
+/** 只允许原页面、原账号续传一次。用户关闭登录框时不再发送文件。 */
+internal suspend fun Entry.uploadWithLogin(
+    loginPrompt: suspend () -> Boolean = {
+        if (GitHubWebLogin.url != null) throw WebSessionMissing()
+        suspendCancellableCoroutine { continuation ->
+            GitHubWebLogin.request(
+                customTitle = tr("登录 GitHub 后继续上传附件"),
+                onDismiss = { if (continuation.isActive) continuation.resume(false) },
+                done = { if (continuation.isActive) continuation.resume(true) },
+            )
+        }
+    },
+    upload: suspend (webOnly: Boolean) -> String,
+): String? {
+    fun checkAccount() {
+        if (generation != Session.generation || login != Session.login) throw CancellationException("Account changed")
+    }
+    checkAccount()
+    val url = try {
+        upload(false)
+    } catch (_: WebSessionMissing) {
+        checkAccount()
+        if (!loginPrompt()) return null
+        checkAccount()
+        upload(true)
+    }
+    checkAccount()
+    return url
+}
+
+/** 文档提供方可能只允许打开一次。校验、Token 上传与网页登录续传共用同一份有上限的内容。 */
+private fun readSelection(resolver: ContentResolver, uri: Uri): Pair<String, ByteArray> {
     var name: String? = null
     var size = 0L
     resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
         if (c.moveToFirst()) {
-            name = c.getString(0)
-            if (!c.isNull(1)) size = c.getLong(1)
+            val nameIndex = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            val sizeIndex = c.getColumnIndex(OpenableColumns.SIZE)
+            if (nameIndex >= 0) name = c.getString(nameIndex)
+            if (sizeIndex >= 0 && !c.isNull(sizeIndex)) size = c.getLong(sizeIndex)
         }
     }
-    val fileName = name?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "attachment"
-    return fileName to size
+    require(size <= CommentAttachments.MAX_SIZE) { tr("附件不能超过 10 MB") }
+    val fileName = name?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment.orEmpty()
+    val bytes = resolver.openInputStream(uri)?.use(CommentAttachments::readAttachment)
+        ?: error(tr("无法读取所选文件"))
+    return CommentAttachments.normalizedName(fileName, resolver.getType(uri), bytes) to bytes
 }
 
 /** 附件插入正文的 Markdown：图片用图语法，视频用裸链接（GitHub 会渲染成视频播放器） */

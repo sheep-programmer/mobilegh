@@ -417,9 +417,9 @@ internal class OfficialDashboardClient(
         }
 
         internal fun parseSnapshot(data: JsonObject): OfficialDashboardSnapshot {
-            val viewer = data["viewer"] as? JsonObject ?: error(tr("GitHub 首页配置响应不完整"))
+            val viewer = data["viewer"] as? JsonObject ?: error(tr("未能完整加载 GitHub 首页设置，请刷新后再试"))
             val login = (viewer["login"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-            val dashboard = viewer["dashboard"] as? JsonObject ?: error(tr("GitHub 首页配置缺失"))
+            val dashboard = viewer["dashboard"] as? JsonObject ?: error(tr("找不到 GitHub 首页设置，请刷新后再试"))
             val navLinks = (dashboard["navLinks"] as? JsonArray).orEmpty().mapNotNull { elem ->
                 val obj = elem as? JsonObject ?: return@mapNotNull null
                 val id = (obj["identifier"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
@@ -469,7 +469,7 @@ internal class OfficialDashboardClient(
         val data = call(account, FETCH_QUERY)
         val snapshot = parseSnapshot(data)
         check(snapshot.login.isBlank() || snapshot.login.equals(account.login, ignoreCase = true)) {
-            tr("GitHub 首页配置返回了其他账号的数据")
+            tr("GitHub 首页设置属于其他账号，请检查登录账号")
         }
         return snapshot
     }
@@ -517,16 +517,16 @@ internal class OfficialDashboardClient(
         }
         val data = call(account, CREATE_SHORTCUT_MUTATION, vars)
         val node = (data["createDashboardSearchShortcut"] as? JsonObject)?.get("searchShortcut") as? JsonObject
-        return parseShortcut(node) ?: error(tr("GitHub 未返回新建的搜索快捷键"))
+        return parseShortcut(node) ?: error(tr("无法确认搜索快捷键是否已创建，请刷新首页查看"))
     }
 
     suspend fun removeShortcut(account: StarListAccount, shortcutId: String) {
-        require(shortcutId.isNotBlank()) { tr("缺少快捷键 ID") }
+        require(shortcutId.isNotBlank()) { tr("找不到这个快捷键，请刷新首页后再试") }
         call(account, REMOVE_SHORTCUT_MUTATION, buildJsonObject { put("shortcutId", shortcutId) })
     }
 
     suspend fun moveShortcut(account: StarListAccount, shortcutId: String, afterShortcutId: String?) {
-        require(shortcutId.isNotBlank()) { tr("缺少快捷键 ID") }
+        require(shortcutId.isNotBlank()) { tr("找不到这个快捷键，请刷新首页后再试") }
         val vars = buildJsonObject {
             put("shortcutId", shortcutId)
             if (!afterShortcutId.isNullOrBlank()) put("afterShortcutId", afterShortcutId)

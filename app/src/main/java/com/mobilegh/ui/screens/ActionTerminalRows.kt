@@ -185,7 +185,7 @@ internal fun TerminalAnnotations(notes: List<CheckAnnotation>, t: TerminalPalett
     Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(horizontal = 12.dp, vertical = 7.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         Oc(if (expanded) R.drawable.oc_chevron_down else R.drawable.oc_chevron_right, t.muted, 14.dp)
-        Text(trf("{0} 条标注：{1} 错误 · {2} 警告 · {3} 提示", notes.size, counts["failure"] ?: 0,
+        Text(trf("{0} 条标注：错误 {1} · 警告 {2} · 提示 {3}", notes.size, counts["failure"] ?: 0,
             counts["warning"] ?: 0, counts["notice"] ?: 0), color = t.fg, fontSize = 12.sp)
     }
     if (expanded) {

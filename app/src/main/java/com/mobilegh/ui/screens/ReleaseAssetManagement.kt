@@ -75,7 +75,7 @@ fun ReleaseAssetManagementBlock(
         entry.act({ progress = null; uploadError = it }) {
             val selected = uris.map { describeReleaseDocument(resolver, it) }
             val conflicts = releaseAssetNameConflicts(assets, selected.map { it.fileName })
-            require(conflicts.isEmpty()) { trf("附件名称已存在：{0}", conflicts.joinToString()) }
+            require(conflicts.isEmpty()) { trf("已有同名附件：{0}", conflicts.joinToString()) }
             selected.forEachIndexed { i, document ->
                 val fileName = document.fileName
                 val size = document.size
@@ -185,7 +185,7 @@ private fun ReleaseAssetEditDialog(
         }
         val conflicts = releaseAssetNameConflicts(assets, listOf(cleanName), asset.id)
         if (conflicts.isNotEmpty()) {
-            error = trf("附件名称已存在：{0}", conflicts.joinToString())
+            error = trf("已有同名附件：{0}", conflicts.joinToString())
             return
         }
         busy = true
@@ -237,7 +237,7 @@ private fun ReleaseAssetDeleteDialog(
         busy = busy, onDismiss = onDismiss, onConfirm = ::submit,
     ) {
         Column {
-            Text(trf("确定删除 {0} 吗？此操作无法恢复。", asset.name), fontSize = 14.sp, color = g.fg)
+            Text(trf("确定删除附件 {0} 吗？删除后无法恢复。", asset.name), fontSize = 14.sp, color = g.fg)
             error?.let { InlineError(it, retry = ::submit) }
         }
     }

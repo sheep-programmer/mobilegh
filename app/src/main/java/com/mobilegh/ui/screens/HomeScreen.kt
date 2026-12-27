@@ -204,7 +204,7 @@ fun HomeScreen() {
                                         onMove = { delta ->
                                             scope.launch {
                                                 runCatching { OfficialFavorites.moveBy(index, delta) }
-                                                    .onFailure { snackbar.showSnackbar(trf("同步排序失败：{0}", it.friendly())) }
+                                                    .onFailure { snackbar.showSnackbar(trf("收藏顺序同步失败：{0}", it.friendly())) }
                                             }
                                         },
                                         onRemove = { removeFavoriteWithUndo(scope, snackbar, index, repo) },
@@ -358,7 +358,7 @@ internal fun HomeWorkGrid(login: String, layout: HomeLayout, invitationCount: In
     }
     if (displayed.isEmpty()) {
         Text(
-            tr("所有快捷入口都已隐藏，点「编辑」可重新显示"),
+            tr("还没有快捷入口，点「编辑」添加"),
             Modifier.fillMaxWidth().padding(horizontal = Dimens.pagePadding).homeCard().padding(Dimens.cardPadding),
             fontSize = 13.sp, lineHeight = 18.sp, color = Gh.c.fgMuted,
         )
@@ -377,8 +377,8 @@ private fun EmptyHomeFavorites(cloudSupported: Boolean, onAdd: () -> Unit) {
     ) {
         Oc(R.drawable.oc_star, colors.fgMuted, 20.dp)
         Text(
-            if (cloudSupported) tr("添加常用仓库到收藏，与官方 GitHub App 实时同步")
-            else tr("添加常用仓库到收藏，随时一键打开"),
+            if (cloudSupported) tr("收藏常用仓库，可与 GitHub Mobile 同步")
+            else tr("添加常用仓库，收藏只保存在本机"),
             fontSize = 13.sp,
             lineHeight = 18.sp,
             color = colors.fgMuted,
@@ -398,7 +398,7 @@ private fun EmptyHomePinned() {
     ) {
         Oc(R.drawable.oc_pin, colors.fgMuted, 20.dp)
         Text(
-            tr("GitHub 主页暂无置顶仓库"),
+            tr("你的 GitHub 主页还没有置顶仓库"),
             fontSize = 13.sp,
             lineHeight = 18.sp,
             color = colors.fgMuted,
@@ -447,7 +447,7 @@ private fun HomeCreateSheet(
 ) {
     FilterSheet(
         title = tr("新建"),
-        subtitle = tr("选择要创建的内容"),
+        subtitle = null,
         closeDescription = tr("关闭"),
         onDismiss = onDismiss,
         contentPadding = PaddingValues(horizontal = Dimens.pagePadding, vertical = Dimens.cardPadding),
@@ -455,21 +455,21 @@ private fun HomeCreateSheet(
         footer = {},
     ) {
         Column(Modifier.fillMaxWidth().homeCard()) {
-            CreateActionRow(R.drawable.oc_issue_opened, tr("新建 Issue"), tr("选择仓库并提交新的 Issue"), onClick = onNewIssue)
+            CreateActionRow(R.drawable.oc_issue_opened, tr("新建 Issue"), onClick = onNewIssue)
             HDivider(Modifier.padding(start = 52.dp))
-            CreateActionRow(R.drawable.oc_repo, tr("新建仓库"), tr("创建一个新的个人或组织仓库"), onClick = onCreateRepo)
+            CreateActionRow(R.drawable.oc_repo, tr("创建仓库"), tr("可建在个人账号或组织下"), onClick = onCreateRepo)
             HDivider(Modifier.padding(start = 52.dp))
-            CreateActionRow(R.drawable.oc_organization, tr("新建组织"), tr("创建一个新的 GitHub 团队或组织"), onClick = onCreateOrg)
+            CreateActionRow(R.drawable.oc_organization, tr("新建组织"), onClick = onCreateOrg)
             HDivider(Modifier.padding(start = 52.dp))
-            CreateActionRow(R.drawable.oc_repo_push, tr("导入仓库"), tr("从其他 Git 地址导入已有代码仓库"), onClick = onImportRepo)
+            CreateActionRow(R.drawable.oc_repo_push, tr("导入仓库"), tr("从其他 Git 地址导入代码"), onClick = onImportRepo)
             HDivider(Modifier.padding(start = 52.dp))
-            CreateActionRow(R.drawable.oc_code, tr("新建 Gist"), tr("创建公开或私密代码片段"), onClick = onCreateGist)
+            CreateActionRow(R.drawable.oc_code, tr("新建 Gist"), tr("创建公开或私密的代码片段"), onClick = onCreateGist)
             if (canCreateList) {
                 HDivider(Modifier.padding(start = 52.dp))
-                CreateActionRow(R.drawable.oc_checklist, tr("新建 Star 列表"), tr("创建用于归类收藏仓库的列表"), onClick = onCreateList)
+                CreateActionRow(R.drawable.oc_checklist, tr("新建 Star 列表"), tr("按列表整理已 Star 的仓库"), onClick = onCreateList)
             }
             HDivider(Modifier.padding(start = 52.dp))
-            CreateActionRow(R.drawable.oc_plus, tr("添加首页快捷方式"), tr("将常用仓库或页面固定到首页"), onClick = onNewShortcut)
+            CreateActionRow(R.drawable.oc_plus, tr("新建快捷入口"), tr("保存常用的 Issue 或 PR 搜索条件"), onClick = onNewShortcut)
         }
     }
 }
@@ -478,7 +478,7 @@ private fun HomeCreateSheet(
 private fun CreateActionRow(
     icon: Int,
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     onClick: () -> Unit,
 ) {
     val g = Gh.c
@@ -490,7 +490,7 @@ private fun CreateActionRow(
         IconBadge(icon, g.accent, g.accentSubtle, 28)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
-            Text(subtitle, fontSize = 12.sp, lineHeight = 16.sp, color = g.fgMuted)
+            if (subtitle != null) Text(subtitle, fontSize = 12.sp, lineHeight = 16.sp, color = g.fgMuted)
         }
         Oc(R.drawable.oc_chevron_right, g.fgMuted, 16.dp)
     }
@@ -551,19 +551,19 @@ private fun HomeNewIssueRepoPicker(
     }
     FilterSheet(
         title = tr("新建 Issue"),
-        subtitle = tr("选择要提交 Issue 的仓库"),
+        subtitle = tr("选择仓库"),
         closeDescription = tr("关闭"),
         onDismiss = onDismiss,
         contentPadding = PaddingValues(horizontal = Dimens.pagePadding, vertical = Dimens.cardPadding),
         contentSpacing = 12.dp,
         footer = {},
     ) {
-        GhField(query, { query = it }, tr("搜索仓库 (owner/name)"), singleLine = true)
+        GhField(query, { query = it }, tr("搜索仓库（owner/name）"), singleLine = true)
         when {
             (mine.loading && localCandidates.isEmpty()) || searching && shown.isEmpty() ->
                 Loading(Modifier.fillMaxWidth().height(72.dp))
             shown.isEmpty() ->
-                Text(tr("没有匹配的仓库，试试输入完整仓库名"), fontSize = 13.sp, color = g.fgMuted, modifier = Modifier.padding(vertical = 8.dp))
+                Text(tr("没找到仓库，试试输入完整的 owner/name"), fontSize = 13.sp, color = g.fgMuted, modifier = Modifier.padding(vertical = 8.dp))
             else -> {
                 ScrollbarLazyColumn(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp).homeCard(),

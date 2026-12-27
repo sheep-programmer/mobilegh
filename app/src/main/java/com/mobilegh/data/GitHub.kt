@@ -436,7 +436,7 @@ object GitHub {
     /** 某个提交对应的文件树 sha */
     suspend fun commitTreeSha(o: String, n: String, sha: String): String =
         Api.get<Commit>("${r(o, n)}/commits/$sha", force = true).commit.tree?.sha?.takeIf { it.length >= 40 }
-            ?: throw ApiException(500, tr("GitHub 没有返回该提交的文件树，请稍后重试"))
+            ?: throw ApiException(500, tr("无法加载这次提交的文件树，请稍后再试"))
 
     /**
      * 递归读取一棵树，得到「仓库里已经有哪些文件」。
@@ -484,7 +484,7 @@ object GitHub {
         val resp = Api.ensureOk(Api.call(method, path, body, force = true))
         val sha = runCatching { (Api.json.parseToJsonElement(resp.body) as? JsonObject)?.get("sha") as? JsonPrimitive }
             .getOrNull()?.takeIf { it !is JsonNull }?.contentOrNull
-        return sha ?: throw ApiException(500, trf("GitHub 没有返回新的{0}，请先打开提交列表确认写入结果，再决定是否重试", what))
+        return sha ?: throw ApiException(500, trf("无法确认新{0}是否已创建。请先查看提交列表，再决定是否重试", what))
     }
 
     // ---------------- 分支 ----------------
@@ -559,17 +559,17 @@ object GitHub {
             throw ApiException(400, DeviceAuth.insufficientScopes(message) ?: message ?: tr("GraphQL 错误"))
         }
         val connection = root.obj("data")?.obj("repository")?.obj("watchers")
-        val nodes = connection.arr("nodes") ?: throw ApiException(500, tr("GitHub 返回的关注者列表不完整"))
+        val nodes = connection.arr("nodes") ?: throw ApiException(500, tr("仓库关注者列表不完整，请刷新后再试"))
         val pageInfo = connection.obj("pageInfo")
         val cursor = when (pageInfo.str("hasNextPage")) {
             "false" -> null
             "true" -> pageInfo.str("endCursor")?.takeIf { it.isNotBlank() && it != after }
-                ?: throw ApiException(500, tr("GitHub 返回的关注者分页信息无效"))
-            else -> throw ApiException(500, tr("GitHub 返回的关注者分页信息无效"))
+                ?: throw ApiException(500, tr("无法继续加载仓库关注者，请刷新后再试"))
+            else -> throw ApiException(500, tr("无法继续加载仓库关注者，请刷新后再试"))
         }
         val users = nodes.filterNot { it is JsonNull }.map { node ->
             val login = node.str("login")?.takeIf(String::isNotBlank)
-                ?: throw ApiException(500, tr("GitHub 返回的关注者列表不完整"))
+                ?: throw ApiException(500, tr("仓库关注者列表不完整，请刷新后再试"))
             User(login = login, name = node.str("name"), avatarUrl = node.str("avatarUrl").orEmpty())
         }
         return WatcherPage(users, cursor)
@@ -644,7 +644,7 @@ object GitHub {
     suspend fun revertPullRequest(pullRequestId: String): String {
         val result = Api.graphql("""mutation RevertPullRequest(${'$'}input: RevertPullRequestInput!) { revertPullRequest(input: ${'$'}input) { revertPullRequest { id url number } } }""", mapOf("input" to buildJsonObject { put("pullRequestId", pullRequestId) }))
         return (result["revertPullRequest"] as? JsonObject)?.get("revertPullRequest")?.let { it as? JsonObject }?.get("url")?.jsonPrimitive?.contentOrNull
-            ?: throw ApiException(502, tr("GitHub 未返回回滚 PR"))
+            ?: throw ApiException(502, tr("没能获取回滚 PR 的链接，请先查看 PR 列表"))
     }
     suspend fun deleteBranchRef(o: String, n: String, branch: String) =
         Api.exec("DELETE", "${r(o, n)}/git/refs/heads/${Api.encodePath(branch)}").also { RepoWrite.changed(o, n, RepoWrite.CODE) }
@@ -884,7 +884,7 @@ object GitHub {
         val review = findPendingReview(o, n, num, currentLogin())
             ?: Api.send<Review>("POST", "${r(o, n)}/pulls/$num/reviews", ReviewApi.createBody(commitId))
         val reviewNodeId = review.nodeId?.takeIf { it.isNotBlank() }
-            ?: throw ApiException(502, tr("无法获取待提交审查编号，请刷新后重试"))
+            ?: throw ApiException(502, tr("找不到待提交的审查，请刷新后重试"))
         val input = buildJsonObject {
             put("pullRequestReviewId", reviewNodeId)
             put("body", body)
@@ -992,7 +992,7 @@ object GitHub {
     /** GraphQL 变更：出错时 data 中对应字段为 null，需要单独判断 */
     private suspend fun mutate(field: String, query: String, vars: Map<String, Any?>) {
         val data = Api.graphql(query, vars)
-        if (data.obj(field) == null) throw ApiException(403, tr("操作失败（可能没有权限）"))
+        if (data.obj(field) == null) throw ApiException(403, tr("操作未完成，请检查当前账号的权限"))
     }
 
     /** 置顶到仓库 Issue 列表顶部的 Issue（网页版的 Pin issue，每个仓库最多 3 个） */
@@ -1099,13 +1099,24 @@ object GitHub {
     suspend fun createIssue(
         o: String, n: String, title: String, body: String,
         labels: List<String> = emptyList(), assignees: List<String> = emptyList(), milestone: Int? = null,
-    ): Issue? = Api.sendWrite<Issue>("POST", "${r(o, n)}/issues", buildJsonObject {
-        put("title", title)
-        put("body", body)
-        if (labels.isNotEmpty()) put("labels", JsonArray(labels.map { JsonPrimitive(it) }))
-        if (assignees.isNotEmpty()) put("assignees", JsonArray(assignees.map { JsonPrimitive(it) }))
-        milestone?.let { put("milestone", it) }
-    }).also { RepoWrite.changed(o, n, RepoWrite.ISSUES) }
+        templateName: String? = null, repositoryNodeId: String? = null,
+    ): Issue? {
+        val created = if (templateName != null) {
+            val id = repositoryNodeId?.takeIf { it.isNotBlank() } ?: repo(o, n).nodeId
+            require(!id.isNullOrBlank()) { tr("无法确定所属仓库，请稍后重试") }
+            createTemplateIssue(id, templateName, title, body)
+        } else {
+            Api.sendWrite<Issue>("POST", "${r(o, n)}/issues", buildJsonObject {
+                put("title", title)
+                put("body", body)
+                if (labels.isNotEmpty()) put("labels", JsonArray(labels.map { JsonPrimitive(it) }))
+                if (assignees.isNotEmpty()) put("assignees", JsonArray(assignees.map { JsonPrimitive(it) }))
+                milestone?.let { put("milestone", it) }
+            })
+        }
+        RepoWrite.changed(o, n, RepoWrite.ISSUES)
+        return created
+    }
 
     /**
      * 读取 .github/ISSUE_TEMPLATE/ 下的模板与 config.yml；目录不存在时返回空集合。
@@ -1184,7 +1195,7 @@ object GitHub {
         }
         val query = "mutation(\$input:$type!) { $action(input:\$input) { $field { isMinimized minimizedReason viewerCanMinimize viewerCanUnminimize } } }"
         return Api.graphql(query, mapOf("input" to input)).obj(action).obj(field)?.let(CommentVisibility::parse)
-            ?: throw ApiException(502, tr("未能确认评论状态"))
+            ?: throw ApiException(502, tr("无法确认评论是否已隐藏，请刷新查看"))
     }
 
     suspend fun toggleReviewReaction(owner: String, name: String, comment: Long, content: String): Boolean {
@@ -1204,7 +1215,7 @@ object GitHub {
         val state = if (subscribe) "SUBSCRIBED" else "UNSUBSCRIBED"
         val result = Api.graphql(query, mapOf("id" to node, "state" to state))
         if (result.obj("updateSubscription").obj("subscribable").str("viewerSubscription") != state) {
-            throw ApiException(502, tr("未能确认订阅状态"))
+            throw ApiException(502, tr("无法确认订阅状态，请刷新查看"))
         }
         return subscribe
     }
@@ -1212,7 +1223,7 @@ object GitHub {
     internal suspend fun deleteIssue(owner: String, name: String, node: String) {
         val query = "mutation(\$id:ID!) { deleteIssue(input:{issueId:\$id}) { clientMutationId } }"
         if (Api.graphql(query, mapOf("id" to node)).obj("deleteIssue") == null) {
-            throw ApiException(502, tr("未能确认 Issue 是否已删除"))
+            throw ApiException(502, tr("无法确认 Issue 是否已删除，请刷新列表查看"))
         }
         RepoWrite.changed(owner, name, RepoWrite.ISSUES)
     }
@@ -1233,7 +1244,7 @@ object GitHub {
         val sha = resolveSha(owner, name, from)
         val query = "mutation(\$id:ID!,\$oid:GitObjectID!,\$name:String!) { createLinkedBranch(input:{issueId:\$id,oid:\$oid,name:\$name}) { clientMutationId } }"
         val response = Api.graphql(query, mapOf("id" to node, "oid" to sha, "name" to branch))
-        if (response.obj("createLinkedBranch") == null) throw ApiException(502, tr("未能确认分支是否已创建"))
+        if (response.obj("createLinkedBranch") == null) throw ApiException(502, tr("无法确认分支是否已创建，请刷新分支列表"))
         RepoWrite.changed(owner, name)
         RepoWrite.changed(owner, name, RepoWrite.ISSUES)
     }
@@ -1910,7 +1921,7 @@ object GitHub {
 
         if (!hasWebCookie) {
             BillingUsage(
-                unavailableReason = tr("GitHub 已停用旧版计费接口（410），登录网页会话即可直接在应用内读取 Actions 与存储配额。"),
+                unavailableReason = tr("请在应用内登录 GitHub 网页，查看 Actions 和存储配额。GitHub 已停用旧版计费接口（410）。"),
                 needsWebSession = true,
             )
         } else {

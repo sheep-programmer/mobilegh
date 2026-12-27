@@ -68,12 +68,12 @@ internal fun SecretsSettings(owner: String, name: String, organizationOwned: Boo
     var deleting by remember { mutableStateOf<ActionSecret?>(null) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        SectionTitle(tr("仓库 Secrets"), trailing = {
-            SectionActionChip(tr("新建 Secret"), onClick = { editor = SecretEditorTarget(null) })
+        SectionTitle(tr("仓库机密"), trailing = {
+            SectionActionChip(tr("新建机密"), onClick = { editor = SecretEditorTarget(null) })
         })
         SettingsList(
             loader = repository,
-            emptyText = tr("暂无 Secrets"),
+            emptyText = tr("暂无仓库机密"),
         ) { secrets ->
             secrets.forEach { secret ->
                 SecretRow(
@@ -86,10 +86,10 @@ internal fun SecretsSettings(owner: String, name: String, organizationOwned: Boo
 
         if (organizationOwned) {
             val organization = rememberLoader("actions-organization-secrets") { GitHub.actionOrganizationSecrets(owner, name, it) }
-            SectionTitle(tr("组织 Secrets"))
+            SectionTitle(tr("组织机密"))
             SettingsList(
                 loader = organization,
-                emptyText = tr("暂无组织 Secrets"),
+                emptyText = tr("暂无组织机密"),
             ) { secrets ->
                 secrets.forEach { secret -> SecretRow(secret = secret) }
             }
@@ -107,7 +107,7 @@ internal fun SecretsSettings(owner: String, name: String, organizationOwned: Boo
     }
     deleting?.let { secret ->
         DeleteActionDialog(
-            title = tr("删除 Secret？"),
+            title = tr("删除机密？"),
             itemName = secret.name,
             onDismiss = { deleting = null },
             onDelete = { GitHub.deleteActionSecret(owner, name, secret.name) },
@@ -137,7 +137,7 @@ private fun SecretRow(
                 R.drawable.oc_pencil,
                 onOverwrite,
                 Gh.c.fgMuted,
-                description = trf("覆盖 Secret {0}", secret.name),
+                description = trf("覆盖机密 {0}", secret.name),
             )
         }
         if (onDelete != null) {
@@ -145,7 +145,7 @@ private fun SecretRow(
                 R.drawable.oc_trash,
                 onDelete,
                 Gh.c.danger,
-                description = trf("删除 Secret {0}", secret.name),
+                description = trf("删除机密 {0}", secret.name),
             )
         }
     }
@@ -177,7 +177,7 @@ private fun SecretEditorDialog(
     }
 
     GhDialog(
-        title = tr(if (original == null) "新建 Secret" else "覆盖 Secret"),
+        title = if (original == null) tr("新建机密") else tr("覆盖机密"),
         onDismiss = ::dismiss,
         confirm = tr(if (saving) "保存中…" else "保存"),
         confirmEnabled = !saving && secretName.isNotEmpty() && value.isNotEmpty(),
@@ -217,18 +217,18 @@ private fun SecretEditorDialog(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (original == null) {
-                GhField(secretName, { secretName = it }, tr("Secret 名称"), enabled = !saving)
+                GhField(secretName, { secretName = it }, tr("机密名称"), enabled = !saving)
             }
             GhField(
                 value,
                 { value = it },
-                tr("Secret 值"),
+                tr("机密值"),
                 enabled = !saving,
                 singleLine = false,
                 minLines = 3,
                 visualTransformation = PasswordVisualTransformation(),
             )
-            Text(tr("Secret 值只会写入，无法再次读取"), color = Gh.c.fgMuted, fontSize = 12.sp)
+            Text(tr("保存后无法再查看机密值。"), color = Gh.c.fgMuted, fontSize = 12.sp)
             error?.let { Text(it, color = Gh.c.danger, fontSize = 12.sp) }
         }
     }
@@ -242,12 +242,12 @@ internal fun VariablesSettings(owner: String, name: String) {
     var deleting by remember { mutableStateOf<ActionVariable?>(null) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        SectionTitle("Variables", trailing = {
-            SectionActionChip(tr("新建 Variable"), onClick = { editor = VariableEditorTarget(null) })
+        SectionTitle(tr("仓库变量"), trailing = {
+            SectionActionChip(tr("新建变量"), onClick = { editor = VariableEditorTarget(null) })
         })
         SettingsList(
             loader = variables,
-            emptyText = tr("暂无 Variables"),
+            emptyText = tr("暂无变量"),
         ) { items ->
             items.forEach { variable ->
                 Row(
@@ -263,19 +263,19 @@ internal fun VariablesSettings(owner: String, name: String) {
                         R.drawable.oc_copy,
                         { context.copy(variable.value) },
                         Gh.c.fgMuted,
-                        description = trf("复制 Variable {0}", variable.name),
+                        description = trf("复制变量 {0}", variable.name),
                     )
                     OcButton(
                         R.drawable.oc_pencil,
                         { editor = VariableEditorTarget(variable) },
                         Gh.c.fgMuted,
-                        description = trf("编辑 Variable {0}", variable.name),
+                        description = trf("编辑变量 {0}", variable.name),
                     )
                     OcButton(
                         R.drawable.oc_trash,
                         { deleting = variable },
                         Gh.c.danger,
-                        description = trf("删除 Variable {0}", variable.name),
+                        description = trf("删除变量 {0}", variable.name),
                     )
                 }
                 HDivider()
@@ -304,7 +304,7 @@ internal fun VariablesSettings(owner: String, name: String) {
     }
     deleting?.let { variable ->
         DeleteActionDialog(
-            title = tr("删除 Variable？"),
+            title = tr("删除变量？"),
             itemName = variable.name,
             onDismiss = { deleting = null },
             onDelete = { GitHub.deleteActionVariable(owner, name, variable.name) },
@@ -332,7 +332,7 @@ private fun VariableEditorDialog(
     var error by remember { mutableStateOf<String?>(null) }
 
     GhDialog(
-        title = tr(if (original == null) "新建 Variable" else "编辑 Variable"),
+        title = if (original == null) tr("新建变量") else tr("编辑变量"),
         onDismiss = onDismiss,
         confirm = tr(if (saving) "保存中…" else "保存"),
         confirmEnabled = !saving && variableName.isNotEmpty(),
@@ -371,11 +371,11 @@ private fun VariableEditorDialog(
             Modifier.verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            GhField(variableName, { variableName = it }, tr("Variable 名称"), enabled = !saving)
+            GhField(variableName, { variableName = it }, tr("变量名称"), enabled = !saving)
             GhField(
                 value,
                 { value = it },
-                tr("Variable 值"),
+                tr("变量值"),
                 enabled = !saving,
                 singleLine = false,
                 minLines = 3,

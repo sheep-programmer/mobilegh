@@ -9,6 +9,16 @@ import org.junit.Test
 class StarListPickerStateTest {
     private fun memberships(vararg ids: String) = RepositoryListMemberships("R_1", true, emptyList(), ids.toSet())
 
+    @Test fun pendingSaveSurvivesBrowsingMoreRepositoriesThanTheCacheHolds() {
+        val account = com.mobilegh.data.StarListAccount("reader", 77)
+        val repo = com.mobilegh.data.Repo(id = 97, name = "sample")
+        val state = StarPickerState.forRepo(account, repo)
+        state.toggle("A")
+        for (id in 1L..24L) StarPickerState.forRepo(account, repo.copy(id = id))
+        assertTrue(StarPickerState.forRepo(account, repo).checked("A"))
+        assertFalse(StarPickerState.forRepo(account.copy(generation = 78), repo).checked("A"))
+    }
+
     @Test fun tappingBeforeMembershipsLoadShowsTheSelectionAndPreservesOtherLists() {
         val state = StarPickerState()
         state.toggle("A")

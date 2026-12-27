@@ -140,17 +140,17 @@ fun ProjectsScreen(kind: ProjectOwnerKind, login: String, name: String, number: 
         PagerPage(result.items, result.hasNextPage, metadata = PageMetadata(result.totalCount, nextCursor = result.endCursor))
     })
     var filter by rememberSaveable { mutableIntStateOf(0) }
-    Page("项目", subtitle = if (kind == ProjectOwnerKind.Repo) "$login/$name" else login) { pad ->
+    Page(tr("项目"), subtitle = if (kind == ProjectOwnerKind.Repo) "$login/$name" else login) { pad ->
         val err = pager.error
         if (err != null && pager.items.isEmpty() && ProjectErrors.ofMessage(err) in setOf(ProjectErrorKind.Scope, ProjectErrorKind.Forbidden)) {
             ProjectErrorState(err, Modifier.padding(pad).fillMaxSize()) { pager.error = null; pager.refresh() }
         } else {
             Column(Modifier.padding(pad)) {
-                Chips(listOf("开启", "已关闭", "全部"), filter) { filter = it }
+                Chips(listOf(tr("开放"), tr("已关闭"), tr("全部")), filter) { filter = it }
                 HDivider()
                 PagedList(
                     pager,
-                    empty = if (kind == ProjectOwnerKind.Repo) "此仓库没有关联的项目" else "暂无可见的项目",
+                    empty = if (kind == ProjectOwnerKind.Repo) tr("此仓库没有关联的项目") else tr("暂无可见的项目"),
                     emptyIcon = R.drawable.oc_table,
                     itemKey = { it.id },
                     itemFilter = { p -> when (filter) { 0 -> !p.closed; 1 -> p.closed; else -> true } },
@@ -169,11 +169,15 @@ private fun ProjectRow(p: ProjectSummary, onClick: () -> Unit) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(p.title, Modifier.weight(1f, false), color = g.fg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (p.closed) { Spacer(Modifier.width(6.dp)); Pill("已关闭", g.done) }
-                if (!p.public) { Spacer(Modifier.width(6.dp)); Pill("私有") }
+                if (p.closed) { Spacer(Modifier.width(6.dp)); Pill(tr("已关闭"), g.done) }
+                if (!p.public) { Spacer(Modifier.width(6.dp)); Pill(tr("私有")) }
             }
             p.shortDescription?.let { Text(it, color = g.fgMuted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-            val parts = listOfNotNull("#${p.number}", p.itemCount?.let { "$it 个条目" }, p.updatedAt?.let { "更新于 ${relTime(it)}" })
+            val parts = listOfNotNull(
+                "#${p.number}",
+                p.itemCount?.let { trf("{0} 个条目", it) },
+                p.updatedAt?.let { trf("更新于 {0}", relTime(it)) },
+            )
             com.mobilegh.ui.components.MetadataRow { parts.forEach { Text(it) } }
         }
     }
@@ -184,10 +188,10 @@ private fun ProjectRow(p: ProjectSummary, onClick: () -> Unit) {
 private fun ProjectErrorState(msg: String, modifier: Modifier = Modifier.fillMaxSize(), retry: () -> Unit) {
     val nav = LocalNav.current
     when (ProjectErrors.ofMessage(msg)) {
-        ProjectErrorKind.Scope -> ErrorState(msg, modifier, retry, action = "重新授权") { nav.push(Screen.Reauthorize) }
+        ProjectErrorKind.Scope -> ErrorState(msg, modifier, retry, action = tr("重新授权")) { nav.push(Screen.Reauthorize) }
         ProjectErrorKind.Forbidden -> ErrorState(
-            "$msg\n\n若组织启用了 OAuth 应用访问限制，需由组织管理员批准本应用；也可以重新授权后再试。",
-            modifier, retry, action = "重新授权",
+            "$msg\n\n" + tr("如果组织限制了 OAuth 应用访问，请联系组织管理员批准此应用。你也可以重新授权后再试。"),
+            modifier, retry, action = tr("重新授权"),
         ) { nav.push(Screen.Reauthorize) }
         else -> ErrorState(msg, modifier, retry)
     }
@@ -199,7 +203,7 @@ private fun WriteError(msg: String) {
     val nav = LocalNav.current
     Column {
         InlineError(msg)
-        if (ProjectErrors.ofMessage(msg) == ProjectErrorKind.Scope) SectionActionChip("重新授权") { nav.push(Screen.Reauthorize) }
+        if (ProjectErrors.ofMessage(msg) == ProjectErrorKind.Scope) SectionActionChip(tr("重新授权")) { nav.push(Screen.Reauthorize) }
     }
 }
 
@@ -298,7 +302,7 @@ private fun ProjectBody(
                 check(sameAccount()) { tr("账号已切换或登录已过期，请重新打开页面") }
                 check(d.viewerCanUpdate) { tr("只读") }
                 val result = block()
-                check(sameAccount()) { tr("账号已切换，旧账号的修改结果不再更新当前页面") }
+                check(sameAccount()) { tr("账号已切换。请切回原账号查看修改结果。") }
                 BrowseCache.invalidate("projects")
                 onDone(result)
             } catch (e: CancellationException) {
@@ -358,7 +362,7 @@ private fun ProjectBody(
                 val status = buildList {
                     val remaining = (pager.totalCount - pager.items.size).coerceAtLeast(0)
                     add(trf("已加载 {0}/{1} 个条目", all.size, all.size + remaining))
-                    if (query.isNotBlank()) add(trf("显示 {0}", shown.size))
+                    if (query.isNotBlank()) add(trf("匹配 {0} 项", shown.size))
                     if (pager.loading) add(tr("加载中…"))
                     if (!canUpdate) add(tr("只读"))
                 }
@@ -370,8 +374,8 @@ private fun ProjectBody(
                 if (canUpdate && !d.closed && !board) SectionActionChip(tr("添加草稿")) { addTarget = AddTarget(null) }
             }
             if (canUpdate && !d.closed) ProjectRulePreview(d, all) { updated -> edits[updated.id] = updated }
-            view?.filter?.let { Text(trf("此视图的筛选条件「{0}」未应用，显示全部条目", it), color = g.fgMuted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-            if (pager.limited) Text(trf("条目较多，仅显示前 {0} 个", ProjectsClient.MAX_ITEMS), color = g.fgMuted, fontSize = 12.sp)
+            view?.filter?.let { Text(trf("这里会显示已加载的条目，不受视图筛选条件「{0}」限制。", it), color = g.fgMuted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+            if (pager.limited) Text(trf("仅显示前 {0} 个条目", ProjectsClient.MAX_ITEMS), color = g.fgMuted, fontSize = 12.sp)
             pager.error?.let { InlineError(it, retry = pager::retry) }
         }
         HDivider()
@@ -406,7 +410,7 @@ private fun ProjectBody(
                             groupField,
                             d,
                             canUpdate,
-                            emptyMessage = if (query.isBlank()) "暂无条目" else "没有匹配的条目",
+                            emptyMessage = if (query.isBlank()) tr("暂无条目") else tr("没有匹配的条目"),
                             onAdd = { addTarget = AddTarget(col.option) },
                         ) { item ->
                             ItemCard(item, d, groupField, actions(item), Modifier.combinedClickable(onClick = { open(item) }, onLongClick = { longPress(item) }))
@@ -422,7 +426,7 @@ private fun ProjectBody(
                     if (shown.isEmpty() && !pager.loading && pager.error == null) {
                         emptyItem(
                             listState,
-                            if (query.isBlank()) "项目中暂无条目" else "没有匹配的条目",
+                            if (query.isBlank()) tr("项目中暂无条目") else tr("没有匹配的条目"),
                             R.drawable.oc_table,
                             if (query.isBlank() && canUpdate && !d.closed) tr("添加草稿") else null,
                         ) { addTarget = AddTarget(null) }
@@ -439,7 +443,7 @@ private fun ProjectBody(
         var busy by remember(item.id) { mutableStateOf(false) }
         var error by remember(item.id) { mutableStateOf<String?>(null) }
         GhDialog(
-            "移动到…", { if (!busy) moving = null }, confirm = if (busy) "移动中…" else "移动",
+            tr("移动到…"), { if (!busy) moving = null }, confirm = if (busy) tr("移动中…") else tr("移动"),
             confirmEnabled = !busy && selected != current,
             onConfirm = {
                 val option = field.options.firstOrNull { it.id == selected }
@@ -454,7 +458,7 @@ private fun ProjectBody(
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                 Text(item.title, color = g.fgMuted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(8.dp))
-                RadioRow(selected == null, "无 ${field.name}", enabled = !busy) { selected = null }
+                RadioRow(selected == null, trf("未设置{0}", field.name), enabled = !busy) { selected = null }
                 field.options.forEach { o -> RadioRow(selected == o.id, o.name, enabled = !busy) { selected = o.id } }
                 error?.let { WriteError(it) }
             }
@@ -552,7 +556,7 @@ private fun ProjectBody(
         var error by remember { mutableStateOf<String?>(null) }
         val option = target.option
         GhDialog(
-            "添加草稿", { if (!busy) addTarget = null }, confirm = if (busy) "添加中…" else "添加",
+            tr("添加草稿"), { if (!busy) addTarget = null }, confirm = if (busy) tr("添加中…") else tr("添加"),
             confirmEnabled = !busy && draftTitle.isNotBlank(),
             onConfirm = {
                 busy = true
@@ -574,7 +578,7 @@ private fun ProjectBody(
                     }
                 }) {
                     created?.let { added.add(0, it) }
-                    statusError?.let { ctx.toast("草稿已添加，但未能设置${groupField?.name ?: "状态"}：$it") }
+                    statusError?.let { ctx.toast(trf("草稿已添加，但「{0}」设置失败。{1}", groupField?.name ?: tr("状态"), it)) }
                     draftTitle = ""
                     draftBody = ""
                     addTarget = null
@@ -582,9 +586,9 @@ private fun ProjectBody(
             },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (option != null && groupField != null) Text("添加到「${option.name}」", color = g.fgMuted, fontSize = 13.sp)
-                GhField(draftTitle, { if (!busy) draftTitle = it }, "标题")
-                GhField(draftBody, { if (!busy) draftBody = it }, "正文（可选）", singleLine = false, minLines = 3)
+                if (option != null && groupField != null) Text(trf("添加到「{0}」", option.name), color = g.fgMuted, fontSize = 13.sp)
+                GhField(draftTitle, { if (!busy) draftTitle = it }, tr("标题"))
+                GhField(draftBody, { if (!busy) draftBody = it }, tr("正文（可选）"), singleLine = false, minLines = 3)
                 error?.let { WriteError(it) }
             }
         }
@@ -672,7 +676,7 @@ private fun ProjectBody(
                                 { ProjectRoadmapDatePicker(field.name, value, enabled) { value = it; error = null } }
                             } else null,
                         )
-                        Text(tr("清空字段可提交空值"), color = g.fgMuted, fontSize = 12.sp)
+                        Text(tr("留空并保存即可清除原来的值。"), color = g.fgMuted, fontSize = 12.sp)
                     }
                     error?.let { WriteError(it) }
                 }
@@ -718,14 +722,14 @@ private fun BoardColumn(
             OptionDot(col.option)
             Spacer(Modifier.width(8.dp))
             Text(
-                col.option?.name ?: if (field == null) "全部条目" else "无 ${field.name}",
+                col.option?.name ?: if (field == null) tr("全部条目") else trf("未设置{0}", field.name),
                 Modifier.weight(1f, false), color = g.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.width(6.dp))
             Counter(col.items.size)
             Spacer(Modifier.weight(1f))
-            if (canUpdate && !d.closed) OcButton(R.drawable.oc_plus, onAdd, g.fgMuted)
+            if (canUpdate && !d.closed) OcButton(R.drawable.oc_plus, onAdd, g.fgMuted, description = tr("添加草稿"))
         }
         HDivider()
         LazyColumn(
@@ -756,8 +760,8 @@ internal fun projectItemIcon(item: ProjectItem): Pair<Int, Color> {
 }
 
 private fun itemSubtitle(item: ProjectItem) = item.reference ?: when (item.type) {
-    ProjectItemType.DraftIssue -> "草稿"
-    ProjectItemType.Redacted -> "无权访问"
+    ProjectItemType.DraftIssue -> tr("草稿")
+    ProjectItemType.Redacted -> tr("无权访问")
     else -> ""
 }
 

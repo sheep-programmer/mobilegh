@@ -62,20 +62,72 @@ import kotlin.random.Random
 private data class RecommendationSearch(val query: String, val seed: Int)
 
 /** 「活动」的列表和瀑布流共用每个分类的分页数据，滚动位置各自保留。「动态」独立加载。 */
+private fun recommendationKey(channel: ExploreChannel) =
+    "explore-activity-stream:${Net.apiBase}:${channel.name}:${Session.generation}"
+
+@Composable
+internal fun rememberRecommendations(channel: ExploreChannel): Pair<Pager<Repo>, () -> Unit> {
+    val apiBase = Net.apiBase
+    val generation = Session.generation
+    val refreshClaim = "explore-activity-stream:$apiBase:${channel.name}"
+    val pagerKey = recommendationKey(channel)
+    var refreshSeed by retain("$pagerKey:shuffle") { mutableIntStateOf(Random.nextInt()) }
+    var refreshCached by retain("$pagerKey:refresh-cache") { mutableStateOf(false) }
+    var committedSearch by retain("$pagerKey:search") { mutableStateOf<RecommendationSearch?>(null) }
+    val isCurrent = { Net.apiBase == apiBase && Session.generation == generation }
+    val hotPager = rememberPager(pagerKey, GitHub.PER, fetchPage = { page, force ->
+        val search = if (page == 1) {
+            // 按周取整，同一周内可复用磁盘缓存。
+            val monday = LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+            RecommendationSearch(channel.query(monday), refreshSeed)
+        } else checkNotNull(committedSearch)
+        val q = search.query
+        val cache = if (page == 1 && apiBase == "https://api.github.com") {
+            ExplorePageCache(File(Api.cacheDir, channel.cacheFile))
+        } else null
+        val cached = if (force || cache == null) null else withContext(Dispatchers.IO) { cache.read(q) }
+        if (!isCurrent()) throw CancellationException("Explore source changed")
+        val order = cached?.seed ?: search.seed
+        val result = cached?.result ?: GitHub.searchRepos(q, "stars", page, force)
+        if (!isCurrent()) throw CancellationException("Explore source changed")
+        PagerPage(
+            result.items.shuffled(Random(order + page * 41L)),
+            hasMore = result.items.isNotEmpty() && searchHasNextPage(page, GitHub.PER, result.totalCount),
+            onCommit = {
+                if (page == 1) {
+                    refreshSeed = order
+                    committedSearch = search.copy(seed = order)
+                    refreshCached = cached?.stale == true && ProcessRefreshClaims.claim(refreshClaim)
+                    if (cached == null) cache?.writeAfterCommit(q, result, order, isCurrent)
+                }
+            },
+        )
+    })
+    LaunchedEffect(hotPager, refreshCached, hotPager.loading) {
+        if (refreshCached && !hotPager.loading) {
+            refreshCached = false
+            hotPager.refreshSilently()
+        }
+    }
+    val shuffle = {
+        refreshCached = false
+        refreshSeed = Random.nextInt()
+    }
+    return hotPager to shuffle
+}
+
 @Composable
 fun ExploreScreen() {
     val nav = LocalNav.current
     val login = Session.login
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0: 活动 (默认), 1: 动态
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var cat by rememberSaveable { mutableStateOf(EventCat.All) }
     val waterfall = Session.exploreWaterfall
     var selectedChannel by rememberSaveable { mutableStateOf(ExploreChannel.Recommended) }
     val channel = selectedChannel
-    val apiBase = Net.apiBase
-    val generation = Session.generation
-    val refreshClaim = "explore-activity-stream:$apiBase:${channel.name}"
-    val pagerKey = "$refreshClaim:$generation"
-    var refreshSeed by retain("$pagerKey:shuffle") { mutableIntStateOf(Random.nextInt()) }
+    // 在 Page 测量标题栏和内容之前启动所选频道；动态页不触发推荐查询。
+    val recommendations = if (selectedTab == 0) rememberRecommendations(channel) else null
+    val pagerKey = recommendationKey(channel)
     val activityState = rememberEntryLazyListState("$pagerKey:list")
     val gridState = retain("$pagerKey:grid") { LazyStaggeredGridState() }
     val feedState = rememberEntryLazyListState("explore-feed:$login:${cat.name}")
@@ -97,7 +149,7 @@ fun ExploreScreen() {
                 OcButton(
                     if (waterfall) R.drawable.oc_list_unordered else R.drawable.oc_apps,
                     onClick = { Session.chooseExploreWaterfall(!waterfall) },
-                    description = if (waterfall) tr("切换到列表视图") else tr("切换到瀑布流"),
+                    description = if (waterfall) tr("切换到列表") else tr("切换到瀑布流视图"),
                 )
                 if (waterfall) ExploreGridNextButton(gridState) else ExploreNextButton(activityState, 2)
             } else if (login != null) {
@@ -111,9 +163,8 @@ fun ExploreScreen() {
                 .padding(pad)
                 .fillMaxSize(),
         ) {
-            // 两个标签切换：一个是「活动」，一个是「动态」，默认是「活动」
             Segmented(
-                options = listOf(trc("活动", "explore"), tr("动态")),
+                options = listOf(tr("发现项目"), trc("关注动态", "explore")),
                 selected = selectedTab,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -123,49 +174,9 @@ fun ExploreScreen() {
             // 直接切换内容，不做滑动/淡入淡出：两段内容同时过渡时透明度会回落，表现为闪烁；
             // 两个标签的列表状态都已保留（retain / 外提的 LazyListState），切换无需动画。
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                val tab = selectedTab
-                if (tab == 0) {
-                    var refreshCached by retain("$pagerKey:refresh-cache") { mutableStateOf(false) }
-                    var committedSearch by retain("$pagerKey:search") { mutableStateOf<RecommendationSearch?>(null) }
-                    val isCurrent = { Net.apiBase == apiBase && Session.generation == generation }
-                    val hotPager = rememberPager(pagerKey, GitHub.PER, fetchPage = { page, force ->
-                        val search = if (page == 1) {
-                            // 按周取整，同一周内可复用磁盘缓存。
-                            val monday = LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-                            RecommendationSearch(channel.query(monday), refreshSeed)
-                        } else checkNotNull(committedSearch)
-                        val q = search.query
-                        val cache = if (page == 1 && apiBase == "https://api.github.com") {
-                            ExplorePageCache(File(Api.cacheDir, channel.cacheFile))
-                        } else null
-                        val cached = if (force || cache == null) null else withContext(Dispatchers.IO) { cache.read(q) }
-                        if (!isCurrent()) throw CancellationException("Explore source changed")
-                        val order = cached?.seed ?: search.seed
-                        val result = cached?.result ?: GitHub.searchRepos(q, "stars", page, force)
-                        if (!isCurrent()) throw CancellationException("Explore source changed")
-                        PagerPage(
-                            result.items.shuffled(Random(order + page * 41L)),
-                            hasMore = result.items.isNotEmpty() && searchHasNextPage(page, GitHub.PER, result.totalCount),
-                            onCommit = {
-                                if (page == 1) {
-                                    refreshSeed = order
-                                    committedSearch = search.copy(seed = order)
-                                    refreshCached = cached?.stale == true && ProcessRefreshClaims.claim(refreshClaim)
-                                    if (cached == null) cache?.writeAfterCommit(q, result, order, isCurrent)
-                                }
-                            },
-                        )
-                    })
-                    LaunchedEffect(hotPager, refreshCached, hotPager.loading) {
-                        if (refreshCached && !hotPager.loading) {
-                            refreshCached = false
-                            hotPager.refreshSilently()
-                        }
-                    }
-                    val shuffle = {
-                        refreshCached = false
-                        refreshSeed = Random.nextInt()
-                    }
+                if (recommendations != null) {
+                    val (hotPager, shuffle) = recommendations
+                    if (channel == ExploreChannel.Recommended) rememberWarmPage(hotPager)
                     val changeBatch = {
                         shuffle()
                         hotPager.refresh()
@@ -196,8 +207,8 @@ fun ExploreScreen() {
                     }
                 } else if (login == null) {
                     EmptyState(
-                        tr("登录 GitHub 查看你关注的动态"), R.drawable.oc_pulse,
-                        Modifier.fillMaxSize(), tr("去登录"), { nav.push(Screen.Login) },
+                        tr("登录 GitHub 后查看关注动态"), R.drawable.oc_pulse,
+                        Modifier.fillMaxSize(), tr("登录"), { nav.push(Screen.Login) },
                     )
                 } else {
                     val feed = rememberBrowsePager("explore-activity:$login", "events", cacheKey = "feed:$login") { page, force ->
@@ -206,7 +217,7 @@ fun ExploreScreen() {
                     val index = rememberFeedIndex(login, feedState, cat) { feed.items.toList() }
                     RegisterScrollTop(feedState)
                     Column(Modifier.fillMaxSize()) {
-                        SectionTitle(tr("关注动态")) {
+                        SectionTitle(tr("动态类型")) {
                             Dropdown(
                                 label = cat.label,
                                 options = EventCat.filterOptions.map { it.label },
@@ -244,9 +255,8 @@ private fun ExploreList(
 ) {
     val nav = LocalNav.current
     val g = Gh.c
-    PrefetchExplorePreviews(hotPager, activityState) {
-        if (activityState.isScrollInProgress) null else activityState.layoutInfo.visibleItemsInfo
-            .lastOrNull { it.key is Long }?.key as? Long
+    val visible = rememberExploreViewport(hotPager, activityState) {
+        if (activityState.isScrollInProgress) null else activityState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Long }
     }
     PagedList(
         pager = hotPager,
@@ -258,14 +268,13 @@ private fun ExploreList(
         onRefresh = shuffle,
         header = {
             item(key = "discover") {
-                SectionTitle(tr("发现"))
                 Card(Modifier.fillMaxWidth().padding(horizontal = Dimens.pagePadding)) {
                     Column {
                         DiscoverEntryRow(
                             icon = R.drawable.oc_flame,
                             tint = g.severe,
                             title = tr("热门仓库"),
-                            subtitle = tr("查看 GitHub 每日、每周、每月热门趋势"),
+                            subtitle = tr("按语言和创建时间查看热门仓库"),
                             onClick = { nav.push(Screen.Trending) },
                         )
                         HDivider()
@@ -273,7 +282,7 @@ private fun ExploreList(
                             icon = R.drawable.oc_bookmark,
                             tint = g.done,
                             title = tr("精选列表"),
-                            subtitle = tr("探索优质开源项目集合与技术指南"),
+                            subtitle = tr("按主题浏览开源项目和学习资料"),
                             onClick = { nav.push(Screen.CuratedLists) },
                         )
                         HDivider()
@@ -281,14 +290,14 @@ private fun ExploreList(
                             icon = R.drawable.oc_apps,
                             tint = g.accent,
                             title = "GitHub Marketplace",
-                            subtitle = tr("查找应用和工作流组件"),
+                            subtitle = tr("查找 GitHub Apps 和 Actions"),
                             onClick = { nav.push(Screen.Marketplace()) },
                         )
                     }
                 }
             }
             item(key = "recommendations") {
-                SectionTitle(tr("热门推荐")) {
+                SectionTitle(tr("推荐仓库")) {
                     if (showShuffle) Row(verticalAlignment = Alignment.CenterVertically) {
                         OcButton(R.drawable.oc_graph, openLanguages, enabled = hotPager.items.isNotEmpty(), description = tr("项目语言分布"))
                         SectionActionChip(tr("换一批"), enabled = !hotPager.loading, onClick = changeBatch)
@@ -298,11 +307,8 @@ private fun ExploreList(
         },
         itemKey = { it.id },
     ) { repo ->
-        val visible by remember(activityState, repo.id) {
-            derivedStateOf { activityState.layoutInfo.visibleItemsInfo.any { it.key == repo.id } }
-        }
         Box(Modifier.padding(horizontal = Dimens.pagePadding).padding(bottom = 12.dp)) {
-            RecommendedRepoCard(repo, visible)
+            RecommendedRepoCard(repo, repo.id in visible.value)
         }
     }
 }
@@ -312,7 +318,7 @@ private fun ExploreNextButton(listState: LazyListState, firstContentIndex: Int) 
     val scope = key(listState) { rememberCoroutineScope() }
     OcButton(
         R.drawable.oc_arrow_down,
-        description = tr("继续下滑"),
+        description = tr("向下滚动"),
         enabled = listState.canScrollForward,
         onClick = {
             scope.launch {
@@ -337,13 +343,21 @@ internal fun rememberRepoPreview(repo: Repo, visible: Boolean): ExplorePreview? 
     val slot = remember(repo.id, repo.owner.login, repo.name, repo.defaultBranch, Session.generation, Net.apiBase) {
         explorePreviewSlot(repo)
     } ?: return null
-    var preview by remember(slot) { mutableStateOf(slot.peek()?.data) }
-    val scrolling = LocalListScrolling.current
+    val initial = remember(slot, repo.pushedAt, visible) { slot.peek() }
+    var preview by remember(slot) { mutableStateOf(initial?.data) }
+    if (!visible) return preview
     val reads = rememberExploreReads()
-    LaunchedEffect(reads, slot, visible, repo.pushedAt) {
-        if (!visible) return@LaunchedEffect
-        if (scrolling() && !slot.mayHaveSnapshot()) kotlinx.coroutines.delay(80)
-        reads.observe(repo, slot) { preview = it }
+    val scrolling = LocalListScrolling.current
+    LaunchedEffect(reads, slot, repo.pushedAt) {
+        if (initial != null && initial.data.pushedAt == repo.pushedAt && !slot.stale(initial) &&
+            !MediaProxy.hasExpiredToken(initial.data.cover.orEmpty())) {
+            preview = initial.data
+            return@LaunchedEffect
+        }
+        reads.observe(repo, slot) {
+            awaitScrollSettle(scrolling)
+            preview = it
+        }
     }
     return preview
 }
@@ -391,7 +405,6 @@ private fun rememberRepoMeta(o: String, r: String): Pair<String?, String?> {
     return repo?.description?.takeIf { it.isNotBlank() } to repo?.owner?.avatarUrl?.takeIf { it.isNotBlank() }
 }
 
-/** 推荐仓库精美卡片（保证简介展示，限制一半内容预览，点击进入仓库详情） */
 @Composable
 private fun RecommendedRepoCard(repo: Repo, visible: Boolean) {
     val nav = LocalNav.current
@@ -442,25 +455,20 @@ private fun RecommendedRepoCard(repo: Repo, visible: Boolean) {
                 IconText(R.drawable.oc_star, fmtCount(repo.stargazersCount))
             }
 
-            Spacer(Modifier.height(8.dp))
+            repo.description?.takeIf { it.isNotBlank() }?.let { description ->
+                Spacer(Modifier.height(8.dp))
+                TranslatableText(
+                    text = description,
+                    translatable = true,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = g.fg,
+                    lineHeight = 20.sp,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
 
-            // 简介 (Description): 保证展示，每个仓库起码简介要有
-            val desc = repo.description?.takeIf { it.isNotBlank() }
-                ?: repo.topics.takeIf { it.isNotEmpty() }?.joinToString(", ") { "#$it" }
-                ?: tr("热门开源项目，点击查看代码与详细文档")
-
-            TranslatableText(
-                text = desc,
-                translatable = !repo.description.isNullOrBlank(),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                color = g.fg,
-                lineHeight = 20.sp,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-
-            // Topics tags 标签
             if (repo.topics.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
                 FlowRow(
@@ -525,7 +533,7 @@ private fun RecommendedRepoCard(repo: Repo, visible: Boolean) {
                             append("\nForks  ${fmtCount(repo.forksCount)}")
                             append("\nIssues  ${fmtCount(repo.openIssuesCount)}")
                             if (repo.license != null) {
-                                append('\n').append(trf("协议：{0}", repo.license.name))
+                                append('\n').append(trf("许可证：{0}", repo.license.name))
                             }
                         }
                     }
@@ -537,7 +545,7 @@ private fun RecommendedRepoCard(repo: Repo, visible: Boolean) {
                         fontSize = 13.sp,
                         color = g.fgMuted,
                         lineHeight = 20.sp,
-                        minLines = 6,
+                        minLines = if (snippet == null) 3 else 6,
                         maxLines = 6,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -550,7 +558,7 @@ private fun RecommendedRepoCard(repo: Repo, visible: Boolean) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            tr("查看仓库全部内容与代码"),
+                            tr("打开仓库"),
                             fontSize = 12.sp,
                             color = g.accent,
                             fontWeight = FontWeight.SemiBold,
@@ -790,7 +798,7 @@ fun TrendingScreen() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var trend by rememberSaveable { mutableIntStateOf(0) }
     var langIndex by rememberSaveable { mutableIntStateOf(0) }
-    val trendRanges = listOf(7L to tr("本周"), 30L to tr("本月"), 1L to tr("今天"))
+    val trendRanges = listOf(7L to tr("近 7 天"), 30L to tr("近 30 天"), 1L to tr("今天"))
     val languages = listOf(
         tr("全部语言"), "Kotlin", "Java", "Python", "Go", "Rust", "TypeScript", "JavaScript", "Swift", "C++", "C#"
     )
@@ -839,7 +847,7 @@ fun TrendingScreen() {
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Oc(R.drawable.oc_flame, g.attention, 18.dp, Modifier.padding(end = 6.dp))
-                                Text(tr("新晋热门仓库"), fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = g.fg)
+                                Text(tr("按 Star 数排序"), fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = g.fg)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Dropdown(languages[langIndex], languages, { langIndex = it })

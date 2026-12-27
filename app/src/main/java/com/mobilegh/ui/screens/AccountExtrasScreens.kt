@@ -60,51 +60,46 @@ fun AccountEmailsScreen() {
     var remove by remember { mutableStateOf<AccountEmail?>(null) }
     Page(tr("账号邮箱")) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-            GhButton(tr("添加邮箱"), primary = true, onClick = { add = true })
+            GhButton(tr("添加新邮箱"), primary = true, onClick = { add = true })
             Spacer(Modifier.height(12.dp))
             when {
                 loader.loading && loader.data == null -> Loading(Modifier.fillMaxWidth().height(100.dp))
                 loader.error != null && loader.data == null && loader.httpErrorCode != 403 -> InlineError(loader.error!!, Modifier.fillMaxWidth()) { loader.load(true) }
-                loader.httpErrorCode == 403 -> Text(tr("当前令牌缺少 user:email 权限，请重新授权后管理账号邮箱。"), color = Gh.c.fgMuted)
-                loader.data.orEmpty().isEmpty() -> Text(tr("暂无账号邮箱"), color = Gh.c.fgMuted)
+                loader.httpErrorCode == 403 -> Text(tr("管理账号邮箱需要 user:email 权限。请重新授权。"), color = Gh.c.fgMuted)
+                loader.data.orEmpty().isEmpty() -> Text(tr("还没有添加邮箱"), color = Gh.c.fgMuted)
                 else -> loader.data.orEmpty().forEach { email -> EmailRow(email, onDelete = { if (!email.primary) remove = email }, onVisibility = { visibility ->
                     scope.launch { runCatching { AccountExtras.setEmailVisibility(visibility) }.onSuccess { loader.load(true) }.onFailure { ctx.toast(it.message ?: tr("操作失败")) } }
                 }) }
             }
         }
     }
-    if (add) GhDialog(tr("添加邮箱"), { add = false }, confirm = tr("添加"), onConfirm = {
+    if (add) GhDialog(tr("添加新邮箱"), { add = false }, confirm = tr("添加"), confirmEnabled = newEmail.isNotBlank(), onConfirm = {
         val value = newEmail.trim()
         if (value.isNotBlank()) scope.launch { runCatching { AccountExtras.addEmail(value) }.onSuccess { loader.load(true); add = false; newEmail = "" }.onFailure { ctx.toast(it.message ?: tr("操作失败")) } }
-    }) { Column {
-        GhField(newEmail, { newEmail = it }, tr("邮箱地址"))
-        GhButton(tr("提交"), Modifier.fillMaxWidth().padding(top = 8.dp), onClick = {
-            val value = newEmail.trim()
-            if (value.isNotBlank()) scope.launch { runCatching { AccountExtras.addEmail(value) }.onSuccess { loader.load(true); add = false; newEmail = "" }.onFailure { ctx.toast(it.message ?: tr("操作失败")) } }
-        })
-    } }
-    remove?.let { email -> GhDialog(tr("删除邮箱"), { remove = null }, confirm = tr("删除"), danger = true, onConfirm = {
+    }) {
+        GhField(newEmail, { newEmail = it }, tr("新邮箱地址"))
+    }
+    remove?.let { email -> GhDialog(tr("移除邮箱"), { remove = null }, confirm = tr("移除"), danger = true, onConfirm = {
         remove = null
         scope.launch { runCatching { AccountExtras.deleteEmail(email.email) }.onSuccess { loader.load(true) }.onFailure { ctx.toast(it.message ?: tr("操作失败")) } }
-    }) { Text(email.email, color = Gh.c.fg) } }
+    }) { Text(trf("从 GitHub 账号移除 {0}？", email.email), color = Gh.c.fg) } }
 }
 
 @Composable
 private fun EmailRow(email: AccountEmail, onDelete: () -> Unit, onVisibility: (String) -> Unit) {
-    var menu by remember(email.email) { mutableStateOf(false) }
     Card(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(email.email, Modifier.weight(1f), color = Gh.c.fg)
-                if (email.primary) Pill(tr("主要"), Gh.c.accent)
+                if (email.primary) Pill(tr("主邮箱"), Gh.c.accent)
                 if (email.verified) Pill(tr("已验证"), Gh.c.success, Modifier.padding(start = 4.dp))
             }
-            Text(tr(if (email.visibility.equals("public", true)) "公开" else "私密"), color = Gh.c.fgMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+            Text(if (email.visibility.equals("public", true)) tr("公开") else tr("私有"), color = Gh.c.fgMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
                 if (email.primary) {
-                    GhButton(tr(if (email.visibility.equals("public", true)) "设为私密" else "设为公开"), onClick = { onVisibility(if (email.visibility.equals("public", true)) "private" else "public") })
+                    GhButton(if (email.visibility.equals("public", true)) tr("设为私有") else tr("设为公开"), onClick = { onVisibility(if (email.visibility.equals("public", true)) "private" else "public") })
                 }
-                if (!email.primary) GhButton(tr("删除"), danger = true, onClick = onDelete)
+                if (!email.primary) GhButton(tr("移除"), danger = true, onClick = onDelete)
             }
         }
     }
@@ -116,40 +111,40 @@ fun BlockedUsersScreen() {
     val nav = LocalNav.current
     val scope = rememberCoroutineScope(); val ctx = rememberCtx()
     var remove by remember { mutableStateOf<BlockedAccount?>(null) }
-    Page(tr("已屏蔽用户")) { pad ->
+    Page(tr("屏蔽名单")) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
             when {
                 loader.loading && loader.data == null -> Loading(Modifier.fillMaxWidth().height(100.dp))
                 loader.error != null && loader.data == null && loader.httpErrorCode != 403 -> InlineError(loader.error!!, Modifier.fillMaxWidth()) { loader.load(true) }
-                loader.httpErrorCode == 403 -> Text(tr("当前账号没有管理屏蔽用户的权限。"), color = Gh.c.fgMuted)
-                loader.data.orEmpty().isEmpty() -> Text(tr("暂无已屏蔽用户"), color = Gh.c.fgMuted)
+                loader.httpErrorCode == 403 -> Text(tr("你没有管理屏蔽名单的权限。"), color = Gh.c.fgMuted)
+                loader.data.orEmpty().isEmpty() -> Text(tr("还没有屏蔽任何人"), color = Gh.c.fgMuted)
                 else -> loader.data.orEmpty().forEach { user ->
                     Card(Modifier.fillMaxWidth().padding(vertical = 5.dp)) { Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Avatar(user.avatarUrl, 34.dp, Modifier.clickable { nav.push(Screen.Profile(user.login)) })
                         Text(user.login, Modifier.weight(1f).padding(horizontal = 10.dp).clickable { nav.push(Screen.Profile(user.login)) }, color = Gh.c.fg)
-                        GhButton(tr("取消屏蔽"), danger = true, onClick = { remove = user })
+                        GhButton(tr("解除屏蔽"), danger = true, onClick = { remove = user })
                     } }
                 }
             }
         }
     }
-    remove?.let { user -> GhDialog(tr("取消屏蔽"), { remove = null }, confirm = tr("取消屏蔽"), danger = true, onConfirm = {
+    remove?.let { user -> GhDialog(tr("解除屏蔽"), { remove = null }, confirm = tr("解除屏蔽"), danger = true, onConfirm = {
         remove = null
         scope.launch { runCatching { AccountExtras.unblock(user.login) }.onSuccess { loader.load(true) }.onFailure { ctx.toast(it.message ?: tr("操作失败")) } }
-    }) { Text(trf("确定要取消屏蔽 {0} 吗？", user.login), color = Gh.c.fg) } }
+    }) { Text(trf("要解除对 {0} 的屏蔽吗？", user.login), color = Gh.c.fg) } }
 }
 
 @Composable
 fun InstalledAppsScreen() {
     val loader = rememberLoader("installed-apps") { AccountExtras.installations(it) }
     val ctx = rememberCtx()
-    Page(tr("已安装 GitHub 应用")) { pad ->
+    Page(tr("已安装的 GitHub 应用")) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
             when {
                 loader.loading && loader.data == null -> Loading(Modifier.fillMaxWidth().height(100.dp))
                 loader.error != null && loader.data == null && loader.httpErrorCode != 403 -> InlineError(loader.error!!, Modifier.fillMaxWidth()) { loader.load(true) }
-                loader.httpErrorCode == 403 -> Text(tr("当前令牌没有读取 GitHub 应用安装的权限。"), color = Gh.c.fgMuted)
-                loader.data.orEmpty().isEmpty() -> Text(tr("暂无已安装应用"), color = Gh.c.fgMuted)
+                loader.httpErrorCode == 403 -> Text(tr("当前令牌无权查看已安装的 GitHub 应用。"), color = Gh.c.fgMuted)
+                loader.data.orEmpty().isEmpty() -> Text(tr("还没有安装 GitHub 应用"), color = Gh.c.fgMuted)
                 else -> loader.data.orEmpty().forEach { installation -> InstallationRow(installation, ctx) }
             }
         }
@@ -162,9 +157,14 @@ private fun InstallationRow(installation: AppInstallation, ctx: android.content.
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Avatar(installation.account?.avatarUrl, 36.dp)
             Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                Text(installation.appSlug.orEmpty().ifBlank { tr("GitHub 应用") }, color = Gh.c.fg)
+                Text(installation.appSlug.orEmpty().ifBlank { tr("GitHub App") }, color = Gh.c.fg)
                 Text(installation.account?.login.orEmpty(), color = Gh.c.fgMuted, fontSize = 12.sp)
-                Text(trf("仓库：{0}", installation.repositorySelection), color = Gh.c.fgMuted, fontSize = 12.sp)
+                val repositories = when (installation.repositorySelection) {
+                    "all" -> tr("所有仓库")
+                    "selected" -> tr("仅选定的仓库")
+                    else -> installation.repositorySelection
+                }
+                Text(trf("可访问的仓库：{0}", repositories), color = Gh.c.fgMuted, fontSize = 12.sp)
             }
             if (installation.suspendedAt != null) Pill(tr("已暂停"), Gh.c.attention)
             else Oc(R.drawable.oc_link, Gh.c.fgMuted)

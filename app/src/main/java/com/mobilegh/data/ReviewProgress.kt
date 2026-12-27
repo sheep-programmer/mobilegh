@@ -53,7 +53,7 @@ internal object ReviewProgressApi {
             ).obj("repository").obj("pullRequest") ?: unavailable()
             val page = ReviewProgress(pull.str("id") ?: unavailable(), pull.str("headRefOid") ?: unavailable(), pull.str("baseRefOid") ?: unavailable(), emptyMap())
             if (initial == null) initial = page
-            else if (initial != page) throw ApiException(409, tr("PR 已更新，请刷新文件变更"))
+            else if (initial != page) throw ApiException(409, tr("PR 已更新，请刷新文件差异"))
             val files = pull.obj("files") ?: unavailable()
             for (file in files.arr("nodes") ?: unavailable()) {
                 val path = file.str("path") ?: unavailable()
@@ -90,7 +90,7 @@ internal object ReviewProgressApi {
         val pull = data.obj(operation).obj("pullRequest") ?: unavailable()
         if (pull.str("id") != progress.id) unavailable()
         if (!progress.matches(pull.str("headRefOid").orEmpty(), pull.str("baseRefOid").orEmpty())) {
-            throw ApiException(409, tr("PR 已更新，请刷新文件变更"))
+            throw ApiException(409, tr("PR 已更新，请刷新文件差异"))
         }
     }
 
@@ -98,5 +98,5 @@ internal object ReviewProgressApi {
         if (Session.generation != generation) throw CancellationException("Account changed")
     }
 
-    private fun unavailable(): Nothing = throw ApiException(403, tr("GitHub 已阅状态暂不可用"))
+    private fun unavailable(): Nothing = throw ApiException(403, tr("暂时无法查看 GitHub 上哪些文件已标为已阅"))
 }

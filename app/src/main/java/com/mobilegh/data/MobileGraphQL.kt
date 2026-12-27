@@ -83,7 +83,7 @@ object MobileGraphQL {
                 Resp(response.code, response.body.string(), response.headers)
             }
             val raw = Api.ensureOk(resp).body
-            val root = json.parseToJsonElement(raw) as? JsonObject ?: error(tr("GitHub 同步响应无法解析"))
+            val root = json.parseToJsonElement(raw) as? JsonObject ?: error(tr("无法读取 GitHub 的同步结果，请稍后再试"))
             val errors = root["errors"] as? JsonArray
             if (!errors.isNullOrEmpty()) {
                 val msg = (errors.firstOrNull() as? JsonObject)?.get("message")
@@ -103,7 +103,7 @@ object MobileGraphQL {
         query: String,
         variables: JsonObject = JsonObject(emptyMap()),
         schemaHints: Collection<String> = emptyList(),
-        fallbackError: String = tr("GitHub 官方同步失败"),
+        fallbackError: String = tr("与 GitHub 同步失败，请稍后重试"),
     ): JsonObject {
         check(account.matches(StarListAccount.current())) { tr("账号已切换或退出") }
         val sessionToken = Session.token ?: error(tr("请先登录 GitHub"))

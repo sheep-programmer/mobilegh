@@ -68,7 +68,7 @@ fun syntaxColors(g: GhColors) = if (g.dark) {
     SyntaxColors(Color(0xFFCF222E), Color(0xFF0A3069), Color(0xFF59636E), Color(0xFF0550AE), Color(0xFF6639BA), Color(0xFF953800), Color(0xFF116329), Color(0xFF0550AE))
 }
 
-private enum class Fam { C, Py, Sh, Markup, Sql, Lua, Plain, Json, Yaml }
+private enum class Fam { C, Py, Sh, Markup, Markdown, Sql, Lua, Plain, Json, Yaml }
 
 private data class Lang(val fam: Fam, val keywords: Set<String>)
 
@@ -90,6 +90,8 @@ private val RB_EXT = setOf("rb", "rake", "gemspec", "ruby")
 private val SH_EXT = setOf("sh", "bash", "zsh", "fish", "ps1", "powershell", "bat", "cmd", "env", "conf", "ini", "cfg", "properties", "toml", "r", "pl", "perl", "nix", "tf", "hcl", "shell")
 private val YAML_EXT = setOf("yml", "yaml")
 private val JSON_EXT = setOf("json", "jsonc", "json5", "ipynb", "lock")
+private val MARKDOWN_EXT = setOf("md", "mdx", "markdown", "gfm", "mdown", "mkd")
+private val MARKDOWN_LANG = Lang(Fam.Markdown, emptySet())
 private val MARKUP_EXT = setOf("xml", "html", "htm", "xhtml", "svg", "plist", "vue", "xaml", "csproj", "storyboard")
 private val SQL_EXT = setOf("sql")
 private val LUA_EXT = setOf("lua")
@@ -121,6 +123,7 @@ private fun langOf(file: String): Lang {
         ext in SH_EXT -> SH_LANG
         ext in YAML_EXT -> YAML_LANG
         ext in JSON_EXT -> JSON_LANG
+        ext in MARKDOWN_EXT -> MARKDOWN_LANG
         ext in MARKUP_EXT -> MARKUP_LANG
         ext in SQL_EXT -> SQL_LANG
         ext in LUA_EXT -> LUA_LANG
@@ -147,7 +150,7 @@ fun detectCodeLanguage(code: String): String {
         return "xml"
     }
 
-    val lines = trimmed.lines().take(30)
+    val lines = trimmed.lineSequence().take(30).toList()
     val firstLine = lines.firstOrNull()?.trim().orEmpty()
 
     // Shebang
@@ -160,6 +163,9 @@ fun detectCodeLanguage(code: String): String {
             else -> "bash"
         }
     }
+
+    if ((MD_HEADING.containsMatchIn(firstLine) && lines.any { MD_PREFIX.containsMatchIn(it) }) ||
+        firstLine.startsWith("```")) return "markdown"
 
     // Shell 命令与脚手架调用
     val shellPrefixes = listOf("$ ", "curl ", "npm ", "yarn ", "pnpm ", "npx ", "git ", "pip ", "docker ", "apt ", "brew ", "cargo ", "gradle ", "./gradlew ")
@@ -214,11 +220,34 @@ fun detectCodeLanguage(code: String): String {
 
 fun canHighlight(file: String) = langOf(file).fam != Fam.Plain
 
+private val MD_HEADING = Regex("""^ {0,3}#{1,6}(?:\s|$)""")
+private val MD_PREFIX = Regex("""^\s*(?:>+|(?:[-*+]|\d{1,9}[.)])(?:\s+\[[ xX]])?)(?=\s|$)""")
+private val MD_INLINE = Regex("""`[^`]+`|\[[^\]\n]{1,512}]\([^()\n]{1,2048}\)|\*\*[^*]+\*\*""")
+
+private fun markdownLine(line: String, sc: SyntaxColors): AnnotatedString = buildAnnotatedString {
+    append(line)
+    if (MD_HEADING.containsMatchIn(line)) {
+        addStyle(SpanStyle(color = sc.attr, fontWeight = FontWeight.Bold), 0, line.length)
+    } else {
+        MD_PREFIX.find(line)?.let { addStyle(SpanStyle(color = sc.kw), 0, it.value.length) }
+    }
+    MD_INLINE.findAll(line).forEach {
+        val style = when (it.value.first()) {
+            '*' -> SpanStyle(fontWeight = FontWeight.Bold)
+            '[' -> SpanStyle(color = sc.fn)
+            else -> SpanStyle(color = sc.str)
+        }
+        addStyle(style, it.range.first, it.range.last + 1)
+    }
+}
+
 /** 高亮整段文本并按行切分（块注释、多行字符串跨行正确着色） */
 fun highlightLines(text: String, file: String, sc: SyntaxColors): List<AnnotatedString> {
     val lang = langOf(file)
-    val src = (if (text.length > 400_000) text.substring(0, 400_000) else text).replace("\t", "    ")
-    if (lang.fam == Fam.Plain) return src.split('\n').map { AnnotatedString(it.trimEnd('\r')) }
+    val src = text.replace("\t", "    ")
+    // 超过高亮预算时仍保留全文和行号，避免末尾内容丢失。
+    if (lang.fam == Fam.Plain || src.length > 400_000) return src.lineSequence().map { AnnotatedString(it) }.toList()
+    if (lang.fam == Fam.Markdown) return src.lineSequence().map { markdownLine(it, sc) }.toList()
     val spans = ArrayList<Triple<Int, Int, SpanStyle>>()
     val com = SpanStyle(color = sc.com, fontStyle = FontStyle.Italic)
     val str = SpanStyle(color = sc.str)

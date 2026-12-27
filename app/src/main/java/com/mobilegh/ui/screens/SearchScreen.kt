@@ -314,7 +314,7 @@ private fun HintPane(type: Int, tags: @Composable () -> Unit, onHistory: (Search
 @Composable
 private fun RepoResults(query: String, state: LazyListState, sort: Int, onSort: (Int) -> Unit) {
     val g = Gh.c
-    val sorts = listOf(null to tr("最佳匹配"), "stars" to tr("最多 Star"), "updated" to tr("最近更新"), "forks" to tr("最多 Fork"))
+    val sorts = listOf(null to tr("最佳匹配"), "stars" to tr("Star 最多"), "updated" to tr("最近更新"), "forks" to tr("Fork 最多"))
     val index = sort.coerceIn(0, sorts.lastIndex)
     // 服务端报告的总数：超过 GitHub 搜索的 1000 条上限时在列表顶部说明，不再请求超出的页
     val pager = rememberBrowsePager("search-repo:$query:$index", RepoWrite.REPOS, fetchPage = { p, force ->
@@ -322,7 +322,7 @@ private fun RepoResults(query: String, state: LazyListState, sort: Int, onSort: 
             GitHub.searchRepos(query, sorts[index].first, p, force)
         } catch (e: ApiException) {
             // 超出上限的页会被服务端以 422 拒绝：给出明确说明，而不是通用的加载失败
-            if (e.code == 422 && p > 1) throw ApiException(422, tr("GitHub 搜索最多返回 1000 条结果，请缩小关键词或使用筛选")) else throw e
+            if (e.code == 422 && p > 1) throw ApiException(422, tr("GitHub 最多显示 1000 条搜索结果。试试更具体的关键词，或添加筛选条件。")) else throw e
         }
         PagerPage(
             result.items,
@@ -342,7 +342,7 @@ private fun RepoResults(query: String, state: LazyListState, sort: Int, onSort: 
         }
         if (total > GITHUB_SEARCH_RESULT_CAP) item {
             Text(
-                tr("GitHub 搜索最多返回 1000 条结果，请缩小关键词或使用筛选"),
+                tr("GitHub 最多显示 1000 条搜索结果。试试更具体的关键词，或添加筛选条件。"),
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), color = g.attention, fontSize = 12.sp,
             )
         }
@@ -351,11 +351,11 @@ private fun RepoResults(query: String, state: LazyListState, sort: Int, onSort: 
 
 /** Issue / PR 搜索的排序名称，与 [IssueSearchSort] 的 key 对应 */
 private fun issueSortLabel(key: String): String = when (key) {
-    IssueSearchSort.RELEVANCE -> tr("相关")
+    IssueSearchSort.RELEVANCE -> tr("最佳匹配")
     "created" -> tr("最近创建")
     "updated" -> tr("最近更新")
     "comments" -> tr("评论最多")
-    "reactions" -> tr("反应最多")
+    "reactions" -> tr("表情回应最多")
     "interactions" -> tr("互动最多")
     else -> key
 }
@@ -389,7 +389,7 @@ private fun IssueResults(query: String, pulls: Boolean, state: LazyListState, so
             else -> com.mobilegh.data.IssueStateFilter.All
         }
     }
-    PagedList(pager, state = state, itemKey = { it.id }, empty = trf("没有找到匹配的{0}", if (pulls) " PR" else " Issue"),
+    PagedList(pager, state = state, itemKey = { it.id }, empty = trf("没有匹配的 {0}", if (pulls) "PR" else "Issue"),
         emptyIcon = if (pulls) R.drawable.oc_git_pull_request else R.drawable.oc_issue_opened,
         itemFilter = { issueMatchesStateFilter(com.mobilegh.data.IssueLocalChanges.apply(it).state, requiredState) },
         header = {

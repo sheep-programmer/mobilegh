@@ -105,7 +105,7 @@ fun IssueHierarchyCard(
     val shape = RoundedCornerShape(10.dp)
     var expanded by rememberSaveable(owner, name, currentNumber, currentNodeId, init = ::newIssueCardExpansion)
     val summaryHint = buildList {
-        if (hierarchy.parent != null) add(trf("父 #{0}", hierarchy.parent.number))
+        if (hierarchy.parent != null) add(trf("父 Issue #{0}", hierarchy.parent.number))
         val count = maxOf(hierarchy.subIssues.size, hierarchy.summary?.total ?: 0)
         if (count > 0) add(trf("{0} 个子 Issue", count))
     }.joinToString("  ")
@@ -210,7 +210,7 @@ fun ClosingIssuesCard(issues: List<IssueRef>) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Oc(R.drawable.oc_issue_closed, g.done, 16.dp)
             Spacer(Modifier.width(8.dp))
-            Text(tr("关闭关联"), fontSize = 13.sp, color = g.fgMuted, fontWeight = FontWeight.Medium)
+            Text(tr("合并后会关闭的 Issue"), fontSize = 13.sp, color = g.fgMuted, fontWeight = FontWeight.Medium)
         }
         issues.forEachIndexed { index, issue ->
             if (index > 0) HDivider(Modifier.padding(start = 12.dp))

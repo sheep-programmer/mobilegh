@@ -627,13 +627,15 @@ fun MarkdownFullscreenSheet(
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                 ) { MarkdownPreview(value.text, contextRepo) }
             } else {
-                OutlinedTextField(
-                    value, onValueChange,
-                    Modifier.fillMaxWidth().weight(1f).focusRequester(focusRequester).padding(horizontal = 6.dp, vertical = 4.dp),
-                    placeholder = { Text(placeholder, color = g.fgMuted) },
-                    shape = RoundedCornerShape(6.dp),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
-                )
+                SelectionMenuWindow { menu ->
+                    OutlinedTextField(
+                        value, onValueChange,
+                        menu.fillMaxWidth().weight(1f).focusRequester(focusRequester).padding(horizontal = 6.dp, vertical = 4.dp),
+                        placeholder = { Text(placeholder, color = g.fgMuted) },
+                        shape = RoundedCornerShape(6.dp),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+                    )
+                }
                 MentionSuggestions(value, onValueChange, contextRepo, Modifier.padding(horizontal = 8.dp))
             }
             if (!preview) {

@@ -39,7 +39,7 @@ internal class WatchedRepositoriesClient(
                 repos[repo.id] = repo
             }
             if (batch.size < WATCH_PAGE_SIZE) return repos.values.toList()
-            check(repos.size > previous) { tr("仓库订阅分页重复，请刷新后重试") }
+            check(repos.size > previous) { tr("订阅的仓库列表有重复，请刷新后重试") }
             page++
         }
     }

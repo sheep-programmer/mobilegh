@@ -89,7 +89,7 @@ fun NotificationScheduleSection() {
     MenuGroup {
         SwitchRow(
             tr("接收 GitHub 通知"),
-            tr("应用不在前台时，至少每 15 分钟检查一次未读通知；仅在本机启用"),
+                tr("只在本机生效。应用在后台时，至少每 15 分钟检查一次未读通知。"),
             config.enabled,
             enabled = Session.token != null,
         ) { update(config.copy(enabled = it)) }
@@ -98,12 +98,12 @@ fun NotificationScheduleSection() {
                 if (Build.VERSION.SDK_INT >= 33) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
                 else runCatching {
                     ctx.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName))
-                }.onFailure { ctx.toast(tr("请在系统设置中开启 mobilegh 通知")) }
+                }.onFailure { ctx.toast(tr("请在系统设置中开启 MobileGH 通知")) }
             }
             SwitchRow(
                 tr("仅在工作时间提醒"),
-                if (cloudState.support == MobileCloudSupport.Supported) tr("按本机时区控制提醒，并与 GitHub 官方移动端工作时间排班双向同步")
-                else tr("按本机时区控制提醒；应用在前台时始终不提醒"),
+                if (cloudState.support == MobileCloudSupport.Supported) tr("按本机时区提醒。这里和 GitHub Mobile 的工作时间设置会双向同步。")
+                else tr("按本机时区提醒。使用应用时不会收到提醒。"),
                 config.workingHours.enabled,
             ) {
                 update(config.copy(workingHours = config.workingHours.copy(enabled = it)), syncSchedule = true)
@@ -143,57 +143,57 @@ fun NotificationScheduleSection() {
         }
 
         SectionTitle(
-            tr("GitHub 官方推送偏好"),
+            tr("GitHub Mobile 推送设置"),
             trailing = {
                 SectionActionChip(tr("同步"), enabled = !busy) {
                     scope.launch {
                         val res = OfficialPushSettings.syncFromCloud(force = true)
-                        ctx.toast(res.lastError ?: tr("已与 GitHub 官方推送设置同步"))
+                        ctx.toast(res.lastError ?: tr("已同步 GitHub Mobile 的推送设置"))
                     }
                 }
             },
         )
         MenuGroup {
-            SwitchRow(tr("直接 @ 提及"), tr("评论或正文中直接提及你时推送"), push.getsDirectMentions, enabled = !busy) { v ->
+            SwitchRow(tr("评论或正文中有人直接 @ 我"), checked = push.getsDirectMentions, enabled = !busy) { v ->
                 editPush { it.copy(getsDirectMentions = v) }
             }
-            SwitchRow(tr("指派给我"), tr("被指派到 Issue 或 PR 时推送"), push.getsAssignments, enabled = !busy) { v ->
+            SwitchRow(tr("有人把 Issue 或 PR 指派给我"), checked = push.getsAssignments, enabled = !busy) { v ->
                 editPush { it.copy(getsAssignments = v) }
             }
-            SwitchRow(tr("评审请求"), tr("被请求评审 Pull Request 时推送"), push.getsReviewRequests, enabled = !busy) { v ->
+            SwitchRow(tr("有人请我评审 PR"), checked = push.getsReviewRequests, enabled = !busy) { v ->
                 editPush { it.copy(getsReviewRequests = v) }
             }
-            SwitchRow(tr("PR 评审动态"), tr("你提交的 PR 收到评审意见时推送"), push.getsPullRequestReviews, enabled = !busy) { v ->
+            SwitchRow(tr("我的 PR 收到评审意见"), checked = push.getsPullRequestReviews, enabled = !busy) { v ->
                 editPush { it.copy(getsPullRequestReviews = v) }
             }
-            SwitchRow(tr("部署审批请求"), tr("Actions 环境等待部署审批时推送"), push.getsDeploymentRequests, enabled = !busy) { v ->
+            SwitchRow(tr("GitHub Actions 部署审批请求"), checked = push.getsDeploymentRequests, enabled = !busy) { v ->
                 editPush { it.copy(getsDeploymentRequests = v) }
             }
-            SwitchRow(tr("CI / Actions 活动"), tr("工作流状态变化时推送"), push.getsCiActivity, enabled = !busy) { v ->
+            SwitchRow(tr("CI / Actions 工作流状态变化"), checked = push.getsCiActivity, enabled = !busy) { v ->
                 editPush { it.copy(getsCiActivity = v) }
             }
             if (push.getsCiActivity) {
-                SwitchRow(tr("仅在 CI 失败时推送"), tr("跳过成功的工作流推送，减少打扰"), push.getsCiFailedOnly, enabled = !busy) { v ->
+                SwitchRow(tr("仅在 CI 失败时推送"), checked = push.getsCiFailedOnly, enabled = !busy) { v ->
                     editPush { it.copy(getsCiFailedOnly = v) }
                 }
             }
-            SwitchRow(tr("关注仓库的新版本发布"), tr("关注的仓库发布新 Release 时推送"), push.getsReleases, enabled = !busy) { v ->
+            SwitchRow(tr("我关注的仓库发布新 Release"), checked = push.getsReleases, enabled = !busy) { v ->
                 editPush { it.copy(getsReleases = v) }
             }
             if (!snap.mobileTimeZone.isNullOrBlank()) {
-                MenuRow(R.drawable.oc_globe, tr("云端推送时区"), value = snap.mobileTimeZone) {}
+                MenuRow(R.drawable.oc_globe, tr("GitHub Mobile 推送时区"), value = snap.mobileTimeZone) {}
             }
         }
 
-        SectionTitle(tr("GitHub 网页通知设置"))
+        SectionTitle(tr("GitHub 网页通知"))
         MenuGroup {
-            SwitchRow(tr("参与的主题（网页）"), tr("在 GitHub 网页通知中心接收参与主题更新"), web.getsParticipatingWeb, enabled = !busy) { v ->
+            SwitchRow(tr("我参与的对话"), checked = web.getsParticipatingWeb, enabled = !busy) { v ->
                 editWeb { it.copy(getsParticipatingWeb = v) }
             }
-            SwitchRow(tr("关注的仓库（网页）"), tr("在 GitHub 网页通知中心接收关注仓库动态"), web.getsWatchingWeb, enabled = !busy) { v ->
+            SwitchRow(tr("我关注的仓库"), checked = web.getsWatchingWeb, enabled = !busy) { v ->
                 editWeb { it.copy(getsWatchingWeb = v) }
             }
-            SwitchRow(tr("安全漏洞告警（网页）"), tr("在 GitHub 网页接收 Dependabot 安全告警"), web.getsVulnerabilityAlertsWeb, enabled = !busy) { v ->
+            SwitchRow(tr("Dependabot 安全告警"), checked = web.getsVulnerabilityAlertsWeb, enabled = !busy) { v ->
                 editWeb { it.copy(getsVulnerabilityAlertsWeb = v) }
             }
         }
@@ -233,7 +233,7 @@ private fun WorkingHoursEditor(
                 }, label = { Text(dayLabel(day)) })
             }
         }
-        Text(tr("跨夜时段归属于开始当天；结束时点不再提醒"), color = com.mobilegh.ui.theme.Gh.c.fgMuted, fontSize = 12.sp)
+        Text(tr("跨夜时段按开始那天算。到结束时间就停止提醒。"), color = com.mobilegh.ui.theme.Gh.c.fgMuted, fontSize = 12.sp)
     }
     MenuRow(R.drawable.oc_clock, tr("开始时间"), value = formatMinute(hours.startMinute)) { editingStart = true }
     MenuRow(R.drawable.oc_clock, tr("结束时间"), value = formatMinute(hours.endMinute)) { editingEnd = true }

@@ -139,7 +139,7 @@ fun GitHubWebLoginHost() {
             ) {
                 OcButton(R.drawable.oc_x, { GitHubWebLogin.close() }, g.fg, description = tr("关闭"))
                 Text(
-                    GitHubWebLogin.title ?: tr("登录 GitHub（用于网页会话与附件）"),
+                    GitHubWebLogin.title ?: tr("登录 GitHub 上传附件"),
                     Modifier.padding(horizontal = 6.dp).weight(1f),
                     color = g.fg, fontSize = 15.sp,
                     maxLines = 1,

@@ -62,7 +62,7 @@ class LoginHostTest {
     }
 
     @Test fun pathErrorIsAChineseSentence() {
-        assertEquals("登录地址只填写域名，不能包含路径", Net.loginProxyError("$custom/login"))
+        assertEquals("请去掉登录地址中域名后面的路径", Net.loginProxyError("$custom/login"))
     }
 
     // ---- 端点拼接：默认与自定义站点 ----

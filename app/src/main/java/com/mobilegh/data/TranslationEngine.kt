@@ -156,6 +156,10 @@ object TranslationEngine {
         private set
     var aiModel by mutableStateOf("deepseek-chat")
         private set
+    var aiStreaming by mutableStateOf(false)
+        private set
+    var aiReasoning by mutableStateOf(AiReasoningEffort.Default)
+        private set
     var aiHasKey by mutableStateOf(false)
         private set
 
@@ -295,6 +299,9 @@ object TranslationEngine {
         topBarButtonEnabled = prefs.getBoolean("top_bar_button_enabled", true)
         aiBaseUrl = prefs.getString("ai_base_url", "https://api.deepseek.com/v1").orEmpty().ifBlank { "https://api.deepseek.com/v1" }
         aiModel = prefs.getString("ai_model", "deepseek-chat").orEmpty().ifBlank { "deepseek-chat" }
+        aiStreaming = prefs.getBoolean("ai_streaming", false)
+        aiReasoning = AiReasoningEffort.entries.firstOrNull { it.name == prefs.getString("ai_reasoning", null) }
+            ?: AiReasoningEffort.Default
         val encKey = prefs.getString("ai_api_key_enc", null)
         aiApiKeyRaw = encKey?.let { runCatching { Crypto.decrypt(it) }.getOrNull() }.orEmpty()
         aiHasKey = aiApiKeyRaw.isNotBlank()
@@ -422,19 +429,6 @@ object TranslationEngine {
         }
     }
 
-    /** 一键切换全局翻译开关（关闭 → 按默认样式全局开启；已开启 → 全部恢复原文） */
-    fun toggleGlobalTranslation() {
-        Session.chooseDocumentTranslation(!Session.translateDocuments)
-    }
-
-    /** 选择全局目标语言；[activateIfOff] 为 true 时若当前未开启则同步全局开启翻译 */
-    fun chooseGlobalTargetLanguage(code: String, activateIfOff: Boolean = false) {
-        selectTargetLanguage(code)
-        if (activateIfOff && !Session.translateDocuments) {
-            Session.chooseDocumentTranslation(true)
-        }
-    }
-
     fun selectDefaultDisplayMode(mode: TranslationDisplayMode) {
         val safe = if (mode == TranslationDisplayMode.Off) TranslationDisplayMode.Bilingual else mode
         if (defaultDisplayMode == safe) return
@@ -497,11 +491,16 @@ object TranslationEngine {
     val floatingBallVisible: Boolean
         get() = floatingBallEnabled && !floatingBallHiddenForSession
 
-    fun saveAiConfig(baseUrl: String, model: String, apiKey: String? = null) {
+    fun saveAiConfig(
+        baseUrl: String, model: String, apiKey: String? = null,
+        streaming: Boolean = aiStreaming, reasoning: AiReasoningEffort = aiReasoning,
+    ) {
         val cleanUrl = baseUrl.trim().ifBlank { "https://api.deepseek.com/v1" }
         val cleanModel = model.trim().ifBlank { "deepseek-chat" }
         aiBaseUrl = cleanUrl
         aiModel = cleanModel
+        aiStreaming = streaming
+        aiReasoning = reasoning
         if (apiKey != null) {
             aiApiKeyRaw = apiKey.trim()
             aiHasKey = aiApiKeyRaw.isNotBlank()
@@ -510,6 +509,8 @@ object TranslationEngine {
             val editor = prefs.edit()
                 .putString("ai_base_url", cleanUrl)
                 .putString("ai_model", cleanModel)
+                .putBoolean("ai_streaming", streaming)
+                .putString("ai_reasoning", reasoning.name)
             if (apiKey != null) {
                 if (aiApiKeyRaw.isBlank()) editor.remove("ai_api_key_enc")
                 else editor.putString("ai_api_key_enc", Crypto.encrypt(aiApiKeyRaw))
@@ -607,7 +608,7 @@ object TranslationEngine {
         normSource: String?,
         normTarget: String,
         trimmed: String,
-    ): String = "${activeProvider.name}|${normSource.orEmpty()}|$normTarget|$trimmed"
+    ): String = "${activeProvider.name}|${if (activeProvider == TranslationProviderKind.CustomAi) configRevision else 0}|${normSource.orEmpty()}|$normTarget|$trimmed"
 
     /** 同步读取 L1 内存缓存，供 UI 首帧零闪烁展示。 */
     fun peekCache(
@@ -645,6 +646,7 @@ object TranslationEngine {
         source: String? = null,
         providerOverride: TranslationProviderKind? = null,
         immediate: Boolean = false,
+        onProgress: ((String) -> Unit)? = null,
     ): TranslationOutput {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return TranslationOutput(text, source, providerOverride ?: provider)
@@ -656,8 +658,8 @@ object TranslationEngine {
         memoryCache.get(key)?.let { return it }
         inFlight[key]?.let { return it.await() }
 
-        if (immediate || coalesceWindowMs <= 0L) {
-            return translateBatch(listOf(trimmed), normTarget, normSource, activeProvider, coalesce = false).first()
+        if (immediate || onProgress != null || coalesceWindowMs <= 0L) {
+            return translateBatch(listOf(trimmed), normTarget, normSource, activeProvider, coalesce = false, onProgress = onProgress).first()
         }
 
         val groupKey = CoalesceKey(activeProvider, normSource, normTarget)
@@ -761,6 +763,7 @@ object TranslationEngine {
         source: String? = null,
         providerOverride: TranslationProviderKind? = null,
         coalesce: Boolean = false,
+        onProgress: ((String) -> Unit)? = null,
     ): List<TranslationOutput> {
         if (texts.isEmpty()) return emptyList()
         val normTarget = normalizeCode(target)
@@ -827,10 +830,20 @@ object TranslationEngine {
         }
 
         val toFetch = ownedIndices.keys.toList()
+        val revision = configRevision
         if (toFetch.isNotEmpty()) {
             try {
                 val outputs = withContext(Dispatchers.IO) {
-                    executeTranslateBatch(toFetch, normSource, normTarget, activeProvider)
+                    if (activeProvider == TranslationProviderKind.CustomAi && onProgress != null && texts.size == 1) {
+                        listOf(requestSemaphore.withPermit {
+                            translateWithCustomAi(toFetch.single(), normSource, normTarget, onProgress = onProgress)
+                        })
+                    } else {
+                        executeTranslateBatch(toFetch, normSource, normTarget, activeProvider)
+                    }
+                }
+                if (activeProvider == TranslationProviderKind.CustomAi && revision != configRevision) {
+                    throw CancellationException("Translation settings changed")
                 }
                 toFetch.forEachIndexed { pos, trimmed ->
                     val out = outputs[pos]
@@ -959,7 +972,7 @@ object TranslationEngine {
                     lastError = error
                 }
             }
-            throw lastError ?: IOException(tr("所有翻译引擎均不可用，请检查网络连接"))
+            throw lastError ?: IOException(tr("暂时连不上翻译服务，请检查网络"))
         }
 
         return coroutineScope {
@@ -1327,7 +1340,7 @@ object TranslationEngine {
         val url = trimmed.toHttpUrlOrNull() ?: throw IllegalArgumentException(tr("AI 接口地址格式无效"))
         val isLocal = isLocalOrPrivateHost(url.host)
         if (url.scheme != "https" && !(url.scheme == "http" && isLocal)) {
-            throw IllegalArgumentException(tr("远程 AI 接口仅支持 HTTPS，仅本机或局域网地址允许 HTTP"))
+            throw IllegalArgumentException(tr("远程服务请用 HTTPS。只有本机或局域网地址可以用 HTTP。"))
         }
         return if (trimmed.endsWith("/chat/completions", ignoreCase = true)) trimmed else "$trimmed/chat/completions"
     }
@@ -1386,10 +1399,13 @@ object TranslationEngine {
         modelOverride: String? = null,
         apiKeyOverride: String? = null,
         batchMode: Boolean = false,
+        streaming: Boolean = aiStreaming,
+        reasoning: AiReasoningEffort = aiReasoning,
+        onProgress: ((String) -> Unit)? = null,
     ): TranslationOutput {
         val endpoint = normalizeAiEndpoint(baseUrlOverride ?: aiBaseUrl)
         val model = (modelOverride ?: aiModel).trim()
-        if (model.isBlank()) throw IllegalStateException(tr("请在翻译设置中填写 AI 模型名称"))
+        if (model.isBlank()) throw IllegalStateException(tr("请在翻译设置中填写模型名称"))
         val key = (apiKeyOverride ?: aiApiKeyRaw).trim()
         val targetName = when (normalizeCode(target)) {
             "zh" -> "Simplified Chinese"
@@ -1418,7 +1434,9 @@ object TranslationEngine {
         }
         val payload = buildJsonObject {
             put("model", model)
-            put("temperature", 0.1)
+            if (streaming) put("stream", true)
+            if (reasoning.wire == null) put("temperature", 0.1)
+            else put("reasoning_effort", reasoning.wire)
             put("messages", buildJsonArray {
                 add(buildJsonObject { put("role", "system"); put("content", systemPrompt) })
                 add(buildJsonObject { put("role", "user"); put("content", text) })
@@ -1432,30 +1450,35 @@ object TranslationEngine {
             .post(payload.toRequestBody(JSON_MEDIA))
         if (key.isNotBlank()) reqBuilder.header("Authorization", "Bearer $key")
 
-        val raw = activeAiClient().newCall(reqBuilder.build()).executeCancellable { resp ->
-            val bodyStr = resp.body.string()
+        val detected = source ?: detectLanguageLocally(text)
+        return activeAiClient().newCall(reqBuilder.build()).executeCancellable { resp ->
             if (!resp.isSuccessful) {
+                val bodyStr = resp.body.string()
                 val msg = runCatching {
                     Api.plain.parseToJsonElement(bodyStr).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
                 }.getOrNull()
                 throw IOException(msg?.take(160) ?: "AI HTTP ${resp.code}")
             }
-            bodyStr
+            if (streaming) readAiStream(resp.body.charStream().buffered(), detected, onProgress)
+            else parseAiResponse(resp.body.string(), detected)
         }
-        return parseAiResponse(raw, source ?: detectLanguageLocally(text))
     }
 
     internal fun parseAiResponse(raw: String, detectedSource: String?): TranslationOutput {
         val root = Api.plain.parseToJsonElement(raw).jsonObject
-        val content = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
-            ?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
-            ?.trim()
+        val choice = root.arr("choices")?.firstOrNull()
+        val reason = choice.str("finish_reason")
+        if (reason != null && reason != "stop") throw IllegalStateException(tr("译文不完整。请缩短原文，或检查模型设置。"))
+        val content = choice.obj("message").str("content")?.trim()
         if (content.isNullOrBlank()) throw IOException("Empty AI translation")
         return TranslationOutput(content, detectedSource, TranslationProviderKind.CustomAi)
     }
 
     /** 在设置页测试自定义 AI 接口是否连通并返回正常译文 */
-    suspend fun testAiConnection(baseUrl: String, model: String, apiKey: String): TranslationOutput = withContext(Dispatchers.IO) {
+    suspend fun testAiConnection(
+        baseUrl: String, model: String, apiKey: String,
+        streaming: Boolean = aiStreaming, reasoning: AiReasoningEffort = aiReasoning,
+    ): TranslationOutput = withContext(Dispatchers.IO) {
         translateWithCustomAi(
             text = "This pull request fixes a cache bug in the repository.",
             source = "en",
@@ -1463,6 +1486,8 @@ object TranslationEngine {
             baseUrlOverride = baseUrl,
             modelOverride = model,
             apiKeyOverride = apiKey,
+            streaming = streaming,
+            reasoning = reasoning,
         )
     }
 }

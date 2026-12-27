@@ -117,7 +117,7 @@ fun QrScannerScreen(onScanned: (QrResult) -> Unit, onBack: () -> Unit) {
                 Spacer(Modifier.height(16.dp))
                 Text(tr("需要相机权限才能扫码"), color = g.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(8.dp))
-                Text(tr("也可以返回后手动粘贴密钥或 otpauth 链接。"), color = g.fgMuted, fontSize = 14.sp)
+                Text(tr("也可以返回上一步，粘贴密钥或 otpauth 链接。"), color = g.fgMuted, fontSize = 14.sp)
                 Spacer(Modifier.height(24.dp))
                 GhButton(tr("授予相机权限"), primary = true) { permission.launch(Manifest.permission.CAMERA) }
             }
@@ -169,7 +169,7 @@ fun QrScannerScreen(onScanned: (QrResult) -> Unit, onBack: () -> Unit) {
                 ) {
                     Oc(R.drawable.oc_scan, Color.White, 16.dp)
                     Spacer(Modifier.width(8.dp))
-                    Text(tr("对准 GitHub 显示的二维码即可自动导入"), color = Color.White, fontSize = 13.sp)
+                    Text(tr("将镜头对准 GitHub 上的二维码"), color = Color.White, fontSize = 13.sp)
                 }
                 Spacer(Modifier.height(12.dp))
                 GhButton(tr("手动粘贴密钥")) { onBack() }

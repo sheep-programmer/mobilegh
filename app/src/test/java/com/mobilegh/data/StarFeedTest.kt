@@ -55,6 +55,18 @@ class StarFeedTest {
         })
     }
 
+    @Test fun firstPageUsesASmallerWindowAndContinuesFromTheActualCursor() = runBlocking {
+        val requests = mutableListOf<JsonObject>()
+        val feed = client { vars ->
+            requests += vars
+            response(next = if (requests.size == 1) "after-twenty" else null)
+        }
+        val first = feed.page(alice, "Alice")
+        feed.page(alice, "Alice", first.nextCursor)
+        assertEquals(listOf(20, 100), requests.map { it.int("first") })
+        assertEquals("after-twenty", requests.last().str("after"))
+    }
+
     @Test fun descendingKeepsServerOrderAndReadsStarredAt() {
         runBlocking {
             var seen: JsonObject? = null

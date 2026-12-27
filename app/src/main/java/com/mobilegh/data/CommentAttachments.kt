@@ -1,6 +1,9 @@
 package com.mobilegh.data
 
 import com.mobilegh.i18n.tr
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.InputStream
 
 /**
  * Issue / PR 评论的图片与视频附件（GitHub 网页版同款能力）。
@@ -32,27 +35,53 @@ object CommentAttachments {
         else -> "application/octet-stream"
     }
 
-    /**
-     * 上传一个附件，返回 `https://github.com/user-attachments/assets/<uuid>` 形式的地址。
-     * 有普通 GitHub Token 时无需网页登录。Token 被服务端拒绝且没有网页会话时，返回可操作的权限错误。
-     */
-    suspend fun upload(repoId: Long, fileName: String, size: Long, open: () -> java.io.InputStream): String {
-        require(isAllowed(fileName)) { tr("只支持图片和视频附件（GitHub 的限制）") }
+    internal fun normalizedName(raw: String, declaredMime: String?, bytes: ByteArray? = null): String {
+        val mime = ImageContent.mimeOf("", bytes) ?: declaredMime
+        val name = raw.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("""[\p{Cntrl}\[\]]"""), "_").trim().ifEmpty { "attachment" }
+        val ext = (IMAGE_EXT + VIDEO_EXT).firstOrNull { mimeOf("a.$it") == mime } ?: return name
+        if (mimeOf(name) == mime) return name
+        return name.substringBeforeLast('.').ifBlank { "attachment" } + ".$ext"
+    }
+
+    internal fun readAttachment(input: InputStream): ByteArray {
+        val bytes = ImageContent.readLimited(input, MAX_SIZE.toInt()) ?: error(tr("附件不能超过 10 MB"))
+        require(bytes.isNotEmpty()) { tr("附件为空或大小未知，请重新选择文件") }
+        return bytes
+    }
+
+    internal suspend fun upload(repoId: Long, fileName: String, bytes: ByteArray, webOnly: Boolean): String =
+        send(repoId, fileName, bytes.size.toLong(), webOnly, bytes) { bytes.inputStream() }
+
+    /** 已暂存的分享文件可重复打开，直接流式上传。 */
+    suspend fun upload(
+        repoId: Long, fileName: String, size: Long, webOnly: Boolean = false, open: () -> InputStream,
+    ): String = if (size > 0L) send(repoId, fileName, size, webOnly, null, open) else {
+        val bytes = withContext(Dispatchers.IO) { open().use(::readAttachment) }
+        upload(repoId, fileName, bytes, webOnly)
+    }
+
+    /** Token 被拒绝时仅回退到同一账号的网页会话。登录后可直接续传。 */
+    private suspend fun send(
+        repoId: Long, fileName: String, size: Long, webOnly: Boolean, buffered: ByteArray?, open: () -> InputStream,
+    ): String {
+        require(repoId > 0) { tr("无法确定所属仓库，请稍后重试") }
+        require(isAllowed(fileName)) { tr("GitHub 只支持上传图片和视频附件") }
         require(size in 1..MAX_SIZE) { tr("附件不能超过 10 MB") }
         val mime = mimeOf(fileName)
-        if (Session.token != null && Net.loginBase == Net.DEFAULT_LOGIN_BASE) {
+        val token = Session.token
+        val generation = Session.generation
+        if (!webOnly && token != null && Net.loginBase == Net.DEFAULT_LOGIN_BASE) {
             try {
-                return TokenAttachmentUploader(Api.http, token = { Session.token }).upload(repoId, fileName, mime, size, open)
-            } catch (rejected: TokenAttachmentRejected) {
-                // Fine-grained tokens and some OAuth apps can read the repository but
-                // cannot use the attachment endpoint. A valid web session remains a
-                // compatible fallback, and the stream can be opened again here.
-                val cookie = runCatching { android.webkit.CookieManager.getInstance().getCookie("https://github.com") }.getOrNull()
-                if (!WebAttachmentUploader.hasSession(cookie)) throw rejected
-                WebAttachmentUploader.renewSession(force = true)
+                return TokenAttachmentUploader(Api.http, token = { token }).upload(repoId, fileName, mime, size, open)
+            } catch (_: TokenAttachmentRejected) {
+                // 仅鉴权拒绝可切换到网页上传，网络超时或存储失败不能自动重试。
             }
         }
-        val bytes = open().use { it.readBytes() }
-        return WebAttachmentUploader.forSession().upload(repoId, fileName, mime, bytes)
+        val cookie = runCatching { android.webkit.CookieManager.getInstance().getCookie("https://github.com") }.getOrNull()
+        if (generation != Session.generation || !WebAttachmentUploader.hasSession(cookie)) throw WebSessionMissing()
+        val bytes = buffered ?: withContext(Dispatchers.IO) { open().use(::readAttachment) }
+        if (generation != Session.generation) throw kotlinx.coroutines.CancellationException("Account changed")
+        return WebAttachmentUploader.forSession(cookie).upload(repoId, fileName, mime, bytes)
     }
 }

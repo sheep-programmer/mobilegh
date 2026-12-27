@@ -211,7 +211,7 @@ internal fun FeedList(
                     index.source.isNotEmpty() || (more && error == null) -> FeedNoMatches(fill, feed, onClear)
                     error != null -> ErrorState(error, fill, retry = feed::retry)
                     feed.end -> EmptyState(
-                        tr("关注一些开发者或 Star 一些仓库后，这里会显示动态"), R.drawable.oc_pulse,
+                        tr("还没有动态。试试关注开发者或 Star 仓库。"), R.drawable.oc_pulse,
                         fill, tr("去探索"), onExplore,
                     )
                     feed.loadedOnce -> Box(fill, contentAlignment = Alignment.Center) {
@@ -224,7 +224,7 @@ internal fun FeedList(
             item(key = "footer") {
                 Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                     when {
-                        error != null -> GhButton(tr("加载失败，点击重试"), onClick = feed::retry)
+                        error != null -> GhButton(tr("加载失败，点此重试"), onClick = feed::retry)
                         busy -> Loading(Modifier.fillMaxWidth())
                         else -> GhButton(tr("加载更多"), enabled = !indexing && feed.canLoadMore, onClick = feed::loadMore)
                     }
@@ -244,7 +244,7 @@ private fun FeedNoMatches(modifier: Modifier, feed: Pager<Event>, onClear: () ->
         Text(tr("没有匹配的内容"), color = Gh.c.fgMuted, fontSize = 14.sp, textAlign = TextAlign.Center)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
             GhButton(tr("清除筛选"), icon = R.drawable.oc_filter_remove, onClick = onClear)
-            if (feed.error != null) GhButton(tr("加载失败，点击重试"), onClick = feed::retry)
+            if (feed.error != null) GhButton(tr("加载失败，点此重试"), onClick = feed::retry)
             else if (!feed.end) GhButton(tr("加载更多"), enabled = feed.canLoadMore, onClick = feed::loadMore)
         }
     }

@@ -11,6 +11,7 @@ import androidx.compose.runtime.key
 import com.mobilegh.ui.components.attachmentMarkdown
 import com.mobilegh.ui.components.insertAtCursor
 import com.mobilegh.ui.components.rememberCommentAttachments
+import com.mobilegh.ui.components.uploadWithLogin
 import com.mobilegh.ui.components.removeAttachmentSnippet
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -172,6 +173,11 @@ internal fun DraftValue.toNewIssueMeta(): NewIssueMeta = NewIssueMeta(
 internal fun newIssueSubmissionMeta(meta: NewIssueMeta, canSetMeta: Boolean?): NewIssueMeta =
     if (canSetMeta == true) meta else NewIssueMeta()
 
+// 只从仓库实际加载的模板取名称，不能用草稿里的任意标签替代。
+internal fun submissionTemplateName(template: IssueTemplate?, canSetMeta: Boolean?): String? =
+    template?.takeIf { canSetMeta != true && (it.labels.isNotEmpty() || it.assignees.isNotEmpty()) }
+        ?.name?.takeIf { it.isNotBlank() }
+
 private fun MetaOpt.toDraftOption() = DraftOption(key = key, label = label, color = color, avatar = avatar)
 private fun DraftOption.toMetaOpt() = MetaOpt(key = key, label = label, avatar = avatar, color = color)
 
@@ -299,24 +305,23 @@ fun NewIssueScreen(owner: String, name: String, parentNodeId: String? = null, pa
         val repoId = repo.data?.id
         if (!sharedContentConsumable || repoId == null || repoId <= 0 || sharedUploadIndex >= attachments.size) return@LaunchedEffect
         entry.act(
-            onError = { sharedUploadError = it; ctx.toast(trf("分享图片上传失败：{0}", it)) },
-            label = tr("上传分享图片"),
+            onError = { sharedUploadError = it; ctx.toast(trf("分享的图片上传失败：{0}", it)) },
+            label = tr("上传分享的图片"),
         ) {
-            if (com.mobilegh.data.Session.token == null && !com.mobilegh.ui.components.GitHubWebLogin.hasSession()) {
-                error(tr("请先登录 GitHub 账号后重试"))
-            }
             uploadShared(
                 attachments = attachments,
                 startIndex = sharedUploadIndex,
                 upload = { attachment ->
                     val file = java.io.File(attachment.path)
-                    com.mobilegh.data.CommentAttachments.upload(repoId, attachment.name, file.length()) { file.inputStream() }
+                    entry.uploadWithLogin { webOnly ->
+                        com.mobilegh.data.CommentAttachments.upload(repoId, attachment.name, file.length(), webOnly) { file.inputStream() }
+                    } ?: error(tr("已取消上传"))
                 },
                 insert = { attachment, url -> body = insertAtCursor(body, attachmentMarkdown(url, attachment.name)) },
                 onProgress = { sharedUploadIndex = it },
             )
             sharedUploadError = null
-            ctx.toast(tr("分享图片已插入"))
+            ctx.toast(tr("已将分享的图片插入正文"))
         }
     }
     // 分享内容已经全部进入编辑器（纯文本或图片都已处理），可以清理暂存
@@ -357,14 +362,19 @@ fun NewIssueScreen(owner: String, name: String, parentNodeId: String? = null, pa
     val missing = if (isForm) IssueTemplates.missingRequired(formFields, answers) else emptyList()
     val sharedUploadsPending = sharedUploadIndex < shared?.attachments.orEmpty().size
     val sharedContentPending = sharedContentBlockedByYamlForm(isForm, shared?.text.orEmpty(), sharedUploadsPending)
-    val submissionEnabled = canSubmitNewIssue(title, busy, missing, uploadsInFlight, sharedUploadsPending, sharedContentPending)
+    // 恢复草稿时等待原模板，防止答案和默认标签在加载完成前被当作空白 Issue 提交。
+    val loadingTemplate = picked != BLANK && set == null && templates.error == null
+    fun canSubmit() = !loadingTemplate &&
+        canSubmitNewIssue(title, busy, missing, uploadsInFlight, sharedUploadsPending, sharedContentPending)
 
     /** 提交新建 Issue。「创建更多」时留在页面里清空成同一模板的空白表单，否则打开新 Issue。 */
     fun submit() {
-        if (!canSubmitNewIssue(title, busy, missing, uploadsInFlight, sharedUploadsPending, sharedContentPending)) return
+        if (!canSubmit()) return
         busy = true
         val submitted = newIssueDraft(title, formBody, meta, template?.file, answers)
         val m = newIssueSubmissionMeta(meta, canSetMeta)
+        val templateName = submissionTemplateName(template, canSetMeta)
+        val repositoryNodeId = repo.data?.nodeId
         draft.update(submitted)
         entry.act({ busy = false; ctx.toast(it) }, label = tr("创建 Issue")) {
             var typeFailure: Throwable? = null
@@ -378,6 +388,8 @@ fun NewIssueScreen(owner: String, name: String, parentNodeId: String? = null, pa
                         labels = m.labels.map { it.key },
                         assignees = m.assignees.map { it.key },
                         milestone = m.milestone?.key?.toIntOrNull(),
+                        templateName = templateName,
+                        repositoryNodeId = repositoryNodeId,
                     )
                 },
                 afterAcknowledged = { created ->
@@ -407,7 +419,7 @@ fun NewIssueScreen(owner: String, name: String, parentNodeId: String? = null, pa
             if (i == null) {
                 // 已创建，只是响应无法解析：提示并回到列表，不能让用户重新提交（会重复创建）
                 busy = false
-                ctx.toast(tr("Issue 已提交，请到列表查看"))
+                ctx.toast(tr("Issue 已提交，请到列表查看，无需重复提交"))
                 nav.pop()
             } else if (createMore) {
                 busy = false
@@ -440,10 +452,10 @@ fun NewIssueScreen(owner: String, name: String, parentNodeId: String? = null, pa
                 Column(Modifier.fillMaxWidth().background(Gh.c.header).navigationBarsPadding().imePadding()) {
                     HDivider()
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        CheckRow(tr("创建更多"), createMore, Modifier.weight(1f)) { createMore = !createMore }
+                        CheckRow(tr("创建后继续新建"), createMore, Modifier.weight(1f)) { createMore = !createMore }
                         GhButton(tr("取消")) { leave() }
                         Spacer(Modifier.width(8.dp))
-                        GhButton(tr("创建 Issue"), primary = true, enabled = submissionEnabled) { submit() }
+                        GhButton(tr("创建 Issue"), primary = true, enabled = canSubmit()) { submit() }
                     }
                 }
             }
@@ -451,7 +463,7 @@ fun NewIssueScreen(owner: String, name: String, parentNodeId: String? = null, pa
     ) { pad ->
         when {
             // 模板读取失败时不阻塞，直接按空白 Issue 填写
-            picked == null && set == null && templates.error == null -> Loading(Modifier.padding(pad).fillMaxSize())
+            loadingTemplate -> Loading(Modifier.padding(pad).fillMaxSize())
             chooser -> TemplateChooser(set, Modifier.padding(pad)) { t ->
                 val key = t?.file ?: BLANK
                 // 标题、正文或任一元数据有内容都算已填写，套用模板前需要确认
@@ -465,7 +477,7 @@ fun NewIssueScreen(owner: String, name: String, parentNodeId: String? = null, pa
             // 底部栏自己已经垫到键盘上方，pad 里含键盘高度：先扣掉 pad 再补剩余部分，键盘弹出时不会多出一大块空白
             else -> Column(Modifier.padding(pad).consumeWindowInsets(pad).imePadding().verticalScrollWithBar().padding(vertical = 16.dp)) {
                 parentNumber?.let {
-                    Text(trf("将作为父 Issue #{0} 的子 Issue 创建", it), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), fontSize = 13.sp, color = Gh.c.fgMuted)
+                    Text(trf("将创建为 Issue #{0} 的子 Issue", it), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), fontSize = 13.sp, color = Gh.c.fgMuted)
                     Spacer(Modifier.height(8.dp))
                 }
                 GhField(title, { title = it }, tr("标题"), Modifier.padding(horizontal = 16.dp))
@@ -494,7 +506,7 @@ fun NewIssueScreen(owner: String, name: String, parentNodeId: String? = null, pa
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            trf("分享图片上传失败：{0}", sharedUploadError.orEmpty()),
+                            trf("分享的图片上传失败：{0}", sharedUploadError.orEmpty()),
                             Modifier.weight(1f),
                             fontSize = 12.sp, lineHeight = 16.sp, color = Gh.c.attention,
                         )
@@ -503,7 +515,7 @@ fun NewIssueScreen(owner: String, name: String, parentNodeId: String? = null, pa
                 }
                 if (sharedContentPending) {
                     Text(
-                        tr("YAML 表单暂不能接收分享内容。请改用空白 Issue；分享文本和图片会保留。"),
+                        tr("YAML 表单暂不支持分享的内容。请改用空白 Issue，分享的文字和图片都会保留。"),
                         Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                         fontSize = 12.sp, lineHeight = 16.sp, color = Gh.c.attention,
                     )
@@ -519,11 +531,13 @@ fun NewIssueScreen(owner: String, name: String, parentNodeId: String? = null, pa
                     // 明确没有写入权限时不让打开选择器（只读，不显示铅笔）；权限未知时仍可编辑
                     onEdit = if (canSetMeta == false) null else ({ kind: String -> editing = kind }),
                 )
-                Text(
-                    when (canSetMeta) {
-                        false -> tr("你没有该仓库的写入权限：只创建标题和正文，不会设置标签、指派人、里程碑或类型。")
-                        true -> tr("标签、指派人、里程碑和类型会在创建时一并设置。")
-                        null -> tr("只有对仓库有写入权限时，标签、指派人、里程碑和类型才会生效。")
+                if (canSetMeta != true) Text(
+                    when {
+                        submissionTemplateName(template, canSetMeta) != null ->
+                            tr("GitHub 会使用模板中的默认标签和指派人。要手动修改，需要有仓库写入权限。")
+                        canSetMeta == false ->
+                            tr("你没有仓库写入权限，只能提交标题和正文。标签、指派人、里程碑和类型都不会设置。")
+                        else -> tr("设置标签、指派人、里程碑和类型需要仓库写入权限。")
                     },
                     Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                     fontSize = 12.sp, lineHeight = 16.sp, color = if (canSetMeta == false) Gh.c.attention else Gh.c.fgMuted,
@@ -554,7 +568,7 @@ fun NewIssueScreen(owner: String, name: String, parentNodeId: String? = null, pa
         GhDialog(tr("替换当前内容？"), { confirmTemplate = null }, confirm = tr("替换"), danger = true, onConfirm = {
             apply(t.takeIf { it.file != BLANK })
             confirmTemplate = null
-        }) { Text(trf("使用「{0}」会覆盖已填写的标题、正文和元数据。", t.name.ifEmpty { tr("空白 Issue") }), fontSize = 14.sp, color = Gh.c.fg) }
+        }) { Text(trf("换用「{0}」会覆盖已填写的标题、正文、标签、指派人、里程碑和类型。", t.name.ifEmpty { tr("空白 Issue") }), fontSize = 14.sp, color = Gh.c.fg) }
     }
 }
 
@@ -566,7 +580,7 @@ private fun TemplateChooser(set: IssueTemplateSet, modifier: Modifier, onPick: (
     val nav = LocalNav.current
     val rows = buildList {
         set.templates.forEach { t -> add(ChooserRow(false, t.name, t.about.ifBlank { null }) { onPick(t) }) }
-        if (set.config.blankIssuesEnabled) add(ChooserRow(false, tr("空白 Issue"), tr("不使用模板，从空白开始")) { onPick(null) })
+        if (set.config.blankIssuesEnabled) add(ChooserRow(false, tr("空白 Issue"), null) { onPick(null) })
         set.config.contactLinks.forEach { link ->
             val external = com.mobilegh.nav.Links.route(link.url, com.mobilegh.data.Net.apiHost) == null
             add(ChooserRow(external, link.name, link.about.ifBlank { link.url }) { openHtmlLink(ctx, nav, link.url, link.name) })
@@ -575,7 +589,7 @@ private fun TemplateChooser(set: IssueTemplateSet, modifier: Modifier, onPick: (
     // 与网页版一致：一个带描边的圆角列表，上方是「模板与表单」分组标题；外链与模板在同一列表里
     Column(modifier.fillMaxSize().verticalScrollWithBar().padding(horizontal = 16.dp, vertical = 16.dp)) {
         if (rows.isEmpty()) {
-            Text(tr("该仓库没有可用的模板，也不允许创建空白 Issue。"), fontSize = 14.sp, color = g.fgMuted)
+            Text(tr("这个仓库没有可用的模板，也不允许创建空白 Issue。"), fontSize = 14.sp, color = g.fgMuted)
         } else {
             Text(tr("模板与表单"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
             Spacer(Modifier.height(8.dp))

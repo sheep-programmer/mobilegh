@@ -25,6 +25,8 @@ import kotlin.concurrent.thread
 class WebAttachmentUploaderTest {
     private class Seen(val method: String, val path: String, val headers: Map<String, String>, val body: String)
 
+    @Volatile private var refreshCookies = false
+    @Volatile private var customPolicy: Pair<Int, String>? = null
     private lateinit var server: ServerSocket
     private lateinit var base: String
     private val pool = Executors.newCachedThreadPool()
@@ -80,6 +82,9 @@ class WebAttachmentUploaderTest {
             val (status, payload) = when {
                 method == "GET" && path == "/" ->
                     200 to if (cookie.contains("user_session=")) "<html><head><meta name=\"fetch-nonce\" content=\"v2:test-nonce\"></head></html>" else "<html>logged out</html>"
+                method == "POST" && path == "/upload/policies/assets" && customPolicy != null -> customPolicy!!
+                method == "POST" && path == "/storage" ->
+                    200 to """{"href":"https://github.com/user-attachments/assets/local"}"""
                 method == "POST" && path == "/upload/policies/assets" ->
                     if (!cookie.contains("user_session=good")) 401 to "" else 201 to
                         """{"upload_url":"$base/s3/","asset":{"href":"$base/user-attachments/assets/abc"},"asset_upload_url":"/upload/assets/42","asset_upload_authenticity_token":"asset-token","upload_authenticity_token":"u","form":{"key":"k1","acl":"private","policy":"p1","Content-Type":"image/png"}}"""
@@ -88,7 +93,14 @@ class WebAttachmentUploaderTest {
                     200 to """{"id":42,"href":"https://github.com/user-attachments/assets/abc"}"""
                 else -> 404 to ""
             }
-            out.write("HTTP/1.1 $status X\r\nContent-Length: ${payload.toByteArray().size}\r\nConnection: close\r\n\r\n".toByteArray())
+            val update = when {
+                !refreshCookies -> ""
+                path == "/" -> "Set-Cookie: _gh_sess=page; Path=/; HttpOnly\r\n"
+                path == "/upload/policies/assets" -> "Set-Cookie: _gh_sess=policy; Path=/; HttpOnly\r\n"
+                path == "/s3/" -> "Set-Cookie: _gh_sess=storage; Path=/\r\n"
+                else -> ""
+            }
+            out.write(("HTTP/1.1 $status X\r\n" + update + "Content-Length: ${payload.toByteArray().size}\r\nConnection: close\r\n\r\n").toByteArray())
             out.write(payload.toByteArray())
             out.flush()
         }
@@ -120,6 +132,49 @@ class WebAttachmentUploaderTest {
         WebAttachmentUploader(OkHttpClient(), base) { "user_session=good" }.upload(1L, "a.png", "image/png", byteArrayOf(9))
         val put = seen.first { it.method == "PUT" }
         assertTrue(put.body.contains("asset-token"))
+        assertEquals(base, put.headers["origin"])
+        assertEquals("$base/", put.headers["referer"])
+        assertNull(put.headers["github-verified-fetch"])
+    }
+
+    @Test fun rotatedSessionCookiesFollowThePageAndPolicyButNeverStorage() = runBlocking {
+        refreshCookies = true
+        WebAttachmentUploader(OkHttpClient(), base) { "user_session=good; _gh_sess=old" }
+            .upload(1L, "a.png", "image/png", byteArrayOf(9))
+        assertEquals("user_session=good; _gh_sess=page", seen[1].headers["cookie"])
+        assertNull(seen[2].headers["cookie"])
+        assertEquals("user_session=good; _gh_sess=policy", seen[3].headers["cookie"])
+    }
+
+    @Test fun localStorageUsesUploadTokenAndDoesNotRequireAnExtraConfirmation() = runBlocking {
+        customPolicy = 200 to """{"same_origin":true,"upload_url":"/storage","upload_authenticity_token":"local-token","form":{}}"""
+        val href = WebAttachmentUploader(OkHttpClient(), base) { "user_session=good" }
+            .upload(1L, "a.png", "image/png", byteArrayOf(9))
+        assertEquals("https://github.com/user-attachments/assets/local", href)
+        assertEquals(3, seen.size)
+        assertEquals("user_session=good", seen.last().headers["cookie"])
+        assertTrue(seen.last().body.contains("local-token"))
+    }
+
+    @Test fun rejectsCrossOriginConfirmationBeforeSendingFileOrCookies() = runBlocking {
+        customPolicy = 200 to """{"upload_url":"/s3/","asset_upload_url":"//example.org/upload",
+          "asset_upload_authenticity_token":"secret","form":{}}"""
+        val failure = runCatching {
+            WebAttachmentUploader(OkHttpClient(), base) { "user_session=good" }.upload(1L, "a.png", "image/png", byteArrayOf(9))
+        }.exceptionOrNull()
+        assertTrue(failure is IllegalStateException)
+        assertEquals(2, seen.size)
+    }
+
+    @Test fun policyFailureIdentifiesStageAndNeverLogsRawTokens() = runBlocking {
+        customPolicy = 422 to """{"message":"private-token"}"""
+        val failure = runCatching {
+            WebAttachmentUploader(OkHttpClient(), base) { "user_session=good" }.upload(1L, "a.png", "image/png", byteArrayOf(9))
+        }.exceptionOrNull()
+        assertTrue(failure is IOException)
+        assertTrue(failure?.message.orEmpty().contains("422"))
+        assertTrue(!failure?.message.orEmpty().contains("private-token"))
+        assertEquals(2, seen.size)
     }
 
     @Test fun missingSessionIsReportedBeforeAnyRequest() = runBlocking {

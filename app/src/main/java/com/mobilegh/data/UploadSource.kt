@@ -56,7 +56,7 @@ object UploadSource {
                 if (info == null) unreadable++ else out.add(Entry(uri.toString(), info.first, info.second))
             }
         }
-        if (unreadable > 0) notes.add(trf("{0} 项读不到，已跳过", unreadable))
+        if (unreadable > 0) notes.add(trf("有 {0} 项无法读取，已跳过", unreadable))
         Group(out.limit(notes, truncated), notes.joinToString("\n").ifBlank { null })
     }
 
@@ -65,7 +65,7 @@ object UploadSource {
         val treeId = runCatching { DocumentsContract.getTreeDocumentId(root) }.getOrNull()
         if (treeId.isNullOrBlank()) return@withContext Group(emptyList(), tr("无法读取该位置"))
         val name = safeName(displayName(ctx, DocumentsContract.buildDocumentUriUsingTree(root, treeId)) ?: treeId.tail())
-            ?: return@withContext Group(emptyList(), tr("文件夹名称无法使用"))
+            ?: return@withContext Group(emptyList(), tr("文件夹名称无效，请改名后重试"))
         val out = ArrayList<Entry>()
         val notes = ArrayList<String>()
         var truncated = false
@@ -105,7 +105,7 @@ object UploadSource {
         onTruncated: () -> Unit,
     ) {
         if (docId.isBlank()) return
-        if (depth > MAX_DEPTH) { notes.add(trf("层级超过 {0} 层，未继续深入", MAX_DEPTH)); return }
+        if (depth > MAX_DEPTH) { notes.add(trf("已跳过超过 {0} 层的子文件夹", MAX_DEPTH)); return }
         val children = runCatching { DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId) }.getOrNull() ?: return
         val rows = runCatching {
             ctx.contentResolver.query(children, CHILD_COLUMNS, null, null, null)?.use { c ->
@@ -125,7 +125,7 @@ object UploadSource {
             if (out.size >= MAX_FILES) { onTruncated(); return }
             val (mime, size) = info
             val name = safeName(raw)
-            if (name == null) { notes.add(trf("跳过异常名称「{0}」", raw)); continue }
+            if (name == null) { notes.add(trf("「{0}」名称无效，已跳过", raw)); continue }
             val rel = "$prefix/$name"
             if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                 if (!shouldRecurseDirectory(name)) continue

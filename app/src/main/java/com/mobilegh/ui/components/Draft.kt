@@ -29,7 +29,7 @@ fun DraftBinding(controller: DraftController, value: DraftValue) {
     DisposableEffect(controller) {
         onDispose {
             // 离开页面时还有没发出去的内容：告诉用户草稿已经保存在哪里，不再是静默保存
-            if (controller.hasContent) ctx.toast(tr("草稿已保存，可在「首页 → 草稿」继续编辑"))
+            if (controller.hasContent) ctx.toast(tr("草稿已保存，可在首页的「草稿」里继续写"))
             controller.flush()
         }
     }

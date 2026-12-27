@@ -109,7 +109,7 @@ internal fun SearchBox(
         value, onValueChange, label, modifier, hint = placeholder, onSearch = onSearch,
         // 输入框尾部只放一个按钮：有待生效的关键词时是"搜索"，否则是"清空"，不会挤掉输入区
         trailing = when {
-            dirty -> { { FieldAction(R.drawable.oc_search, tr("应用搜索"), Gh.c.accent, onSearch) } }
+            dirty -> { { FieldAction(R.drawable.oc_search, tr("搜索"), Gh.c.accent, onSearch) } }
             value.isNotEmpty() -> { { FieldAction(R.drawable.oc_x, tr("清空搜索"), Gh.c.fgMuted, onClear) } }
             else -> null
         },

@@ -29,10 +29,10 @@ object DeploymentReviews {
         workflowRunNodeId: String,
         graphql: DeploymentGraphQL = { q, v -> Api.graphql(q, v) },
     ): List<DeploymentReview> {
-        require(workflowRunNodeId.isNotBlank()) { "部署审批需要 WorkflowRun Node ID" }
+        require(workflowRunNodeId.isNotBlank()) { tr("无法识别这次工作流运行，请刷新后再审批部署") }
         val response = graphql(QUERY, mapOf("id" to workflowRunNodeId))
         val nodes = response.obj("node")?.obj("pendingDeploymentRequests")?.arr("nodes")
-            ?: throw ApiException(502, tr("部署审批数据不完整"))
+            ?: throw ApiException(502, tr("部署审批信息不完整，请刷新后重试"))
         return nodes
             .mapNotNull { node ->
                 val request = node as? JsonObject ?: return@mapNotNull null
@@ -55,8 +55,8 @@ object DeploymentReviews {
         approve: Boolean,
         graphql: DeploymentGraphQL = { q, v -> Api.graphql(q, v) },
     ) {
-        require(input.workflowRunId.isNotBlank()) { "部署审批需要 WorkflowRun Node ID" }
-        require(input.environmentIds.isNotEmpty()) { "请至少选择一个环境" }
+        require(input.workflowRunId.isNotBlank()) { tr("无法识别这次工作流运行，请刷新后再审批部署") }
+        require(input.environmentIds.isNotEmpty()) { tr("请至少选择一个部署环境") }
         val payload = buildJsonObject {
             put("workflowRunId", input.workflowRunId)
             put("environmentIds", JsonArray(input.environmentIds.map(::JsonPrimitive)))
@@ -64,7 +64,7 @@ object DeploymentReviews {
         }
         val mutation = if (approve) "approveDeployments" else "rejectDeployments"
         graphql(if (approve) APPROVE else REJECT, mapOf("input" to payload)).obj(mutation)
-            ?: throw ApiException(403, tr("操作失败（可能没有权限）"))
+            ?: throw ApiException(403, tr("操作未完成，请检查当前账号的权限"))
     }
 
     private const val QUERY = """

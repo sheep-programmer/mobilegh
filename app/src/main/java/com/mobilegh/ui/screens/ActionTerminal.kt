@@ -217,7 +217,7 @@ private fun Terminal(
             ctx.toast(logs.errors.values.firstOrNull() ?: tr("日志为空"))
         } else if (action == OutputAction.Copy) {
             val text = withContext(Dispatchers.Default) { complete.joinToString("\n") { it.text } }
-            runCatching { ctx.copy(text) }.onFailure { ctx.toast(tr("日志过长，请导出文件")) }
+            runCatching { ctx.copy(text) }.onFailure { ctx.toast(tr("日志太长，无法复制。请导出为文件。")) }
         } else {
             ctx.shareLog(scope, "actions-$id") {
                 if (logs.archive != null) logs.rawArchive ?: GitHub.jobLog(owner, name, id)
@@ -326,7 +326,7 @@ private fun Terminal(
             ctx.toast(tr("已请求取消"))
             refresh()
         }
-    }) { Text(tr("取消后本次运行会停止，已完成的步骤不会回滚，之后只能重新运行。"), color = colors.fg) }
+    }) { Text(tr("本次运行会停止，已完成的步骤不会回滚。之后只能重新运行。"), color = colors.fg) }
 
     Page(job.name.ifBlank { title }, subtitle = if (running) tr("实时终端") else tr("作业日志"), actions = {
         if (running) OcButton(R.drawable.oc_sync, ::refresh, description = tr("刷新"))
@@ -356,7 +356,7 @@ private fun Terminal(
                 icon = R.drawable.oc_wrap_text) { Session.toggleWrap() })
             add(MenuAction(tr("复制全部日志"), icon = R.drawable.oc_copy, enabled = output == null) { output = OutputAction.Copy })
             add(MenuAction(tr("导出作业日志"), icon = R.drawable.oc_download, enabled = output == null) { output = OutputAction.Export })
-            if (canRun && job.status == "completed") add(MenuAction(tr("重跑此作业")) { rerun = true })
+            if (canRun && job.status == "completed") add(MenuAction(tr("重新运行此作业")) { rerun = true })
             if (canRun && running && runId > 0) add(MenuAction(tr("取消运行"), danger = true) { cancel = true })
             if (runId > 0) add(MenuAction(tr("运行详情"), icon = R.drawable.oc_log) { runDetails() })
             add(MenuAction(tr("复制作业链接"), icon = R.drawable.oc_copy) { ctx.copy(targetUrl) })
@@ -387,7 +387,7 @@ private fun Terminal(
             val error = loader.silentErrorMessage ?: logs.archiveError
             if (error != null) InlineError(error, Modifier.padding(horizontal = 12.dp), retry = { refresh() })
             if (stepNumber > 0 && stepNumber !in steps && view.initialStep) {
-                TerminalMessage(trf("GitHub 尚未返回步骤 #{0}", stepNumber), t)
+                TerminalMessage(trf("GitHub 还没有提供第 {0} 步的详情", stepNumber), t)
             }
             if (view.searching) {
                 CompactSearchField(view.query, { view.query = it }, tr("搜索日志"), Modifier.padding(horizontal = 10.dp),
@@ -414,7 +414,7 @@ private fun Terminal(
             if (rows.isEmpty()) {
                 val message = when {
                     view.onlyIssues && !pending -> tr("没有错误或警告")
-                    running -> tr("等待 GitHub 分配执行环境和步骤")
+                    running -> tr("等待 GitHub 分配运行器并列出步骤")
                     logs.archive != null -> tr("日志为空")
                     else -> tr("日志正在生成")
                 }
@@ -477,8 +477,8 @@ private fun TerminalMessage(message: String, t: TerminalPalette) {
 private fun LiveLogPending(t: TerminalPalette, openBrowser: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(tr("步骤正在运行。GitHub 可能在步骤结束后才提供日志，可先展开已完成的步骤查看输出。"),
+        Text(tr("这一步还在运行，GitHub 可能要等它结束后才会显示日志。你可以先展开已完成的步骤查看输出。"),
             color = t.muted, fontSize = 12.sp, lineHeight = 18.sp)
-        SectionActionChip(tr("网页实时终端"), onClick = openBrowser)
+        SectionActionChip(tr("在 GitHub 网页上查看实时日志"), onClick = openBrowser)
     }
 }

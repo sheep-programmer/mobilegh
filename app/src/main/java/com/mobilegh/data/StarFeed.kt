@@ -17,6 +17,7 @@ class StarFeedClient internal constructor(
 
     companion object {
         const val PAGE_SIZE = StarredReposClient.PAGE_SIZE
+        private const val FIRST_PAGE_SIZE = 20
 
         internal fun query(): String = "query MobileGHStarFeed(\$login:String!,\$first:Int!,\$after:String,\$order:StarOrder) {" +
             " viewer { login }" +
@@ -30,7 +31,9 @@ class StarFeedClient internal constructor(
         cursor: String? = null,
         direction: String = "DESC",
     ): StarFeedPage {
-        val connection = client.connection(account, login, cursor, direction, query())
+        // 首屏只请求几屏内容，后续用服务端游标继续，不按固定偏移量跳过仓库。
+        val connection = client.connection(account, login, cursor, direction, query(),
+            first = if (cursor == null) FIRST_PAGE_SIZE else PAGE_SIZE)
         val items = connection.data.arr("edges").orEmpty().mapNotNull { edge ->
             val repo = edge.obj("node") ?: return@mapNotNull null
             StarFeedItem(client.parseRepo(repo), edge.str("starredAt").orEmpty())
@@ -43,7 +46,7 @@ object StarFeed {
     private val client = StarFeedClient(StarListAccount::current) { _, query, variables -> Api.graphql(query, variables) }
 
     suspend fun page(login: String, cursor: String? = null, direction: String = "DESC"): StarFeedPage {
-        val account = StarListAccount.current() ?: throw ApiException(401, tr("按 Star 时间排序需要先登录 GitHub"))
+        val account = StarListAccount.current() ?: throw ApiException(401, tr("请先登录 GitHub，再按 Star 时间排序"))
         return client.page(account, login, cursor, direction)
     }
 }

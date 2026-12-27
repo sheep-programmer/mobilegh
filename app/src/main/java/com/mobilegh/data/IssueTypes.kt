@@ -66,11 +66,11 @@ object IssueTypes {
 
     suspend fun set(issueNodeId: String, issueTypeId: String?, graphql: IssueTypeGraphQL = { q, v -> Api.graphql(q, v) }): IssueType? {
         val mutation = graphql(SET_MUTATION, mapOf("issueId" to issueNodeId, "issueTypeId" to issueTypeId))
-            .obj("updateIssueIssueType") ?: throw ApiException(403, tr("操作失败（可能没有权限）"))
-        val issue = mutation.obj("issue") ?: throw ApiException(403, tr("操作失败（可能没有权限）"))
+            .obj("updateIssueIssueType") ?: throw ApiException(403, tr("操作未完成，请检查当前账号的权限"))
+        val issue = mutation.obj("issue") ?: throw ApiException(403, tr("操作未完成，请检查当前账号的权限"))
         val type = parseIssueType(issue.obj("issueType"))
         if (issueTypeId != null && type?.id != issueTypeId) {
-            throw ApiException(403, tr("操作失败（可能没有权限）"))
+            throw ApiException(403, tr("操作未完成，请检查当前账号的权限"))
         }
         return type
     }

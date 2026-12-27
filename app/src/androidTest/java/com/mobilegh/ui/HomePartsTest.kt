@@ -105,7 +105,7 @@ class HomePartsTest {
             assertEquals(Screen.MyIssues(true, search.query), nav.top.screen)
             layout.value = HomeLayout(shortcuts = BuiltinShortcut.entries.map { ShortcutSlot(it.id, visible = false) })
         }
-        compose.onNodeWithText("所有快捷入口都已隐藏", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("还没有快捷入口，点「编辑」添加", substring = true).assertIsDisplayed()
     }
 
     @Test fun favoritesHeaderWrapsActionsWithoutCrowdingOutTheHeading() {
@@ -274,7 +274,7 @@ class HomePartsTest {
         compose.onNodeWithText("创建").assertDoesNotExist()
         compose.onNodeWithText("重试").assertDoesNotExist()
         compose.runOnIdle { error.value = "unavailable" }
-        compose.onNodeWithText("列表暂时无法读取").assertIsDisplayed()
+        compose.onNodeWithText("暂时无法加载 Star 列表").assertIsDisplayed()
         compose.onNodeWithText("新建 Star 列表").assertDoesNotExist()
         compose.onNodeWithText("重试").performClick()
         compose.runOnIdle {
@@ -300,14 +300,14 @@ class HomePartsTest {
         }
         compose.setContent {
             MobileGhTheme {
-                androidx.compose.runtime.CompositionLocalProvider(com.mobilegh.nav.LocalNav provides nav) {
+                CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.top) {
                     HomeCustomizeScreen()
                 }
             }
         }
-        compose.onNodeWithText("我的工作（工作区）").assertIsDisplayed()
-        compose.onNodeWithText("未添加功能").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("新建快捷键").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("我的工作").assertIsDisplayed()
+        compose.onNodeWithText("未添加").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("新建快捷入口").performScrollTo().assertIsDisplayed()
     }
 
     @Test fun newShortcutScreenRendersCleanly() {
@@ -316,12 +316,12 @@ class HomePartsTest {
         }
         compose.setContent {
             MobileGhTheme {
-                androidx.compose.runtime.CompositionLocalProvider(com.mobilegh.nav.LocalNav provides nav) {
+                CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.top) {
                     NewShortcutScreen()
                 }
             }
         }
-        compose.onNodeWithText("新建快捷键").assertIsDisplayed()
+        compose.onNodeWithText("新建快捷入口").assertIsDisplayed()
         compose.onNodeWithText("基本信息").assertIsDisplayed()
         compose.onNodeWithText("类型与范围").performScrollTo().assertIsDisplayed()
     }
@@ -565,7 +565,7 @@ class HomePartsTest {
         compose.onNodeWithText("数字 ID").assertDoesNotExist()
         compose.onNodeWithText("详细信息").performClick()
         compose.onNodeWithText("314").assertIsDisplayed()
-        compose.onNodeWithText("5 个自有 / 7 个总计").assertIsDisplayed()
+        compose.onNodeWithText("共 7 个，其中 5 个归你所有").assertIsDisplayed()
         compose.onNodeWithText("两步验证").assertDoesNotExist()
         compose.onNodeWithText("详细信息").performClick()
         compose.onNodeWithText("数字 ID").assertDoesNotExist()

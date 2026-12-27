@@ -6,14 +6,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -26,6 +27,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -33,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.data.Session
 import com.mobilegh.data.TranslationDisplayMode
+import com.mobilegh.data.AiReasoningEffort
 import com.mobilegh.data.TranslationEngine
 import com.mobilegh.data.TranslationProviderKind
 import com.mobilegh.i18n.tr
@@ -63,7 +67,6 @@ import kotlinx.coroutines.launch
  * 原生翻译设置页内容：开箱即用，支持内置必应/Google 自动容灾、自定义 OpenAI 兼容 AI 模型、
  * 悬浮翻译球、顶栏双语按钮、默认目标语言与划词翻译。
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TranslationSettingsPageContent(onOpenQuickTranslate: (() -> Unit)? = null) {
     val g = Gh.c
@@ -71,15 +74,14 @@ internal fun TranslationSettingsPageContent(onOpenQuickTranslate: (() -> Unit)? 
     val cache = LocalTranslationCache.current
     var showAiConfig by remember { mutableStateOf(false) }
 
-    SectionTitle(tr("全局翻译"))
-    MenuGroup {
+    MenuGroup(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
         SwitchRow(
             tr("开启全局翻译"),
-            tr("开启后首页、列表与仓库内所有页面同步翻译；关闭则全部恢复原文"),
+            tr("全部页面共用这个开关。关闭后恢复原文。"),
             Session.translateDocuments,
         ) { Session.chooseDocumentTranslation(it) }
         if (onOpenQuickTranslate != null) {
-            MenuRow(R.drawable.oc_pencil, tr("快捷翻译文本…"), g.accent) {
+            MenuRow(R.drawable.oc_pencil, tr("翻译文本"), g.accent) {
                 onOpenQuickTranslate()
             }
         }
@@ -95,12 +97,12 @@ internal fun TranslationSettingsPageContent(onOpenQuickTranslate: (() -> Unit)? 
         ) { idx ->
             TranslationEngine.selectDefaultDisplayMode(modes[idx])
         }
-        Text(
-            tr("双语对照会在原文下方紧跟译文，方便阅读 README、Issue、PR、Commit 和评论；所有页面实时同步生效。"),
-            fontSize = 12.sp,
-            lineHeight = 18.sp,
-            color = g.fgMuted,
-        )
+        if (TranslationEngine.defaultDisplayMode == TranslationDisplayMode.Bilingual) {
+            Text(
+                tr("译文显示在原文下方。"),
+                fontSize = 13.sp, lineHeight = 19.sp, color = g.fgMuted,
+            )
+        }
     }
 
     SectionTitle(tr("目标语言"))
@@ -114,56 +116,56 @@ internal fun TranslationSettingsPageContent(onOpenQuickTranslate: (() -> Unit)? 
         )
     }
 
-    SectionTitle(tr("悬浮球与入口"))
+    SectionTitle(tr("翻译快捷方式"))
     MenuGroup {
         SwitchRow(
             tr("悬浮翻译球"),
-            tr("默认关闭；开启后在页面边缘悬浮显示，单击自动开启翻译并展开菜单，长按一键开关，拖动到底部可关闭"),
+            tr("轻点打开菜单，长按切换翻译。拖到底部只关闭悬浮球。"),
             TranslationEngine.floatingBallEnabled,
         ) { TranslationEngine.chooseFloatingBallEnabled(it) }
         if (TranslationEngine.floatingBallEnabled && TranslationEngine.floatingBallHiddenForSession) {
-            MenuRow(R.drawable.oc_translate, tr("恢复本次隐藏的悬浮翻译球"), g.accent) {
+            MenuRow(R.drawable.oc_translate, tr("重新显示翻译球"), g.accent) {
                 TranslationEngine.restoreFloatingBallForSession()
             }
         }
         if (TranslationEngine.floatingBallEnabled) {
             SwitchRow(
-                tr("空闲时半透明靠边"),
-                tr("未开启翻译时自动淡化微收，减少对正文与代码的遮挡"),
+                tr("不用时淡化翻译球"),
+                tr("翻译关闭时，悬浮球会变淡并缩到屏幕边缘。"),
                 TranslationEngine.floatingBallAutoFade,
             ) { TranslationEngine.chooseFloatingBallAutoFade(it) }
         }
         SwitchRow(
             tr("顶栏翻译按钮"),
-            tr("仓库内可一键开关翻译，仓库外直接打开全局翻译设置"),
+            tr("轻点打开翻译菜单，长按可以直接开启或关闭全局翻译。"),
             TranslationEngine.topBarButtonEnabled,
         ) { TranslationEngine.chooseTopBarButtonEnabled(it) }
         SwitchRow(
             tr("划词翻译"),
-            tr("长按选中任意文本后，在菜单中点击「翻译」查看对照"),
+            tr("选中文字后，在菜单里点「翻译」。"),
             TranslationEngine.selectionEnabled,
         ) { TranslationEngine.chooseSelectionEnabled(it) }
     }
 
     SectionTitle(tr("翻译引擎"))
-    MenuGroup {
+    MenuGroup(Modifier.padding(horizontal = 16.dp).selectableGroup()) {
         val providers = TranslationProviderKind.entries
         providers.forEach { kind ->
             val selected = TranslationEngine.provider == kind
             val subtitle = when (kind) {
-                TranslationProviderKind.Auto -> tr("默认推荐：自动按延迟优选 Google 批量通道与必应直连，超时自动对冲容灾")
-                TranslationProviderKind.Bing -> tr("内置必应翻译，直连友好，响应迅速")
-                TranslationProviderKind.Google -> tr("内置 Google 翻译，支持百余种语言（受网络代理设置控制）")
+                TranslationProviderKind.Auto -> tr("优先用响应快的服务，超时后自动切换。")
+                TranslationProviderKind.Bing, TranslationProviderKind.Google -> null
                 TranslationProviderKind.CustomAi -> if (TranslationEngine.aiModel.isNotBlank()) {
-                    trf("当前模型：{0}（点击下方配置接口）", TranslationEngine.aiModel)
+                    trf("当前使用 {0}", TranslationEngine.aiModel)
                 } else {
-                    tr("接入 DeepSeek、OpenAI、硅基流动或本地 Ollama 等 OpenAI 兼容接口")
+                    tr("可连接兼容 OpenAI 的服务或本机 Ollama。")
                 }
             }
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clickable {
+                    .heightIn(min = 48.dp)
+                    .selectable(selected = selected, role = Role.RadioButton) {
                         TranslationEngine.selectProvider(kind)
                         if (kind == TranslationProviderKind.CustomAi && !TranslationEngine.aiHasKey &&
                             !TranslationEngine.aiBaseUrl.contains("127.0.0.1") && !TranslationEngine.aiBaseUrl.contains("localhost")) {
@@ -173,14 +175,14 @@ internal fun TranslationSettingsPageContent(onOpenQuickTranslate: (() -> Unit)? 
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                         TranslationEngine.providerLabel(kind),
                         fontSize = 15.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (selected) g.accent else g.fg,
                     )
-                    Text(subtitle, fontSize = 12.sp, lineHeight = 17.sp, color = g.fgMuted)
+                    if (subtitle != null) Text(subtitle, fontSize = 13.sp, lineHeight = 19.sp, color = g.fgMuted)
                 }
                 if (selected) Oc(R.drawable.oc_check, g.accent, 18.dp)
             }
@@ -221,7 +223,6 @@ fun TranslationSettingsScreen() {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CustomAiTranslationDialog(onDismiss: () -> Unit) {
     val g = Gh.c
@@ -230,6 +231,8 @@ private fun CustomAiTranslationDialog(onDismiss: () -> Unit) {
     var baseUrl by remember { mutableStateOf(TranslationEngine.aiBaseUrl) }
     var model by remember { mutableStateOf(TranslationEngine.aiModel) }
     var apiKey by remember { mutableStateOf(TranslationEngine.currentAiApiKeyForEdit()) }
+    var streaming by remember { mutableStateOf(TranslationEngine.aiStreaming) }
+    var reasoning by remember { mutableStateOf(TranslationEngine.aiReasoning) }
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<String?>(null) }
     var testError by remember { mutableStateOf<String?>(null) }
@@ -242,77 +245,102 @@ private fun CustomAiTranslationDialog(onDismiss: () -> Unit) {
         onConfirm = {
             try {
                 TranslationEngine.normalizeAiEndpoint(baseUrl)
-                TranslationEngine.saveAiConfig(baseUrl, model, apiKey)
+                TranslationEngine.saveAiConfig(baseUrl, model, apiKey, streaming, reasoning)
                 TranslationEngine.selectProvider(TranslationProviderKind.CustomAi)
-                ctx.toast(tr("已保存并切换至自定义 AI 翻译"))
+                ctx.toast(tr("已切换到自定义模型"))
                 onDismiss()
             } catch (error: Exception) {
                 testError = friendlyTranslationError(error)
             }
         },
     ) {
-        Column(Modifier.verticalScrollWithBar(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.verticalScrollWithBar(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                tr("兼容 OpenAI /chat/completions 协议。API Key 使用系统 Keystore (AES-GCM) 加密保存在本机。"),
-                fontSize = 12.sp,
+                tr("请选择兼容 OpenAI 的服务。翻译内容会发给该服务，API Key 加密保存在本机。"),
+                fontSize = 13.sp,
                 lineHeight = 18.sp,
                 color = g.fgMuted,
             )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                TranslationEngine.aiPresets.forEach { preset ->
-                    val shape = RoundedCornerShape(50)
-                    Box(
-                        Modifier
-                            .clip(shape)
-                            .background(g.canvasSubtle)
-                            .border(1.dp, g.borderMuted, shape)
-                            .clickable {
-                                baseUrl = preset.baseUrl
-                                model = preset.model
-                                testError = null
-                                testResult = null
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                TranslationEngine.aiPresets.chunked(2).forEach { pair ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pair.forEach { preset ->
+                            val shape = RoundedCornerShape(8.dp)
+                            val matches = baseUrl.trim().trimEnd('/') == preset.baseUrl && model.trim() == preset.model
+                            Box(
+                                Modifier.weight(1f).heightIn(min = 42.dp).clip(shape)
+                                    .background(if (matches) g.accentSubtle else g.canvasSubtle)
+                                    .border(1.dp, if (matches) g.accent else g.borderMuted, shape)
+                                    .clickable(enabled = !testing, role = Role.Button) {
+                                        baseUrl = preset.baseUrl
+                                        model = preset.model
+                                        reasoning = AiReasoningEffort.Default
+                                        testError = null
+                                        testResult = null
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(preset.name, fontSize = 13.sp, textAlign = TextAlign.Center,
+                                    color = if (matches) g.accent else g.fg)
                             }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                    ) {
-                        Text(preset.name, fontSize = 12.sp, color = g.fg)
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
             }
             GhField(
                 value = baseUrl,
-                onValueChange = { baseUrl = it; testError = null },
-                label = tr("API 地址 (Base URL)"),
+                onValueChange = { baseUrl = it; testError = null; testResult = null },
+                enabled = !testing,
+                label = tr("API 地址"),
                 placeholder = "https://api.deepseek.com/v1",
                 labelAbove = true,
             )
             GhField(
                 value = model,
-                onValueChange = { model = it; testError = null },
+                onValueChange = { model = it; testError = null; testResult = null },
+                enabled = !testing,
                 label = tr("模型名称"),
                 placeholder = "deepseek-chat",
                 labelAbove = true,
             )
             GhField(
                 value = apiKey,
-                onValueChange = { apiKey = it; testError = null },
+                onValueChange = { apiKey = it; testError = null; testResult = null },
+                enabled = !testing,
                 label = tr("API Key（本地 Ollama 可留空）"),
                 visualTransformation = PasswordVisualTransformation(),
                 labelAbove = true,
             )
+            SwitchRow(
+                tr("流式输出"), tr("翻译选中文字或输入的文本时，逐步显示译文。"), streaming, enabled = !testing,
+            ) {
+                streaming = it
+                testResult = null
+                testError = null
+            }
+            Text(tr("推理强度"), fontSize = 14.sp, color = g.fg)
+            Segmented(
+                listOf(tr("默认"), tr("关闭"), tr("低")), reasoning.ordinal, Modifier.fillMaxWidth(), enabled = !testing,
+            ) {
+                reasoning = AiReasoningEffort.entries[it]
+                testResult = null
+                testError = null
+            }
+            Text(tr("如果模型不支持推理强度，选「默认」。"), fontSize = 12.sp, color = g.fgMuted)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionActionChip(if (testing) tr("测试中…") else tr("测试连接"), enabled = !testing && baseUrl.isNotBlank() && model.isNotBlank()) {
+                GhButton(if (testing) tr("测试中…") else tr("测试连接"), modifier = Modifier.weight(1f),
+                    enabled = !testing && baseUrl.isNotBlank() && model.isNotBlank()) {
                     testing = true
                     testError = null
                     testResult = null
                     scope.launch {
                         try {
                             val start = System.currentTimeMillis()
-                            val out = TranslationEngine.testAiConnection(baseUrl, model, apiKey)
+                            val out = TranslationEngine.testAiConnection(baseUrl, model, apiKey, streaming, reasoning)
                             val ms = System.currentTimeMillis() - start
-                            testResult = trf("连接成功（{0}ms）：{1}", ms, out.text)
+                            testResult = trf("连接成功，用时 {0} 毫秒。{1}", ms, out.text)
                         } catch (cancel: CancellationException) {
                             throw cancel
                         } catch (error: Exception) {
@@ -323,7 +351,11 @@ private fun CustomAiTranslationDialog(onDismiss: () -> Unit) {
                     }
                 }
                 if (apiKey.isNotBlank()) {
-                    SectionActionChip(tr("清空 Key")) { apiKey = "" }
+                    SectionActionChip(tr("清空 Key"), enabled = !testing) {
+                        apiKey = ""
+                        testResult = null
+                        testError = null
+                    }
                 }
             }
             if (testing) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -333,7 +365,6 @@ private fun CustomAiTranslationDialog(onDismiss: () -> Unit) {
             testError?.let { err ->
                 InlineError(err)
             }
-            Spacer(Modifier.height(2.dp))
         }
     }
 }

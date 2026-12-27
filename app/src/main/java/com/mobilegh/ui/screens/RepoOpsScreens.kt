@@ -55,11 +55,11 @@ fun RepoWebhooksScreen(owner: String, name: String) {
     var adding by remember { mutableStateOf(false) }
     var hookUrl by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope(); val ctx = rememberCtx()
-    Page(tr("Webhooks"), subtitle = "$owner/$name", actions = { OcButton(R.drawable.oc_plus, { adding = true }, description = tr("添加 Webhook")) }) { pad ->
+    Page(tr("Webhooks"), subtitle = "$owner/$name", actions = { OcButton(R.drawable.oc_plus, { adding = true }, description = tr("新建 Webhook")) }) { pad ->
         when {
             hooks.loading && hooks.data == null -> Loading(Modifier.padding(pad).fillMaxSize())
             hooks.error != null && hooks.data == null && !hooks.panelHidden() -> InlineError(hooks.error!!, Modifier.padding(pad)) { hooks.load(true) }
-            hooks.data.orEmpty().isEmpty() -> Text(tr("没有配置 Webhooks"), Modifier.padding(pad).padding(16.dp), color = Gh.c.fgMuted)
+            hooks.data.orEmpty().isEmpty() -> Text(tr("还没有配置 Webhook"), Modifier.padding(pad).padding(16.dp), color = Gh.c.fgMuted)
             else -> ScrollbarLazyColumn(Modifier.padding(pad).fillMaxSize(), state = rememberEntryLazyListState("webhooks")) {
                 hooks.data.orEmpty().forEach { hook ->
                     item(key = hook.id) { WebhookRow(owner, name, hook, selected == hook.id, { selected = if (selected == hook.id) null else hook.id }, hooks::load) }
@@ -68,9 +68,14 @@ fun RepoWebhooksScreen(owner: String, name: String) {
             }
         }
     }
-    if (adding) GhDialog(tr("添加 Webhook"), { adding = false }, confirm = tr("添加"), onConfirm = {
+    if (adding) GhDialog(tr("新建 Webhook"), { adding = false }, confirm = tr("添加"), onConfirm = {
         if (hookUrl.isNotBlank()) scope.launch { runCatching { RepoOps.createWebhook(owner, name, com.mobilegh.data.webhookPayload(hookUrl, "json", null, listOf("push"))) }.onSuccess { adding = false; hookUrl = ""; hooks.load(true) }.onFailure { ctx.toast(it.message ?: tr("操作失败")) } }
-    }) { GhField(hookUrl, { hookUrl = it }, tr("回调 URL")) }
+    }) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            GhField(hookUrl, { hookUrl = it }, tr("接收推送事件的 URL"))
+            Text(tr("每次推送时，GitHub 都会把推送详情以 JSON 格式发送到这个地址。请只填写你信任的地址。"), color = Gh.c.fgMuted, fontSize = 13.sp)
+        }
+    }
 }
 
 @Composable
@@ -83,10 +88,10 @@ private fun WebhookRow(owner: String, name: String, hook: RepoWebhook, expanded:
                 Oc(R.drawable.oc_link, Gh.c.accent)
                 Spacer(Modifier.padding(4.dp))
                 Text(hook.config["url"]?.toString()?.trim('"').orEmpty().ifBlank { hook.name }, Modifier.weight(1f), color = Gh.c.fg, fontWeight = FontWeight.SemiBold)
-                Text(if (hook.active) tr("启用") else tr("停用"), color = if (hook.active) Gh.c.success else Gh.c.fgMuted, fontSize = 12.sp)
+                Text(if (hook.active) tr("已启用") else tr("已停用"), color = if (hook.active) Gh.c.success else Gh.c.fgMuted, fontSize = 12.sp)
             }
             Text(hook.events.joinToString(", ").ifBlank { tr("所有事件") }, color = Gh.c.fgMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-            GhButton(if (hook.active) tr("停用") else tr("启用"), Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            GhButton(if (hook.active) tr("停用 Webhook") else tr("启用 Webhook"), Modifier.fillMaxWidth().padding(top = 8.dp)) {
                 scope.launch {
                     runCatching { RepoOps.updateWebhook(owner, name, hook.id, webhookPatchPayload(active = !hook.active)) }
                         .onSuccess { reload(true) }.onFailure { ctx.toast(it.message ?: tr("操作失败")) }
@@ -129,7 +134,7 @@ fun RepoDeployKeysScreen(owner: String, name: String) {
     val scope = rememberCoroutineScope(); val ctx = rememberCtx()
     var adding by remember { mutableStateOf(false) }
     var title by remember { mutableStateOf("") }; var publicKey by remember { mutableStateOf("") }
-    Page(tr("部署密钥"), subtitle = "$owner/$name", actions = { OcButton(R.drawable.oc_plus, { adding = true }, description = tr("添加部署密钥")) }) { pad ->
+    Page(tr("部署密钥"), subtitle = "$owner/$name", actions = { OcButton(R.drawable.oc_plus, { adding = true }, description = tr("新增部署密钥")) }) { pad ->
         when {
             keys.loading && keys.data == null -> Loading(Modifier.padding(pad).fillMaxSize())
             keys.error != null && keys.data == null && !keys.panelHidden() -> InlineError(keys.error!!, Modifier.padding(pad)) { keys.load(true) }
@@ -152,11 +157,11 @@ fun RepoDeployKeysScreen(owner: String, name: String) {
             }
         }
     }
-    if (adding) GhDialog(tr("添加部署密钥"), { adding = false }, confirm = tr("添加"), onConfirm = {
+    if (adding) GhDialog(tr("新增部署密钥"), { adding = false }, confirm = tr("添加"), onConfirm = {
         runCatching { com.mobilegh.data.deployKeyPayload(title, publicKey, true) }.onSuccess { payload ->
             scope.launch { runCatching { RepoOps.addDeployKey(owner, name, payload) }.onSuccess { adding = false; title = ""; publicKey = ""; keys.load(true) }.onFailure { ctx.toast(it.message ?: tr("操作失败")) } }
-        }.onFailure { ctx.toast(it.message ?: tr("请输入有效的 SSH 公钥")) }
-    }) { Column { GhField(title, { title = it }, tr("标题")); GhField(publicKey, { publicKey = it }, tr("SSH 公钥"), modifier = Modifier.padding(top = 8.dp)) } }
+        }.onFailure { ctx.toast(it.message ?: tr("SSH 公钥无效，请检查后重试")) }
+    }) { Column { GhField(title, { title = it }, tr("标题")); GhField(publicKey, { publicKey = it }, tr("部署用 SSH 公钥"), modifier = Modifier.padding(top = 8.dp)) } }
 }
 
 @Composable
@@ -212,7 +217,7 @@ private fun EnvironmentRow(env: RepoEnvironment) {
         Column(Modifier.padding(14.dp)) {
             Text(env.name, fontWeight = FontWeight.SemiBold, color = Gh.c.fg)
             Text(trf("等待 {0} 秒", env.waitTimer), color = Gh.c.fgMuted, fontSize = 12.sp)
-            if (env.preventSelfReview) Text(tr("阻止自行审查"), color = Gh.c.fgMuted, fontSize = 12.sp)
+            if (env.preventSelfReview) Text(tr("不能审批自己发起的部署"), color = Gh.c.fgMuted, fontSize = 12.sp)
         }
     }
 }

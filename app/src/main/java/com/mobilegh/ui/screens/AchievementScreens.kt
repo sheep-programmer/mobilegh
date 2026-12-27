@@ -99,6 +99,7 @@ import com.mobilegh.ui.components.RepoItem
 import com.mobilegh.ui.components.SectionTitle
 import com.mobilegh.nav.RepoKind
 import com.mobilegh.ui.components.rememberCtx
+import com.mobilegh.ui.components.toast
 import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -195,14 +196,13 @@ fun AchievementsScreen(login: String) {
     val self = login.equals(Session.login, true)
     val badges = rememberAchievements(login)
     var picked by remember { mutableStateOf<Achievement?>(null) }
-    Page(if (self) tr("我的成就") else tr("成就"), subtitle = login, actions = {
+    Page(if (self) tr("我的成就") else tr("成就"), subtitle = trf("来自 {0} 的公开主页", login), actions = {
         OcButton(R.drawable.oc_sync, { badges.refresh() }, description = tr("刷新"))
     }) { pad ->
         LoadBox(badges, Modifier.padding(pad).fillMaxSize()) { data ->
             val listState = rememberLazyListState()
             ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(16.dp)) {
-                item { Text(tr("公开主页的徽章、等级和倍数"), color = Gh.c.fgMuted, fontSize = 13.sp) }
-                if (data.isEmpty()) emptyItem(listState, tr("公开主页尚未显示成就；隐藏的徽章无法读取"), R.drawable.oc_verified, tr("重新加载")) {
+                if (data.isEmpty()) emptyItem(listState, tr("公开主页上还没有成就。隐藏的徽章不会显示在这里。"), R.drawable.oc_verified, tr("重新加载")) {
                     badges.refresh()
                 }
                 else item {
@@ -286,7 +286,7 @@ private fun StarListsContent(login: String, generation: Int, onGitHub: () -> Uni
         Column(Modifier.padding(pad).fillMaxSize()) {
             if (selectedId == null && self) Segmented(listOf("GitHub", tr("本机")), 1, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), enabled = !saving) { if (it == 0) onGitHub() }
             Column(Modifier.weight(1f)) {
-                if (selected != null) Text(tr("按账号保存在当前设备，不会同步到 GitHub。"), Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 12.sp, color = Gh.c.fgMuted)
+                if (selected != null) Text(tr("各账号的列表分开保存在本机，不会同步到 GitHub。"), Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 12.sp, color = Gh.c.fgMuted)
                 if (error != null && lists != null) Text(error!!, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = Gh.c.danger, fontSize = 13.sp)
                 when {
                     lists == null && error != null -> ErrorState(error!!, Modifier.weight(1f)) { load() }
@@ -295,15 +295,15 @@ private fun StarListsContent(login: String, generation: Int, onGitHub: () -> Uni
                         val all = lists!!
                         val canCreate = !saving && all.size < LocalStarListsStore.MAX_LISTS
                         if (all.isEmpty()) ListsEmptyHero(
-                            R.drawable.oc_device_mobile, tr("还没有本机列表"), tr("暂无本机列表，创建一个来整理 Stars。"),
+                            R.drawable.oc_device_mobile, tr("还没有本机列表"), tr("各账号的列表分开保存在本机，不会同步到 GitHub。"),
                             Modifier.weight(1f).fillMaxWidth(), tr("新建本机列表"), R.drawable.oc_plus,
                         ) { editing = null; editorOpen = true }
                         else ScrollbarLazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
                             item(key = "summary") {
                                 ListsSummaryCard(
-                                    R.drawable.oc_device_mobile, trf("{0} 个本机列表", all.size), trf("共收纳 {0} 条仓库记录", all.sumOf { it.repositories.size }),
-                                    tr("按账号保存在当前设备，不会同步到 GitHub。") + "\n" +
-                                        trf("最多 {0} 个列表，每个 {1} 个仓库，总计 {2} 条记录。", LocalStarListsStore.MAX_LISTS, LocalStarListsStore.MAX_REPOSITORIES, LocalStarListsStore.MAX_MEMBERSHIPS),
+                                    R.drawable.oc_device_mobile, trf("{0} 个本机列表", all.size), trf("共 {0} 条仓库记录", all.sumOf { it.repositories.size }),
+                                    tr("各账号的列表分开保存在本机，不会同步到 GitHub。") + "\n" +
+                                        trf("最多可建 {0} 个列表，每个列表最多放 {1} 个仓库，合计不超过 {2} 条记录。", LocalStarListsStore.MAX_LISTS, LocalStarListsStore.MAX_REPOSITORIES, LocalStarListsStore.MAX_MEMBERSHIPS),
                                     Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                     action = tr("新建本机列表"), actionIcon = R.drawable.oc_plus, actionEnabled = canCreate,
                                 ) { editing = null; editorOpen = true }
@@ -318,7 +318,7 @@ private fun StarListsContent(login: String, generation: Int, onGitHub: () -> Uni
                         CompactSearchField(query, { query = it }, tr("搜索此列表"), modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                         val filtered = selected.repositories.filter { it.fullName.contains(query.trim(), true) }
                         if (filtered.isEmpty()) {
-                            if (selected.repositories.isEmpty()) EmptyState(tr("列表为空，添加已 Star 的仓库。"), R.drawable.oc_star, Modifier.weight(1f).fillMaxWidth(), tr("添加仓库")) { pickerOpen = true }
+                            if (selected.repositories.isEmpty()) EmptyState(tr("还没有仓库，可以从已 Star 的仓库里添加"), R.drawable.oc_star, Modifier.weight(1f).fillMaxWidth(), tr("添加仓库")) { pickerOpen = true }
                             else EmptyState(tr("没有匹配的仓库"), R.drawable.oc_search, Modifier.weight(1f).fillMaxWidth(), tr("清除搜索")) { query = "" }
                         }
                         else ScrollbarLazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
@@ -332,7 +332,7 @@ private fun StarListsContent(login: String, generation: Int, onGitHub: () -> Uni
                                 }
                             }
                         }
-                        Text(tr("移除仓库或删除本机列表不会取消 GitHub Star。"), Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 12.sp, color = Gh.c.fgMuted)
+                        Text(tr("移出仓库或删除本机列表，都不会取消 GitHub 上的 Star。"), Modifier.padding(horizontal = 16.dp, vertical = 6.dp), fontSize = 12.sp, color = Gh.c.fgMuted)
                     }
                 }
             }
@@ -350,13 +350,17 @@ private fun StarListsContent(login: String, generation: Int, onGitHub: () -> Uni
             change(onDone = { deleting = null; selectedId = null }) { store.delete(account, list.id) }
         }) {
             Column {
-                Text(trf("删除「{0}」及其本机分类记录。仓库的 GitHub Star 会保留。", list.name))
+                Text(trf("「{0}」和本机保存的分类记录会一起删除。GitHub 上的 Star 会保留。", list.name))
                 if (error != null) Text(error!!, color = Gh.c.danger)
             }
         }
     }
     if (pickerOpen && selected != null) StarredRepositoryPicker(account, selected, saving, error, onDismiss = { if (!saving) { pickerOpen = false; error = null } }) { repos ->
-        change(onDone = { pickerOpen = false }) { store.addRepositories(account, selected.id, repos) }
+        pickerOpen = false
+        val app = ctx.applicationContext
+        StarPickerState.saveInBackground(account, { lists = it; error = null }, { error = it; app.toast(it) }) {
+            store.addRepositories(account, selected.id, repos)
+        }
     }
 }
 
@@ -389,7 +393,7 @@ internal fun ListEditor(list: LocalStarList?, saving: Boolean, error: String?, o
                     Modifier.fillMaxWidth(), textAlign = TextAlign.End, fontSize = 12.sp, color = g.fgMuted,
                 )
             }
-            Text(tr("仅保存在当前设备，不会同步到 GitHub。"), color = g.fgMuted, fontSize = 12.sp)
+            Text(tr("只保存在本机，不会同步到 GitHub。"), color = g.fgMuted, fontSize = 12.sp)
             if (error != null) Text(error, color = g.danger, fontSize = 12.sp)
         }
     }
@@ -418,6 +422,7 @@ private fun StarredRepoSelectionDialog(
     saving: Boolean,
     saveError: String?,
     onDismiss: () -> Unit,
+    pending: Set<Long> = emptySet(),
     onAdd: (List<Repo>) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -456,13 +461,13 @@ private fun StarredRepoSelectionDialog(
         onAdd(repos.filter { it.id in selected })
     }) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            CompactSearchField(query, { query = it }, tr("搜索已加载的 Stars"))
-            Text(trf("已加载 {0} 个，还可添加 {1} 个。继续加载可搜索更早的 Stars。", repos.size, available), color = Gh.c.fgMuted, fontSize = 12.sp)
+            CompactSearchField(query, { query = it }, tr("搜索已加载的仓库"))
+            Text(trf("已加载 {0} 个仓库，列表还可添加 {1} 个。", repos.size, available), color = Gh.c.fgMuted, fontSize = 12.sp)
             if (saveError != null) Text(saveError, color = Gh.c.danger, fontSize = 12.sp)
             if (error != null) Text(error!!, color = Gh.c.danger, fontSize = 12.sp)
             ScrollbarLazyColumn(Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 300.dp)) {
                 items(filtered, key = { it.id }) { repo ->
-                    val already = repo.id in existing
+                    val already = repo.id in existing || repo.id in pending
                     val checked = already || repo.id in selected
                     val enabled = !saving && !already && (checked || selected.size < available)
                     fun toggle() { selected = if (repo.id in selected) selected - repo.id else selected + repo.id }
@@ -470,16 +475,17 @@ private fun StarredRepoSelectionDialog(
                         Checkbox(checked, onCheckedChange = { toggle() }, enabled = enabled)
                         Column(Modifier.weight(1f)) {
                             Text(repo.fullName.ifBlank { "${repo.owner.login}/${repo.name}" }, color = Gh.c.fg, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            if (already) Text(tr("已在列表中"), color = Gh.c.fgMuted, fontSize = 11.sp)
+                            if (repo.id in pending) Text(tr("保存中…"), color = Gh.c.fgMuted, fontSize = 11.sp)
+                            else if (already) Text(tr("已在列表中"), color = Gh.c.fgMuted, fontSize = 11.sp)
                             else if (repo.isPrivate) Text(tr("私有仓库"), color = Gh.c.fgMuted, fontSize = 11.sp)
                         }
                     }
                 }
-                if (filtered.isEmpty() && !loading) item { Text(if (repos.isEmpty() && error == null) tr("暂无已 Star 的仓库") else tr("未找到匹配；可加载更多 Stars。"), color = Gh.c.fgMuted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 12.dp)) }
+                if (filtered.isEmpty() && !loading) item { Text(if (repos.isEmpty() && error == null) tr("暂无已 Star 的仓库") else tr("已加载的仓库里没有匹配的结果"), color = Gh.c.fgMuted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 12.dp)) }
             }
             if (loading) Loading(Modifier.fillMaxWidth().height(36.dp))
-            else if (!end) GhButton(if (error == null) tr("加载更多 Stars") else tr("重试加载"), enabled = !saving) { loadMore() }
-            else if (page >= maxPages) Text(trf("已达到 {0} 个候选仓库的读取上限。", maxPages * GitHub.STARRED_PER), color = Gh.c.fgMuted, fontSize = 12.sp)
+            else if (!end) GhButton(if (error == null) tr("加载更早 Star 的仓库") else tr("重试加载"), enabled = !saving) { loadMore() }
+            else if (page >= maxPages) Text(trf("最多可加载 {0} 个仓库供你选择。", maxPages * GitHub.STARRED_PER), color = Gh.c.fgMuted, fontSize = 12.sp)
         }
     }
 }
@@ -571,8 +577,8 @@ internal class UserListDetailLoader<T>(
                 currentCoroutineContext().ensureActive()
                 if (version != operation) return@launch
                 val next = if (replace) page.items else items + page.items
-                check(next.map(id).distinct().size == next.size && (page.nextCursor == null || page.nextCursor != after)) { tr("GitHub 仓库分页重复，请刷新") }
-                check(next.size <= page.totalCount && (page.nextCursor != null || next.size == page.totalCount)) { tr("GitHub 列表仓库读取不完整，请刷新") }
+                check(next.map(id).distinct().size == next.size && (page.nextCursor == null || page.nextCursor != after)) { tr("GitHub 返回了重复的仓库数据，请刷新列表") }
+                check(next.size <= page.totalCount && (page.nextCursor != null || next.size == page.totalCount)) { tr("没能加载 GitHub 列表中的所有仓库，请刷新") }
                 items = next.take(limit)
                 total = page.totalCount
                 cursor = page.nextCursor
@@ -612,6 +618,7 @@ private fun GitHubListsContent(login: String, generation: Int, initialListId: St
     var lists by remember { mutableStateOf(catalogSnapshot.value) }
     var selectedId by rememberSaveable(account, login, initialListId) { mutableStateOf(initialListId) }
     val detail = remember(account, login) { UserListDetailLoader<UserListRepository>(scope, UserListsClient.MAX_DETAIL_ITEMS) { it.nodeId } }
+    var pendingAdds by remember(account) { mutableStateOf(emptySet<Pair<String, Long>>()) }
     val repositories = detail.items
     val detailTotal = detail.total
     val detailLoaded = detail.loaded
@@ -673,8 +680,9 @@ private fun GitHubListsContent(login: String, generation: Int, initialListId: St
             revisionProvider = { UserLists.changes.value },
         ) { cursor -> UserLists.items(account, list, cursor, descending = itemDesc) }
     }
-    LaunchedEffect(account, login, revision) {
-        // Changes may originate from another screen, including a partially completed batch.
+    LaunchedEffect(account, login, revision, pendingAdds.isEmpty()) {
+        // 批量添加逐条确认，完成或部分失败后只刷新一次。
+        if (pendingAdds.isNotEmpty()) return@LaunchedEffect
         while (saving || listLoading) kotlinx.coroutines.delay(30)
         if (handledRevision == revision) return@LaunchedEffect
         handledRevision = revision
@@ -684,9 +692,9 @@ private fun GitHubListsContent(login: String, generation: Int, initialListId: St
     BackHandler(enabled = selectedId != null && !editorOpen && !pickerOpen && deleting == null) {
         selectedId = null; query = ""
     }
-    Page(selected?.name ?: tr("Star 列表"), subtitle = "@$login  GitHub${if (!self) tr("（只读）") else tr("（已同步）")}", onBack = if (selected != null) ({ selectedId = null; query = "" }) else null, actions = {
+    Page(selected?.name ?: tr("Star 列表"), subtitle = "@$login  GitHub${if (!self) tr("（只读）") else ""}", onBack = if (selected != null) ({ selectedId = null; query = "" }) else null, actions = {
         if (selected != null) {
-            if (self) OcButton(R.drawable.oc_plus, { pickerOpen = true }, enabled = !saving && !loading)
+            if (self) OcButton(R.drawable.oc_plus, { pickerOpen = true }, enabled = !saving && !loading, description = tr("添加仓库"))
             MoreMenu(buildList {
                 add(MenuAction(tr("刷新"), enabled = !saving && !loading) { if (!saving && !loading) { load(); detail.refresh() } })
                 if (self) {
@@ -718,7 +726,7 @@ private fun GitHubListsContent(login: String, generation: Int, initialListId: St
                 val canCreate = self && !saving && !loading && all.size < UserListsClient.MAX_LISTS
                 when {
                     all.isEmpty() -> if (self) ListsEmptyHero(
-                        R.drawable.oc_checklist, tr("还没有 GitHub 列表"), tr("用列表给 Stars 分门别类，列表会同步到 GitHub。"),
+                        R.drawable.oc_checklist, tr("还没有 GitHub 列表"), tr("用列表整理已 Star 的仓库。列表会同步到 GitHub。"),
                         Modifier.weight(1f).fillMaxWidth(), tr("新建 GitHub 列表"), R.drawable.oc_plus,
                     ) { editing = null; editorOpen = true }
                     else ListsEmptyHero(
@@ -730,7 +738,7 @@ private fun GitHubListsContent(login: String, generation: Int, initialListId: St
                             val privateCount = all.count { it.isPrivate }
                             ListsSummaryCard(
                                 R.drawable.oc_checklist, trf("{0} 个列表", all.size), trf("{0} 个公开，{1} 个私有", all.size - privateCount, privateCount),
-                                if (self) tr("列表与 GitHub 同步；公开列表可被其他人查看。") else tr("查看公开的 GitHub 列表。"),
+                                if (self) tr("列表会同步到 GitHub。任何人都能查看公开列表。") else "",
                                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                 action = if (self) tr("新建 GitHub 列表") else null, actionIcon = R.drawable.oc_plus, actionEnabled = canCreate,
                             ) { editing = null; editorOpen = true }
@@ -765,12 +773,12 @@ private fun GitHubListsContent(login: String, generation: Int, initialListId: St
                     description = selected.description,
                     isPrivate = selected.isPrivate,
                     meta = trf("已加载 {0} / {1} 个仓库", repositories.size, detailTotal),
-                    hint = if (self) tr("移除分类不会取消 Star。") else null,
+                    hint = if (self) tr("从列表移出仓库不会取消 Star。") else null,
                 )
                 SearchBox(
                     itemInput, itemQuery, { itemInput = it }, { itemQuery = itemInput.trim() },
                     { itemInput = ""; itemQuery = "" },
-                    tr("搜索列表内仓库"), tr("名称或描述"),
+                    tr("搜索列表中的仓库"), tr("名称或描述"),
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                 )
                 Row(
@@ -784,9 +792,9 @@ private fun GitHubListsContent(login: String, generation: Int, initialListId: St
                 run {
                     val filtered = repositories.filter { starMatches(it.repo, itemQuery) }
                     if (filtered.isEmpty() && detailLoaded && !detail.hasMore && !loading) {
-                        if (repositories.isNotEmpty()) EmptyState(tr("没有匹配的已加载仓库"), R.drawable.oc_search, Modifier.weight(1f).fillMaxWidth(), tr("清除搜索")) { itemInput = ""; itemQuery = "" }
-                        else if (self) EmptyState(tr("列表暂无仓库，添加已 Star 的仓库。"), R.drawable.oc_star, Modifier.weight(1f).fillMaxWidth(), tr("添加仓库")) { pickerOpen = true }
-                        else EmptyState(tr("列表暂无仓库"), R.drawable.oc_star, Modifier.weight(1f).fillMaxWidth())
+                        if (repositories.isNotEmpty()) EmptyState(tr("已加载的仓库里没有匹配的结果"), R.drawable.oc_search, Modifier.weight(1f).fillMaxWidth(), tr("清除搜索")) { itemInput = ""; itemQuery = "" }
+                        else if (self) EmptyState(tr("还没有仓库，可以从已 Star 的仓库里添加"), R.drawable.oc_star, Modifier.weight(1f).fillMaxWidth(), tr("添加仓库")) { pickerOpen = true }
+                        else EmptyState(tr("列表里还没有仓库"), R.drawable.oc_star, Modifier.weight(1f).fillMaxWidth())
                     } else if (filtered.isEmpty() && !detailLoaded) {
                         if (loading) Loading(Modifier.weight(1f).fillMaxWidth())
                         else Spacer(Modifier.weight(1f))
@@ -828,15 +836,32 @@ private fun GitHubListsContent(login: String, generation: Int, initialListId: St
             mutate(onDone = { deleting = null; selectedId = null }) { UserLists.delete(account, list) }
         }) {
             Column {
-                Text(trf("从 GitHub 删除「{0}」。仓库的 Star 会保留。", list.name))
+                Text(trf("「{0}」会从 GitHub 删除，仓库的 Star 会保留。", list.name))
                 if (error != null) Text(error!!, color = Gh.c.danger, fontSize = 12.sp)
             }
         }
     }
     if (pickerOpen && selected != null) StarredRepoSelectionDialog(
         account, repositories.map { it.repo.id }.filter { it > 0 }.toSet(), UserListsClient.MAX_BATCH_ADD, saving, error,
-        onDismiss = { if (!saving) { pickerOpen = false; error = null } },
-    ) { repos -> mutate(onDone = { pickerOpen = false }) { UserLists.addRepositories(account, selected.id, repos) } }
+        onDismiss = { pickerOpen = false; error = null },
+        pending = pendingAdds.filter { it.first == selected.id }.map { it.second }.toSet(),
+    ) { repos ->
+        pickerOpen = false
+        val batch = repos.map { selected.id to it.id }.toSet()
+        if (batch.none { it in pendingAdds }) {
+            pendingAdds += batch
+            error = null
+            val app = ctx.applicationContext
+            StarPickerState.saveInBackground(account, onSuccess = {
+                pendingAdds -= batch
+                app.toast(trf("已添加到 {0}", "「" + selected.name + "」"))
+            }, onError = {
+                pendingAdds -= batch
+                error = it
+                app.toast(it)
+            }) { UserLists.addRepositories(account, selected.id, repos) }
+        }
+    }
 }
 
 @Composable

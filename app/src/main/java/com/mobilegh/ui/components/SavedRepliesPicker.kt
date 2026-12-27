@@ -109,7 +109,7 @@ fun SavedRepliesPicker(onDismiss: () -> Unit, onPick: (SavedReply) -> Unit) {
                 error?.let { InlineError(it, retry = { load(endCursor.takeIf { loaded }) }) }
                 if (loaded && !loading && error == null && visible.isEmpty()) {
                     Text(
-                        if (replies.isEmpty()) tr("还没有保存的回复，可在 GitHub 设置中创建") else tr("没有匹配的保存回复"),
+                        if (replies.isEmpty()) tr("还没有常用回复。可以在 GitHub 设置中添加。") else tr("没有匹配的保存回复"),
                         Modifier.padding(12.dp), color = g.fgMuted, fontSize = 13.sp,
                     )
                 }

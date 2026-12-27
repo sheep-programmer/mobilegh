@@ -62,6 +62,7 @@ import com.mobilegh.ui.components.MenuAction
 import com.mobilegh.ui.components.MoreMenu
 import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.OcButton
+import com.mobilegh.ui.components.TextLink
 import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.InlineError
 import com.mobilegh.ui.components.Loading
@@ -146,9 +147,9 @@ internal fun starListChangeMessage(before: Set<String>, after: Set<String>, list
         else trf("{0} 个列表", ids.size)
     }
     return when {
-        removed.isEmpty() -> trf("已加入 {0}", label(added))
+        removed.isEmpty() -> trf("已添加到 {0}", label(added))
         added.isEmpty() -> trf("已从 {0} 移出", label(removed))
-        else -> trf("已加入 {0}，已从 {1} 移出", label(added), label(removed))
+        else -> trf("已添加到 {0}，并从 {1} 移出", label(added), label(removed))
     }
 }
 
@@ -175,49 +176,55 @@ internal fun canCreateListWithRepository(snapshot: RepositoryListMemberships?, m
 
 /** 仓库菜单 / Star 长按的唯一入口：与首页同源的 Star 列表多选。 */
 @Composable
-fun AddToStarListsDialog(repo: Repo, onDismiss: () -> Unit) {
+fun AddToStarListsDialog(
+    repo: Repo, knownStarred: Boolean? = null, onStar: (() -> Unit)? = null, onDismiss: () -> Unit,
+) {
     val login = Session.login ?: return
     if (Session.token == null) return
-    key(login.lowercase(Locale.ROOT), Session.generation, repo.id) {
+    key(login.lowercase(Locale.ROOT), Session.generation, repo.id, repo.owner.login, repo.name) {
         var local by remember { mutableStateOf(false) }
         if (local) LocalOnlyStarListDialog(repo, StarListAccount(login, Session.generation), onDismiss)
-        else StarListsPickerDialog(repo, StarListAccount(login, Session.generation), onDismiss) { local = true }
+        else StarListsPickerDialog(repo, StarListAccount(login, Session.generation), onDismiss, knownStarred, onStar) { local = true }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun StarListsPickerDialog(repo: Repo, account: StarListAccount, onDismiss: () -> Unit, onLocal: () -> Unit) {
+internal fun StarListsPickerDialog(
+    repo: Repo, account: StarListAccount, onDismiss: () -> Unit,
+    knownStarred: Boolean?, onStar: (() -> Unit)?, onLocal: () -> Unit,
+) {
     val g = Gh.c
     val nav = LocalNav.current
-    val scope = rememberCoroutineScope()
     val catalog = rememberStarListCatalog(account.login)
     val ctx = rememberCtx().applicationContext
     val selection = remember(account, repo.id) { StarPickerState.forRepo(account, repo) }
     val snapshot = selection.confirmed
-    var saving by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var multi by remember { mutableStateOf(false) }
     var creating by remember { mutableStateOf(false) }
     var mine by remember { mutableStateOf(false) }
+    val starred = selection.starTarget ?: snapshot?.starred ?: knownStarred
+    val canAdd = starred != false || mine
 
     fun sync() = selection.sync(account, repo, catalog, mine) { ctx.toast(it) }
 
     fun toggle(id: String) {
         selection.toggle(id)
+        if (!multi) onDismiss()
         sync()
     }
 
-    LaunchedEffect(selection) { sync() }
+    LaunchedEffect(selection, selection.starTarget) { sync() }
     LaunchedEffect(catalog, snapshot) {
         val current = starListCatalogSnapshot(account)
         if (current.loadedRevision == UserLists.changes.value) {
             current.value?.takeIf { it != catalog.data }?.let { catalog.accept(it) }
         }
     }
-    // 自己拥有但尚未 Star 的仓库沿用旧行为：确认所有者后仍可加入列表；长按入口本身只对已 Star 开放。
-    LaunchedEffect(snapshot?.starred, account, repo.owner.login, repo.name) {
+    // 已核实所有权的仓库允许不加 Star 直接分类。
+    LaunchedEffect(starred, account, repo.owner.login, repo.name) {
         mine = when {
-            snapshot?.starred != false -> false
+            starred != false -> false
             !repo.owner.login.equals(account.login, true) -> false
             repo.permissions?.admin == true -> true
             else -> try {
@@ -238,36 +245,13 @@ internal fun StarListsPickerDialog(repo: Repo, account: StarListAccount, onDismi
     val ordered = remember(lists, joinedAtOpen) { starListsForRepository(lists, joinedAtOpen) }
 
     if (creating) {
-        GitHubListEditor(null, saving, error, onDismiss = { if (!saving) { creating = false; error = null } }) { name, description, privateList ->
-            if (!saving) {
-                saving = true
-                error = null
-                scope.launch {
-                    if (!canCreateListWithRepository(snapshot, mine)) {
-                        error = tr("仓库归属尚未确认，请返回后重试")
-                        saving = false
-                        return@launch
-                    }
-                    try {
-                        val list = UserLists.create(account, name, description, privateList)
-                        if (Session.generation != account.generation || !account.login.equals(Session.login, true)) return@launch
-                        val current = catalog.data
-                        if (current != null) {
-                            val updated = (current + list).distinctBy { it.id }
-                            catalog.accept(updated)
-                            updateStarListCatalogSnapshot(account, updated)
-                        } else catalog.refresh()
-                        // 创建入口已确认归属和可添加状态；新列表与手动勾选走同一条写入通道。
-                        toggle(list.id)
-                        creating = false
-                    } catch (cancel: CancellationException) {
-                        throw cancel
-                    } catch (failure: Exception) {
-                        error = failure.friendly()
-                    } finally {
-                        saving = false
-                    }
-                }
+        GitHubListEditor(null, selection.creating, null, onDismiss = { creating = false }) { name, description, privateList ->
+            if (!canCreateListWithRepository(snapshot, mine)) {
+                ctx.toast(tr("还没确认仓库归属，请返回重试"))
+            } else {
+                creating = false
+                onDismiss()
+                selection.createAndAdd(account, repo, catalog, mine, name, description, privateList) { ctx.toast(it) }
             }
         }
         return
@@ -291,14 +275,18 @@ internal fun StarListsPickerDialog(repo: Repo, account: StarListAccount, onDismi
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(tr("Star 列表"), fontSize = 16.sp, color = g.fg, fontWeight = FontWeight.SemiBold)
-                        if (selection.pending) Oc(R.drawable.oc_sync, g.fgMuted, 14.dp, contentDescription = tr("保存中…"))
+                        if (selection.saving) Oc(R.drawable.oc_sync, g.fgMuted, 14.dp, contentDescription = tr("保存中…"))
                     }
                     Text(repoName, color = g.fgMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                if (lists.isNotEmpty()) {
+                    TextLink(if (multi) tr("完成") else tr("多选")) {
+                        if (multi) onDismiss() else multi = true
+                    }
+                }
                 if (lists.size < UserListsClient.MAX_LISTS) OcButton(R.drawable.oc_plus, {
-                    error = null
                     creating = true
-                }, enabled = base != null && canCreateListWithRepository(snapshot, mine), description = tr("新建列表"))
+                }, enabled = !selection.creating && base != null && canCreateListWithRepository(snapshot, mine), description = tr("新建列表"))
                 MoreMenu(listOf(
                     MenuAction(tr("管理列表"), icon = R.drawable.oc_checklist) {
                         onDismiss()
@@ -306,14 +294,25 @@ internal fun StarListsPickerDialog(repo: Repo, account: StarListAccount, onDismi
                     },
                     MenuAction(tr("改用本机列表"), icon = R.drawable.oc_bookmark, onClick = onLocal),
                 ))
-                OcButton(R.drawable.oc_x, onDismiss)
+                OcButton(R.drawable.oc_x, onDismiss, description = tr("关闭"))
             }
             HDivider()
             Column(Modifier.weight(1f, fill = false).verticalScrollWithBar(compact = true).padding(bottom = 8.dp)) {
-                if (snapshot?.starred == false && !mine) Text(
-                    tr("请先 Star 仓库再添加；仍可移除已有分类。"), Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                if (multi) Text(
+                    tr("每次勾选或取消勾选都会自动保存到 GitHub，关闭后也会继续。"),
+                    Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                     fontSize = 12.sp, color = g.fgMuted,
                 )
+                if (!canAdd) Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(tr("先 Star 这个仓库才能加入新列表。你仍可将它从已有列表中移出。"), Modifier.weight(1f), fontSize = 12.sp, color = g.fgMuted)
+                    if (onStar != null && selection.starTarget == null) {
+                        GhButton("Star", icon = R.drawable.oc_star, onClick = onStar)
+                    }
+                }
                 selection.error?.let { message ->
                     InlineError(message, Modifier.padding(horizontal = 16.dp)) {
                         selection.retry()
@@ -326,7 +325,7 @@ internal fun StarListsPickerDialog(repo: Repo, account: StarListAccount, onDismi
                 when {
                     base == null && catalog.error == null -> Loading(Modifier.fillMaxWidth().height(72.dp))
                     base != null && ordered.isEmpty() -> Text(
-                        tr("还没有 GitHub 列表，新建一个后即可加入。"),
+                        tr("还没有 GitHub 列表"),
                         Modifier.padding(16.dp), fontSize = 13.sp, color = g.fgMuted,
                     )
                     else -> ordered.forEach { list ->
@@ -339,7 +338,7 @@ internal fun StarListsPickerDialog(repo: Repo, account: StarListAccount, onDismi
                             }
                             ListPickRow(
                                 name = list.name, isPrivate = list.isPrivate, count = (list.count + delta).coerceAtLeast(0),
-                                checked = checked, enabled = snapshot?.starred != false || mine || checked,
+                                checked = checked, enabled = canAdd || checked,
                             ) { toggle(list.id) }
                         }
                     }
@@ -365,7 +364,8 @@ internal fun LocalOnlyStarListDialogForTest(repo: Repo, account: StarListAccount
 private fun LocalOnlyStarListDialogContent(repo: Repo, account: StarListAccount, onDismiss: () -> Unit) {
     val ctx = rememberCtx()
     val nav = LocalNav.current
-    val store = remember { StarLists.store(ctx) }
+    val store = remember { StarLists.store(ctx.applicationContext) }
+    val selection = remember(account, repo.id) { StarPickerState.forRepo(account, repo) }
     val scope = rememberCoroutineScope()
     val g = Gh.c
     var lists by remember { mutableStateOf<List<LocalStarList>?>(null) }
@@ -387,6 +387,7 @@ private fun LocalOnlyStarListDialogContent(repo: Repo, account: StarListAccount,
                 val local = withContext(Dispatchers.IO) { store.read(account) }
                 lists = local
                 selected = local.filter { list -> list.repositories.any { it.id == repo.id } }.map { it.id }.toSet()
+                selection.awaitStar()
                 starred = GitHub.isStarred(repo.owner.login, repo.name)
                 check(Session.generation == account.generation && account.login.equals(Session.login, true) && Session.token != null) {
                     tr("账号已切换，请重新打开列表")
@@ -452,21 +453,11 @@ private fun LocalOnlyStarListDialogContent(repo: Repo, account: StarListAccount,
                 enabled = !saving && !loading && lists != null && selected != original &&
                     (starred == true || selected.all { it in original }),
             ) {
-                saving = true
-                error = null
-                scope.launch {
-                    try {
-                        withContext(Dispatchers.IO) {
-                            store.setRepositoryLists(account, ListedRepository.from(repo), selected, original)
-                        }
-                        onDismiss()
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (failure: Exception) {
-                        error = failure.friendly()
-                    } finally {
-                        saving = false
-                    }
+                val target = selected
+                val app = ctx.applicationContext
+                onDismiss()
+                StarPickerState.saveInBackground(account, { app.toast(tr("已保存到本机列表")) }, { app.toast(it) }) {
+                    store.setRepositoryLists(account, ListedRepository.from(repo), target, original)
                 }
             }
             Spacer(Modifier.width(8.dp))
@@ -477,14 +468,14 @@ private fun LocalOnlyStarListDialogContent(repo: Repo, account: StarListAccount,
         },
     ) {
         if (starred == false) Text(
-            tr("请先 Star 此仓库再添加；仍可移除已有的本机分类。"),
+            tr("先 Star 这个仓库才能加入本机列表。你仍可将它从已有列表中移出。"),
             fontSize = 12.sp, color = g.fgMuted,
         )
-        Text(tr("仅保存在当前设备，不会同步到 GitHub。"), fontSize = 12.sp, color = g.fgMuted)
+        Text(tr("只保存在本机，不会同步到 GitHub。"), fontSize = 12.sp, color = g.fgMuted)
         error?.let { InlineError(it, Modifier.fillMaxWidth()) { load() } }
         if (loading) Loading(Modifier.fillMaxWidth().height(72.dp))
         if (lists?.isEmpty() == true) Text(
-            tr("还没有本机列表，新建一个后即可加入。"),
+            tr("还没有本机列表"),
             fontSize = 13.sp, color = g.fgMuted,
         )
         val localLists = lists.orEmpty()

@@ -440,7 +440,7 @@ internal fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, own
         q.involves == Involvement.Assigned -> trf("没有指派给你的 {0}", noun)
         q.involves == Involvement.Mentioned -> trf("没有提及你的 {0}", noun)
         q.involves == Involvement.Involved -> trf("没有与你相关的 {0}", noun)
-        q.involves == Involvement.ReviewRequested -> trf("没有请求你评审的 {0}", noun)
+        q.involves == Involvement.ReviewRequested -> trf("没有等待你评审的 {0}", noun)
         q.state == IssueStateFilter.Open -> trf("没有开放的 {0}", noun)
         q.state == IssueStateFilter.Closed -> trf("没有已关闭的 {0}", noun)
         else -> trf("没有 {0}", noun)

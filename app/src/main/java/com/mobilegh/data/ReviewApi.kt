@@ -47,7 +47,7 @@ object ReviewApi {
         val path = "${CodeReading.repoPath(owner, name)}/pulls/$number/reviews/${review.id}/dismissals"
         val result = Api.send<Review>("PUT", path, buildJsonObject { put("message", message.trim()) })
         if (result.id != review.id || result.state != "DISMISSED") {
-            throw ApiException(502, tr("GitHub 未确认审查已驳回，请刷新后查看"))
+            throw ApiException(502, tr("无法确认审查是否已驳回，请刷新查看"))
         }
         RepoWrite.changed(owner, name, RepoWrite.ISSUES)
     }

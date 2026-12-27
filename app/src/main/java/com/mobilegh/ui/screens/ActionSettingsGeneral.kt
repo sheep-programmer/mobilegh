@@ -37,6 +37,7 @@ import com.mobilegh.data.ActionWorkflowPermissions
 import com.mobilegh.data.GitHub
 import com.mobilegh.data.Repo
 import com.mobilegh.i18n.tr
+import com.mobilegh.i18n.trc
 import com.mobilegh.i18n.trf
 import com.mobilegh.nav.ActionsSettingsSection
 import com.mobilegh.nav.Loader
@@ -74,17 +75,17 @@ fun ActionsSettingsScreen(
                 repo.error != null && repo.data == null -> ErrorState(repo.error!!, Modifier.fillMaxSize()) { repo.load(true) }
                 repository == null -> Loading()
                 repository.permissions?.admin != true || repository.archived -> Text(
-                    tr("需要仓库管理员权限，且仓库不能处于归档状态。"),
+                    tr("只有仓库管理员能修改 Actions 设置。仓库归档后无法修改。"),
                     Modifier.padding(16.dp),
                     color = Gh.c.fgMuted,
                 )
                 else -> {
                     val tabTitles = listOf(
                         tr("通用权限"),
-                        tr("机密"),
-                        tr("变量"),
-                        tr("运行器"),
-                        tr("缓存"),
+                        trc("机密", "actions"),
+                        trc("变量", "actions"),
+                        trc("运行器", "actions"),
+                        trc("缓存", "actions"),
                         tr("环境"),
                     )
                     val tabAliases = listOf(
@@ -143,35 +144,35 @@ private fun GeneralSettings(owner: String, name: String, repo: Repo) {
 
 private fun formatAllowedActions(allowed: String): String = when (allowed) {
     "all" -> tr("允许所有 Actions 和可重用工作流")
-    "local_only" -> tr("仅允许本地仓库中的 Actions")
-    "selected" -> tr("仅允许选定的 Actions")
+    "local_only" -> tr("仅允许此仓库中的 Actions")
+    "selected" -> tr("只允许选中的 Actions")
     else -> allowed
 }
 
 private fun formatForkApproval(policy: String): String = when (policy) {
-    "first_time_contributors_new_to_github" -> tr("首次向 GitHub 贡献的新用户需要审批")
-    "first_time_contributors" -> tr("首次向此仓库贡献的用户需要审批")
+    "first_time_contributors_new_to_github" -> tr("刚加入 GitHub 且首次贡献的用户需审批")
+    "first_time_contributors" -> tr("首次为此仓库做贡献的用户需审批")
     "all_external_contributors" -> tr("所有外部贡献者均需审批")
     else -> policy
 }
 
 private fun formatAccessLevel(level: String): String = when (level) {
-    "none" -> tr("禁止访问私有仓库")
-    "organization" -> tr("允许组织内所有私有仓库访问")
-    "user" -> tr("允许该用户的所有私有仓库访问")
+    "none" -> tr("不允许其他私有仓库访问")
+    "organization" -> tr("允许本组织的所有私有仓库访问")
+    "user" -> tr("允许此账号下的所有私有仓库访问")
     else -> level
 }
 
 private fun formatWorkflowPermission(permission: String): String = when (permission) {
-    "read" -> tr("读取权限（受限）")
-    "write" -> tr("读取和写入权限（完全）")
+    "read" -> tr("只读（受限）")
+    "write" -> tr("读写（完整权限）")
     else -> permission
 }
 
 @Composable
 private fun PermissionsSetting(owner: String, name: String, loader: Loader<ActionPermissions>) {
     var editing by remember { mutableStateOf(false) }
-    ActionSettingItem(tr("Actions 权限"), loader, tr("编辑 Actions"), { editing = true }) {
+    ActionSettingItem(tr("Actions 权限"), loader, tr("修改 Actions 权限"), { editing = true }) {
         val display = if (it.enabled) formatAllowedActions(it.allowedActions) else tr("已禁用 Actions")
         Text(
             text = display,
@@ -207,7 +208,7 @@ private fun PermissionsSetting(owner: String, name: String, loader: Loader<Actio
                     labelAliases = listOf(allowed),
                     enabled = !saving,
                 )
-                SwitchRow(tr("要求 SHA 固定"), checked = shaPinning, enabled = !saving) { shaPinning = it }
+                SwitchRow(tr("要求将 Actions 固定到完整的提交 SHA"), checked = shaPinning, enabled = !saving) { shaPinning = it }
             }
         }
     }
@@ -216,14 +217,14 @@ private fun PermissionsSetting(owner: String, name: String, loader: Loader<Actio
 @Composable
 private fun RetentionSetting(owner: String, name: String, loader: Loader<ActionArtifactRetention>) {
     var editing by remember { mutableStateOf(false) }
-    ActionSettingItem(tr("产物和日志保留"), loader, tr("编辑保留"), { editing = true }) {
+    ActionSettingItem(tr("产物和日志保留时间"), loader, tr("修改保留时间"), { editing = true }) {
         Text(trf("保留 {0} 天（上限 {1} 天）", it.days, it.maximumAllowedDays), color = Gh.c.fgMuted, fontSize = 13.sp)
     }
     loader.data?.let { original ->
         if (editing) {
             var days by remember(original) { mutableStateOf(original.days.toString()) }
             ActionEditorDialog(
-                title = tr("产物和日志保留"),
+                title = tr("产物和日志保留时间"),
                 onDismiss = { editing = false },
                 validate = {
                     val value = days.toIntOrNull()
@@ -249,7 +250,7 @@ private fun RetentionSetting(owner: String, name: String, loader: Loader<ActionA
 @Composable
 private fun ForkApprovalSetting(owner: String, name: String, loader: Loader<ActionForkApproval>) {
     var editing by remember { mutableStateOf(false) }
-    ActionSettingItem(tr("Fork PR 审批"), loader, tr("编辑 Fork 审批"), { editing = true }) {
+    ActionSettingItem(tr("来自 Fork 的 PR 审批"), loader, tr("修改 Fork PR 审批要求"), { editing = true }) {
         val display = formatForkApproval(it.approvalPolicy)
         Text(
             text = display,
@@ -270,7 +271,7 @@ private fun ForkApprovalSetting(owner: String, name: String, loader: Loader<Acti
             val policyLabels = policies.map { formatForkApproval(it) }
             var policy by remember(original) { mutableStateOf(original.approvalPolicy) }
             ActionEditorDialog(
-                title = tr("Fork PR 审批"),
+                title = tr("来自 Fork 的 PR 审批"),
                 onDismiss = { editing = false },
                 onSave = {
                     GitHub.updateActionForkApproval(owner, name, policy)
@@ -295,7 +296,7 @@ private fun ForkApprovalSetting(owner: String, name: String, loader: Loader<Acti
 private fun PrivateAccessSetting(owner: String, name: String, organization: Boolean) {
     val loader = rememberLoader("actions-access") { GitHub.actionAccess(owner, name, it) }
     var editing by remember { mutableStateOf(false) }
-    ActionSettingItem(tr("私有仓库 Workflow 访问"), loader, tr("编辑访问"), { editing = true }) {
+    ActionSettingItem(tr("私有仓库对工作流的访问权限"), loader, tr("修改工作流访问权限"), { editing = true }) {
         val display = formatAccessLevel(it.accessLevel)
         Text(
             text = display,
@@ -312,7 +313,7 @@ private fun PrivateAccessSetting(owner: String, name: String, organization: Bool
             val levelLabels = levels.map { formatAccessLevel(it) }
             var level by remember(original) { mutableStateOf(original.accessLevel) }
             ActionEditorDialog(
-                title = tr("私有仓库 Workflow 访问"),
+                title = tr("私有仓库对工作流的访问权限"),
                 onDismiss = { editing = false },
                 onSave = {
                     GitHub.updateActionAccess(owner, name, level)
@@ -337,8 +338,8 @@ private fun PrivateAccessSetting(owner: String, name: String, organization: Bool
 private fun PrivateForksSetting(owner: String, name: String) {
     val loader = rememberLoader("actions-private-forks") { GitHub.actionPrivateForks(owner, name, it) }
     var editing by remember { mutableStateOf(false) }
-    ActionSettingItem(tr("私有 Fork Workflows"), loader, tr("编辑私有 Fork"), { editing = true }) {
-        Text(tr(if (it.run) "允许 Fork Pull Request 运行 Workflow" else "禁止 Fork Pull Request 运行 Workflow"), color = Gh.c.fgMuted, fontSize = 13.sp)
+    ActionSettingItem(tr("私有仓库的 Fork 工作流"), loader, tr("修改私有仓库的 Fork 工作流设置"), { editing = true }) {
+        Text(if (it.run) tr("允许来自 Fork 的 PR 运行工作流") else tr("禁止来自 Fork 的 PR 运行工作流"), color = Gh.c.fgMuted, fontSize = 13.sp)
     }
     loader.data?.let { original ->
         if (editing) {
@@ -347,7 +348,7 @@ private fun PrivateForksSetting(owner: String, name: String) {
             var secrets by remember(original) { mutableStateOf(original.secrets) }
             var approval by remember(original) { mutableStateOf(original.approval) }
             ActionEditorDialog(
-                title = tr("私有 Fork Workflows"),
+                title = tr("私有仓库的 Fork 工作流"),
                 onDismiss = { editing = false },
                 onSave = {
                     val updated = original.copy(run = run, writeTokens = writeTokens, secrets = secrets, approval = approval)
@@ -356,10 +357,10 @@ private fun PrivateForksSetting(owner: String, name: String) {
                 },
                 onSaved = loader::accept,
             ) { saving ->
-                SwitchRow(tr("允许 Fork Pull Request 运行 Workflow"), checked = run, enabled = !saving) { run = it }
-                SwitchRow(tr("向 Fork Workflow 发送写入令牌"), checked = writeTokens, enabled = !saving) { writeTokens = it }
-                SwitchRow(tr("向 Fork Workflow 发送 Secrets 和 Variables"), checked = secrets, enabled = !saving) { secrets = it }
-                SwitchRow(tr("要求审批 Fork PR Workflows"), checked = approval, enabled = !saving) { approval = it }
+                SwitchRow(tr("允许来自 Fork 的 PR 运行工作流"), checked = run, enabled = !saving) { run = it }
+                SwitchRow(tr("向 Fork 的工作流发送有写入权限的令牌"), checked = writeTokens, enabled = !saving) { writeTokens = it }
+                SwitchRow(tr("向 Fork 的工作流发送机密和变量"), checked = secrets, enabled = !saving) { secrets = it }
+                SwitchRow(tr("来自 Fork 的 PR 需审批后才能运行工作流"), checked = approval, enabled = !saving) { approval = it }
             }
         }
     }
@@ -378,7 +379,7 @@ private fun SelectedActionsSetting(
             if (!isPrivate && it.patternsAllowed.isNotEmpty()) {
                 Text(it.patternsAllowed.joinToString("\n"), color = Gh.c.fgMuted, fontSize = 13.sp)
             }
-            Text(trf("GitHub 创建：{0}；Verified：{1}", tr(if (it.githubOwnedAllowed) "允许" else "禁止"), tr(if (it.verifiedAllowed) "允许" else "禁止")), color = Gh.c.fgMuted, fontSize = 12.sp)
+            Text(trf("GitHub 发布：{0} · 已验证的创建者：{1}", tr(if (it.githubOwnedAllowed) "允许" else "禁止"), tr(if (it.verifiedAllowed) "允许" else "禁止")), color = Gh.c.fgMuted, fontSize = 12.sp)
         }
     }
     loader.data?.let { original ->
@@ -397,9 +398,9 @@ private fun SelectedActionsSetting(
                 onSaved = loader::accept,
             ) { saving ->
                 SwitchRow(tr("允许 GitHub 创建的 Actions"), checked = githubOwned, enabled = !saving) { githubOwned = it }
-                SwitchRow(tr("允许 Verified 创建者的 Actions"), checked = verified, enabled = !saving) { verified = it }
+                SwitchRow(tr("允许已验证的创建者发布的 Actions"), checked = verified, enabled = !saving) { verified = it }
                 if (!isPrivate) {
-                    GhField(patterns, { patterns = it }, tr("Actions 模式（每行一个）"), singleLine = false, minLines = 3, enabled = !saving)
+                    GhField(patterns, { patterns = it }, tr("Actions 匹配规则（每行一条）"), singleLine = false, minLines = 3, enabled = !saving)
                 }
             }
         }
@@ -409,7 +410,7 @@ private fun SelectedActionsSetting(
 @Composable
 private fun WorkflowSetting(owner: String, name: String, loader: Loader<ActionWorkflowPermissions>) {
     var editing by remember { mutableStateOf(false) }
-    ActionSettingItem(tr("Workflow 权限"), loader, tr("编辑 Workflow"), { editing = true }) {
+    ActionSettingItem(tr("工作流权限"), loader, tr("修改工作流权限"), { editing = true }) {
         Text(formatWorkflowPermission(it.defaultWorkflowPermissions), color = Gh.c.fgMuted, fontSize = 13.sp)
     }
     loader.data?.let { original ->
@@ -419,7 +420,7 @@ private fun WorkflowSetting(owner: String, name: String, loader: Loader<ActionWo
             val options = listOf("read", "write")
             val optionLabels = options.map { formatWorkflowPermission(it) }
             ActionEditorDialog(
-                title = tr("Workflow 权限"),
+                title = tr("工作流权限"),
                 onDismiss = { editing = false },
                 onSave = {
                     GitHub.updateActionWorkflowPermissions(owner, name, permission, canApprove)
@@ -435,7 +436,7 @@ private fun WorkflowSetting(owner: String, name: String, loader: Loader<ActionWo
                     labelAliases = listOf(permission),
                     enabled = !saving,
                 )
-                SwitchRow(tr("允许 Workflow 审批 Pull Request"), checked = canApprove, enabled = !saving) { canApprove = it }
+                SwitchRow(tr("允许工作流批准拉取请求"), checked = canApprove, enabled = !saving) { canApprove = it }
             }
         }
     }
@@ -525,9 +526,9 @@ private fun <T> ActionSettingItem(
 
 internal fun ActionsSettingsSection.title(): String = when (this) {
     ActionsSettingsSection.General -> tr("通用权限")
-    ActionsSettingsSection.Secrets -> tr("机密 (Secrets)")
-    ActionsSettingsSection.Variables -> tr("变量 (Variables)")
-    ActionsSettingsSection.Runners -> tr("运行器 (Runners)")
-    ActionsSettingsSection.Caches -> tr("缓存 (Caches)")
-    ActionsSettingsSection.Environments -> tr("环境 (Environments)")
+    ActionsSettingsSection.Secrets -> tr("机密（Secrets）")
+    ActionsSettingsSection.Variables -> tr("变量（Variables）")
+    ActionsSettingsSection.Runners -> tr("运行器（Runners）")
+    ActionsSettingsSection.Caches -> tr("缓存（Caches）")
+    ActionsSettingsSection.Environments -> tr("环境（Environments）")
 }

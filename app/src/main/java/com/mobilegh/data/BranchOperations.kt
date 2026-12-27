@@ -24,7 +24,7 @@ internal fun branchApiPath(owner: String, name: String, branch: String): String 
     "/repos/$owner/$name/branches/${Api.encodePath(branch).replace("/", "%2F")}"
 
 internal fun forkSyncError(error: ApiException, branch: String): String = when (error.code) {
-    409 -> trf("分支 {0} 与上游有合并冲突（409），同步未完成。请在本地合并上游、解决冲突后再推送，或通过拉取请求处理。未强制覆盖分支。", branch)
+    409 -> trf("分支 {0} 与上游有冲突（409），同步未完成。分支没有被强制覆盖。请在本地合并上游，解决冲突后推送，或通过拉取请求处理。", branch)
     403 -> tr("请检查分支保护规则和 Contents 写入权限。") + "\n" + error.message
     else -> error.message
 }

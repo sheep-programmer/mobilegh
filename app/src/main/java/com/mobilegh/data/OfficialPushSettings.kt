@@ -283,7 +283,7 @@ internal class OfficialPushSettingsClient(
         }
 
         internal fun parseSnapshot(data: JsonObject): OfficialPushSettingsSnapshot {
-            val viewer = data["viewer"] as? JsonObject ?: error(tr("GitHub 推送设置响应不完整"))
+            val viewer = data["viewer"] as? JsonObject ?: error(tr("未能完整加载 GitHub 推送设置，请刷新后再试"))
             val login = (viewer["login"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
             val tz = (viewer["mobileTimeZone"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 
@@ -347,7 +347,7 @@ internal class OfficialPushSettingsClient(
         val data = call(account, FETCH_QUERY)
         val snap = parseSnapshot(data)
         check(snap.login.isBlank() || snap.login.equals(account.login, ignoreCase = true)) {
-            tr("GitHub 推送设置返回了其他账号的数据")
+            tr("GitHub 推送设置属于其他账号，请检查登录账号")
         }
         return snap
     }

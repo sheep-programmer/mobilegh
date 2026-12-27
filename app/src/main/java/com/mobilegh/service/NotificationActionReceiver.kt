@@ -67,8 +67,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
                             notifId,
                             NotificationCompat.Builder(appCtx, "github_inbox_updates")
                                 .setSmallIcon(R.drawable.oc_bell)
-                                .setContentTitle(tr("快捷回复失败"))
-                                .setContentText(t.message ?: tr("请打开应用重试"))
+                                .setContentTitle(tr("快速回复失败"))
+                                .setContentText(tr("请打开 MobileGH 确认回复是否已发出，再决定是否重试"))
                                 .setAutoCancel(true)
                                 .build(),
                         )
@@ -131,7 +131,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 PendingIntent.FLAG_UPDATE_CURRENT or mutability,
             )
             val remoteInput = RemoteInput.Builder(KEY_REPLY_TEXT)
-                .setLabel(tr("快速回复…"))
+                .setLabel(tr("输入回复…"))
                 .build()
             return NotificationCompat.Action.Builder(R.drawable.oc_comment, tr("快速回复"), pending)
                 .addRemoteInput(remoteInput)

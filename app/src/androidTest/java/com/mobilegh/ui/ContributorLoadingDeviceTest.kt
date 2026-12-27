@@ -82,17 +82,17 @@ class ContributorLoadingDeviceTest {
                 if (compose.onAllNodesWithText("加载贡献排名和周趋势").fetchSemanticsNodes().isNotEmpty()) {
                     compose.onNodeWithText("加载贡献排名和周趋势").performClick()
                 }
-                compose.onNodeWithText("正在后台加载贡献排名…").assertIsDisplayed()
-                compose.onNodeWithText("已加载提交").assertIsDisplayed()
+                compose.onNodeWithText("正在加载贡献排名…").assertIsDisplayed()
+                compose.onNodeWithText("近期提交（已加载）").assertIsDisplayed()
                 assertEquals(1, server.requests.count { "/contributors?" in it })
                 assertEquals(1, server.requests.count { "/commits?per_page=100" in it })
-                compose.onNodeWithText("搜索登录名或姓名").performTextInput("rec")
+                compose.onNodeWithText("搜索用户名或姓名").performTextInput("rec")
                 release.countDown()
                 compose.waitUntil(8_000) { compose.onNodeWithText("贡献排名").isDisplayed() }
                 compose.onNodeWithText("recent").assertIsDisplayed()
-                compose.onNodeWithText("搜索登录名或姓名").performTextClearance()
+                compose.onNodeWithText("搜索用户名或姓名").performTextClearance()
                 compose.onNodeWithText("贡献排名").performClick()
-                compose.waitUntil(5_000) { compose.onNodeWithText("榜内作者").isDisplayed() }
+                compose.waitUntil(5_000) { compose.onNodeWithText("上榜作者").isDisplayed() }
                 compose.onNodeWithText("最近活跃").performClick()
                 compose.waitUntil(5_000) { compose.onNodeWithText("recent").isDisplayed() }
                 compose.runOnIdle { nav.pop() }
@@ -115,7 +115,7 @@ class ContributorLoadingDeviceTest {
             }
         }.use { server ->
             mount(server)
-            compose.waitUntil(8_000) { compose.onNodeWithText("重新获取统计").isDisplayed() }
+            compose.waitUntil(8_000) { compose.onNodeWithText("刷新统计").isDisplayed() }
             compose.onNodeWithText("alice").assertIsDisplayed()
             compose.onNodeWithText("74").assertIsDisplayed()
             assertEquals(1, server.requests.count { "/contributors?" in it })
@@ -150,7 +150,7 @@ class ContributorLoadingDeviceTest {
                 }
             }
             compose.onNodeWithText("solo").assertIsDisplayed()
-            compose.onNodeWithText("27 次累计提交").assertIsDisplayed()
+            compose.onNodeWithText("累计提交 27 次").assertIsDisplayed()
             compose.onNodeWithText("正在加载贡献者…").assertDoesNotExist()
             compose.runOnIdle { assertTrue(server.requests.isEmpty()) }
         }

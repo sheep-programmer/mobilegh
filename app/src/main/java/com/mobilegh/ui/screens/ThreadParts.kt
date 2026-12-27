@@ -533,7 +533,7 @@ private fun MetaOptionList(
         state.error != null -> InlineError(state.error, retry = state.retry)
         opts == null -> com.mobilegh.ui.components.Loading(Modifier.fillMaxWidth().height(64.dp))
         state.options.isEmpty() -> Text(
-            when (kind) { "labels" -> tr("这个仓库还没有标签"); "assignees" -> tr("没有可指派的人"); "reviewers" -> tr("没有可请求审查的协作者"); "issueType" -> tr("这个仓库还没有 Issue 类型"); else -> tr("没有进行中的里程碑") },
+            when (kind) { "labels" -> tr("这个仓库还没有标签"); "assignees" -> tr("没有可指派的人"); "reviewers" -> tr("没有可请求审查的协作者"); "issueType" -> tr("这个仓库还没有 Issue 类型"); else -> tr("没有开放的里程碑") },
             color = g.fgMuted, fontSize = 14.sp,
         )
         else -> Column(Modifier.heightIn(max = 360.dp).verticalScrollWithBar()) {
@@ -621,7 +621,7 @@ fun MetaDialog(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                ctx.toast(e.message ?: tr("保存失败（可能没有权限）"))
+                ctx.toast(e.message ?: tr("保存失败，请检查是否有权限"))
             } finally {
                 saving = false
             }
@@ -688,7 +688,7 @@ fun MetaPicker(
             if (maxSelect != null && limitNote != null) {
                 Text(limitNote, color = g.fgMuted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
             }
-            if (state.error != null && freeText) Text(tr("候选列表读取失败，仍可直接输入用户名"), color = g.fgMuted, fontSize = 12.sp)
+            if (state.error != null && freeText) Text(tr("没能加载用户列表，可以直接输入用户名"), color = g.fgMuted, fontSize = 12.sp)
             else MetaOptionList(kind, state, selected, single, noneLabel, text.removePrefix("@"), maxSelect = maxSelect, requireSelection = requireSelection)
         }
     }
@@ -939,7 +939,7 @@ private fun ReviewerList(
         Text(trf("共 {0} 位", model.total), fontSize = 12.sp, color = g.fgMuted)
         model.preview.forEach { ReviewerRow(it, profile, rerequest) }
         if (model.remaining > 0) Text(
-            trf("查看全部 {0} 位（另有 {1} 位）", model.total, model.remaining),
+            trf("还有 {1} 位，查看全部 {0} 位", model.total, model.remaining),
             Modifier.clickable { expanded = true }.padding(vertical = 6.dp), fontSize = 13.sp, color = g.accent,
         )
     }

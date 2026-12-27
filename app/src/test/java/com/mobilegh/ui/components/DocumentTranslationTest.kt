@@ -14,7 +14,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DocumentTranslationTest {
-    @Test fun onlyVisibleResultsOnTheCurrentPageActivateTheIndicator() {
+    @Test fun currentScreenStatusTracksVisibleResultsIndependentlyOfTheSwitch() {
         val page = PageTranslation(TranslationDisplayMode.Bilingual, syncedToGlobal = false)
         val other = PageTranslation(TranslationDisplayMode.Bilingual, syncedToGlobal = false)
         val first = Any()

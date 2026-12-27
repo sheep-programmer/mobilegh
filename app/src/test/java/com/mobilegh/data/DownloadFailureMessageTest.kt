@@ -28,7 +28,7 @@ class DownloadFailureMessageTest {
     }
 
     @Test fun httpPermissionAndMissingCodesMatchPrivateDownloads() {
-        assertEquals("需要登录 GitHub 后才能下载", downloadFailureMessage(401))
+        assertEquals("请登录 GitHub 后再下载", downloadFailureMessage(401))
         assertEquals("没有下载权限，或资源已经删除", downloadFailureMessage(403))
         assertEquals("没有下载权限，或资源已经删除", downloadFailureMessage(404))
         assertEquals("该资源因法律原因无法下载", downloadFailureMessage(451))
@@ -58,13 +58,15 @@ class DownloadFailureMessageTest {
     }
 
     @Test fun stuckHintOnlyOffersNodeChangeWhenThereIsANode() {
-        assertEquals("节点无响应，系统仍在重试；可取消或更换节点", stuckDownloadHint(isPrivate = false, slow = false))
+        assertEquals("当前节点没有响应，正在重试。你可以取消下载或更换节点", stuckDownloadHint(isPrivate = false, slow = false))
         val privateHint = stuckDownloadHint(isPrivate = true, slow = false)
         assertTrue(privateHint.contains("取消"))
         assertFalse(privateHint.contains("更换节点"))
     }
 
     @Test fun slowHintSaysSpeedNotNode() {
-        assertTrue(stuckDownloadHint(isPrivate = false, slow = true).contains("下载速度过慢"))
+        val hint = stuckDownloadHint(isPrivate = false, slow = true)
+        assertTrue(hint.contains("速度较慢"))
+        assertFalse(hint.contains("没有响应"))
     }
 }

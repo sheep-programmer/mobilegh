@@ -206,7 +206,8 @@ class ActionApiIntegrationTest {
                 val write = runCatching { UserLists.create(account, "List", "", false) }.exceptionOrNull()
                 assertEquals(503, (write as ApiException).code)
                 val large = runCatching { UserLists.lists(account, "octo") }.exceptionOrNull()
-                assertTrue(large is IllegalArgumentException && large.message.orEmpty().contains("上限"))
+                assertTrue(large is IllegalArgumentException)
+                assertEquals("GitHub 列表数据过多，无法全部加载", large?.message)
             }
             assertEquals(List(4) { "/graphql" }, paths)
         } finally {

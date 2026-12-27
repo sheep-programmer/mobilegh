@@ -56,7 +56,7 @@ private fun LazyListScope.searchSummary(metadata: PageMetadata, actions: @Compos
                 actions()
             }
             if (metadata.totalCount > GITHUB_SEARCH_RESULT_CAP || metadata.incomplete) {
-                Text(if (metadata.incomplete) tr("搜索结果可能不完整") else tr("GitHub 搜索最多返回 1000 条结果，请缩小关键词或使用筛选"),
+                Text(if (metadata.incomplete) tr("搜索结果可能不完整") else tr("GitHub 最多显示 1000 条搜索结果。试试更具体的关键词，或添加筛选条件。"),
                     color = Gh.c.attention, fontSize = 12.sp)
             }
         }

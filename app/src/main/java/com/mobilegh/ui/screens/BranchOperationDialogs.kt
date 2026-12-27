@@ -100,7 +100,7 @@ internal fun ForkSyncDialog(owner: String, name: String, fork: Repo, target: Str
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(trf("上游仓库：{0}", fork.parent?.fullName.orEmpty()), color = colors.fg)
             Text(trf("目标分支：{0} → {1}", "$owner/$name", target), color = colors.fg)
-            Text(tr("GitHub 会尝试快进或合并上游更改。遇到冲突时停止，不会强制推送。"), color = colors.fgMuted, fontSize = 13.sp)
+            Text(tr("GitHub 会尝试快进或合并上游更改。遇到冲突就停止同步，不会强制推送。"), color = colors.fgMuted, fontSize = 13.sp)
             error?.let { InlineError(it) }
         }
     }
@@ -157,9 +157,9 @@ internal fun RenameBranchDialog(
             Text(trf("当前分支：{0} → {1}", "$owner/$name", branch.name), color = colors.fg)
             GhField(proposed, { proposed = it; error = null }, tr("新分支名称"), enabled = !busy)
             if (validation != null && proposed != branch.name) Text(validation, color = colors.danger, fontSize = 13.sp)
-            if (isDefault) Text(tr("这是默认分支，仓库的默认分支名称也会更新。需要管理员权限。"), color = colors.attention, fontSize = 13.sp)
-            if (branch.protected) Text(tr("这是受保护分支，仓库或组织规则可能阻止改名。"), color = colors.attention, fontSize = 13.sp)
-            Text(tr("以此分支为来源的拉取请求会关闭。请通知协作者更新本地分支，并检查工作流中的旧名称。"), color = colors.fgMuted, fontSize = 13.sp)
+            if (isDefault) Text(tr("这是仓库的默认分支，只有管理员才能改名。改名后默认分支仍指向它。"), color = colors.attention, fontSize = 13.sp)
+            if (branch.protected) Text(tr("此分支受保护，仓库或组织规则可能不允许改名。"), color = colors.attention, fontSize = 13.sp)
+            Text(tr("从此分支发起的拉取请求都会关闭。请通知协作者更新本地分支，并检查工作流是否还在使用旧名称。"), color = colors.fgMuted, fontSize = 13.sp)
             error?.let { InlineError(it) }
         }
     }

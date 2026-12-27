@@ -42,14 +42,14 @@ object DeviceAuth {
 
     /** 缺少某权限时受影响的功能，提示用户为什么要补授权 */
     fun scopeFeature(scope: String): String = when (scope) {
-        "repo" -> tr("私有仓库、Issues/PR 读写")
-        "read:org" -> tr("组织与团队信息")
-        "notifications" -> tr("通知已读与订阅")
-        "user" -> tr("关注、列表与资料")
+        "repo" -> tr("读写私有仓库、Issue 和 PR")
+        "read:org" -> tr("查看组织和团队信息")
+        "notifications" -> tr("标记通知为已读、管理订阅")
+        "user" -> tr("管理关注、列表和个人资料")
         "read:user" -> tr("保存的回复")
         "gist" -> "Gist"
         "workflow" -> tr("手动触发工作流")
-        "project" -> tr("Projects 看板读写")
+        "project" -> tr("读写 Projects 看板")
         "delete_repo" -> tr("删除仓库")
         else -> scope
     }
@@ -63,9 +63,9 @@ object DeviceAuth {
         if (raw == null || !raw.contains("required scopes", true) && !raw.contains("INSUFFICIENT_SCOPES", true)) return null
         val scope = Regex("""following scopes: \['"?([A-Za-z_:]+)"?'?\]""").find(raw)?.groupValues?.getOrNull(1)
         return buildString {
-            append(tr("当前登录授权权限不足"))
+            append(tr("当前账号权限不足"))
             if (scope != null) append(trf("：缺少 {0}（{1}）", scope, scopeFeature(scope)))
-            append(tr("。请到「设置 → 安全与隐私 → 重新登录，获取新授权」补齐权限后再试"))
+            append(tr("。请在「设置 → 安全与隐私」中点「重新授权」，重新登录后再试。"))
         }
     }
     private val client = OkHttpClient.Builder().proxySelector(AppNetwork.proxySelector()).connectTimeout(15, TimeUnit.SECONDS)
@@ -88,10 +88,10 @@ object DeviceAuth {
 
     /** verification_uri 必须与登录站点同源且路径为 /login/device，默认即 https://github.com/login/device */
     internal fun decodeAuthorization(r: JsonObject, base: String = Net.loginBase): DeviceAuthorization {
-        val uri = r.str("verification_uri") ?: error(tr("GitHub 未返回授权地址"))
-        require(Net.isLoginUrl(uri, "/login/device", base)) { tr("GitHub 返回了未知的授权地址") }
+        val uri = r.str("verification_uri") ?: error(tr("获取 GitHub 授权地址失败，请重试"))
+        require(Net.isLoginUrl(uri, "/login/device", base)) { tr("授权地址与登录站点不符，请检查登录地址") }
         val expires = r.str("expires_in")?.toIntOrNull()?.takeIf { it > 0 }
-            ?: error(tr("GitHub 未返回有效的授权期限"))
+            ?: error(tr("无法确认授权码的有效期，请重新获取"))
         return DeviceAuthorization(
             r.str("device_code") ?: error(r.str("error_description") ?: tr("无法获取设备码")),
             r.str("user_code") ?: error(tr("无法获取授权码")), uri,
@@ -119,7 +119,7 @@ object DeviceAuth {
             "authorization_pending" -> DevicePoll.Pending
             "slow_down" -> DevicePoll.SlowDown(r.str("interval")?.toIntOrNull())
             "access_denied" -> DevicePoll.Failed(tr("已取消授权"))
-            "expired_token" -> DevicePoll.Failed(tr("授权码已过期，请重新开始"))
+            "expired_token" -> DevicePoll.Failed(tr("授权码已过期，请重新获取"))
             "incorrect_client_credentials" -> DevicePoll.Failed(tr("OAuth 应用配置无效，请使用 Token 登录"))
             "device_flow_disabled" -> DevicePoll.Failed(tr("OAuth 应用尚未启用设备授权"))
             else -> DevicePoll.Failed(r.str("error_description") ?: tr("GitHub 授权失败"))
@@ -134,7 +134,7 @@ object DeviceAuth {
             client.routed().newCall(request).await().use { r ->
                 if (!r.isSuccessful) throw ApiException(r.code, trf("授权请求失败 ({0})", r.code))
                 val payload = Api.plain.parseToJsonElement(r.body.string()) as? JsonObject
-                    ?: error(tr("GitHub 未返回有效的授权信息"))
+                    ?: error(tr("未能获取有效的 GitHub 授权信息，请重新授权"))
                 payload
             }
         }

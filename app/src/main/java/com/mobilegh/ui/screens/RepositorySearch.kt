@@ -27,7 +27,7 @@ internal fun repositoryQueryError(input: String): String? {
     return when {
         input.isBlank() -> tr("请输入要搜索的代码")
         '"' in syntax || input.contains("\\\"") || input.endsWith('\\') -> tr("请检查引号和反斜杠")
-        scopeQualifier.containsMatchIn(syntax) -> tr("搜索范围已固定，请移除仓库、用户或组织条件")
+        scopeQualifier.containsMatchIn(syntax) -> tr("这里只搜索当前仓库，请移除仓库、用户或组织筛选条件")
         booleanOperator.containsMatchIn(syntax) -> tr("要查找 AND、OR 或 NOT，请加双引号")
         else -> null
     }

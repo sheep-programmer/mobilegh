@@ -539,7 +539,7 @@ class ReadmeScreenshotsTest {
                         sample.copy(key = "paused", filename = "field-notes.apk", state = DownloadState.Waiting,
                             paused = true, downloaded = 4_100_000, total = 8_800_000),
                         sample.copy(key = "failed", filename = "orbit-source.tar.gz", state = DownloadState.Failed,
-                            message = tr("网络中断，可以点击重试从断点继续"), downloaded = 5_000_000, total = 14_000_000)))
+                            message = tr("网络中断，点「重试」可从上次中断处继续下载"), downloaded = 5_000_000, total = 14_000_000)))
                     Downloads.openHistory()
                 }
                 compose.waitForIdle()

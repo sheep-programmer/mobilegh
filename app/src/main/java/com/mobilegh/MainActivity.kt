@@ -91,7 +91,7 @@ class NavVm(private val state: SavedStateHandle) : ViewModel() {
         val enterpriseHost = Links.enterpriseHost(url)
         if (enterpriseHost != null && !Links.enterpriseHostAllowed(url, com.mobilegh.data.Net.apiHost)) {
             // 保留 pendingUrl：切换或登录到对应企业账号后，LaunchedEffect 会再次尝试。
-            context?.toast(trf("此链接属于 {0}，请切换或登录对应企业账号", enterpriseHost))
+            context?.toast(trf("这个链接属于 {0}，请切换到对应的企业账号或先登录。", enterpriseHost))
             return
         }
         state.remove<String>("pendingUrl")
@@ -229,7 +229,7 @@ class MainActivity : FragmentActivity() {
                     val id = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         com.mobilegh.nav.ShareIntents.import(this@MainActivity, intent)
                     }
-                    if (id != null) vm.receiveShare(id) else toast(tr("分享内容无法用于创建 Issue"))
+                    if (id != null) vm.receiveShare(id) else toast(tr("无法用这段内容创建 Issue"))
                 } catch (c: kotlinx.coroutines.CancellationException) {
                     throw c
                 } catch (e: Exception) {

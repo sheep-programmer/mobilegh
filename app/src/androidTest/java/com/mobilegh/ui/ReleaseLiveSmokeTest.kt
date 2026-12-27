@@ -54,7 +54,7 @@ class ReleaseLiveSmokeTest {
             check(initial.headBranch == branch && initial.status == "completed" && initial.conclusion == "failure")
             mount(nav, Screen.RunDetail(owner, repo, id)) { RunDetailScreen(owner, repo, id) }
 
-            val failed = "重跑失败任务"
+            val failed = "重新运行失败的作业"
             await(failed)
             compose.onNodeWithText(failed).performClick()
             compose.onNodeWithText("启用调试日志").performClick()
@@ -63,11 +63,11 @@ class ReleaseLiveSmokeTest {
 
             val all = "重新运行"
             await(all)
-            await("第 ${initial.runAttempt + 1} 次尝试")
+            await("第 ${initial.runAttempt + 1} 次运行")
             compose.onNodeWithText(all).performClick()
             confirm(all)
             awaitAttempt(id, initial.runAttempt + 2)
-            await("第 ${initial.runAttempt + 2} 次尝试")
+            await("第 ${initial.runAttempt + 2} 次运行")
         }
     }
 

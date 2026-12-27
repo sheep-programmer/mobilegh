@@ -146,7 +146,7 @@ internal fun IssueBatchActions(owner: String, name: String, pulls: Boolean, sele
     }
     confirm?.let { action ->
         val destructive = action in setOf(BatchAction.Close, BatchAction.RemoveLabel, BatchAction.Unassign, BatchAction.ClearMilestone)
-        GhDialog(action.title(), { confirm = null }, confirm = trc("应用", "action"), danger = destructive,
+        GhDialog(action.title(), { confirm = null }, confirm = action.title(), danger = destructive,
             confirmEnabled = !selection.running && selected.isNotEmpty(), onConfirm = {
                 if (selection.running || selected.isEmpty()) return@GhDialog
                 confirm = null
@@ -173,7 +173,7 @@ internal fun IssueBatchActions(owner: String, name: String, pulls: Boolean, sele
                         throw failure
                     } catch (failure: Exception) {
                         selection.error = selection.selected.firstOrNull()?.let {
-                            trf("在 #{0} 停止，未完成的条目仍已选中。{1}", it.number, failure.friendly())
+                            trf("更新到 #{0} 时中断，未完成的条目仍保持选中。{1}", it.number, failure.friendly())
                         } ?: failure.friendly()
                     } finally {
                         selection.running = false

@@ -142,15 +142,15 @@ class ActionSecretsVariablesUiTest {
         try {
             waitForText("DEPLOY_TOKEN")
             waitForText("ORG_TOKEN")
-            compose.onNodeWithText("仓库 Secrets").assertIsDisplayed()
+            compose.onNodeWithText("仓库机密").assertIsDisplayed()
             compose.onNodeWithText("DEPLOY_TOKEN").assertIsDisplayed()
-            compose.onNodeWithText("组织 Secrets").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("组织机密").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("ORG_TOKEN").performScrollTo().assertIsDisplayed()
             compose.onAllNodesWithText("2026-01-02T03:04:05Z", substring = true).assertCountEquals(2)
-            compose.onNodeWithContentDescription("覆盖 Secret ORG_TOKEN").assertDoesNotExist()
-            compose.onNodeWithContentDescription("删除 Secret ORG_TOKEN").assertDoesNotExist()
-            compose.onNodeWithContentDescription("覆盖 Secret DEPLOY_TOKEN").performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText("Secret 值").assertDoesNotExist()
+            compose.onNodeWithContentDescription("覆盖机密 ORG_TOKEN").assertDoesNotExist()
+            compose.onNodeWithContentDescription("删除机密 ORG_TOKEN").assertDoesNotExist()
+            compose.onNodeWithContentDescription("覆盖机密 DEPLOY_TOKEN").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("机密值").assertDoesNotExist()
         } finally {
             compose.runOnUiThread { nav.dispose() }
         }
@@ -166,7 +166,7 @@ class ActionSecretsVariablesUiTest {
         }
         val nav = show(ActionsSettingsSection.Secrets)
         try {
-            val serverError = tr("GitHub 服务器内部异常 (500)，请稍后重试")
+            val serverError = tr("GitHub 服务器出错（500），请稍后再试")
             waitForText(serverError)
             compose.onNodeWithText(serverError, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
             waitForText("ORG_TOKEN")
@@ -192,7 +192,7 @@ class ActionSecretsVariablesUiTest {
         }
         val nav = show(ActionsSettingsSection.Secrets)
         try {
-            compose.onNodeWithText("新建 Secret").performScrollTo().performClick()
+            compose.onNodeWithText("新建机密").performScrollTo().performClick()
             compose.onAllNodes(hasSetTextAction())[0].performTextReplacement("NEW_TOKEN")
             compose.onAllNodes(hasSetTextAction())[1].performTextReplacement(plaintext)
             compose.onNodeWithText("保存").performClick()
@@ -209,7 +209,7 @@ class ActionSecretsVariablesUiTest {
             assertTrue(server.requests.any { it.startsWith("GET /repos/octo/hello/actions/secrets/public-key") })
             compose.onNodeWithText("保存").assertDoesNotExist()
             compose.onNodeWithText("NEW_TOKEN").performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText("新建 Secret").performScrollTo().performClick()
+            compose.onNodeWithText("新建机密").performScrollTo().performClick()
             compose.onAllNodes(hasSetTextAction()).assertCountEquals(2)
             compose.onAllNodes(hasSetTextAction())[0].assertEditableText("")
             compose.onAllNodes(hasSetTextAction())[1].assertEditableText("")
@@ -226,12 +226,12 @@ class ActionSecretsVariablesUiTest {
         }
         val nav = show(ActionsSettingsSection.Secrets)
         try {
-            waitForContentDescription("覆盖 Secret DEPLOY_TOKEN")
-            compose.onNodeWithContentDescription("覆盖 Secret DEPLOY_TOKEN").performScrollTo().performClick()
+            waitForContentDescription("覆盖机密 DEPLOY_TOKEN")
+            compose.onNodeWithContentDescription("覆盖机密 DEPLOY_TOKEN").performScrollTo().performClick()
             compose.onAllNodes(hasSetTextAction()).assertCountEquals(1)
             compose.onAllNodes(hasSetTextAction())[0].performTextReplacement(plaintext)
             compose.onNodeWithText("取消").performClick()
-            compose.onNodeWithContentDescription("覆盖 Secret DEPLOY_TOKEN").performScrollTo().performClick()
+            compose.onNodeWithContentDescription("覆盖机密 DEPLOY_TOKEN").performScrollTo().performClick()
             compose.onAllNodes(hasSetTextAction())[0].assertEditableText("")
             compose.onAllNodes(hasSetTextAction())[0].performTextReplacement(plaintext)
             compose.onNodeWithText("保存").performClick()
@@ -242,8 +242,8 @@ class ActionSecretsVariablesUiTest {
                 it.startsWith("PUT /repos/octo/hello/actions/secrets/DEPLOY_TOKEN ")
             }
             assertFalse(request.contains(plaintext))
-            compose.onNodeWithText("覆盖 Secret").assertDoesNotExist()
-            compose.onNodeWithContentDescription("覆盖 Secret DEPLOY_TOKEN", useUnmergedTree = true).performScrollTo().performClick()
+            compose.onNodeWithText("覆盖机密").assertDoesNotExist()
+            compose.onNodeWithContentDescription("覆盖机密 DEPLOY_TOKEN", useUnmergedTree = true).performScrollTo().performClick()
             compose.onAllNodes(hasSetTextAction())[0].assertEditableText("")
         } finally {
             compose.runOnUiThread { nav.dispose() }
@@ -261,7 +261,7 @@ class ActionSecretsVariablesUiTest {
         }
         val nav = show(ActionsSettingsSection.Secrets)
         try {
-            compose.onNodeWithText("新建 Secret").performScrollTo().performClick()
+            compose.onNodeWithText("新建机密").performScrollTo().performClick()
             compose.onAllNodes(hasSetTextAction())[0].performTextReplacement("NEW_TOKEN")
             compose.onAllNodes(hasSetTextAction())[1].performTextReplacement(plaintext)
             compose.onNodeWithText("保存").performClick()
@@ -270,7 +270,7 @@ class ActionSecretsVariablesUiTest {
             compose.onAllNodes(hasSetTextAction())[0].assertEditableText("NEW_TOKEN")
             compose.onAllNodes(hasSetTextAction())[1].assertInputText(plaintext)
             compose.onNodeWithText("取消").performClick()
-            compose.onNodeWithText("新建 Secret").performScrollTo().performClick()
+            compose.onNodeWithText("新建机密").performScrollTo().performClick()
             compose.onAllNodes(hasSetTextAction())[0].assertEditableText("")
             compose.onAllNodes(hasSetTextAction())[1].assertEditableText("")
             compose.onAllNodes(hasSetTextAction())[1].performTextReplacement(plaintext)
@@ -288,9 +288,9 @@ class ActionSecretsVariablesUiTest {
         val server = api { method, path, _ -> secretResponse(path, deleteSucceeds = method == "DELETE") }
         val nav = show(ActionsSettingsSection.Secrets)
         try {
-            waitForContentDescription("删除 Secret DEPLOY_TOKEN", useUnmergedTree = true)
-            compose.onNodeWithContentDescription("删除 Secret DEPLOY_TOKEN", useUnmergedTree = true).performScrollTo().performClick()
-            compose.onNodeWithText("删除 Secret？").assertIsDisplayed()
+            waitForContentDescription("删除机密 DEPLOY_TOKEN", useUnmergedTree = true)
+            compose.onNodeWithContentDescription("删除机密 DEPLOY_TOKEN", useUnmergedTree = true).performScrollTo().performClick()
+            compose.onNodeWithText("删除机密？").assertIsDisplayed()
             assertTrue(server.requestBodies.none { it.startsWith("DELETE ") })
             compose.onNodeWithText("删除").performClick()
             compose.waitUntil(timeoutMillis = 5_000) {
@@ -310,7 +310,7 @@ class ActionSecretsVariablesUiTest {
         val server = api { _, path, _ -> secretResponse(path, repositorySecrets = emptySecretList) }
         val nav = show(ActionsSettingsSection.Secrets)
         try {
-            compose.onNodeWithText("新建 Secret").performScrollTo().performClick()
+            compose.onNodeWithText("新建机密").performScrollTo().performClick()
             compose.onAllNodes(hasSetTextAction())[0].performTextReplacement("NEW_TOKEN")
             compose.onAllNodes(hasSetTextAction())[1].performTextReplacement("account-bound-secret")
             compose.runOnUiThread {
@@ -342,11 +342,11 @@ class ActionSecretsVariablesUiTest {
         try {
             waitForText("DEBUG_FLAG")
             compose.onNodeWithText("DEBUG_FLAG").assertIsDisplayed()
-            compose.onNodeWithContentDescription("复制 Variable DEBUG_FLAG").performClick()
+            compose.onNodeWithContentDescription("复制变量 DEBUG_FLAG").performClick()
             val clipboard = compose.activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             compose.waitUntil(timeoutMillis = 2_000) { clipboard.primaryClip?.getItemAt(0)?.text == "true" }
 
-            compose.onNodeWithText("新建 Variable").performScrollTo().performClick()
+            compose.onNodeWithText("新建变量").performScrollTo().performClick()
             compose.onAllNodes(hasSetTextAction())[0].performTextReplacement("EMPTY_VALUE")
             compose.onAllNodes(hasSetTextAction())[1].assertEditableText("")
             compose.onNodeWithText("保存").performClick()
@@ -377,7 +377,7 @@ class ActionSecretsVariablesUiTest {
         val nav = show(ActionsSettingsSection.Variables)
         try {
             waitForText("DEBUG_FLAG")
-            compose.onNodeWithText("新建 Variable").performScrollTo().performClick()
+            compose.onNodeWithText("新建变量").performScrollTo().performClick()
             compose.onAllNodes(hasSetTextAction())[0].performTextReplacement("EMPTY_RESPONSE")
             compose.onAllNodes(hasSetTextAction())[1].performTextReplacement("accepted")
             compose.onNodeWithText("保存").performClick()
@@ -397,8 +397,8 @@ class ActionSecretsVariablesUiTest {
         }
         val nav = show(ActionsSettingsSection.Variables)
         try {
-            waitForContentDescription("编辑 Variable DEBUG_FLAG")
-            compose.onNodeWithContentDescription("编辑 Variable DEBUG_FLAG").performScrollTo().performClick()
+            waitForContentDescription("编辑变量 DEBUG_FLAG")
+            compose.onNodeWithContentDescription("编辑变量 DEBUG_FLAG").performScrollTo().performClick()
             compose.onAllNodes(hasSetTextAction())[0].performTextReplacement("RENAMED_FLAG")
             compose.onNodeWithText("保存").performClick()
             compose.waitUntil(timeoutMillis = 5_000) {
@@ -423,8 +423,8 @@ class ActionSecretsVariablesUiTest {
         }
         val nav = show(ActionsSettingsSection.Variables)
         try {
-            waitForContentDescription("编辑 Variable DEBUG_FLAG")
-            compose.onNodeWithContentDescription("编辑 Variable DEBUG_FLAG").performScrollTo().performClick()
+            waitForContentDescription("编辑变量 DEBUG_FLAG")
+            compose.onNodeWithContentDescription("编辑变量 DEBUG_FLAG").performScrollTo().performClick()
             compose.onAllNodes(hasSetTextAction())[1].performTextReplacement("")
             compose.onNodeWithText("保存").performClick()
             compose.waitUntil(timeoutMillis = 5_000) {
@@ -448,16 +448,16 @@ class ActionSecretsVariablesUiTest {
         }
         val nav = show(ActionsSettingsSection.Variables)
         try {
-            waitForContentDescription("删除 Variable DEBUG_FLAG")
-            compose.onNodeWithContentDescription("删除 Variable DEBUG_FLAG").performScrollTo().performClick()
-            compose.onNodeWithText("删除 Variable？").assertIsDisplayed()
+            waitForContentDescription("删除变量 DEBUG_FLAG")
+            compose.onNodeWithContentDescription("删除变量 DEBUG_FLAG").performScrollTo().performClick()
+            compose.onNodeWithText("删除变量？").assertIsDisplayed()
             assertTrue(server.requestBodies.none { it.startsWith("DELETE ") })
             compose.onNodeWithText("删除").performClick()
             compose.waitUntil(timeoutMillis = 5_000) {
                 server.requestBodies.any { it.startsWith("DELETE /repos/octo/hello/actions/variables/DEBUG_FLAG ") }
             }
-            waitForText("暂无 Variables")
-            compose.onNodeWithText("暂无 Variables").assertIsDisplayed()
+            waitForText("暂无变量")
+            compose.onNodeWithText("暂无变量").assertIsDisplayed()
             compose.onNodeWithText("DEBUG_FLAG").assertDoesNotExist()
         } finally {
             compose.runOnUiThread { nav.dispose() }

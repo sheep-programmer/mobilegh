@@ -13,7 +13,6 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollAction
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -21,7 +20,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToKey
-import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -35,6 +33,7 @@ import com.mobilegh.data.Subject
 import com.mobilegh.data.User
 import com.mobilegh.data.WorkflowPresetStore
 import com.mobilegh.i18n.tr
+import com.mobilegh.i18n.trf
 import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Navigator
@@ -297,18 +296,23 @@ class NewFeaturesLiveTest {
         compose.setContent {
             MobileGhTheme { CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.top) { IssueDetailScreen("mona", "repo", 73, isPull = false) } }
         }
-        compose.waitUntil(5_000) { fixture.requests.contains("GET $pageTwoPath") }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Editable Issue").fetchSemanticsNodes().isNotEmpty() }
         val timeline = compose.onNode(hasScrollAction())
-        timeline.performScrollToNode(hasText(secondPageText))
+        compose.waitUntil(5_000) { timeline.fetchSemanticsNode().config[SemanticsProperties.IndexForKey]("c100") >= 0 }
+        timeline.performScrollToKey("conversation-pages")
+        compose.onNodeWithText(tr("加载更多评论")).performClick()
+        compose.waitUntil(5_000) { timeline.fetchSemanticsNode().config[SemanticsProperties.IndexForKey]("c101") >= 0 }
+        timeline.performScrollToKey("c101")
         compose.onNodeWithText(secondPageText).assertIsDisplayed()
         timeline.performScrollToIndex(0)
         val requestsBeforeEditing = fixture.requests.count { it == "GET $pageTwoPath" }
 
         compose.onNodeWithContentDescription(tr("编辑标题和正文")).performClick()
         compose.onNodeWithText(tr("编辑标题")).assertIsDisplayed()
+        compose.onNodeWithContentDescription(trf("在{0}中插入表情", tr("标题"))).assertIsDisplayed()
         compose.onNodeWithText(tr("取消")).performClick()
 
-        timeline.performScrollToNode(hasText(secondPageText))
+        timeline.performScrollToKey("c101")
         compose.onNodeWithText(secondPageText).assertIsDisplayed()
         assertEquals("Opening and canceling the editor must not reload page two", requestsBeforeEditing, fixture.requests.count { it == "GET $pageTwoPath" })
     }

@@ -3,7 +3,6 @@ package com.mobilegh.ui.components
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -13,22 +12,26 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
@@ -50,14 +53,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
@@ -69,6 +79,10 @@ import com.mobilegh.data.GitHub
 import com.mobilegh.ui.theme.Gh
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
+import kotlinx.coroutines.flow.first
+
+/** 草稿和已有评论首次打开时从末尾续写。 */
+internal fun editorValue(text: String) = TextFieldValue(text, TextRange(text.length))
 
 /** 在选区两侧包裹标记（**、_、` 等）；无选区时把光标放到标记中间 */
 private fun wrap(v: TextFieldValue, pre: String, post: String = pre): TextFieldValue {
@@ -147,7 +161,6 @@ internal fun replaceMentionText(text: String, cursor: Int, fragment: MentionFrag
     return out to fragment.start + insertion.length
 }
 
-/** 模式栏：编辑 / 预览切换与全屏入口。放在输入框上方，与输入框下方的格式工具栏分开。 */
 @Composable
 fun MarkdownModeBar(
     preview: Boolean,
@@ -156,20 +169,63 @@ fun MarkdownModeBar(
     onExpand: (() -> Unit)? = null,
 ) {
     val g = Gh.c
+    val edit = tr("编辑")
+    val read = tr("预览")
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Row(
-            Modifier.background(g.canvasSubtle, RoundedCornerShape(7.dp)).padding(2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SegBtn(R.drawable.oc_pencil, tr("编辑"), !preview) { onPreviewChange(false) }
-            SegBtn(R.drawable.oc_eye, tr("预览"), preview) { onPreviewChange(true) }
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val measurer = rememberTextMeasurer()
+            val style = LocalTextStyle.current.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            val labels = measurer.measure(edit, style).size.width + measurer.measure(read, style).size.width
+            val showLabels = constraints.maxWidth >= labels + with(LocalDensity.current) { 92.dp.roundToPx() }
+            Row(Modifier.background(g.canvasSubtle, RoundedCornerShape(10.dp)).padding(2.dp)) {
+                SegBtn(R.drawable.oc_pencil, edit, !preview, showLabels) { onPreviewChange(false) }
+                SegBtn(R.drawable.oc_eye, read, preview, showLabels) { onPreviewChange(true) }
+            }
         }
-        Spacer(Modifier.weight(1f))
-        if (onExpand != null) FmtBtn(tr("全屏编辑"), onExpand) { Oc(R.drawable.oc_screen_full, g.fgMuted, 16.dp) }
+        if (onExpand != null) OcButton(R.drawable.oc_screen_full, onExpand, g.fgMuted, description = tr("全屏编辑"))
     }
 }
 
-/** 格式工具栏：标题、加粗等插入按钮。按钮平分整行宽度（不横向滚动，小屏上后面的按钮不会看不见）；放在输入框下方，只在编辑时出现。 */
+@Composable
+private fun SegBtn(icon: Int, label: String, active: Boolean, showLabel: Boolean, onClick: () -> Unit) {
+    val g = Gh.c
+    GhTooltip(label) {
+        Row(
+            Modifier.clip(RoundedCornerShape(8.dp)).background(if (active) g.canvas else Color.Transparent)
+                .clickable(role = Role.Tab, onClick = onClick)
+                .semantics {
+                    selected = active
+                    if (!showLabel) contentDescription = label
+                }
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Oc(icon, if (active) g.fg else g.fgMuted, if (showLabel) 16.dp else 20.dp)
+            if (showLabel) Text(
+                label, fontSize = 13.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (active) g.fg else g.fgMuted, maxLines = 1,
+            )
+        }
+    }
+}
+
+private enum class Format(val label: String, val icon: Int, val applyTo: ((TextFieldValue) -> TextFieldValue)?) {
+    Heading("标题", R.drawable.oc_heading, { linePrefix(it, "### ") }),
+    Bold("加粗", R.drawable.oc_bold, { wrap(it, "**") }),
+    Italic("斜体", R.drawable.oc_italic, { wrap(it, "_") }),
+    Strike("删除线", R.drawable.oc_strikethrough, { wrap(it, "~~") }),
+    Quote("引用", R.drawable.oc_quote, { linePrefix(it, "> ") }),
+    Bullet("无序列表", R.drawable.oc_list_unordered, { linePrefix(it, "- ") }),
+    Number("有序列表", R.drawable.oc_list_ordered, { linePrefix(it, "1. ") }),
+    Task("任务列表", R.drawable.oc_checklist, { linePrefix(it, "- [ ] ") }),
+    Code("行内代码", R.drawable.oc_code, { wrap(it, "`") }),
+    Link("链接", R.drawable.oc_link, { wrap(it, "[", "](url)") }),
+    Mention("提及用户", R.drawable.oc_mention, { insert(it, "@") }),
+    Reply("保存的回复", R.drawable.oc_note, null),
+}
+
+/** 格式菜单独立于编辑区。键盘打开时，菜单不会挤占正文或把工具栏推到屏幕外。 */
 @Composable
 fun MarkdownToolbar(
     value: TextFieldValue,
@@ -178,20 +234,68 @@ fun MarkdownToolbar(
     showSavedReplies: Boolean = true,
 ) {
     val g = Gh.c
+    var formatsOpen by remember { mutableStateOf(false) }
     var savedRepliesOpen by remember { mutableStateOf(false) }
-    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        ToolBtn(tr("标题"), { onValueChange(linePrefix(value, "### ")) }) { Oc(R.drawable.oc_heading, g.fgMuted, 18.dp) }
-        ToolBtn(tr("加粗"), { onValueChange(wrap(value, "**")) }) { Oc(R.drawable.oc_bold, g.fgMuted, 18.dp) }
-        ToolBtn(tr("斜体"), { onValueChange(wrap(value, "_")) }) { Oc(R.drawable.oc_italic, g.fgMuted, 18.dp) }
-        ToolBtn(tr("删除线"), { onValueChange(wrap(value, "~~")) }) { Oc(R.drawable.oc_strikethrough, g.fgMuted, 18.dp) }
-        ToolBtn(tr("行内代码"), { onValueChange(wrap(value, "`")) }) { Oc(R.drawable.oc_code, g.fgMuted, 18.dp) }
-        ToolBtn(tr("链接"), { onValueChange(wrap(value, "[", "](url)")) }) { Oc(R.drawable.oc_link, g.fgMuted, 18.dp) }
-        ToolBtn(tr("引用"), { onValueChange(linePrefix(value, "> ")) }) { Oc(R.drawable.oc_quote, g.fgMuted, 18.dp) }
-        ToolBtn(tr("无序列表"), { onValueChange(linePrefix(value, "- ")) }) { Oc(R.drawable.oc_list_unordered, g.fgMuted, 18.dp) }
-        ToolBtn(tr("有序列表"), { onValueChange(linePrefix(value, "1. ")) }) { Oc(R.drawable.oc_list_ordered, g.fgMuted, 18.dp) }
-        ToolBtn(tr("任务列表"), { onValueChange(linePrefix(value, "- [ ] ")) }) { Oc(R.drawable.oc_checklist, g.fgMuted, 18.dp) }
-        ToolBtn(tr("提及用户"), { onValueChange(insert(value, "@")) }) { Oc(R.drawable.oc_mention, g.fgMuted, 18.dp) }
-        if (showSavedReplies) ToolBtn(tr("保存的回复"), { savedRepliesOpen = true }) { Oc(R.drawable.oc_note, g.fgMuted, 18.dp) }
+    var resumeTyping by remember { mutableStateOf(false) }
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val window = LocalWindowInfo.current
+    if (resumeTyping && !formatsOpen && !savedRepliesOpen) {
+        LaunchedEffect(window) {
+            snapshotFlow { window.isWindowFocused }.first { it }
+            keyboard?.show()
+            resumeTyping = false
+        }
+    }
+    fun apply(action: Format) {
+        formatsOpen = false
+        if (action == Format.Reply) savedRepliesOpen = true
+        else action.applyTo?.let { onValueChange(it(value)) }
+    }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val width = maxWidth
+        val label = tr("格式")
+        val style = LocalTextStyle.current.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        val pixels = rememberTextMeasurer().measure(label, style).size.width
+        val available = width - with(LocalDensity.current) { pixels.toDp() } - 52.dp
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            EmojiInsertButton(value, onValueChange)
+            if (available >= 96.dp) QuickFormat(Format.Bold, ::apply)
+            if (available >= 144.dp) QuickFormat(Format.Code, ::apply)
+            if (width >= 360.dp && available >= 192.dp) QuickFormat(Format.Link, ::apply)
+            if (width >= 420.dp && available >= 240.dp) QuickFormat(Format.Mention, ::apply)
+            Spacer(Modifier.weight(1f))
+            Box(
+                Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button) {
+                        resumeTyping = ime.getBottom(density) > 0
+                        formatsOpen = true
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    Modifier.background(g.canvasSubtle, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(label, style = style, color = g.fg, maxLines = 1)
+                    Oc(R.drawable.oc_chevron_down, g.fgMuted, 14.dp)
+                }
+            }
+        }
+    }
+    if (formatsOpen) {
+        FilterSheet(
+            tr("格式"), null, tr("关闭格式菜单"), onDismiss = { formatsOpen = false },
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), contentSpacing = 10.dp, footer = null,
+        ) {
+            FormatGroup(tr("文字样式"), listOf(Format.Heading, Format.Bold, Format.Italic, Format.Strike), ::apply)
+            FormatGroup(tr("列表和引用"), listOf(Format.Quote, Format.Bullet, Format.Number, Format.Task), ::apply)
+            val insertions = listOfNotNull(Format.Code, Format.Link, Format.Mention, Format.Reply.takeIf { showSavedReplies })
+            FormatGroup(tr("插入"), insertions, ::apply)
+        }
     }
     if (savedRepliesOpen) {
         SavedRepliesPicker(onDismiss = { savedRepliesOpen = false }) { reply ->
@@ -202,32 +306,52 @@ fun MarkdownToolbar(
 }
 
 @Composable
-private fun RowScope.ToolBtn(description: String, onClick: () -> Unit, content: @Composable () -> Unit) {
-    // weight(1f) 必须直接放在 RowScope 的直接子组件上；传给 TooltipBox 会导致第一个按钮占满整行、其余 10 个格式按钮消失
-    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-        GhTooltip(description) {
-            Box(
-                Modifier.fillMaxWidth().height(36.dp).clip(RoundedCornerShape(6.dp)).clickable(onClick = onClick)
-                    .semantics { contentDescription = description },
-                contentAlignment = Alignment.Center,
-            ) { content() }
-        }
-    }
+private fun QuickFormat(action: Format, onPick: (Format) -> Unit) {
+    OcButton(action.icon, { onPick(action) }, Gh.c.fgMuted, description = tr(action.label))
 }
 
 @Composable
-private fun SegBtn(icon: Int, label: String, active: Boolean, onClick: () -> Unit) {
+private fun FormatGroup(title: String, actions: List<Format>, onPick: (Format) -> Unit) {
     val g = Gh.c
-    GhTooltip(label) {
-        Row(
-            Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onClick)
-                .background(if (active) g.canvas else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(6.dp))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Oc(icon, if (active) g.fg else g.fgMuted, 14.dp)
-            Spacer(Modifier.width(3.dp))
-            Text(label, fontSize = 12.sp, color = if (active) g.fg else g.fgMuted, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, Modifier.padding(start = 8.dp), color = g.fgMuted, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val measurer = rememberTextMeasurer()
+            val style = LocalTextStyle.current.copy(fontSize = 12.sp, lineHeight = 16.sp)
+            val cellWidth = constraints.maxWidth / actions.size
+            val padding = with(LocalDensity.current) { 16.dp.roundToPx() }
+            val columns = if (actions.any { measurer.measure(tr(it.label), style).size.width + padding > cellWidth }) 2 else actions.size
+            Column(Modifier.fillMaxWidth().background(g.canvasSubtle, RoundedCornerShape(12.dp))) {
+                actions.chunked(columns).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        row.forEach { action ->
+                            val label = tr(action.label)
+                            val button = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                                .clickable(role = Role.Button) { onPick(action) }.heightIn(min = 48.dp)
+                            if (columns == 2) {
+                                Row(
+                                    button.padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Oc(action.icon, g.fgMuted, 18.dp)
+                                    Text(label, style = style, color = g.fg)
+                                }
+                            } else {
+                                Column(
+                                    button.padding(horizontal = 4.dp, vertical = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
+                                ) {
+                                    Oc(action.icon, g.fg, 20.dp)
+                                    Text(label, style = style, color = g.fg, textAlign = TextAlign.Center)
+                                }
+                            }
+                        }
+                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
         }
     }
 }
@@ -611,15 +735,14 @@ fun MarkdownFullscreenSheet(
                 .statusBarsPadding().navigationBarsPadding().imePadding(),
         ) {
             Row(
-                Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                FmtBtn(tr("关闭"), onDismiss) { Oc(R.drawable.oc_x, g.fgMuted, 18.dp) }
+                OcButton(R.drawable.oc_x, onDismiss, g.fgMuted, description = tr("关闭"))
                 MarkdownModeBar(preview, onPreviewChange, Modifier.weight(1f))
                 trailing?.invoke()
             }
             HDivider()
-            // 内容占满整屏：工具栏移到底部（键盘上方），不再从上方挤压输入区
             if (preview) {
                 Column(
                     Modifier.fillMaxWidth().weight(1f)
@@ -628,11 +751,17 @@ fun MarkdownFullscreenSheet(
                 ) { MarkdownPreview(value.text, contextRepo) }
             } else {
                 SelectionMenuWindow { menu ->
-                    OutlinedTextField(
+                    TextField(
                         value, onValueChange,
-                        menu.fillMaxWidth().weight(1f).focusRequester(focusRequester).padding(horizontal = 6.dp, vertical = 4.dp),
+                        menu.fillMaxWidth().weight(1f).focusRequester(focusRequester),
                         placeholder = { Text(placeholder, color = g.fgMuted) },
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RectangleShape,
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                        ),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                     )
                 }
@@ -664,18 +793,28 @@ fun MentionSuggestions(value: TextFieldValue, onValueChange: (TextFieldValue) ->
     }
     val shown = if (fragment == null || logins == null) emptyList() else mentionCandidates(logins.orEmpty(), fragment.query)
     if (fragment == null || shown.isEmpty()) return
-    Column(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(g.canvasSubtle)
-            .border(1.dp, g.border, RoundedCornerShape(6.dp)),
+    // 候选人只占一行，避免键盘和长名单同时出现时挤掉正文。
+    val scroll = rememberScrollState()
+    LaunchedEffect(fragment.query) { scroll.scrollTo(0) }
+    Row(
+        modifier.fillMaxWidth().horizontalScroll(scroll),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         shown.forEach { login ->
-            Text(
-                "@$login", fontSize = 14.sp, color = g.fg,
-                modifier = Modifier.fillMaxWidth().clickable {
+            Box(
+                Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).clickable {
                     val (text, cursor) = replaceMentionText(value.text, value.selection.start, fragment, login)
                     onValueChange(value.copy(text = text, selection = TextRange(cursor)))
-                }.padding(horizontal = 12.dp, vertical = 8.dp),
-            )
+                },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "@$login", fontSize = 14.sp, color = g.accent, maxLines = 1,
+                    modifier = Modifier.background(g.accentSubtle, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                )
+            }
         }
     }
 }

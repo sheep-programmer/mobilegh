@@ -5,6 +5,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.data.Api
@@ -26,6 +29,7 @@ import kotlinx.serialization.json.jsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -141,10 +145,19 @@ class NewIssueSubmissionUiTest {
             }
             compose.waitUntil(10_000) { compose.onAllNodesWithText("Report a bug").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Report a bug").performClick()
+            compose.onNodeWithContentDescription("在标题中插入表情").performClick()
+            compose.onNodeWithContentDescription("搜索表情").performTextReplacement("otter")
+            compose.onNodeWithContentDescription(":otter:").performClick()
+            compose.onNodeWithContentDescription("插入表情").performScrollTo().performClick()
+            compose.onNodeWithContentDescription("搜索表情").performTextReplacement("octocat")
+            compose.onNodeWithContentDescription(":octocat:").performClick()
             compose.onNodeWithText("创建 Issue").performClick()
             compose.waitUntil(10_000) { nav.top.screen is Screen.IssueDetail }
             val body = fixture.requestBodies.single { it.startsWith("POST /graphql ") }.removePrefix("POST /graphql ")
-            val input = Json.parseToJsonElement(body).jsonObject.getValue("variables").jsonObject.getValue("input").jsonObject
+            val input = Json.parseToJsonElement(body)
+                .jsonObject.getValue("variables").jsonObject.getValue("input").jsonObject
+            assertEquals("\"Crash🦦\"", input["title"].toString())
+            assertTrue("Open a file:octocat:" in input["body"].toString())
             assertEquals(setOf("title", "body", "repositoryId", "issueTemplate"), input.keys)
             assertEquals("\"Report a bug\"", input["issueTemplate"].toString())
             assertEquals("\"R_repo\"", input["repositoryId"].toString())

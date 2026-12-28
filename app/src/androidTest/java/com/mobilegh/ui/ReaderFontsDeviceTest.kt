@@ -12,6 +12,7 @@ import com.mobilegh.i18n.tr
 import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Navigator
+import com.mobilegh.ui.components.openWebCodeFont
 import com.mobilegh.ui.screens.SettingsScreen
 import com.mobilegh.ui.theme.AppFonts
 import com.mobilegh.ui.theme.FontSlot
@@ -32,7 +33,7 @@ class ReaderFontsDeviceTest {
         val resources = compose.activity.resources
         try {
             fonts.install(FontSlot.Interface, "Interface.ttf") { resources.openRawResource(R.font.jetbrains_mono_nl_bold) }
-            fonts.install(FontSlot.Code, "Editor.ttf") { resources.openRawResource(R.font.jetbrains_mono_nl_regular) }
+            fonts.install(FontSlot.Code, "Editor.ttf") { compose.activity.openWebCodeFont() }
             assertEquals("Editor", fonts.codeFont?.name)
             assertTrue(runCatching { fonts.install(FontSlot.Code, "bogus.ttf") { "invalid".byteInputStream() } }.isFailure)
             val proportional = File("/system/fonts/Roboto-Regular.ttf")

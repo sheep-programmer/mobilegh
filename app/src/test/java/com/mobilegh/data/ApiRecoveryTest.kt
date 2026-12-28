@@ -72,6 +72,26 @@ class ApiRecoveryTest {
         }
     }
 
+    @Test fun stalledHomeRefreshRetriesOnceAndKeepsBothReadsForced() = runBlocking {
+        val previous = Net.apiProxy
+        try {
+            server().use { server ->
+                Net.apiProxy = server.url("/").toString().trimEnd('/')
+                server.enqueue(MockResponse.Builder().headersDelay(10, TimeUnit.SECONDS).body("{}").build())
+                server.enqueue(MockResponse.Builder().body("""{"login":"ready"}""").build())
+                assertEquals("ready", withTimeout(8500) { GitHub.viewer(force = true) }.login)
+                assertEquals(2, server.requestCount)
+                repeat(2) {
+                    val request = requireNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+                    assertEquals("/user", request.target)
+                    assertEquals("no-cache", request.headers["Cache-Control"])
+                }
+            }
+        } finally {
+            Net.apiProxy = previous
+        }
+    }
+
     @Test fun aReadStuckOnTheOldNetworkWaitsForReconnectAndRestartsOnce() = runBlocking {
         server().use { server ->
             server.enqueue(MockResponse.Builder().body("old").bodyDelay(3, TimeUnit.SECONDS).build())

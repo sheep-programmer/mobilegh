@@ -1,6 +1,8 @@
 package com.mobilegh.data
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.builtins.ListSerializer
 import java.util.Locale
 import com.mobilegh.i18n.tr
@@ -14,49 +16,71 @@ data class OrganizationDirectory(
 
 /** Memberships and repository owners are complementary, not proof that an app is approved. */
 object OrganizationAccess {
-    suspend fun read(force: Boolean, includeRepositoryOwners: Boolean = true): OrganizationDirectory {
-        val orgs = linkedMapOf<String, Org>()
-        val warnings = mutableListOf<String>()
-        var scopes: String? = null
-        var succeeded = 0
+    private data class Source(
+        val orgs: Collection<Org>, val warnings: List<String>, val scopes: String?, val succeeded: Boolean,
+    )
 
-        suspend fun <T> readPages(path: String, label: String, decode: (String) -> List<T>, accept: (T) -> Unit) {
+    suspend fun read(force: Boolean, includeRepositoryOwners: Boolean = true): OrganizationDirectory = coroutineScope {
+        val generation = Session.generation
+
+        suspend fun <T> readPages(
+            path: String, label: String, decode: (String) -> List<T>, toOrg: (T) -> Org?,
+        ): Source {
+            val orgs = linkedMapOf<String, Org>()
+            val warnings = mutableListOf<String>()
+            var scopes: String? = null
+            var succeeded = false
             try {
                 for (page in 1..20) {
+                    if (Session.generation != generation) throw CancellationException("Account changed")
                     val r = Api.call("GET", "$path${if ('?' in path) '&' else '?'}per_page=100&page=$page", force = force)
                     r.headers["x-oauth-scopes"]?.let { scopes = it }
                     if (r.headers["x-github-sso"] != null) warnings += trf("{0}：请检查 GitHub 的 SSO 授权", label)
                     Api.ensureOk(r)
                     val list = decode(r.body)
-                    succeeded++
-                    list.forEach(accept)
-                    if (list.size < 100) return
+                    succeeded = true
+                    for (item in list) {
+                        val org = toOrg(item) ?: continue
+                        if (org.login.isNotBlank()) orgs[org.login.lowercase(Locale.ROOT)] = org
+                    }
+                    if (list.size < 100) break
+                    if (page == 20) warnings += trf("{0}：已读取 2,000 条，列表可能不完整", label)
                 }
-                warnings += trf("{0}：已读取 2,000 条，列表可能不完整", label)
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
                 warnings += "$label：${e.networkHint() ?: e.message ?: tr("读取失败")}"
             }
+            return Source(orgs.values, warnings, scopes, succeeded)
         }
-        fun add(o: Org) { if (o.login.isNotBlank()) orgs[o.login.lowercase(Locale.ROOT)] = o }
-        readPages("/user/orgs", tr("组织列表"), { Api.json.decodeFromString(ListSerializer(Org.serializer()), it) }, ::add)
-        readPages("/user/memberships/orgs?state=active", tr("组织成员身份"), { Api.json.decodeFromString(ListSerializer(OrgMembership.serializer()), it) }) {
-            if (it.state == "active") add(it.organization)
+
+        val listed = async {
+            readPages("/user/orgs", tr("组织列表"), { Api.json.decodeFromString(ListSerializer(Org.serializer()), it) }) { it }
         }
-        // Fork 的目的地只来自组织成员关系；完整权限诊断才需要遍历可访问仓库。
-        if (includeRepositoryOwners) {
-            // A collaborator may have repositories in an org that isn't in their membership list.
-            readPages("/user/repos?affiliation=owner,collaborator,organization_member&sort=pushed", tr("可访问仓库"), { Api.json.decodeFromString(ListSerializer(Repo.serializer()), it) }) { repo ->
+        val memberships = async {
+            readPages("/user/memberships/orgs?state=active", tr("组织成员身份"), {
+                Api.json.decodeFromString(ListSerializer(OrgMembership.serializer()), it)
+            }) { if (it.state == "active") it.organization else null }
+        }
+        // Fork 的目的地只来自组织成员关系，完整权限诊断才需要遍历可访问仓库。
+        val owners = if (includeRepositoryOwners) async {
+            readPages("/user/repos?affiliation=owner,collaborator,organization_member&sort=pushed", tr("可访问仓库"), {
+                Api.json.decodeFromString(ListSerializer(Repo.serializer()), it)
+            }) { repo ->
                 if (repo.isPrivate) Net.markPrivate(repo.fullName)
-                if (repo.owner.type == "Organization") add(Org(login = repo.owner.login, avatarUrl = repo.owner.avatarUrl))
+                if (repo.owner.type == "Organization") Org(login = repo.owner.login, avatarUrl = repo.owner.avatarUrl) else null
             }
-        }
-        if (succeeded == 0) throw ApiException(-1, warnings.joinToString("\n"))
+        } else null
+        val sources = listOfNotNull(listed.await(), memberships.await(), owners?.await())
+        if (Session.generation != generation) throw CancellationException("Account changed")
+        val warnings = sources.flatMapTo(mutableListOf()) { it.warnings }
+        if (sources.none { it.succeeded }) throw ApiException(-1, warnings.joinToString("\n"))
+        val orgs = sources.flatMap { it.orgs }.associateBy { it.login.lowercase(Locale.ROOT) }
+        val scopes = sources.mapNotNull { it.scopes }.lastOrNull()
         val scopeSet = scopes?.split(',')?.map { it.trim() }?.toSet()
         if (scopeSet != null && scopeSet.none { it in setOf("read:org", "write:org", "admin:org", "repo") }) {
             warnings += tr("缺少 read:org 权限，可能无法列出你加入的所有组织")
         }
-        return OrganizationDirectory(orgs.values.sortedBy { it.login.lowercase(Locale.ROOT) }, warnings.distinct(), scopes)
+        OrganizationDirectory(orgs.values.sortedBy { it.login.lowercase(Locale.ROOT) }, warnings.distinct(), scopes)
     }
 
     data class Check(val name: String, val ok: Boolean, val message: String, val ssoUrl: String? = null)

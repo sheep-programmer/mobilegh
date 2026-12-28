@@ -204,7 +204,7 @@ private fun ReleaseAssetEditDialog(
         Column {
             GhField(fileName, { fileName = it }, tr("文件名"))
             Spacer(Modifier.height(8.dp))
-            GhField(label, { label = it }, tr("附件说明"), placeholder = tr("可选"))
+            GhField(label, { label = it }, tr("附件说明"), placeholder = tr("可选"), allowEmoji = true)
             error?.let { InlineError(it, retry = ::submit) }
         }
     }

@@ -14,6 +14,7 @@ import com.mobilegh.nav.guarded
 import com.mobilegh.nav.write
 import com.mobilegh.ui.components.addLinkActions
 import com.mobilegh.ui.components.MarkdownEditor
+import com.mobilegh.ui.components.editorValue
 import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.SectionTitle
 import com.mobilegh.ui.components.SectionActionChip
@@ -56,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import com.mobilegh.data.Discussion
 import com.mobilegh.data.DiscussionAuthor
 import com.mobilegh.data.DiscussionCategory
+import com.mobilegh.data.GitHubEmoji
 import com.mobilegh.data.DiscussionComment
 import com.mobilegh.data.DiscussionPage
 import com.mobilegh.data.DiscussionWindow
@@ -349,8 +351,8 @@ fun DiscussionsScreen(
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Dropdown(
-                                    categories.items.find { it.id == categoryId }?.name ?: tr("全部分类"),
-                                    listOf(tr("全部分类")) + categories.items.map { it.name },
+                                    categories.items.find { it.id == categoryId }?.label ?: tr("全部分类"),
+                                    listOf(tr("全部分类")) + categories.items.map { it.label },
                                     { index -> categoryId = categories.items.getOrNull(index - 1)?.id },
                                     Modifier.weight(1f),
                                 )
@@ -843,7 +845,7 @@ private fun DiscussionComposeDialog(
     val draft = rememberDraft(draftKey)
     var category by rememberSaveable(draftKey) { mutableStateOf(draft.initial.category?.takeIf { id -> categories?.any { it.id == id } == true } ?: initialCategory ?: categories?.firstOrNull()?.id) }
     var subject by rememberSaveable(draftKey) { mutableStateOf(draft.initial.title) }
-    var body by rememberSaveable(draftKey, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(draft.initial.body)) }
+    var body by rememberSaveable(draftKey, stateSaver = TextFieldValue.Saver) { mutableStateOf(editorValue(draft.initial.body)) }
     var sending by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val valid = enabled && !sending && body.text.isNotBlank() &&
@@ -876,13 +878,13 @@ private fun DiscussionComposeDialog(
     ) {
         Column(Modifier.heightIn(max = 480.dp).verticalScrollWithBar(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (categories != null) {
-                Dropdown(categories.find { it.id == category }?.name ?: tr("选择分类"), categories.map { it.name }, {
+                Dropdown(categories.find { it.id == category }?.label ?: tr("选择分类"), categories.map { it.label }, {
                     if (!sending) category = categories[it].id
                 })
                 categories.find { it.id == category }?.let { c ->
                     if (c.isAnswerable) Text(tr("这是问答分类，你可以把回复采纳为答案。"), color = Gh.c.fgMuted, fontSize = 12.sp)
                 }
-                GhField(subject, { if (!sending) subject = it }, tr("标题"))
+                GhField(subject, { if (!sending) subject = it }, tr("标题"), allowEmoji = true)
             }
             MarkdownEditor(
                 body, { if (!sending) body = it },
@@ -920,12 +922,18 @@ private fun DiscussionRow(discussion: Discussion, onClick: () -> Unit) {
     }
 }
 
+private val DiscussionCategory.label: String
+    get() {
+        val icon = GitHubEmoji.decode(emoji)
+        return if (icon.isBlank() || icon.startsWith(':') || name.startsWith(icon)) name else "$icon $name"
+    }
+
 @Composable
 private fun DiscussionStats(discussion: Discussion, detail: Boolean) {
     val g = Gh.c
     MetadataRow {
         if (!detail) Text("#${discussion.number}")
-        Text(discussion.category.name, Modifier.background(g.neutralMuted, RoundedCornerShape(6.dp)).padding(horizontal = 7.dp, vertical = 2.dp),
+        Text(discussion.category.label, Modifier.background(g.neutralMuted, RoundedCornerShape(6.dp)).padding(horizontal = 7.dp, vertical = 2.dp),
             fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (discussion.answered) IconText(R.drawable.oc_check_circle, tr("已解答"), g.success)
         if (detail) DiscussionCounts(discussion) else {

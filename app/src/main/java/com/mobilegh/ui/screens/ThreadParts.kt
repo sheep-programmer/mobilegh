@@ -27,11 +27,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
@@ -77,11 +80,10 @@ import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.HtmlView
 import com.mobilegh.ui.components.LabelChip
 import com.mobilegh.ui.components.MarkdownEditor
+import com.mobilegh.ui.components.editorValue
 import com.mobilegh.ui.components.MarkdownFullscreenSheet
-import com.mobilegh.ui.components.MarkdownPreview
-import com.mobilegh.ui.components.MentionSuggestions
-import com.mobilegh.ui.components.MarkdownModeBar
-import com.mobilegh.ui.components.MarkdownToolbar
+import com.mobilegh.ui.components.EmojiInsertButton
+import com.mobilegh.ui.components.GhTooltip
 import com.mobilegh.ui.components.OcButton
 import com.mobilegh.ui.components.DraftBinding
 import com.mobilegh.data.DraftController
@@ -706,7 +708,7 @@ fun EditDialog(
     onSave: (title: String, body: String) -> Unit,
 ) {
     var title by remember { mutableStateOf(initialTitle.orEmpty()) }
-    var body by remember { mutableStateOf(TextFieldValue(initialBody)) }
+    var body by remember { mutableStateOf(editorValue(initialBody)) }
     var confirmDiscard by remember { mutableStateOf(false) }
     // 编辑已有内容不写草稿（服务器上的原文才是准的，草稿会过期）：有未保存的改动时先确认
     val dirty = isUnsavedChange(initialBody, body.text) || (initialTitle != null && isUnsavedChange(initialTitle, title))
@@ -721,7 +723,7 @@ fun EditDialog(
     ) {
         Column(Modifier.heightIn(max = 420.dp).verticalScrollWithBar()) {
             if (initialTitle != null) {
-                GhField(title, { if (!busy) title = it }, tr("标题"))
+                GhField(title, { if (!busy) title = it }, tr("标题"), allowEmoji = true)
             }
             MarkdownEditor(body, { if (!busy) body = it }, contextRepo = contextRepo, minLines = 6, modifier = Modifier.padding(top = if (initialTitle != null) 8.dp else 0.dp))
         }
@@ -741,8 +743,8 @@ fun DiscardChangesDialog(onKeep: () -> Unit, onDiscard: () -> Unit) {
 }
 
 /**
- * 页面底部的评论输入栏：常态下极简单行胶囊展示，彻底隐藏工具栏与模式栏以节省垂直空间。
- * 点按输入框直接无缝弹起全屏 Markdown 编辑器；返回时退回紧凑栏，草稿完整保留。
+ * 页面底部的评论输入栏。胶囊只放正文和表情，附件与发送独立在外，把宽度让给文字。
+ * 点正文打开全屏；表情在胶囊里直接插入，不进入全屏。草稿仍绑在这一栏上。
  */
 @Composable
 fun CommentComposerBar(
@@ -753,73 +755,68 @@ fun CommentComposerBar(
     contextRepo: String?,
     sending: Boolean,
     draft: DraftController,
-    placeholder: String = tr("发表评论（支持 Markdown）"),
+    placeholder: String = tr("写评论…"),
     onSend: () -> Unit,
     /** 非空时工具栏显示附件按钮（Issue / PR 评论）；[onAttach] 弹文件选择并负责上传与插入 */
     onAttach: (() -> Unit)? = null,
 ) {
     val g = Gh.c
     var fullscreenEdit by remember { mutableStateOf(false) }
+    val canSend = !sending && value.text.isNotBlank()
+    val attachmentLabel = trc("添加附件", "comment")
 
-    Column(Modifier.background(g.header).navigationBarsPadding()) {
+    Column(Modifier.background(g.canvas).navigationBarsPadding()) {
         HDivider()
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().padding(start = if (onAttach == null) 12.dp else 4.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            if (onAttach != null) {
+                OcButton(R.drawable.oc_paperclip, onAttach, g.fgMuted, description = attachmentLabel)
+            }
             Row(
-                modifier = Modifier
+                Modifier
                     .weight(1f)
-                    .height(40.dp)
-                    .clip(RoundedCornerShape(20.dp))
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(24.dp))
                     .background(g.canvasSubtle)
-                    .border(1.dp, g.borderMuted, RoundedCornerShape(20.dp))
-                    .clickable(role = Role.Button, onClick = { fullscreenEdit = true })
-                    .padding(horizontal = 14.dp),
+                    .border(1.dp, g.borderMuted, RoundedCornerShape(24.dp)),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Oc(R.drawable.oc_pencil, g.fgMuted, 16.dp)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = if (value.text.isBlank()) placeholder else value.text,
-                    color = if (value.text.isBlank()) g.fgMuted else g.fg,
-                    fontSize = 14.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClick = { fullscreenEdit = true })
+                        .padding(start = 16.dp, end = 2.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        text = if (value.text.isBlank()) placeholder else value.text,
+                        color = if (value.text.isBlank()) g.fgMuted else g.fg,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                EmojiInsertButton(value, onValueChange, enabled = !sending, description = tr("在评论中插入表情"))
             }
-            if (onAttach != null) {
-                Spacer(Modifier.width(6.dp))
-                OcButton(R.drawable.oc_paperclip, onAttach, g.fgMuted, description = tr("添加附件"))
-            }
-            Spacer(Modifier.width(4.dp))
-            OcButton(
-                R.drawable.oc_paper_airplane, onSend,
-                if (value.text.isBlank()) g.fgMuted else g.accent,
-                enabled = !sending && value.text.isNotBlank(),
-                description = tr("发表评论"),
-            )
+            CommentSendButton(canSend, sending, onSend)
         }
         DraftBinding(draft, DraftValue(body = value.text))
     }
 
     val sendButton: @Composable () -> Unit = {
         if (onAttach != null) {
-            OcButton(R.drawable.oc_paperclip, onAttach, g.fgMuted, description = tr("添加附件"))
-            Spacer(Modifier.width(4.dp))
+            OcButton(R.drawable.oc_paperclip, onAttach, g.fgMuted, description = attachmentLabel)
         }
-        OcButton(
-            R.drawable.oc_paper_airplane,
-            onClick = {
-                fullscreenEdit = false
-                onPreviewChange(false)
-                onSend()
-            },
-            if (value.text.isBlank()) g.fgMuted else g.accent,
-            enabled = !sending && value.text.isNotBlank(),
-            description = tr("发表评论"),
-        )
+        CommentSendButton(canSend, sending) {
+            fullscreenEdit = false
+            onPreviewChange(false)
+            onSend()
+        }
     }
 
     if (fullscreenEdit || preview) {
@@ -833,9 +830,26 @@ fun CommentComposerBar(
                 fullscreenEdit = false
                 onPreviewChange(false)
             },
-            placeholder = placeholder,
+            placeholder = tr("发表评论（支持 Markdown）"),
             trailing = sendButton,
         )
+    }
+}
+
+@Composable
+private fun CommentSendButton(enabled: Boolean, sending: Boolean, onSend: () -> Unit) {
+    val g = Gh.c
+    val label = tr("发表评论")
+    GhTooltip(label) {
+        IconButton(onClick = onSend, enabled = enabled, modifier = Modifier.semantics { contentDescription = label }) {
+            Box(
+                Modifier.size(40.dp).background(if (enabled) g.accent else g.neutralMuted, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (sending) CircularProgressIndicator(Modifier.size(19.dp), color = g.fgMuted, strokeWidth = 2.dp)
+                else Oc(R.drawable.oc_arrow_up, if (enabled) MaterialTheme.colorScheme.onPrimary else g.fgMuted, 22.dp)
+            }
+        }
     }
 }
 

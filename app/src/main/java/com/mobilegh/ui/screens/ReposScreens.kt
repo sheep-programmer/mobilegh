@@ -273,7 +273,7 @@ fun ReposTab() {
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                         ) { orgTab = it }
                         OrganizationReposPanel(if (safeOrg == null) orgs else listOf(safeOrg), vis[visibility].first,
-                            sortOption, descending, keyword, hideForks, directory.data?.warnings.orEmpty(), orgTab, Modifier.weight(1f), directory::refresh)
+                            sortOption, descending, keyword, hideForks, directory.data?.warnings.orEmpty(), orgTab, Modifier.weight(1f), directory::refreshIfIdle)
                     }
                 }
             } else {
@@ -360,7 +360,7 @@ private fun OrganizationReposPanel(
     val login = Session.login ?: return
     val apiSort = if (sortOption.localOnly) "pushed" else sortOption.apiSort
     val orgKey = remember(orgs) { orgs.joinToString(",") }
-    // 两条路径都可能逐个访问组织。只启动实际打开的页签，返回时复用已加载的数据。
+    // 两个页签都需要访问多个组织。只启动实际打开的页签，返回时复用已加载的数据。
     val repos = rememberBrowseLoader("org-repos:$orgKey:$apiSort", RepoWrite.REPOS, deferred = tab != 0) {
         GitHub.organizationRepos(orgs, apiSort, it)
     }
@@ -476,7 +476,7 @@ fun CreateRepoScreen() {
             Spacer(Modifier.height(12.dp))
             GhField(name, { name = it.replace(' ', '-') }, tr("仓库名称"), Modifier.padding(horizontal = 16.dp))
             Spacer(Modifier.height(10.dp))
-            GhField(desc, { desc = it }, tr("描述（可选）"), Modifier.padding(horizontal = 16.dp), singleLine = false, minLines = 2)
+            GhField(desc, { desc = it }, tr("描述（可选）"), Modifier.padding(horizontal = 16.dp), singleLine = false, minLines = 2, allowEmoji = true)
             Spacer(Modifier.height(8.dp))
             SwitchRow(tr("私有仓库"), tr("仅你和获得授权的人可见。关闭后，任何人都能查看仓库。"), private) { private = it }
             SwitchRow(tr("添加 README"), tr("创建仓库时一并提交 README 文件"), readme) { readme = it }

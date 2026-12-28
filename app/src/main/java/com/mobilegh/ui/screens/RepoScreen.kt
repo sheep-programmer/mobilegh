@@ -346,20 +346,18 @@ fun RepoScreen(owner: String, name: String) {
     val watching = rememberBrowseLoader("watch-status", group, deferred = !signedIn) { detailsReady.await(); entry.guarded { SubscriptionSettings.current(owner, name) } }
     fun refreshPage(fromPull: Boolean = false) {
         requestedImageRefresh = readme.successVersion + 1
-        if (!starBusy) {
-            repo.refresh(fromPull)
-            if (signedIn) starStatus.refreshSilently()
-        }
+        if (!starBusy) repo.refresh(fromPull)
         readme.refresh(fromPull)
-        directory?.refresh()
-        langs.refresh()
-        if (signedIn) watching.refreshSilently()
-        openPulls.refresh()
-        releaseCount.refresh()
-        discussionInfo?.refresh()
-        contributorHeader.refresh()
-        deployments?.refresh()
-        if (contributorPreview.started) contributorPreview.refresh()
+        if (!starBusy && signedIn) starStatus.refreshIfIdle()
+        if (signedIn) watching.refreshIfIdle()
+        directory?.let { if (!it.items.loading && !it.items.silentRefreshing) it.refresh() }
+        langs.refreshIfIdle()
+        openPulls.refreshIfIdle()
+        releaseCount.refreshIfIdle()
+        discussionInfo?.refreshIfIdle()
+        contributorHeader.refreshIfIdle()
+        deployments?.refreshIfIdle()
+        if (contributorPreview.started) contributorPreview.refreshIfIdle()
     }
     fun canRefreshRepo() = nav.top === entry && !starBusy && !repo.loading && !repo.silentRefreshing
 
@@ -1015,7 +1013,7 @@ internal fun ForkDialog(
             if (nameInvalid) Text(tr("仓库名称无效"), fontSize = 12.sp, color = g.danger)
 
             Spacer(Modifier.height(10.dp))
-            GhField(desc, { desc = it }, tr("描述"), singleLine = false, minLines = 2, enabled = !busy)
+            GhField(desc, { desc = it }, tr("描述"), singleLine = false, minLines = 2, enabled = !busy, allowEmoji = true)
 
             Spacer(Modifier.height(10.dp))
             SwitchRow(

@@ -314,9 +314,9 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
                         )
 
                         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                            GhField(summary, { summary = it }, tr("提交信息"), labelAbove = true, placeholder = tr("例如 Add logo.png"))
+                            GhField(summary, { summary = it }, tr("提交信息"), labelAbove = true, placeholder = tr("例如 Add logo.png"), allowEmoji = true)
                             Spacer(Modifier.height(8.dp))
-                            GhField(description, { description = it }, tr("补充说明（可选）"), singleLine = false, minLines = 2, labelAbove = true)
+                            GhField(description, { description = it }, tr("补充说明（可选）"), singleLine = false, minLines = 2, labelAbove = true, allowEmoji = true)
                             Spacer(Modifier.height(10.dp))
                             RadioRow(!newBranch, trf("直接提交到 {0}", t.baseRef),
                                 when {

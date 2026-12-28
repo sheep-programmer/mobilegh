@@ -184,6 +184,18 @@ class HomeLayoutTest {
         assertEquals(4, com.mobilegh.ui.screens.freeDragTargetIndex(0, 500f, heights))
     }
 
+    @Test fun repeatedCloudSnapshotsDoNotRewriteTheHomeLayout() {
+        val favorites = listOf(FavoriteRepo("alice", "tools"))
+        val slots = HomeLayout().slots()
+        repeat(3) {
+            store.applyCloudFavorites("alice", favorites)
+            store.applyCloudDashboard("alice", slots, emptyList())
+        }
+        assertEquals(2, store.revision)
+        assertEquals(favorites, store.read("alice").favorites)
+        assertEquals(slots, store.read("alice").slots())
+    }
+
     @Test fun applyCloudFavoritesPreservesNodeIdsAndMarksCloudSynced() {
         assertFalse(store.read("alice").cloudFavoritesSynced)
         store.applyCloudFavorites(

@@ -3,6 +3,7 @@ package com.mobilegh.data
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -13,6 +14,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -168,35 +171,52 @@ object GitHub {
     suspend fun orgRepos(org: String, sort: String, page: Int, force: Boolean) =
         Api.get<List<Repo>>("/orgs/$org/repos?type=all&sort=$sort&per_page=$PER&page=$page", force).track()
 
-    /** 一次读取一个组织可访问的全部仓库，专门用于移动端的组织筛选页。 */
-    private suspend fun orgReposAll(org: String, sort: String, force: Boolean): List<Repo> =
+    private suspend fun organizationRepoPages(path: String, force: Boolean, generation: Int): List<Repo> =
         collectPages(100, 20) { page ->
-            Api.get<List<Repo>>("/orgs/${Api.encodePath(org)}/repos?type=all&sort=$sort&per_page=100&page=$page", force).track()
+            if (generation != Session.generation) throw CancellationException("Account changed")
+            Api.get<List<Repo>>("$path&per_page=100&page=$page", force).track()
         }
 
-    /**
-     * 汇总用户加入的组织仓库，去重后按最近推送或名称排序。
-     *
-     * 先走用户维度的 /user/repos?affiliation=organization_member（对受限组织更健壮），
-     * 再用 /orgs/{org}/repos 补充（可拿到用户没直接参与但可访问的仓库）。
-     */
-    suspend fun organizationRepos(orgs: List<String>, sort: String, force: Boolean): List<Repo> {
-        if (orgs.isEmpty()) return emptyList()
+    // 不同组织可独立读取。按输入顺序合并，同名组织只访问一次。
+    private suspend fun <T> readOrganizations(
+        orgs: List<String>, parallelism: Int, read: suspend (String) -> T,
+    ): List<T> = coroutineScope {
+        val generation = Session.generation
+        val permits = Semaphore(parallelism)
+        orgs.distinctBy { it.lowercase() }.map { org ->
+            async {
+                permits.withPermit {
+                    if (Session.generation != generation) throw CancellationException("Account changed")
+                    read(org)
+                }
+            }
+        }.awaitAll().also {
+            if (Session.generation != generation) throw CancellationException("Account changed")
+        }
+    }
+
+    /** 成员仓库和各组织的补充列表共用三个并发名额。同一仓库优先采用组织接口返回的详情。 */
+    suspend fun organizationRepos(orgs: List<String>, sort: String, force: Boolean): List<Repo> = coroutineScope {
+        if (orgs.isEmpty()) return@coroutineScope emptyList()
         val wanted = orgs.map { it.lowercase() }.toSet()
-        val result = LinkedHashMap<Long, Repo>()
-        // 主路径：用户维度的组织成员仓库
-        orgMemberRepos(force).filter { it.owner.login.lowercase() in wanted }.forEach { result[it.id] = it }
-        // 补充路径：逐个组织读取，受限时忽略该组织的失败
-        orgs.forEach { org ->
+        val generation = Session.generation
+        val members = async {
+            orgMemberRepos(force, generation).filter { it.owner.login.lowercase() in wanted }
+        }
+        val additional = readOrganizations(orgs, parallelism = 2) { org ->
             try {
-                orgReposAll(org, sort, force).forEach { result[it.id] = it }
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e
+                organizationRepoPages("/orgs/${Api.encodePath(org)}/repos?type=all&sort=$sort", force, generation)
             } catch (e: ApiException) {
                 AppLog.warn("network", trf("组织仓库读取失败：{0} ({1})", org, e.code))
-                if (orgs.size == 1 && result.isEmpty()) throw e
+                if (wanted.size == 1 && members.await().isEmpty()) throw e
+                emptyList()
             }
         }
-        return result.values.sortedWith(
+        val result = LinkedHashMap<Long, Repo>()
+        members.await().forEach { result[it.id] = it }
+        if (Session.generation != generation) throw CancellationException("Account changed")
+        additional.forEach { list -> list.forEach { result[it.id] = it } }
+        result.values.sortedWith(
             if (sort == "full_name") compareBy(String.CASE_INSENSITIVE_ORDER) { it.fullName }
             else compareByDescending<Repo> { it.pushedAt ?: it.updatedAt ?: it.createdAt ?: "" },
         )
@@ -266,16 +286,9 @@ object GitHub {
         OrgAccess(it.orgs, warnings = it.warnings, scopes = it.scopes)
     }
 
-    /** All repositories actually visible to this token, including organization membership. */
-    suspend fun orgMemberRepos(force: Boolean = false): List<Repo> {
-        val result = linkedMapOf<Long, Repo>()
-        for (page in 1..20) {
-            val list = Api.get<List<Repo>>("/user/repos?affiliation=organization_member&sort=pushed&per_page=100&page=$page", force).track()
-            list.forEach { result[it.id] = it }
-            if (list.size < 100) break
-        }
-        return result.values.toList()
-    }
+    suspend fun orgMemberRepos(force: Boolean = false, generation: Int = Session.generation): List<Repo> =
+        organizationRepoPages("/user/repos?affiliation=organization_member&sort=pushed", force, generation)
+            .associateBy { it.id }.values.toList()
 
     suspend fun userOrgs(login: String, force: Boolean) = Api.get<List<Org>>("/users/$login/orgs?per_page=100", force)
     suspend fun org(login: String, force: Boolean = false) = Api.get<Org>("/orgs/$login", force)
@@ -1760,9 +1773,8 @@ object GitHub {
         Api.get<List<Event>>("/users/${Api.encodePath(login)}/events/orgs/${Api.encodePath(org)}?per_page=$PER&page=$page", force)
 
     suspend fun organizationEvents(login: String, orgs: List<String>, force: Boolean): List<Event> {
-        if (orgs.isEmpty()) return emptyList()
-        return orgs.flatMap { org -> orgEvents(login, org, 1, force) }
-            .sortedByDescending { it.createdAt ?: "" }
+        return readOrganizations(orgs, parallelism = 3) { org -> orgEvents(login, org, 1, force) }
+            .flatten().sortedByDescending { it.createdAt ?: "" }
     }
 
     // ---------------- 搜索 ----------------

@@ -1,6 +1,10 @@
 package com.mobilegh.ui.components
 
+import com.mobilegh.data.GitHubEmoji
 import com.mobilegh.ui.theme.Mono
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -30,38 +34,61 @@ import androidx.compose.ui.unit.em
 import com.mobilegh.ui.theme.Gh
 import com.mobilegh.ui.theme.GhColors
 
-private val EMOJI = mapOf(
-    "rocket" to "🚀", "bug" to "🐛", "sparkles" to "✨", "tada" to "🎉", "fire" to "🔥", "memo" to "📝", "art" to "🎨",
-    "zap" to "⚡", "white_check_mark" to "✅", "lock" to "🔒", "arrow_up" to "⬆️", "arrow_down" to "⬇️", "wrench" to "🔧",
-    "recycle" to "♻️", "construction" to "🚧", "heavy_plus_sign" to "➕", "heavy_minus_sign" to "➖", "pencil2" to "✏️",
-    "lipstick" to "💄", "package" to "📦", "truck" to "🚚", "boom" to "💥", "bookmark" to "🔖", "rotating_light" to "🚨",
-    "green_heart" to "💚", "arrow_right" to "➡️", "warning" to "⚠️", "+1" to "👍", "-1" to "👎", "thumbsup" to "👍",
-    "thumbsdown" to "👎", "heart" to "❤️", "eyes" to "👀", "star" to "⭐", "bulb" to "💡", "pushpin" to "📌", "hammer" to "🔨",
-    "globe_with_meridians" to "🌐", "children_crossing" to "🚸", "wastebasket" to "🗑️", "card_file_box" to "🗃️",
-    "loud_sound" to "🔊", "mute" to "🔇", "speech_balloon" to "💬", "alien" to "👽", "ambulance" to "🚑", "pencil" to "📝",
-    "books" to "📚", "book" to "📖", "gear" to "⚙️", "test_tube" to "🧪", "seedling" to "🌱", "triangular_flag_on_post" to "🚩",
-    "goal_net" to "🥅", "monocle_face" to "🧐", "bento" to "🍱", "wheelchair" to "♿", "bricks" to "🧱", "technologist" to "🧑‍💻",
-    "money_with_wings" to "💸", "thread" to "🧵", "safety_vest" to "🦺", "airplane" to "✈️", "x" to "❌", "heavy_check_mark" to "✔️",
-    "100" to "💯", "smile" to "😄", "laughing" to "😆", "joy" to "😂", "pray" to "🙏", "clap" to "👏", "wave" to "👋",
-    "point_right" to "👉", "new" to "🆕", "sparkle" to "❇️", "chart_with_upwards_trend" to "📈", "mag" to "🔍", "link" to "🔗",
-    "calendar" to "📆", "bell" to "🔔", "robot" to "🤖", "shield" to "🛡️", "key" to "🔑", "iphone" to "📱", "computer" to "💻",
-    "moneybag" to "💰", "hourglass" to "⌛", "stop_sign" to "🛑", "no_entry" to "⛔", "information_source" to "ℹ️",
-    "question" to "❓", "exclamation" to "❗", "hammer_and_wrench" to "🛠️", "arrow_up_small" to "🔼", "label" to "🏷️",
-    "whale" to "🐳", "penguin" to "🐧", "apple" to "🍎", "checkered_flag" to "🏁", "construction_worker" to "👷",
-    "busts_in_silhouette" to "👥", "bar_chart" to "📊", "clipboard" to "📋", "rewind" to "⏪", "twisted_rightwards_arrows" to "🔀",
-    "mag_right" to "🔎", "see_no_evil" to "🙈", "camera_flash" to "📸", "dizzy" to "💫", "beers" to "🍻", "coffin" to "⚰️",
-    "passport_control" to "🛂", "adhesive_bandage" to "🩹", "necktie" to "👔", "stethoscope" to "🩺", "arrow_down_small" to "🔽",
-    "white_circle" to "⚪", "red_circle" to "🔴", "large_blue_circle" to "🔵", "green_circle" to "🟢", "yellow_circle" to "🟡",
-    "heavy_exclamation_mark" to "❗", "rainbow" to "🌈", "cat" to "🐱", "dog" to "🐶", "octocat" to "🐙", "shipit" to "🐿️",
-)
+private val SHORTCODE = Regex(""":([a-zA-Z0-9_+\-]{1,64}):""")
 
-private val SHORTCODE = Regex(""":([a-z0-9_+\-]+):""")
+private fun AnnotatedString.Builder.appendEmoji(
+    emoji: GitHubEmoji.Entry,
+    raw: String,
+    images: MutableMap<String, InlineTextContent>?,
+) {
+    if (emoji.unicode != null || images == null) {
+        append(emoji.unicode ?: raw)
+        return
+    }
+    val id = "emoji${emoji.shortcode}"
+    images.getOrPut(id) {
+        InlineTextContent(Placeholder(1.15.em, 1.15.em, PlaceholderVerticalAlign.TextCenter)) {
+            GitHubEmojiIcon(emoji.shortcode, 14.sp)
+        }
+    }
+    appendInlineContent(id, raw)
+}
+
+// 状态说明是纯文本。只替换表情，保留网址、标点和编辑时的原文。
+private val STATUS_TOKEN = Regex("""(?i:https?)://\S+|\\?${SHORTCODE.pattern}""")
+
+internal fun statusMessage(text: String, images: MutableMap<String, InlineTextContent>? = null): AnnotatedString {
+    if (':' !in text) return AnnotatedString(text)
+    return buildAnnotatedString {
+        var offset = 0
+        for (token in STATUS_TOKEN.findAll(text)) {
+            if (!token.value.startsWith(':')) continue
+            val emoji = GitHubEmoji.find(token.value) ?: continue
+            append(text.substring(offset, token.range.first))
+            appendEmoji(emoji, token.value, images)
+            offset = token.range.last + 1
+        }
+        append(text.substring(offset))
+    }
+}
+
+@Composable
+internal fun StatusMessage(text: String, modifier: Modifier, fontSize: TextUnit, maxLines: Int, lineHeight: TextUnit = TextUnit.Unspecified) {
+    val (annotated, images) = remember(text) {
+        val images = mutableMapOf<String, InlineTextContent>()
+        statusMessage(limitCombiningMarks(text), images) to images
+    }
+    Text(annotated, modifier, color = Gh.c.fg, fontSize = fontSize, maxLines = maxLines,
+        lineHeight = lineHeight, overflow = TextOverflow.Ellipsis, inlineContent = images)
+}
 
 /** 行内 Markdown：`代码`、**粗体**、*斜体*、~~删除线~~、[链接](url)、:emoji: */
-fun mdInline(text: String, g: GhColors): AnnotatedString {
+fun mdInline(text: String, g: GhColors): AnnotatedString = mdInline(text, g, null)
+
+private fun mdInline(text: String, g: GhColors, images: MutableMap<String, InlineTextContent>?): AnnotatedString {
     if (text.none { it in "\\`*_~[:\r" }) return AnnotatedString(text)
     val b = AnnotatedString.Builder()
-    parse(text.replace("\r", ""), b, g)
+    parse(text.replace("\r", ""), b, g, images)
     return b.toAnnotatedString()
 }
 
@@ -71,7 +98,7 @@ private fun codeStyle(g: GhColors) = SpanStyle(
     fontSize = 0.88.em,
 )
 
-private fun parse(s: String, b: AnnotatedString.Builder, g: GhColors) {
+private fun parse(s: String, b: AnnotatedString.Builder, g: GhColors, images: MutableMap<String, InlineTextContent>?) {
     var i = 0
     val n = s.length
     val plain = StringBuilder()
@@ -80,6 +107,11 @@ private fun parse(s: String, b: AnnotatedString.Builder, g: GhColors) {
     while (i < n) {
         val c = s[i]
         when {
+            (c == 'h' || c == 'H') && (s.startsWith("https://", i, true) || s.startsWith("http://", i, true)) -> {
+                val start = i
+                while (i < n && !s[i].isWhitespace()) i++
+                plain.append(s, start, i)
+            }
             c == '\\' && i + 1 < n && s[i + 1] in "`*_~[]:#" -> { plain.append(s[i + 1]); i += 2 }
             c == '`' -> {
                 var ticks = 0
@@ -100,7 +132,7 @@ private fun parse(s: String, b: AnnotatedString.Builder, g: GhColors) {
                 if (end <= i + 2 || (mark == "__" && isWord(s.getOrNull(i - 1)))) { plain.append(mark); i += 2 } else {
                     flush()
                     b.pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
-                    parse(s.substring(i + 2, end), b, g)
+                    parse(s.substring(i + 2, end), b, g, images)
                     b.pop()
                     i = end + 2
                 }
@@ -110,7 +142,7 @@ private fun parse(s: String, b: AnnotatedString.Builder, g: GhColors) {
                 if (end <= i + 2) { plain.append("~~"); i += 2 } else {
                     flush()
                     b.pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
-                    parse(s.substring(i + 2, end), b, g)
+                    parse(s.substring(i + 2, end), b, g, images)
                     b.pop()
                     i = end + 2
                 }
@@ -122,7 +154,7 @@ private fun parse(s: String, b: AnnotatedString.Builder, g: GhColors) {
                 if (end <= i + 1 || s[end - 1].isWhitespace()) { plain.append(c); i++ } else {
                     flush()
                     b.pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                    parse(s.substring(i + 1, end), b, g)
+                    parse(s.substring(i + 1, end), b, g, images)
                     b.pop()
                     i = end + 1
                 }
@@ -137,7 +169,7 @@ private fun parse(s: String, b: AnnotatedString.Builder, g: GhColors) {
                     val target = s.substring(close + 2, end).trim().substringBefore(' ')
                     val linked = target.startsWith("https://") || target.startsWith("http://")
                     if (linked) b.pushStringAnnotation(MD_LINK_TAG, target)
-                    parse(s.substring(i + 1, close), b, g)
+                    parse(s.substring(i + 1, close), b, g, images)
                     if (linked) b.pop()
                     b.pop()
                     i = end + 1
@@ -145,8 +177,15 @@ private fun parse(s: String, b: AnnotatedString.Builder, g: GhColors) {
             }
             c == ':' -> {
                 val m = SHORTCODE.matchAt(s, i)
-                val e = m?.let { EMOJI[it.groupValues[1]] }
-                if (m != null && e != null) { plain.append(e); i = m.range.last + 1 } else { plain.append(c); i++ }
+                val emoji = m?.let { GitHubEmoji.find(it.groupValues[1]) }
+                if (m == null || emoji == null) {
+                    plain.append(c)
+                    i++
+                } else {
+                    flush()
+                    b.appendEmoji(emoji, m.value, images)
+                    i = m.range.last + 1
+                }
             }
             else -> { plain.append(c); i++ }
         }
@@ -182,16 +221,19 @@ fun MdText(
     val showTranslationOnly = mode == com.mobilegh.data.TranslationDisplayMode.Translated && !translated.isNullOrBlank()
     val displayText = if (showTranslationOnly) translated else text
     val g = Gh.c
-    val annotated = remember(displayText, g, trailingInlineId, Mono) {
-        val base = mdInline(limitCombiningMarks(displayText), g)
-        if (trailingInlineId != null) {
+    val (annotated, images) = remember(displayText, g, trailingInlineId, Mono) {
+        val emojis = mutableMapOf<String, InlineTextContent>()
+        val base = mdInline(limitCombiningMarks(displayText), g, emojis)
+        val result = if (trailingInlineId != null) {
             buildAnnotatedString {
                 append(base)
                 append(" ")
                 appendInlineContent(trailingInlineId)
             }
         } else base
+        result to emojis
     }
+    val content = if (images.isEmpty()) inlineContent else images + inlineContent
     val layoutRef = if (linkLongPress && annotated.hasStringAnnotations(MD_LINK_TAG, 0, annotated.length)) {
         remember { AtomicReference<TextLayoutResult?>(null) }
     } else null
@@ -221,7 +263,7 @@ fun MdText(
                 annotated,
                 linkModifier,
                 color = color, fontSize = fontSize, fontWeight = fontWeight, maxLines = maxLines, overflow = TextOverflow.Ellipsis, lineHeight = lineHeight,
-                inlineContent = inlineContent,
+                inlineContent = content,
                 onTextLayout = if (layoutRef == null) ({}) else layoutRef::set,
             )
             BilingualInlineLine(translated, fontSize, lineHeight, maxLines)
@@ -231,7 +273,7 @@ fun MdText(
             annotated,
             (if (showTranslationOnly) modifier.trackTranslationVisibility() else modifier).then(linkModifier),
             color = color, fontSize = fontSize, fontWeight = fontWeight, maxLines = maxLines, overflow = TextOverflow.Ellipsis, lineHeight = lineHeight,
-            inlineContent = inlineContent,
+            inlineContent = content,
             onTextLayout = if (layoutRef == null) ({}) else layoutRef::set,
         )
     }

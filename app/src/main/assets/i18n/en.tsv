@@ -1457,6 +1457,8 @@ CI 活动	CI activity
 评论第 {0} 行	Comment on line {0}
 发送中…	Sending…
 发表评论	Comment
+写评论…	Comment…
+添加附件|comment	Attach file
 发表评论（支持 Markdown）	Write a comment (Markdown supported)
 插入代码建议	Insert a code suggestion
 全部折叠	Collapse all
@@ -2337,6 +2339,18 @@ GitHub 官方移动端授权受服务端限制，未开放 Projects v2 API。你
 设置状态	Set status
 快速设置	Quick presets
 选择表情	Choose an emoji
+插入表情	Insert emoji
+在评论中插入表情	Insert emoji in comment
+在{0}中插入表情	Insert emoji in {0}
+全部表情	All emoji
+搜索表情	Search emoji
+移除表情	Remove emoji
+搜索 otter 或 🦦	Search otter or 🦦
+仅 {0} 的成员可见	Visible only to members of {0}
+读取状态失败	Failed to load status
+没有匹配的表情	No matching emoji
+保留原清除时间	Keep current expiration
+清空表情和文字	Clear emoji and message
 状态说明	Status message
 正在忙什么？	What's happening?
 标记为忙碌（Busy）	Busy
@@ -5175,3 +5189,8 @@ TopoJSON 无法渲染	Couldn’t render TopoJSON
 用首字母分享	Share with initial
 正在生成名片…	Creating card…
 仓库信息有变动，请重新分享	Repository details changed. Please share again.
+格式	Format
+关闭格式菜单	Close formatting menu
+文字样式	Text style
+列表和引用	Lists and quotes
+插入	Insert

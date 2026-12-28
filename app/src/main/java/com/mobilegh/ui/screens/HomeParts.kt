@@ -66,6 +66,7 @@ import com.mobilegh.nav.friendly
 import com.mobilegh.ui.components.Avatar
 import com.mobilegh.ui.components.ButtonRowAdaptive
 import com.mobilegh.ui.components.CardDropdownMenu
+import com.mobilegh.ui.components.GitHubEmojiIcon
 import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.GhDialog
 import com.mobilegh.ui.components.GhTooltip
@@ -76,6 +77,7 @@ import com.mobilegh.ui.components.NetImage
 import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.OcButton
 import com.mobilegh.ui.components.Pill
+import com.mobilegh.ui.components.StatusMessage
 import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.components.VisibilityBadge
 import com.mobilegh.ui.components.fmtCount
@@ -142,7 +144,7 @@ private fun HomeIdentity(login: String, user: User?, avatar: String?, trailing: 
 private fun HomeStatus(status: UserStatus?, onSetStatus: (() -> Unit)?) {
     val colors = Gh.c
     val busy = status?.indicatesLimitedAvailability == true
-    val hasStatus = busy || (status != null && !status.isEmpty)
+    val hasStatus = status != null && !status.isEmpty
     if (!hasStatus && onSetStatus == null) return
     val action = tr("设置状态")
     val clickable = if (onSetStatus == null) Modifier else Modifier.homeClickable(action, onSetStatus)
@@ -153,16 +155,13 @@ private fun HomeStatus(status: UserStatus?, onSetStatus: (() -> Unit)?) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         val emoji = status?.displayEmoji.orEmpty()
-        if (emoji.isNotBlank()) Text(emoji, fontSize = 16.sp, maxLines = 1)
+        if (emoji.isNotBlank()) GitHubEmojiIcon(emoji, 16.sp)
         else Oc(R.drawable.oc_comment, colors.fgMuted, 16.dp)
-        val message = if (hasStatus) status.message else action
-        if (!message.isNullOrBlank()) {
-            Text(
-                message, Modifier.weight(1f), fontSize = 14.sp, lineHeight = 20.sp,
-                color = if (hasStatus) colors.fg else colors.fgMuted, maxLines = 3, overflow = TextOverflow.Ellipsis,
-            )
-        } else {
-            Spacer(Modifier.weight(1f))
+        val message = status?.message
+        when {
+            !hasStatus -> Text(action, Modifier.weight(1f), fontSize = 14.sp, color = colors.fgMuted)
+            !message.isNullOrBlank() -> StatusMessage(message, Modifier.weight(1f), 14.sp, maxLines = 3, lineHeight = 20.sp)
+            else -> Spacer(Modifier.weight(1f))
         }
         if (busy) Pill(tr("忙碌"), colors.attention)
         if (onSetStatus != null) Oc(if (hasStatus) R.drawable.oc_pencil else R.drawable.oc_plus, colors.fgMuted, 16.dp)
@@ -274,6 +273,7 @@ fun HomeProfileDialog(
     avatar: String?,
     status: UserStatus? = null,
     loadingStatus: Boolean = false,
+    onRetryStatus: (() -> Unit)? = null,
     onSetStatus: () -> Unit,
     onViewProfile: () -> Unit,
     onDismiss: () -> Unit,
@@ -300,6 +300,8 @@ fun HomeProfileDialog(
                 }
                 if (loadingStatus) {
                     com.mobilegh.ui.components.Loading(Modifier.fillMaxWidth().heightIn(min = 48.dp, max = 48.dp))
+                } else if (onRetryStatus != null) {
+                    GhButton(tr("加载失败，点击重试"), Modifier.fillMaxWidth(), onClick = onRetryStatus)
                 } else HomeStatus(status) {
                     onDismiss()
                     onSetStatus()

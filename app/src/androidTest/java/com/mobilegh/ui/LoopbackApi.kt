@@ -55,7 +55,8 @@ internal class LoopbackApi private constructor(
                             if (count < 0) break
                             offset += count
                         }
-                        val body = String(chars)
+                        // 头部按单字节读取以匹配 Content-Length，JSON 正文按 UTF-8 还原。
+                        val body = String(chars, 0, offset).toByteArray(StandardCharsets.ISO_8859_1).decodeToString()
                         synchronized(requestLog) { requestLog += "${parts[0]} ${parts[1]}" }
                         synchronized(requestBodyLog) { requestBodyLog += "${parts[0]} ${parts[1]} $body" }
                         val (code, mime, bytes) = handler.respond(parts[0], parts[1], body)

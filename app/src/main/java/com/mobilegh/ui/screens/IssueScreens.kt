@@ -35,6 +35,7 @@ import com.mobilegh.ui.components.SelectionContainer
 import androidx.compose.ui.draw.clipToBounds
 import com.mobilegh.data.commentWarmupWindow
 import com.mobilegh.data.shouldSeekComment
+import com.mobilegh.nav.Loader
 import com.mobilegh.nav.Pager
 import com.mobilegh.ui.components.SectionActionChip
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -89,6 +90,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import com.mobilegh.ui.components.MarkdownEditor
+import com.mobilegh.ui.components.editorValue
 import com.mobilegh.data.GitHub
 import com.mobilegh.data.DraftController
 import com.mobilegh.data.DraftValue
@@ -280,7 +282,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
     }
     val commentWrites = retain("thread:edits") { CommentWrites() }
     val commentsLoader = rememberBrowsePager("thread:comments", group, GitHub.COMMENT_PAGE_SIZE, "comments-v2:$number",
-        cacheFirstPageOnly = true, fetchPage = { page, force ->
+        cacheFirstPageOnly = true, independentPages = true, fetchPage = { page, force ->
             val raw = GitHub.issueCommentsPage(owner, name, number, page, force)
             PagerPage(commentWrites.merge(raw, page == 1), hasMore = raw.size >= GitHub.COMMENT_PAGE_SIZE)
         })
@@ -340,7 +342,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
     val draft = rememberDraft("comment:${owner.lowercase()}/${name.lowercase()}:$number")
     // 审查意见按 PR 保存草稿，关闭对话框或离开页面后再打开仍在
     val reviewDraft = rememberDraft("review:${owner.lowercase()}/${name.lowercase()}:$number")
-    var comment by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(draft.initial.body)) }
+    var comment by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(editorValue(draft.initial.body)) }
     var previewComment by remember { mutableStateOf(false) }
     var sending by retain("thread:sending") { mutableStateOf(false) }
     var mergeDialog by remember { mutableStateOf(false) }
@@ -408,24 +410,31 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
     var changingBase by remember { mutableStateOf(false) }
 
     fun reload(fromPull: Boolean = false) {
+        // 写操作后的 reload 必须替换旧请求，手动下拉只补充空闲的附属区块。
+        fun Loader<*>.refreshSection() {
+            if (fromPull) refreshIfIdle() else refresh()
+        }
+        fun Pager<*>.refreshSection() {
+            if (!fromPull || (!loading && !silentRefreshing)) refresh()
+        }
         issueLoader.refresh(fromPull)
         if (effectiveIsPull) {
             pullLoader.refresh(fromPull)
-            reviewsLoader.refresh()
-            if (useGraphqlReviewers) reviewersPager.refresh()
-            if (!pullLoader.data?.head?.sha.isNullOrBlank()) checksLoader.load(true)
+            reviewsLoader.refreshSection()
+            if (useGraphqlReviewers) reviewersPager.refreshSection()
+            if (!pullLoader.data?.head?.sha.isNullOrBlank()) checksLoader.refreshSection()
         }
         if (fromPull) commentsLoader.pullRefresh(keepPages = true) else commentsLoader.refresh()
-        timelineLoader.refresh()
-        related.refresh()
-        linked?.load(true)
-        subscription?.load(true)
-        pinned.refresh()
-        issueType.load(true)
-        hierarchy.load(true)
-        closing.load(true)
-        blockedBy.load(true)
-        blocking.load(true)
+        timelineLoader.refreshSection()
+        related.refreshSection()
+        linked?.refreshSection()
+        subscription?.refreshSection()
+        pinned.refreshSection()
+        issueType.refreshSection()
+        hierarchy.refreshSection()
+        closing.refreshSection()
+        blockedBy.refreshSection()
+        blocking.refreshSection()
     }
 
     /** 写入成功后刷新导航栈里同一仓库的列表（状态、新建会改变列表内容） */
@@ -608,7 +617,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
             }) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(trf("驳回后，{0} 的审查将不再影响合并。受保护的分支可能需要额外权限。", review.user?.login ?: "ghost"))
-                GhField(message, { message = it }, tr("驳回原因"), singleLine = false, minLines = 2, enabled = !writing)
+                GhField(message, { message = it }, tr("驳回原因"), singleLine = false, minLines = 2, enabled = !writing, allowEmoji = true)
             }
         }
     }
@@ -1143,7 +1152,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                 }
             },
         ) {
-            GhField(value, { if (!writing) value = it }, tr("标题"))
+            GhField(value, { if (!writing) value = it }, tr("标题"), allowEmoji = true)
         }
     }
     if (copilotConfirm) GhDialog(tr("指派给 Copilot"), { copilotConfirm = false }, confirm = tr("指派"), onConfirm = {
@@ -1615,9 +1624,9 @@ private fun MergeDialog(pr: Pull, base: com.mobilegh.data.Repo?, busy: Boolean, 
             }
             if (method != "rebase") {
                 Spacer(Modifier.height(8.dp))
-                GhField(title, { if (!busy) { title = it; edited = true } }, tr("提交标题"))
+                GhField(title, { if (!busy) { title = it; edited = true } }, tr("提交标题"), allowEmoji = true)
                 Spacer(Modifier.height(8.dp))
-                GhField(message, { if (!busy) { message = it; edited = true } }, tr("提交说明（可选）"), singleLine = false, minLines = 2)
+                GhField(message, { if (!busy) { message = it; edited = true } }, tr("提交说明（可选）"), singleLine = false, minLines = 2, allowEmoji = true)
             } else {
                 Text(tr("变基合并会把每个提交依次应用到目标分支，不生成合并提交。"), fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.padding(top = 4.dp))
             }
@@ -1696,7 +1705,7 @@ private fun ReviewDialog(
                 PendingReviewLine(p.commentCount) { if (!busy) confirmDiscard = true }
                 Spacer(Modifier.height(8.dp))
             }
-            GhField(body, { if (!busy) body = it }, tr("审查意见"), singleLine = false, minLines = 3)
+            GhField(body, { if (!busy) body = it }, tr("审查意见"), singleLine = false, minLines = 3, allowEmoji = true)
             DraftBinding(draft, DraftValue(body = body))
             Spacer(Modifier.height(8.dp))
             listOf("APPROVE" to tr("批准"), "REQUEST_CHANGES" to tr("要求修改"), "COMMENT" to tr("仅评论")).forEach { (k, v) ->

@@ -71,6 +71,7 @@ import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.InlineError
 import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.MarkdownEditor
+import com.mobilegh.ui.components.editorValue
 import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.OcButton
 import com.mobilegh.ui.components.Page
@@ -400,9 +401,9 @@ private fun CommitDialog(
         Column(Modifier.heightIn(max = 480.dp).verticalScrollWithBar()) {
             Text(path, fontSize = 12.sp, color = g.fgMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(8.dp))
-            GhField(summary, { summary = it }, tr("提交信息"))
+            GhField(summary, { summary = it }, tr("提交信息"), allowEmoji = true)
             Spacer(Modifier.height(8.dp))
-            GhField(description, { description = it }, tr("补充说明（可选）"), singleLine = false, minLines = 2)
+            GhField(description, { description = it }, tr("补充说明（可选）"), singleLine = false, minLines = 2, allowEmoji = true)
             Spacer(Modifier.height(10.dp))
             RadioRow(
                 !newBranch, trf("直接提交到 {0}", target.baseRef),
@@ -482,7 +483,7 @@ fun DeleteFileDialog(owner: String, name: String, path: String, ref: String?, on
                     Text(trf("删除操作会直接提交到 {0}。之后可以从提交历史中找回文件。", t.branch.name), fontSize = 13.sp, color = g.fgMuted)
                     if (t.branch.protected) Text(tr("该分支受保护，提交可能被拒绝。"), fontSize = 12.sp, color = g.attention)
                     Spacer(Modifier.height(8.dp))
-                    GhField(message, { message = it }, tr("提交信息"))
+                    GhField(message, { message = it }, tr("提交信息"), allowEmoji = true)
                 }
             }
             error?.let { InlineError(it) }
@@ -500,7 +501,7 @@ fun NewPullScreen(owner: String, name: String, head: String, base: String, title
     val g = Gh.c
     val draft = rememberDraft("new-pull:${owner.lowercase()}/${name.lowercase()}:$head")
     var prTitle by rememberSaveable { mutableStateOf(draft.initial.title.ifBlank { title }) }
-    var prBody by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(draft.initial.body.ifBlank { body })) }
+    var prBody by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(editorValue(draft.initial.body.ifBlank { body })) }
     var bodyTouched by rememberSaveable { mutableStateOf(draft.initial.body.isNotBlank() || body.isNotBlank()) }
     var into by rememberSaveable { mutableStateOf(base) }
     var asDraft by rememberSaveable { mutableStateOf(false) }
@@ -512,7 +513,7 @@ fun NewPullScreen(owner: String, name: String, head: String, base: String, title
             for (candidate in pullRequestTemplatePaths) {
                 val template = runCatching { GitHub.fileRaw(owner, name, candidate, base, false) }.getOrNull()
                     ?.takeIf { it.isNotBlank() } ?: continue
-                if (!bodyTouched && prBody.text.isBlank()) prBody = TextFieldValue(template)
+                if (!bodyTouched && prBody.text.isBlank()) prBody = editorValue(template)
                 break
             }
         }
@@ -538,7 +539,7 @@ fun NewPullScreen(owner: String, name: String, head: String, base: String, title
             }
             Text(tr("点按左侧的分支名可更换目标分支"), Modifier.padding(top = 4.dp), fontSize = 11.sp, color = g.fgMuted)
             Spacer(Modifier.height(12.dp))
-            GhField(prTitle, { prTitle = it }, tr("标题"))
+            GhField(prTitle, { prTitle = it }, tr("标题"), allowEmoji = true)
             Spacer(Modifier.height(12.dp))
             MarkdownEditor(prBody, { bodyTouched = true; prBody = it }, placeholder = tr("描述（支持 Markdown）"), contextRepo = "$owner/$name", minLines = 6)
             DraftBinding(draft, DraftValue(prTitle, prBody.text))

@@ -842,6 +842,10 @@ ${DIAGRAM_JS}
 """
 }
 
+// WebView 的 @font-face 需要 TTF 字节流。该资源是独立字体文件，不能换成字体族 XML。
+@SuppressLint("ResourceType")
+internal fun Context.openWebCodeFont() = resources.openRawResource(R.font.jetbrains_mono_nl_regular)
+
 class GhWebClient(
     private val ctx: Context,
     private val nav: Navigator,
@@ -860,7 +864,7 @@ class GhWebClient(
         val rel = path?.removePrefix("/").orEmpty()
         val stream = runCatching {
             when {
-                rel == "code.ttf" -> ctx.resources.openRawResource(R.font.jetbrains_mono_nl_regular)
+                rel == "code.ttf" -> ctx.openWebCodeFont()
                 BUILTIN_WEB_ASSET.matches(rel) -> ctx.assets.open("web/$rel")
                 else -> null
             }

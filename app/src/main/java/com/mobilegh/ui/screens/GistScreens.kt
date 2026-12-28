@@ -103,6 +103,7 @@ import com.mobilegh.ui.components.highlightLines
 import com.mobilegh.ui.components.addLinkActions
 import com.mobilegh.ui.components.rememberCtx
 import com.mobilegh.ui.components.rememberDraft
+import com.mobilegh.ui.components.editorValue
 import com.mobilegh.ui.components.relTime
 import com.mobilegh.ui.components.syntaxColors
 import com.mobilegh.ui.components.toast
@@ -203,7 +204,7 @@ fun GistDetailScreen(id: String) {
     val starState = rememberBrowseLoader("gist:star", "gists", "star:$id") { if (Session.token == null) false else GitHub.isGistStarred(id) }
     val writes = retain("gist:comment-writes") { com.mobilegh.data.CommentWrites() }
     val comments = rememberBrowsePager("gist:comments", "gists", GitHub.COMMENT_PAGE_SIZE, "comments-v2:$id",
-        cacheFirstPageOnly = true, fetchPage = { page, force ->
+        cacheFirstPageOnly = true, independentPages = true, fetchPage = { page, force ->
             val raw = GitHub.gistComments(id, force, page)
             com.mobilegh.nav.PagerPage(writes.merge(raw.map { it.withDisplayBody() }, page == 1),
                 hasMore = raw.size >= GitHub.COMMENT_PAGE_SIZE)
@@ -231,7 +232,7 @@ fun GistDetailScreen(id: String) {
     var showForks by remember { mutableStateOf(false) }
 
     val draft = rememberDraft("gist-comment:$id")
-    var comment by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(draft.initial.body)) }
+    var comment by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(editorValue(draft.initial.body)) }
     var previewComment by remember { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
 
@@ -527,7 +528,7 @@ fun GistEditorScreen(id: String?) {
             Column(Modifier.fillMaxSize().imePadding().verticalScrollWithBar().padding(vertical = 12.dp)) {
                 GhField(
                     state.description, { if (!busy) state.description = it }, tr("描述（可选）"),
-                    Modifier.padding(horizontal = 16.dp), placeholder = tr("简单介绍一下这个 Gist"),
+                    Modifier.padding(horizontal = 16.dp), placeholder = tr("简单介绍一下这个 Gist"), enabled = !busy, allowEmoji = true,
                 )
                 if (id == null) {
                     SectionTitle(tr("可见性"))

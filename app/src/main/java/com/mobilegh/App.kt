@@ -46,7 +46,10 @@ class App : Application() {
         Net.init(this)
         Session.init(this)
         val fonts = AppFonts.init(java.io.File(noBackupFilesDir, "reader-fonts"))
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { fonts.restore() }
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            fonts.restore()
+            com.mobilegh.data.GitHubEmoji.warmUp()
+        }
         com.mobilegh.data.TranslationEngine.init(this)
         AppLock.init(this)
         WidgetStore.init(this)

@@ -337,7 +337,7 @@ private fun AlertRow(
                 category.reasons.forEach { value ->
                     RadioRow(reason == value, alertReason(value), enabled = !busy) { reason = value }
                 }
-                GhField(comment, { comment = it }, tr("说明（可选）"), singleLine = false, enabled = !busy)
+                GhField(comment, { comment = it }, tr("说明（可选）"), singleLine = false, enabled = !busy, allowEmoji = true)
             }
         }
     }

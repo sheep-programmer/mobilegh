@@ -933,6 +933,7 @@ fun GhField(
     /** labelAbove 时显示在标签下方的说明文字 */
     description: String? = null,
     shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(10.dp),
+    allowEmoji: Boolean = false,
 ) {
     val g = Gh.c
     val sensitive = visualTransformation is androidx.compose.ui.text.input.PasswordVisualTransformation ||
@@ -940,30 +941,36 @@ fun GhField(
         keyboardOptions.keyboardType == androidx.compose.ui.text.input.KeyboardType.NumberPassword
     val field: @Composable (Modifier) -> Unit = { m ->
         SelectionMenuWindow(sensitive = sensitive) { menu ->
-            OutlinedTextField(
-                value, onValueChange,
-                modifier = m.then(menu),
-                enabled = enabled,
-                label = if (labelAbove) null else { { Text(label) } },
-                placeholder = placeholder?.let { { Text(it, color = g.fgMuted) } },
-                singleLine = singleLine,
-                minLines = minLines,
-                keyboardOptions = keyboardOptions,
-                keyboardActions = keyboardActions,
-                visualTransformation = visualTransformation,
-                leadingIcon = leading,
-                trailingIcon = trailing,
-                shape = shape,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = g.accent,
-                    unfocusedBorderColor = g.borderMuted,
-                    focusedContainerColor = g.canvas,
-                    unfocusedContainerColor = g.canvasSubtle,
-                    focusedLabelColor = g.accent,
-                    unfocusedLabelColor = g.fgMuted,
-                    cursorColor = g.accent,
-                ),
+            val fieldLabel: (@Composable () -> Unit)? = if (labelAbove) null else { { Text(label) } }
+            val hint: (@Composable () -> Unit)? = placeholder?.let { { Text(it, color = g.fgMuted) } }
+            val colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = g.accent,
+                unfocusedBorderColor = g.borderMuted,
+                focusedContainerColor = g.canvas,
+                unfocusedContainerColor = g.canvasSubtle,
+                focusedLabelColor = g.accent,
+                unfocusedLabelColor = g.fgMuted,
+                cursorColor = g.accent,
             )
+            if (allowEmoji && !sensitive && trailing == null) {
+                EmojiFieldContent(value, onValueChange, label, enabled) { current, update, button ->
+                    OutlinedTextField(
+                        current, update, modifier = m.then(menu), enabled = enabled,
+                        label = fieldLabel, placeholder = hint, singleLine = singleLine, minLines = minLines,
+                        keyboardOptions = keyboardOptions, keyboardActions = keyboardActions,
+                        visualTransformation = visualTransformation, leadingIcon = leading, trailingIcon = button,
+                        shape = shape, colors = colors,
+                    )
+                }
+            } else {
+                OutlinedTextField(
+                    value, onValueChange, modifier = m.then(menu), enabled = enabled,
+                    label = fieldLabel, placeholder = hint, singleLine = singleLine, minLines = minLines,
+                    keyboardOptions = keyboardOptions, keyboardActions = keyboardActions,
+                    visualTransformation = visualTransformation, leadingIcon = leading, trailingIcon = trailing,
+                    shape = shape, colors = colors,
+                )
+            }
         }
     }
     // 只有常驻标签才包一层 Column；其余调用保持原结构，调用方的 weight/padding/testTag 仍作用在输入框上

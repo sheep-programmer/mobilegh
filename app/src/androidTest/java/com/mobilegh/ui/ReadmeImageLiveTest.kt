@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.Surface
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -34,6 +35,23 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ReadmeImageLiveTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun githubImageEmojiLoadsInStatusAndInlineMarkdown() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("imagesLive") == "true")
+        compose.setContent {
+            MobileGhTheme {
+                androidx.compose.foundation.layout.Column {
+                    com.mobilegh.ui.components.GitHubEmojiIcon(":octocat:", 18.sp)
+                    com.mobilegh.ui.components.MdText("Hello **:shipit:** :otter:", translatable = false)
+                }
+            }
+        }
+        compose.waitUntil(20_000) {
+            listOf(":octocat:", ":shipit:").all {
+                compose.onAllNodesWithContentDescription(it, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+    }
 
     @Test fun reportedLogoAndAtomGitBadgeLoadThroughTheAppPipeline() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("imagesLive") == "true")

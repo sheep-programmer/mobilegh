@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import com.mobilegh.data.Api
 import com.mobilegh.data.ApiException
 import com.mobilegh.data.AppLog
 import com.mobilegh.data.BrowseCache
@@ -22,10 +23,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import com.mobilegh.i18n.tr
@@ -185,6 +188,11 @@ class Loader<T>(private val scope: CoroutineScope, private val block: suspend (f
         else if (!refreshing) request(force = true, silent = false)
     }
 
+    /** 附属区块独立更新。已在读取时复用当前请求，保留原有内容和首次加载失败的重试入口。 */
+    internal fun refreshIfIdle() {
+        if (!loading && !silentRefreshing) request(force = true, silent = populated && error == null)
+    }
+
     /**
      * 静默刷新：强制取最新数据，但不切换 loading / refreshing，界面没有加载态（按钮不变灰、下拉圈不出现）。
      * 正在加载时跳过，避免和进行中的请求互相覆盖；失败时保留现有数据，不弹错误。
@@ -320,6 +328,7 @@ class Pager<T>(
     // A long conversation should neither serialize its entire history on every append
     // nor fetch every previously visited page when its snapshot becomes stale.
     private var cacheFirstPageOnly = false
+    private var independentPages = false
     internal var windowVersion by mutableIntStateOf(0)
         private set
     internal val usesBrowseCache get() = cache != null
@@ -392,8 +401,10 @@ class Pager<T>(
         verifyCached: Boolean = false,
         fallback: (() -> PagerRestore<T>?)? = null,
         cacheFirstPageOnly: Boolean = false,
+        independentPages: Boolean = false,
     ) {
         this.cacheFirstPageOnly = cacheFirstPageOnly
+        this.independentPages = independentPages
         cache = slot
         this.fetchAfter = fetchAfter
         if (slot == null) return loadMore()
@@ -562,13 +573,38 @@ class Pager<T>(
     private suspend fun refreshWindow(id: Int, version: Long) {
         val pages = mutableListOf<PagerPage<T>>()
         var ended = false
-        for (next in 1..page) {
-            val result = fetchResult(next, true, pages.lastOrNull()?.metadata?.nextCursor)
+        // 只并行刷新已有的独立页码。游标和依赖上页结果的回调仍顺序执行。
+        val parallel = fetchAfter == null && hasMore == null && (fetchPage == null || independentPages)
+        val count = page
+        while (!ended && pages.size < count) {
             if (!current(id, version)) return
-            pages += result
-            ended = isLastPage(result, next)
-            if (ended) break
+            val start = pages.size + 1
+            if (!parallel || start == count || Api.prefetchLimited()) {
+                val result = fetchResult(start, true, pages.lastOrNull()?.metadata?.nextCursor)
+                if (!current(id, version)) return
+                pages += result
+                ended = isLastPage(result, start)
+                continue
+            }
+            // 数据缩短时，末页之后的请求可能先返回 404。只处理按顺序实际需要的结果。
+            supervisorScope {
+                val requests = planChunk(start, CHUNK_PAGES_PER_STEP, count).map { number ->
+                    async { fetchResult(number, true, null) }
+                }
+                try {
+                    for (request in requests) {
+                        val result = request.await()
+                        if (!current(id, version)) break
+                        pages += result
+                        ended = isLastPage(result, pages.size)
+                        if (ended) break
+                    }
+                } finally {
+                    requests.forEach { it.cancel() }
+                }
+            }
         }
+        if (!current(id, version)) return
         pages.forEach { it.onCommit() }
         replaceItems(pages.flatMap { it.items })
         publish(pages.last(), pages.size, ended, version)
@@ -668,12 +704,14 @@ internal inline fun <reified T> rememberBrowsePager(
     cacheKey: String = key,
     verifyCached: Boolean = false,
     cacheFirstPageOnly: Boolean = false,
+    independentPages: Boolean = false,
     noinline fetchPage: (suspend (page: Int, force: Boolean) -> PagerPage<T>)? = null,
     noinline fetchAfter: (suspend (cursor: String?, force: Boolean) -> PagerPage<T>)? = null,
     noinline fetch: suspend (page: Int, force: Boolean) -> List<T> = { _, _ -> error(tr("暂时无法加载列表，请重新打开页面")) },
 ): Pager<T> = retain(key) { entry ->
     Pager(entry.scope, pageSize, fetchPage = fetchPage, fetch = fetch).also {
-        it.loadCached(BrowseCache.slot<BrowsePages<T>>(group, cacheKey), fetchAfter, verifyCached, cacheFirstPageOnly = cacheFirstPageOnly)
+        it.loadCached(BrowseCache.slot<BrowsePages<T>>(group, cacheKey), fetchAfter, verifyCached,
+            cacheFirstPageOnly = cacheFirstPageOnly, independentPages = independentPages)
     }
 }
 

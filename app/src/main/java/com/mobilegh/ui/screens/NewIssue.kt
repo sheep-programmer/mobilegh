@@ -76,10 +76,12 @@ import com.mobilegh.nav.retain
 import com.mobilegh.ui.components.DraftBinding
 import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.GhDialog
+import com.mobilegh.ui.components.EmojiFieldContent
 import com.mobilegh.ui.components.GhField
 import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.MarkdownEditor
+import com.mobilegh.ui.components.editorValue
 import com.mobilegh.ui.components.MenuAction
 import com.mobilegh.ui.components.MenuGroup
 import com.mobilegh.ui.components.MarkdownPreview
@@ -254,7 +256,7 @@ fun NewIssueScreen(owner: String, name: String, parentNodeId: String? = null, pa
     val shared = remember(shareId) { shareId?.let { com.mobilegh.data.PendingIssueShare.peek(ctx, it) } }
     val draft = rememberDraft("new-issue:${owner.lowercase()}/${name.lowercase()}")
     var title by rememberSaveable { mutableStateOf(draft.initial.title) }
-    var body by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(initialSharedBody(draft.initial.body, shared?.text.orEmpty()))) }
+    var body by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(editorValue(initialSharedBody(draft.initial.body, shared?.text.orEmpty()))) }
     // 分享预填默认从空白 Issue 开始；已有草稿仍恢复其原模板。
     var picked by rememberSaveable { mutableStateOf<String?>(if (!draft.initial.empty) (draft.initial.template ?: BLANK) else if (shared != null) BLANK else null) }
     // YAML 表单的答案：键是字段在 body 列表中的下标
@@ -353,7 +355,7 @@ fun NewIssueScreen(owner: String, name: String, parentNodeId: String? = null, pa
             body = TextFieldValue("")
         } else {
             answers = emptyMap()
-            body = TextFieldValue(sharedTemplateBody(t?.body.orEmpty(), shared?.text.orEmpty(), yamlForm = false, includeShared = includeShared))
+            body = editorValue(sharedTemplateBody(t?.body.orEmpty(), shared?.text.orEmpty(), yamlForm = false, includeShared = includeShared))
         }
     }
 
@@ -480,7 +482,7 @@ fun NewIssueScreen(owner: String, name: String, parentNodeId: String? = null, pa
                     Text(trf("将创建为 Issue #{0} 的子 Issue", it), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), fontSize = 13.sp, color = Gh.c.fgMuted)
                     Spacer(Modifier.height(8.dp))
                 }
-                GhField(title, { title = it }, tr("标题"), Modifier.padding(horizontal = 16.dp))
+                GhField(title, { title = it }, tr("标题"), Modifier.padding(horizontal = 16.dp), allowEmoji = true)
                 Spacer(Modifier.height(12.dp))
                 if (isForm) {
                     FormFields(formFields, answers, "$owner/$name", repo.data?.id, Modifier.padding(horizontal = 16.dp), ::uploadStateChanged) { index, values ->
@@ -653,22 +655,27 @@ private fun FormFields(
                 }
                 "input" -> Column(Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
                     FieldLabel(f)
-                    OutlinedTextField(
-                        value = answer.firstOrNull().orEmpty(),
-                        onValueChange = { onAnswer(f.index, listOf(it)) },
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                        singleLine = true,
-                        shape = RoundedCornerShape(6.dp),
-                        placeholder = f.placeholder.takeIf { it.isNotBlank() }?.let { { Text(it, color = g.fgMuted, fontSize = 14.sp) } },
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None),
-                    )
+                    key(f.index) {
+                        EmojiFieldContent(answer.firstOrNull().orEmpty(), { onAnswer(f.index, listOf(it)) }, f.label) { value, update, button ->
+                            OutlinedTextField(
+                                value = value,
+                                onValueChange = update,
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                singleLine = true,
+                                shape = RoundedCornerShape(6.dp),
+                                placeholder = f.placeholder.takeIf { it.isNotBlank() }?.let { { Text(it, color = g.fgMuted, fontSize = 14.sp) } },
+                                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None),
+                                trailingIcon = button,
+                            )
+                        }
+                    }
                 }
                 // key：每个多行字段各自持有附件状态，字段顺序变化时不串用
                 "textarea" -> key(f.index) {
                     Column(Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
                         FieldLabel(f)
                         // 自己持有 TextFieldValue，避免每次重组把光标挪到开头
-                        var field by remember(f.index, f.value) { mutableStateOf(TextFieldValue(answer.joinToString("\n"))) }
+                        var field by remember(f.index, f.value) { mutableStateOf(editorValue(answer.joinToString("\n"))) }
                         LaunchedEffect(answer) {
                             val text = answer.joinToString("\n")
                             if (field.text != text) field = TextFieldValue(text, TextRange(text.length))

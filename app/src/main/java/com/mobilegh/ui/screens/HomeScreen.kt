@@ -39,7 +39,6 @@ import com.mobilegh.data.Session
 import com.mobilegh.data.StarListAccount
 import com.mobilegh.data.UserLists
 import com.mobilegh.data.UserListsClient
-import com.mobilegh.data.UserStatusApi
 import com.mobilegh.data.canReadProjects
 import com.mobilegh.data.canUseCodespaces
 import com.mobilegh.i18n.tr
@@ -77,9 +76,7 @@ fun HomeScreen() {
     com.mobilegh.nav.OnRepoChanged(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.REPOS) { me.refreshSilently() }
     var showStatusSheet by remember { mutableStateOf(false) }
     var showProfilePopup by remember { mutableStateOf(false) }
-    val userStatus = rememberBrowseLoader("home-status:$login", RepoWrite.SOCIAL, "status:$login", deferred = true) {
-        UserStatusApi.getStatus(login, isViewer = true)
-    }
+    val userStatus = rememberViewerStatus(login, deferred = true)
     val (repoInvites, orgInvites) = rememberInvitations()
     val hiddenInvites by InvitationChanges.hidden.collectAsState()
     val homeGeneration = Session.generation
@@ -95,7 +92,6 @@ fun HomeScreen() {
     }
     val showcase = rememberBrowseLoader("home-showcase:$login", RepoWrite.SOCIAL, "showcase:$login") { GitHub.profileShowcase(login, force = it) }
     val cloudFavs by OfficialFavorites.state.collectAsState()
-    val cloudDash by com.mobilegh.data.OfficialDashboard.state.collectAsState()
     LaunchedEffect(login, homeGeneration) {
         HomePrefs.warmFavoritesAsync()
     }
@@ -113,9 +109,6 @@ fun HomeScreen() {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val context = rememberCtx()
-    val loaders = remember(me, userStatus, lists, showcase, repoInvites, orgInvites) {
-        listOf(me, userStatus, lists, showcase, repoInvites, orgInvites)
-    }
 
     Page(
         title = tr("首页"),
@@ -133,11 +126,16 @@ fun HomeScreen() {
         },
     ) { pad ->
         RefreshBox(
-            isRefreshing = loaders.any { it.refreshing } || cloudFavs.syncing || cloudDash.syncing,
+            // 首屏的账号和邀请就绪后即可再次下拉。其余卡片和云端配置各自更新。
+            isRefreshing = me.refreshing || repoInvites.refreshing || orgInvites.refreshing,
             onRefresh = {
-                loaders.filter { it.started }.forEach { it.refresh(fromPull = true) }
-                OfficialFavorites.syncAsync(force = true)
-                com.mobilegh.data.OfficialDashboard.syncAsync(force = true)
+                me.refresh(fromPull = true)
+                repoInvites.refresh(fromPull = true)
+                orgInvites.refresh(fromPull = true)
+                showcase.refreshIfIdle()
+                lists.refreshIfIdle()
+                if (userStatus.started) userStatus.refreshIfIdle()
+                HomePrefs.warmFavoritesAsync(force = true)
             },
             modifier = Modifier.padding(pad).fillMaxSize(),
             error = me.error,
@@ -184,7 +182,8 @@ fun HomeScreen() {
                 }
                 item(key = "favorites", contentType = "favorites") {
                     when {
-                        layout.favorites.isEmpty() && cloudFavs.syncing -> Loading(Modifier.fillMaxWidth().height(84.dp))
+                        layout.favorites.isEmpty() && !layout.cloudFavoritesSynced && cloudFavs.syncing ->
+                            Loading(Modifier.fillMaxWidth().height(84.dp))
                         layout.favorites.isEmpty() -> EmptyHomeFavorites(
                             cloudSupported = cloudFavs.support != CloudFavoritesSupport.Unavailable,
                             onAdd = { nav.push(Screen.AddFavorites) },
@@ -219,9 +218,9 @@ fun HomeScreen() {
                         SectionActionChip(
                             tr("刷新"),
                             tooltip = tr("刷新 GitHub 主页置顶仓库"),
-                            enabled = !showcase.loading && !showcase.refreshing,
+                            enabled = !showcase.loading && !showcase.silentRefreshing,
                         ) {
-                            showcase.refresh(fromPull = true)
+                            showcase.refreshIfIdle()
                         }
                     }
                 }
@@ -244,24 +243,26 @@ fun HomeScreen() {
                 item(key = "star-lists", contentType = "star-lists") {
                     HomeStarListsSection(
                         catalog = lists.data?.takeUnless { it.isEmpty() && lists.loading },
-                        error = lists.error,
+                        error = lists.error ?: lists.silentErrorMessage,
                         onList = { nav.push(Screen.StarLists(login, it.id)) },
                         onAll = { nav.push(Screen.StarLists(login)) },
                         onCreate = { creatingList = true },
-                        onRetry = { lists.load(true) },
+                        onRetry = { lists.refreshIfIdle() },
                     )
                 }
             }
         }
     }
 
+    val visibleStatus = activeStatus(userStatus.data)
     if (showProfilePopup) {
         HomeProfileDialog(
             login = login,
             user = me.data,
             avatar = Session.avatar,
-            status = userStatus.data,
+            status = visibleStatus,
             loadingStatus = userStatus.loading && userStatus.data == null,
+            onRetryStatus = if (userStatus.error != null) ({ userStatus.refresh() }) else null,
             onSetStatus = { showStatusSheet = true },
             onViewProfile = { nav.push(Screen.Me) },
             onDismiss = { showProfilePopup = false },
@@ -284,9 +285,9 @@ fun HomeScreen() {
 
     if (showStatusSheet) {
         UserStatusBottomSheet(
-            current = userStatus.data,
+            current = visibleStatus,
             onDismiss = { showStatusSheet = false },
-            onSaved = { userStatus.refresh(); me.refresh() },
+            onSaved = { userStatus.accept(it) },
         )
     }
 

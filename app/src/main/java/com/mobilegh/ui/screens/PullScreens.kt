@@ -104,6 +104,7 @@ import com.mobilegh.ui.components.HtmlView
 import com.mobilegh.ui.components.InlineError
 import com.mobilegh.ui.components.LoadBox
 import com.mobilegh.ui.components.MarkdownEditor
+import com.mobilegh.ui.components.editorValue
 import com.mobilegh.ui.components.MarkdownPreview
 import com.mobilegh.ui.components.MenuAction
 import com.mobilegh.ui.components.Oc
@@ -437,7 +438,7 @@ private fun CommentComposer(
     val draft = rememberDraft(target.startLine?.let { "$draftKey:$it" } ?: draftKey)
     val isEdit = target.edit != null
     val initialText = target.edit?.body.orEmpty()
-    var body by remember { mutableStateOf(TextFieldValue(if (isEdit) initialText else draft.initial.body)) }
+    var body by remember { mutableStateOf(editorValue(if (isEdit) initialText else draft.initial.body)) }
     var sending by remember { mutableStateOf(false) }
     var directComment by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf(false) }
@@ -1150,8 +1151,8 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                 Text(commit.original.joinToString("\n"), Modifier.fillMaxWidth().background(g.diffDel).padding(6.dp), style = CodeStyle, color = g.fg)
                 if (commit.replacement.isNotEmpty()) Text(commit.replacement,
                     Modifier.fillMaxWidth().background(g.diffAdd).padding(6.dp), style = CodeStyle, color = g.fg)
-                GhField(title, { title = it }, tr("提交标题"))
-                GhField(description, { description = it }, tr("详细说明（可选）"), singleLine = false)
+                GhField(title, { title = it }, tr("提交标题"), allowEmoji = true)
+                GhField(description, { description = it }, tr("详细说明（可选）"), singleLine = false, allowEmoji = true)
             }
         }
     }

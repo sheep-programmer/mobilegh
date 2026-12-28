@@ -587,8 +587,8 @@ private fun ProjectBody(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (option != null && groupField != null) Text(trf("添加到「{0}」", option.name), color = g.fgMuted, fontSize = 13.sp)
-                GhField(draftTitle, { if (!busy) draftTitle = it }, tr("标题"))
-                GhField(draftBody, { if (!busy) draftBody = it }, tr("正文（可选）"), singleLine = false, minLines = 3)
+                GhField(draftTitle, { if (!busy) draftTitle = it }, tr("标题"), allowEmoji = true)
+                GhField(draftBody, { if (!busy) draftBody = it }, tr("正文（可选）"), singleLine = false, minLines = 3, allowEmoji = true)
                 error?.let { WriteError(it) }
             }
         }

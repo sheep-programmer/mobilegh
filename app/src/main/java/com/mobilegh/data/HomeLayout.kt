@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Job
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -110,6 +111,8 @@ fun <T> List<T>.moved(from: Int, delta: Int): List<T> = movedTo(from, from + del
 /** 按账号保存在本机；只保存仓库名与查询条件，不保存任何 API 数据 */
 class HomeLayoutStore internal constructor(private val storage: LocalRecordStorage) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
+    internal var revision = 0
+        private set
     private val repoName = Regex("[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100}")
 
     private fun key(login: String): String {
@@ -131,8 +134,12 @@ class HomeLayoutStore internal constructor(private val storage: LocalRecordStora
     fun encode(layout: HomeLayout): String = json.encodeToString(layout)
 
     private fun change(login: String, block: (HomeLayout) -> HomeLayout): HomeLayout {
-        val next = block(read(login))
-        storage.write(key(login), encode(next))
+        val previous = read(login)
+        val next = block(previous)
+        if (next != previous) {
+            storage.write(key(login), encode(next))
+            revision++
+        }
         return next
     }
 
@@ -274,6 +281,8 @@ class HomeLayoutStore internal constructor(private val storage: LocalRecordStora
 object HomePrefs {
     private var lastWarmupAt = 0L
     private var lastWarmupGeneration = -1
+    private var favoritesSync: Job? = null
+    private var dashboardSync: Job? = null
     private var store: HomeLayoutStore? = null
     private var cachedLogin: String? = null
     private var cachedRevision = -1
@@ -322,17 +331,20 @@ object HomePrefs {
 
     /** 仓库详情由可见行按需预取，启动时只同步首页的两组云端数据。 */
     @Synchronized
-    fun warmFavoritesAsync() {
+    fun warmFavoritesAsync(force: Boolean = false) {
         if (Session.login == null) return
         val now = System.currentTimeMillis()
-        if (lastWarmupGeneration == Session.generation && now - lastWarmupAt in 0L until 60_000L) return
+        val sameAccount = lastWarmupGeneration == Session.generation
+        if (!force && sameAccount && now - lastWarmupAt in 0L until 60_000L) return
         lastWarmupGeneration = Session.generation
         lastWarmupAt = now
-        OfficialFavorites.syncAsync()
-        OfficialDashboard.syncAsync()
+        // 连续下拉不在同步锁后堆积请求。切换账号时必须为新账号单独读取。
+        if (!sameAccount || favoritesSync?.isActive != true) favoritesSync = OfficialFavorites.syncAsync(force)
+        if (!sameAccount || dashboardSync?.isActive != true) dashboardSync = OfficialDashboard.syncAsync(force)
     }
 
     /** 读取当前账号的布局；在 Composable 中调用会随修改自动刷新 */
+    @Synchronized
     fun layout(): HomeLayout {
         val currentRevision = revision
         val login = Session.login
@@ -345,13 +357,19 @@ object HomePrefs {
         return value
     }
 
-    private fun <T> change(block: HomeLayoutStore.(String) -> T): T? {
+    // 收藏和快捷入口在不同协程中同步。串行合并本地布局，只有变动时才通知界面。
+    @Synchronized
+    private fun <T> change(syncWidget: Boolean = false, block: HomeLayoutStore.(String) -> T): T? {
         val login = Session.login ?: return null
         val s = store ?: return null
-        return s.block(login).also {
+        val before = s.revision
+        val result = s.block(login)
+        if (s.revision != before) {
             revision++
             cachedRevision = -1
+            if (syncWidget) syncShortcuts()
         }
+        return result
     }
 
     private fun syncShortcuts() {
@@ -377,5 +395,5 @@ object HomePrefs {
     fun setSearchCloudId(id: String, cloudId: String, rawQuery: String? = null, searchType: String? = null) =
         change { setSearchCloudId(it, id, cloudId, rawQuery, searchType) }
     fun applyCloudDashboard(slots: List<ShortcutSlot>, searches: List<SavedSearch>) =
-        change { applyCloudDashboard(it, slots, searches) }.also { syncShortcuts() }
+        change(syncWidget = true) { applyCloudDashboard(it, slots, searches) }
 }

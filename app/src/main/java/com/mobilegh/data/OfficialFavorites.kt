@@ -286,8 +286,8 @@ object OfficialFavorites {
         }
     }
 
-    fun syncAsync(force: Boolean = false) {
-        scope.launch { runCatching { syncFromCloud(force = force) } }
+    fun syncAsync(force: Boolean = false) = scope.launch {
+        runCatching { syncFromCloud(force = force) }
     }
 
     /** 从 GitHub 官方云端拉取收藏仓库列表，并在首次升级且云端为空时无损迁移本机收藏。 */

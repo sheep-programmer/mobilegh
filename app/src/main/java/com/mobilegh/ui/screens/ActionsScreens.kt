@@ -212,7 +212,7 @@ fun ActionsScreen(owner: String, name: String, workflow: String? = null) {
                     { event = events[it] }, active = event != null)
             }
             HDivider()
-            PagedList(runs, empty = tr("没有运行记录"), itemKey = { it.id }, onRefresh = { wfs.refresh() }, header = {
+            PagedList(runs, empty = tr("没有运行记录"), itemKey = { it.id }, onRefresh = { wfs.refreshIfIdle() }, header = {
                 item(key = "run-trend") {
                     val trend = remember(runs, runs.contentVersion) { recentRuns(runs.items) }
                     if (trend.points.size >= 2) {
@@ -354,8 +354,10 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
         run.refresh(fromPull)
         jobs.refresh(fromPull)
         arts.refresh(fromPull)
-        timing.refresh(fromPull)
-        if (waitingNode != null) deployments.load(true)
+        if (fromPull) timing.refreshIfIdle() else timing.refresh()
+        if (waitingNode != null) {
+            if (fromPull) deployments.refreshIfIdle() else deployments.load(true)
+        }
     }
     artifactToDelete?.let { artifactId ->
         GhDialog(tr("删除工作流产物"), { artifactToDelete = null }, confirm = tr("删除"), danger = true, onConfirm = {

@@ -221,7 +221,7 @@ private fun TeamEditDialog(
         Column(Modifier.verticalScrollWithBar(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (slug == null) {
                 GhField(input, { input = it }, tr("名称"), Modifier.fillMaxWidth(), enabled = !busy)
-                GhField(description, { description = it }, tr("描述"), Modifier.fillMaxWidth(), singleLine = false, enabled = !busy)
+                GhField(description, { description = it }, tr("描述"), Modifier.fillMaxWidth(), singleLine = false, enabled = !busy, allowEmoji = true)
                 Segmented(listOf(teamVisibility(false), teamVisibility(true)), if (secret) 1 else 0,
                     Modifier.fillMaxWidth(), enabled = !busy) { secret = it == 1 }
             } else if (edit.remove && member != null) {

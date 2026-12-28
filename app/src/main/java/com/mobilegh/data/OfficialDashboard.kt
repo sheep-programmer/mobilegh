@@ -563,8 +563,8 @@ object OfficialDashboard {
         }
     }
 
-    fun syncAsync(force: Boolean = false) {
-        scope.launch { runCatching { syncFromCloud(force = force) } }
+    fun syncAsync(force: Boolean = false) = scope.launch {
+        runCatching { syncFromCloud(force = force) }
     }
 
     suspend fun syncFromCloud(force: Boolean = false): CloudDashboardState = syncMutex.withLock {

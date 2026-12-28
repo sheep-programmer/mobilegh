@@ -241,7 +241,7 @@ fun ProfileEditorForm(fields: ProfileFields, onChange: (ProfileFields) -> Unit, 
         fun change(next: ProfileFields) { if (!saving) onChange(next) }
         GhField(fields.name, { change(fields.copy(name = it)) }, tr("显示名称"))
         Column {
-            GhField(fields.bio, { change(fields.copy(bio = it)) }, tr("个人简介（最多 160 个字符）"), singleLine = false, minLines = 3)
+            GhField(fields.bio, { change(fields.copy(bio = it)) }, tr("个人简介（最多 160 个字符）"), singleLine = false, minLines = 3, allowEmoji = true)
             // 超限时写明是哪个字段、超了多少，保存按钮同时禁用，不再等服务端报内部错误
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp), horizontalArrangement = Arrangement.End) {
                 Text("${fields.bio.length}/$BIO_MAX", fontSize = 12.sp, color = if (bioOver > 0) Gh.c.danger else Gh.c.fgMuted)
@@ -375,7 +375,7 @@ fun EditOrgScreen(login: String) {
                 fun change(next: OrgFields) { if (!saving) fields = next }
                 GhField(fields.name, { change(fields.copy(name = it)) }, tr("组织显示名称"))
                 Column {
-                    GhField(fields.description, { change(fields.copy(description = it)) }, tr("组织简介（最多 160 个字符）"), singleLine = false, minLines = 3)
+                    GhField(fields.description, { change(fields.copy(description = it)) }, tr("组织简介（最多 160 个字符）"), singleLine = false, minLines = 3, allowEmoji = true)
                     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp), horizontalArrangement = Arrangement.End) {
                         Text("${fields.description.length}/$BIO_MAX", fontSize = 12.sp, color = if (descOver > 0) g.danger else g.fgMuted)
                     }

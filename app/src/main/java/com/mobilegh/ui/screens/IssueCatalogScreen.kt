@@ -162,7 +162,7 @@ internal fun IssueCatalogScreen(owner: String, name: String, milestones: Boolean
             }) {
             Column(Modifier.verticalScrollWithBar(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 GhField(title, { title = it }, tr("名称"), enabled = !busy)
-                GhField(description, { description = it }, tr("描述"), singleLine = !milestones, enabled = !busy)
+                GhField(description, { description = it }, tr("描述"), singleLine = !milestones, enabled = !busy, allowEmoji = true)
                 if (milestones) GhField(date, { date = it.trim() }, tr("截止日期（UTC）"), placeholder = "YYYY-MM-DD", enabled = !busy)
                 else {
                     GhField(color, { color = it.removePrefix("#") }, tr("颜色（6 位十六进制）"), enabled = !busy)

@@ -638,45 +638,44 @@ internal fun ExploreActivityCard(e: Event) {
                 }
                 Spacer(Modifier.height(8.dp))
 
-                // 对象大标题（评论所属 Issue/PR、删除的分支/标签名、提交首行、讨论标题等）
-                TranslatableText(
-                    desc.title,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = g.fg,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    translatable = desc.translatableTitle,
-                )
-
-                // 仅仓库级动态允许回退展示仓库简介；具体操作始终展示事件自身内容
-                val usingRepoDesc = (e.type == "WatchEvent" && !repoDesc.isNullOrBlank()) ||
-                    (desc.detail.isNullOrBlank() && desc.allowRepoDescFallback && !repoDesc.isNullOrBlank())
-                val displayBody = when {
-                    usingRepoDesc -> repoDesc
-                    !desc.detail.isNullOrBlank() -> desc.detail
-                    else -> null
-                }
-
-                if (!displayBody.isNullOrBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    TranslatableText(
-                        displayBody.trim(),
-                        fontSize = 13.sp,
-                        color = g.fgMuted,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                        lineHeight = 18.sp,
-                        translatable = usingRepoDesc || desc.translatableDetail,
-                    )
-                }
-
                 if (desc.commits.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         desc.commits.forEach { commit ->
                             EventCommit(repo, commit) { nav.push(desc.target) }
                         }
+                    }
+                } else {
+                    // 对象大标题（评论所属 Issue/PR、删除的分支/标签名、讨论标题等）
+                    TranslatableText(
+                        desc.cardTitle,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = g.fg,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        translatable = desc.translatableTitle,
+                    )
+
+                    // 仅仓库级动态允许回退展示仓库简介；具体操作始终展示事件自身内容
+                    val usingRepoDesc = (e.type == "WatchEvent" && !repoDesc.isNullOrBlank()) ||
+                        (desc.detail.isNullOrBlank() && desc.allowRepoDescFallback && !repoDesc.isNullOrBlank())
+                    val displayBody = when {
+                        usingRepoDesc -> repoDesc
+                        !desc.detail.isNullOrBlank() -> desc.detail
+                        else -> null
+                    }
+
+                    if (!displayBody.isNullOrBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        TranslatableText(
+                            displayBody.trim(),
+                            fontSize = 13.sp,
+                            color = g.fgMuted,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            lineHeight = 18.sp,
+                            translatable = usingRepoDesc || desc.translatableDetail,
+                        )
                     }
                 }
 

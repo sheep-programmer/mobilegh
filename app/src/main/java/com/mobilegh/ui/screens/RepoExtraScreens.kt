@@ -82,6 +82,7 @@ import com.mobilegh.data.RepoWrite
 import com.mobilegh.ui.components.addLinkActions
 import com.mobilegh.ui.components.DraftBinding
 import com.mobilegh.ui.components.MarkdownEditor
+import com.mobilegh.ui.components.editorValue
 import com.mobilegh.ui.components.MenuAction
 import com.mobilegh.ui.components.MoreMenu
 import com.mobilegh.ui.components.rememberDraft
@@ -474,7 +475,7 @@ private fun ReleaseForm(owner: String, name: String, seed: ReleaseSeed, modifier
     var tag by rememberSaveable { mutableStateOf(rel?.tagName.orEmpty()) }
     var target by rememberSaveable { mutableStateOf(rel?.targetCommitish ?: seed.repo.defaultBranch) }
     var title by rememberSaveable { mutableStateOf(if (draft.initial.empty) seedTitle else draft.initial.title) }
-    var notes by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(if (draft.initial.empty) seedNotes else draft.initial.body)) }
+    var notes by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(editorValue(if (draft.initial.empty) seedNotes else draft.initial.body)) }
     var prerelease by rememberSaveable { mutableStateOf(rel?.prerelease ?: false) }
     var isDraft by rememberSaveable { mutableStateOf(rel?.draft ?: false) }
     var latest by rememberSaveable { mutableStateOf(rel == null || seed.latestId == rel.id) }
@@ -525,7 +526,7 @@ private fun ReleaseForm(owner: String, name: String, seed: ReleaseSeed, modifier
             }
         } else Spacer(Modifier.height(12.dp))
         Column(Modifier.padding(horizontal = 16.dp)) {
-            GhField(title, { title = it }, tr("标题"), placeholder = tagName.ifEmpty { null })
+            GhField(title, { title = it }, tr("标题"), placeholder = tagName.ifEmpty { null }, allowEmoji = true)
             if (seed.tags.any { it != tagName }) {
                 Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(tr("发布说明的起始标签"), Modifier.weight(1f), fontSize = 14.sp, color = g.fg)
@@ -1177,7 +1178,7 @@ fun EditRepoDetailsDialog(r: Repo, onDismiss: () -> Unit, onSaved: () -> Unit) {
         },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            GhField(desc, { desc = it }, tr("描述"), Modifier.fillMaxWidth(), singleLine = false, minLines = 2)
+            GhField(desc, { desc = it }, tr("描述"), Modifier.fillMaxWidth(), singleLine = false, minLines = 2, allowEmoji = true)
             GhField(home, { home = it }, tr("主页网址"), Modifier.fillMaxWidth())
             TopicsEditor(topics = topics, onTopicsChange = { topics = it }, enabled = !saving)
         }
@@ -1237,7 +1238,7 @@ private fun SettingsForm(r: Repo, reload: () -> Unit) {
         SectionTitle(tr("基本信息"))
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             GhField(newName, { newName = it.replace(' ', '-') }, tr("仓库名称"))
-            GhField(desc, { desc = it }, tr("描述"), singleLine = false)
+            GhField(desc, { desc = it }, tr("描述"), singleLine = false, allowEmoji = true)
             GhField(home, { home = it }, tr("主页网址"))
             TopicsEditor(topics = topics, onTopicsChange = { topics = it }, enabled = !saving)
             Row(Modifier.fillMaxWidth().clickable { pickBranch = true }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {

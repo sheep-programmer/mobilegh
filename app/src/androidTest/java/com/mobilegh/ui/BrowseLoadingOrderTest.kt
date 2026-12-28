@@ -7,6 +7,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.assertHasClickAction
@@ -39,7 +40,10 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTextInputSelection
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.hasAnyAncestor
@@ -59,6 +63,8 @@ import com.mobilegh.data.BatchAction
 import com.mobilegh.data.BatchTarget
 import com.mobilegh.data.IssueBatchEdit
 import com.mobilegh.data.BrowseCache
+import com.mobilegh.data.Drafts
+import com.mobilegh.data.DraftValue
 import com.mobilegh.data.browseKey
 import com.mobilegh.data.repoGroup
 import com.mobilegh.data.ContribDay
@@ -121,6 +127,7 @@ import com.mobilegh.ui.screens.FileFinderScreen
 import com.mobilegh.ui.screens.FileViewScreen
 import com.mobilegh.ui.screens.IssueDetailScreen
 import com.mobilegh.ui.screens.HomeScreen
+import com.mobilegh.ui.screens.ProfileScreen
 import com.mobilegh.ui.screens.RepoScreen
 import com.mobilegh.ui.screens.ReposTab
 import com.mobilegh.ui.screens.RepoPrefetch
@@ -268,10 +275,16 @@ class BrowseLoadingOrderTest {
     }
 
     @Test fun homeRequestsStatusOnlyAfterOpeningProfile() {
+        val expires = "2099-06-11T04:30:00Z"
+        val status = """{"emoji":":hedgehog:","emojiHTML":"<div>🦔</div>","message":"Reading today","expiresAt":"$expires","organization":{"id":"org-1","login":"acme"}}"""
+        val saved = status.replace("today", "tomorrow🦦")
+        val profile = mutableStateOf(false)
         LoopbackApi { _, path, body ->
             when {
                 path == "/graphql" && "ViewerStatus" in body ->
-                    200 to """{"data":{"viewer":{"status":{"message":"Reading today"}}}}"""
+                    200 to """{"data":{"viewer":{"status":$status}}}"""
+                path == "/graphql" && "ChangeUserStatus" in body ->
+                    200 to """{"data":{"changeUserStatus":{"status":$saved}}}"""
                 path == "/user" -> 200 to """{"login":"$fixtureLogin"}"""
                 else -> 404 to "{}"
             }
@@ -280,13 +293,138 @@ class BrowseLoadingOrderTest {
                 Net.apiProxy = server.base
                 Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
             }
-            mount { HomeScreen() }
+            mount { if (profile.value) ProfileScreen(fixtureLogin) else HomeScreen() }
             compose.waitUntil(8000) { "GET /user" in server.requests }
             compose.waitForIdle()
             assertTrue(server.requestBodies.none { "ViewerStatus" in it })
             compose.onNodeWithTag("home_avatar_btn").performClick()
             compose.waitUntil(8000) { compose.onNodeWithText("Reading today").isDisplayed() }
+            assertTrue("emojiHTML" in server.requestBodies.single { "ViewerStatus" in it })
+            compose.onNodeWithText("🦔").assertIsDisplayed().performClick()
+            compose.onNodeWithText("🦔").assertIsDisplayed()
+            compose.onNode(hasSetTextAction()).performTextReplacement("Reading tomorrow")
+            compose.onNodeWithContentDescription("在状态说明中插入表情").performClick()
+            pickEmoji("otter")
+            compose.onNodeWithText("保留原清除时间").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("保存").assertIsDisplayed().performClick()
+            compose.waitUntil(8000) { !compose.onNodeWithText("设置状态").isDisplayed() }
+            val change = server.requestBodies.single { "ChangeUserStatus" in it }
+            assertTrue(""""emoji":":hedgehog:"""" in change)
+            assertTrue("Reading tomorrow🦦" in change)
+            assertTrue(expires in change)
+            assertTrue(""""organizationId":"org-1"""" in change)
+            compose.runOnIdle { profile.value = true }
+            compose.waitUntil(8000) { compose.onNodeWithText("Reading tomorrow🦦").isDisplayed() }
+            compose.onNodeWithText("🦔").assertIsDisplayed()
             assertEquals(1, server.requestBodies.count { "ViewerStatus" in it })
+        }
+    }
+
+    @Test fun statusPickerSearchesSavesRetriesAndClears() {
+        val attempts = AtomicInteger()
+        LoopbackApi { _, path, body ->
+            when {
+                path == "/user" -> 200 to """{"login":"$fixtureLogin"}"""
+                path == "/graphql" && "ViewerStatus" in body ->
+                    200 to """{"data":{"viewer":{"status":null}}}"""
+                path == "/graphql" && "ChangeUserStatus" in body -> when (attempts.incrementAndGet()) {
+                    1 -> 200 to """{"data":{"changeUserStatus":null},"errors":[{"message":"Try again"}]}"""
+                    2 -> 200 to """{"data":{"changeUserStatus":{"status":{"emoji":":otter:","message":"Swimming"}}}}"""
+                    else -> 200 to """{"data":{"changeUserStatus":{"status":null}}}"""
+                }
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+            }
+            mount { HomeScreen() }
+            compose.onNodeWithTag("home_avatar_btn").performClick()
+            compose.waitUntil(8000) { compose.onNodeWithText("设置状态").isDisplayed() }
+            compose.onNodeWithText("设置状态").performClick()
+            compose.onNode(hasSetTextAction()).performTextReplacement("Swimming")
+            compose.onNodeWithText("全部表情").performScrollTo().performClick()
+            val search = compose.onNodeWithContentDescription("搜索表情")
+            search.performTextReplacement("no_such_emoji")
+            compose.onNodeWithText("没有匹配的表情").assertIsDisplayed()
+            search.performTextReplacement(":Otter:")
+            compose.onNodeWithContentDescription(":otter:").assertIsDisplayed().performClick()
+            compose.onNodeWithText("🦦").assertIsDisplayed()
+            compose.onNodeWithText("保存").assertIsDisplayed().performClick()
+            compose.waitUntil(8000) { compose.onNodeWithText("Try again").isDisplayed() }
+            compose.onNodeWithText("Swimming").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("保存").assertIsDisplayed().performClick()
+            compose.waitUntil(8000) { !compose.onNodeWithText("设置状态").isDisplayed() }
+            compose.onNodeWithTag("home_avatar_btn").performClick()
+            compose.onNodeWithText("🦦").assertIsDisplayed().performClick()
+            compose.onNodeWithText("清除状态").assertIsDisplayed().performClick()
+            compose.waitUntil(8000) { !compose.onNodeWithText("设置状态").isDisplayed() }
+            compose.onNodeWithTag("home_avatar_btn").performClick()
+            compose.onNodeWithText("设置状态").assertIsDisplayed()
+            compose.onNodeWithText("🦦").assertDoesNotExist()
+            val updates = server.requestBodies.filter { "ChangeUserStatus" in it }
+            assertEquals(3, updates.size)
+            assertTrue(""""emoji":":otter:"""" in updates[1] && "Swimming" in updates[1])
+            assertTrue(""""emoji":null""" in updates.last() && """"message":null""" in updates.last())
+            assertEquals(1, server.requestBodies.count { "ViewerStatus" in it })
+        }
+    }
+
+    @Test fun failedStatusReadCanBeRetriedBeforeEditing() {
+        val reads = AtomicInteger()
+        LoopbackApi { _, path, body ->
+            when {
+                path == "/user" -> 200 to """{"login":"$fixtureLogin"}"""
+                path == "/graphql" && "ViewerStatus" in body -> if (reads.incrementAndGet() == 1) {
+                    200 to """{"data":{"viewer":{"status":null}},"errors":[{"message":"Status unavailable"}]}"""
+                } else 200 to """{"data":{"viewer":{"status":{"emoji":":otter:"}}}}"""
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+            }
+            mount { HomeScreen() }
+            compose.onNodeWithTag("home_avatar_btn").performClick()
+            compose.waitUntil(8000) { compose.onNodeWithText("加载失败，点击重试").isDisplayed() }
+            compose.onNodeWithText("设置状态").assertDoesNotExist()
+            compose.onNodeWithText("加载失败，点击重试").performClick()
+            compose.waitUntil(8000) { compose.onNodeWithText("🦦").isDisplayed() }
+            assertEquals(2, reads.get())
+        }
+    }
+
+    @Test fun expiredStatusesStayHiddenAndMessageEditsKeepRawShortcodes() {
+        val original = com.mobilegh.data.UserStatus(message = "Reading :otter:", expiresAt = "2020-01-01T00:00:00Z")
+        val status = mutableStateOf(original)
+        mount {
+            val active = com.mobilegh.ui.screens.activeStatus(status.value)
+            if (active != null) {
+                com.mobilegh.ui.components.StatusMessage(active.message.orEmpty(), Modifier, 14.sp, 2)
+            }
+        }
+        compose.onNodeWithText("Reading 🦦").assertDoesNotExist()
+        compose.runOnIdle { status.value = original.copy(expiresAt = null) }
+        compose.onNodeWithText("Reading 🦦").assertIsDisplayed()
+        assertEquals("Reading :otter:", status.value.message)
+    }
+
+    @Test fun profileDisplaysGitHubStatusEmojiInsteadOfShortcode() {
+        LoopbackApi { _, path, body ->
+            when {
+                path == "/users/octo" -> 200 to """{"login":"octo"}"""
+                path == "/graphql" && "query UserStatus" in body ->
+                    200 to """{"data":{"user":{"status":{"emoji":":otter:","emojiHTML":"<div>🦦</div>"}}}}"""
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base }
+            mount { ProfileScreen("octo") }
+            compose.waitUntil(8000) { compose.onNodeWithText("🦦").isDisplayed() }
+            compose.onNodeWithText(":otter:").assertDoesNotExist()
+            assertTrue("emojiHTML" in server.requestBodies.single { "query UserStatus" in it })
         }
     }
 
@@ -313,6 +451,63 @@ class BrowseLoadingOrderTest {
             }
             compose.waitUntil(8000) { compose.onNodeWithText("Shared description").isDisplayed() }
             assertEquals(1, server.requests.count { it == "GET $root" })
+        }
+    }
+
+    @Test fun homePullPublishesInvitesWhileStarListsAreSlow() {
+        val catalogReads = AtomicInteger()
+        val invites = AtomicInteger()
+        val userReads = AtomicInteger()
+        val slowList = CountDownLatch(1)
+        LoopbackApi { _, path, body ->
+            when {
+                path == "/user" -> {
+                    userReads.incrementAndGet()
+                    200 to """{"login":"$fixtureLogin"}"""
+                }
+                path.startsWith("/user/repository_invitations") ->
+                    200 to if (invites.incrementAndGet() == 1) "[]" else """[{"id":42}]"""
+                path.startsWith("/user/memberships/orgs") -> 200 to "[]"
+                "MobileGHLists" in body -> {
+                    val first = catalogReads.incrementAndGet() == 1
+                    if (!first) check(slowList.await(20, TimeUnit.SECONDS))
+                    val name = if (first) "Original list" else "Updated list"
+                    val node = """{"id":"L1","slug":"tools","name":"$name","isPrivate":false,"user":{"login":"$fixtureLogin"},"items":{"totalCount":1}}"""
+                    200 to """{"data":{"viewer":{"login":"$fixtureLogin"},"user":{"lists":{"nodes":[$node],"totalCount":1,"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}"""
+                }
+                "itemShowcase" in body -> 200 to """{"data":{"repositoryOwner":{"itemShowcase":{"items":{"nodes":[]}}}}}"""
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            try {
+                compose.runOnUiThread {
+                    Net.apiProxy = server.base
+                    Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+                }
+                mount { HomeScreen() }
+                compose.waitUntil(10_000) {
+                    catalogReads.get() == 1 && invites.get() == 1 && userReads.get() == 1 &&
+                        compose.onAllNodes(progress).fetchSemanticsNodes().isEmpty()
+                }
+                val list = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).onFirst()
+                list.performScrollToIndex(6)
+                compose.waitUntil(5000) { compose.onNodeWithText("Original list").isDisplayed() }
+                list.performScrollToIndex(0)
+                list.performTouchInput { swipeDown() }
+                compose.waitUntil(6000) { catalogReads.get() == 2 && compose.onNodeWithText("你有 1 个待处理邀请").isDisplayed() }
+                compose.waitUntil(6000) { compose.onAllNodes(progress).fetchSemanticsNodes().isEmpty() }
+                list.performTouchInput { swipeDown() }
+                compose.waitUntil(6000) {
+                    userReads.get() == 3 && invites.get() == 3 && compose.onAllNodes(progress).fetchSemanticsNodes().isEmpty()
+                }
+                list.performScrollToIndex(6)
+                compose.onNodeWithText("Original list").assertIsDisplayed()
+                slowList.countDown()
+                compose.waitUntil(6000) { compose.onNodeWithText("Updated list").isDisplayed() }
+                assertEquals(2, catalogReads.get())
+            } finally {
+                slowList.countDown()
+            }
         }
     }
 
@@ -2039,7 +2234,7 @@ class BrowseLoadingOrderTest {
 
     @Test fun discussionFiltersAndMetadataStaySeparate() {
         val list = Screen.Discussions("fixture", "discussion-metadata")
-        val category = """{"id":"cat","name":"Q&A","emoji":"","isAnswerable":true}"""
+        val category = """{"id":"cat","name":"Q&A","emoji":":question:","isAnswerable":true}"""
         fun discussion(number: Int, title: String, author: String, closed: Boolean) = """{
             "id":"thread-$number","number":$number,"title":"$title","category":$category,
             "url":"https://github.com/${list.owner}/${list.name}/discussions/$number",
@@ -2069,6 +2264,7 @@ class BrowseLoadingOrderTest {
             compose.onNodeWithText("octo").assertIsDisplayed()
             compose.onNodeWithText("已关闭").assertIsDisplayed()
             compose.onNodeWithText("Usage · examples").assertIsDisplayed()
+            compose.onNodeWithText("❓ Q&A").assertIsDisplayed()
             assertEquals(1, compose.onAllNodesWithText(" · ", substring = true, useUnmergedTree = true).fetchSemanticsNodes().size)
         }
     }
@@ -2115,11 +2311,92 @@ class BrowseLoadingOrderTest {
         }
     }
 
-    @Test fun issueCommentsRestoreAllPagesWithoutFetchingAgain() {
+    private fun pickEmoji(name: String) {
+        compose.onNodeWithContentDescription("搜索表情").performTextReplacement(name)
+        compose.onNodeWithContentDescription(":$name:").assertIsDisplayed().performClick()
+    }
+
+    @Test fun plainTextEmojiReplacesOnlyTheSelectionAndCancellingDoesNothing() {
+        val text = mutableStateOf("Hello world!")
+        mount {
+            com.mobilegh.ui.components.GhField(text.value, { text.value = it }, "标题", allowEmoji = true)
+        }
+        val field = compose.onNode(hasSetTextAction())
+        field.performTextInputSelection(TextRange(6, 11))
+        val button = compose.onNodeWithContentDescription("在标题中插入表情")
+        button.performClick()
+        compose.onNodeWithContentDescription("关闭").performClick()
+        compose.runOnIdle { assertEquals("Hello world!", text.value) }
+        button.performClick()
+        pickEmoji("otter")
+        compose.runOnIdle { assertEquals("Hello 🦦!", text.value) }
+        button.performClick()
+        pickEmoji("rocket")
+        compose.runOnIdle { assertEquals("Hello 🦦🚀!", text.value) }
+    }
+
+    @Test fun issueEmojiTravelsFromQuickReplyToFullscreenAndEditRequests() {
+        val path = "/repos/octo/emoji/issues/47"
+        val page = Screen.IssueDetail("octo", "emoji", 47, false)
+        fun comment(text: String) = """{"id":81,"user":{"login":"$fixtureLogin"},"body":"$text","body_html":"<p>$text</p>"}"""
+        LoopbackApi { method, target, _ ->
+            when {
+                target == path -> 200 to """{"id":47,"number":47,"title":"Emoji issue","state":"open","body_html":"<p>Test</p>"}"""
+                target == "/repos/octo/emoji" -> 200 to """{"id":9,"name":"emoji","owner":{"login":"octo"}}"""
+                method == "POST" && target == "$path/comments" -> 201 to comment("A🦦🚀B")
+                method == "PATCH" && target == "/repos/octo/emoji/issues/comments/81" -> 200 to comment("A🦔B")
+                target.startsWith("$path/") -> 200 to "[]"
+                target == "/graphql" -> 200 to """{"data":{}}"""
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            openAsFixture(server, page)
+            val store = Drafts.store(compose.activity)
+            val key = "comment:octo/emoji:47"
+            store.save(fixtureLogin, key, DraftValue(body = "A"))
+            mount { IssueDetailScreen("octo", "emoji", 47, false) }
+            val quick = compose.onNodeWithContentDescription("在评论中插入表情")
+            compose.waitUntil(10000) { quick.isDisplayed() }
+            quick.performClick()
+            pickEmoji("otter")
+            compose.onNodeWithText("A🦦").performClick()
+            val field = compose.onNode(hasSetTextAction() and hasAnyAncestor(isDialog()))
+            field.performTextInput("B")
+            field.performTextInputSelection(TextRange(3))
+            compose.onNodeWithContentDescription("插入表情").performClick()
+            pickEmoji("rocket")
+            compose.onNode(hasSetTextAction() and hasText("A🦦🚀B")).assertIsDisplayed()
+            compose.onNodeWithContentDescription("关闭").performClick()
+            compose.onNodeWithText("A🦦🚀B").assertIsDisplayed()
+            assertTrue(server.requests.none { it == "POST $path/comments" })
+            compose.onNodeWithContentDescription("发表评论").performClick()
+            compose.waitUntil(10000) {
+                compose.onNodeWithText("写评论…").isDisplayed() && compose.onNodeWithText("A🦦🚀B").isDisplayed()
+            }
+            fun sent(prefix: String) = server.requestBodies.single { it.startsWith(prefix) }
+                .removePrefix(prefix)
+            assertEquals("""{"body":"A🦦🚀B"}""", sent("POST $path/comments "))
+            assertTrue(store.load(fixtureLogin, key).empty)
+            val menus = compose.onAllNodesWithContentDescription("更多")
+            val bottomMenu = menus.fetchSemanticsNodes().withIndex().maxBy { it.value.boundsInRoot.top }.index
+            menus[bottomMenu].assertIsDisplayed().performClick()
+            compose.waitUntil(5000) { compose.onNodeWithText("编辑").isDisplayed() }
+            compose.onNodeWithText("编辑").performClick()
+            field.performTextInputSelection(TextRange(1, 5))
+            compose.onNodeWithContentDescription("插入表情").performScrollTo().performClick()
+            pickEmoji("hedgehog")
+            compose.onNodeWithText("保存").performClick()
+            compose.waitUntil(10000) { compose.onNodeWithText("A🦔B").isDisplayed() && !compose.onNodeWithText("编辑评论").isDisplayed() }
+            assertEquals("""{"body":"A🦔B"}""", sent("PATCH /repos/octo/emoji/issues/comments/81 "))
+        }
+    }
+
+    @Test fun issueRestoresFirstPageAndLoadsLaterEmojiCommentsOnDemand() {
         val page = Screen.IssueDetail("cached", "issues", 3, false)
         val path = "/repos/cached/issues/issues/3"
         fun comments(numbers: IntRange) = numbers.joinToString(",", "[", "]") { number ->
-            """{"id":$number,"body":"Comment $number","body_html":"<p>Comment $number</p>"}"""
+            val emoji = if (number == 101) "<g-emoji alias='otter'>🦦</g-emoji>" else ""
+            """{"id":$number,"body":"Comment $number","body_html":"<p>Comment $number$emoji</p>"}"""
         }
         LoopbackApi { _, target, _ ->
             when {
@@ -2140,12 +2417,20 @@ class BrowseLoadingOrderTest {
                     compose.runOnIdle { nav.push(page) }
                 }
                 compose.waitUntil(10_000) { compose.onNodeWithText("Stored issue").isDisplayed() }
-                compose.waitUntil(10_000) {
-                    compose.runOnIdle { (nav.top.bag["thread:comments"] as? com.mobilegh.nav.Pager<*>)?.items?.size == 101 }
-                }
+                val timeline = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
+                fun hasComment(id: Int) = timeline.fetchSemanticsNode().config[SemanticsProperties.IndexForKey]("c$id") >= 0
+                compose.waitUntil(10_000) { hasComment(100) }
+                assertFalse(hasComment(101))
+                assertEquals(visit, server.requests.count { it.startsWith("GET $path/comments?") && it.endsWith("&page=2") })
+                timeline.performScrollToKey("conversation-pages")
+                compose.onNodeWithText("加载更多评论").assertIsDisplayed().performClick()
+                compose.waitUntil(10_000) { hasComment(101) }
+                timeline.performScrollToKey("c101")
+                compose.onNodeWithText("Comment 101🦦").assertIsDisplayed()
             }
             assertEquals(1, server.requests.count { it == "GET $path" })
-            assertEquals(2, server.requests.count { it.startsWith("GET $path/comments?") })
+            assertEquals(1, server.requests.count { it.startsWith("GET $path/comments?") && it.endsWith("&page=1") })
+            assertEquals(2, server.requests.count { it.startsWith("GET $path/comments?") && it.endsWith("&page=2") })
         }
     }
 

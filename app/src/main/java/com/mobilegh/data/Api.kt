@@ -290,7 +290,7 @@ object Api {
     private val networkScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val reads = SharedApiReads(networkScope)
     private val invalidations = PendingInvalidations(networkScope, ::removeCachedUrls)
-    private val firstRepositoryRead by lazy {
+    private val firstInteractiveRead by lazy {
         http.newBuilder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(6, TimeUnit.SECONDS).build()
     }
 
@@ -423,10 +423,11 @@ object Api {
     }
 
     private suspend fun <T> execute(path: String, request: Request, upload: Boolean = false, read: (Response) -> T): T {
-        var initial = request.method == "GET" && repositoryRead.matches(path)
+        // 常用页面遇到空闲连接卡住时尽早重连。第二次读取仍使用完整超时，写入和大文件不受影响。
+        var initial = request.method == "GET" && (repositoryRead.matches(path) || pageRead.matches(path.substringBefore('?')))
         return try {
             connect(path, request) { target ->
-                val client = if (initial) firstRepositoryRead else http
+                val client = if (initial) firstInteractiveRead else http
                 initial = false
                 sendRequest(target, client) { response -> response.code to read(response) }
             }
@@ -447,6 +448,11 @@ object Api {
         return Resp(code, text, headers)
     }
 
+    private val pageRead = Regex(
+        "/user(?:/repos|/repository_invitations|/orgs|/memberships/orgs)?|/notifications|" +
+            "/users/[^/]+(?:/repos|/received_events|/events(?:/orgs/[^/]+)?)?|/orgs/[^/]+/repos|" +
+            "/repos/[^/]+/[^/]+/(?:issues|pulls)(?:/[0-9]+(?:/comments)?)?",
+    )
     private val repositoryRead = Regex("""/repos/[^/?]+/[^/?]+(?:/readme|/contents/[^?]*|/commits(?:/[^?]*)?)?(?:\?.*)?""")
 
     internal suspend fun proxyRepositoryRead(

@@ -127,6 +127,7 @@ fun DeploymentReviewCard(
                 Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 singleLine = false,
                 minLines = 2,
+                allowEmoji = true,
                 enabled = !busy && !workflowRunNodeId.isNullOrBlank(),
             )
             Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

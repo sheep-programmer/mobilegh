@@ -2,6 +2,7 @@ package com.mobilegh.ui.components
 
 import com.mobilegh.data.AppLog
 import com.mobilegh.data.ImageContent
+import com.mobilegh.data.GitHubEmoji
 import com.mobilegh.i18n.trf
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
@@ -586,7 +587,12 @@ internal object HtmlParser {
                 val checked = el.hasAttr("checked")
                 out += Inline.Text(if (checked) "☑ " else "☐ ", style, taskIndex = ctx.taskIndex++, taskChecked = checked)
             }
-            "g-emoji" -> out += Inline.Text(el.text(), style)
+            "g-emoji" -> {
+                val text = el.text()
+                val alias = el.attr("alias")
+                val value = text.ifBlank { if (alias.isBlank()) "" else ":$alias:" }
+                out += Inline.Text(if (!style.code && value.startsWith(':')) GitHubEmoji.decode(value) else value, style)
+            }
             else -> {
                 if (tag.isEmpty()) return
                 inlineChildren(el, style, ctx, out)

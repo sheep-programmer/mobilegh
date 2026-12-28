@@ -135,6 +135,8 @@ import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.components.StatCell
 import com.mobilegh.ui.components.TextLink
 import com.mobilegh.ui.components.UserItem
+import com.mobilegh.ui.components.StatusMessage
+import com.mobilegh.ui.components.GitHubEmojiIcon
 import com.mobilegh.ui.components.UserStatusBottomSheet
 import com.mobilegh.ui.components.VisibilityBadge
 import com.mobilegh.ui.components.parseInstant
@@ -171,7 +173,7 @@ class ContribState(private val scope: CoroutineScope, val login: String) {
         loader = forYear(y).also { it.load() }
     }
 
-    fun refresh() = loader.refresh()
+    fun refresh() = loader.refreshIfIdle()
 }
 
 @Composable
@@ -284,6 +286,37 @@ fun ContributionBody(state: ContribState, full: Boolean) {
 
 // ======================= 个人主页 =======================
 
+/** 首页弹窗和自己的资料页共用一个状态，保存和清除时同步取消旧请求。 */
+@Composable
+internal fun rememberViewerStatus(login: String, deferred: Boolean = false): Loader<UserStatus?> {
+    val root = LocalNav.current.root
+    val generation = Session.generation
+    val status = remember(root, login, generation) {
+        @Suppress("UNCHECKED_CAST")
+        root.bag.getOrPut("viewer-status:$login:$generation") {
+            Loader(root.scope) { force -> UserStatusApi.getStatus(login, isViewer = true, force = force) }
+                // 旧缓存没有组织可见范围，不能用于编辑自己的状态。
+                .cached(BrowseCache.slot<UserStatus?>(RepoWrite.SOCIAL, "viewer-status-v2:$login"))
+        } as Loader<UserStatus?>
+    }
+    if (!deferred) LaunchedEffect(status) { status.startIfNeeded() }
+    return status
+}
+
+/** 页面一直打开或离线读取缓存时，过期状态也要按时隐藏。 */
+@Composable
+internal fun activeStatus(status: UserStatus?): UserStatus? {
+    val expiry = remember(status?.expiresAt) {
+        runCatching { parseInstant(status?.expiresAt)?.toEpochMilli() }.getOrNull()
+    } ?: return status
+    var expired by remember(expiry) { mutableStateOf(expiry <= System.currentTimeMillis()) }
+    LaunchedEffect(expiry) {
+        kotlinx.coroutines.delay(expiry - System.currentTimeMillis())
+        expired = true
+    }
+    return status.takeUnless { expired }
+}
+
 @Composable
 fun MeScreen() {
     val login = Session.login ?: return
@@ -313,20 +346,22 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
     val contrib = rememberContrib(login)
     val showcase = rememberBrowseLoader("showcase:$login", RepoWrite.SOCIAL) { GitHub.profileShowcase(login, force = it) }
     val orgs = rememberBrowseLoader("orgs:$login", RepoWrite.SOCIAL) { if (isSelf) GitHub.myOrgs(it) else GitHub.userOrgs(login, it) }
-    val userStatus = rememberBrowseLoader("status:$login", RepoWrite.SOCIAL) { UserStatusApi.getStatus(login, isViewer = isSelf) }
+    val userStatus = if (isSelf) rememberViewerStatus(Session.login ?: login)
+    else rememberBrowseLoader("status:$login", RepoWrite.SOCIAL) { UserStatusApi.getStatus(login, force = it) }
+    val visibleStatus = activeStatus(userStatus.data)
     var showStatusDialog by remember { mutableStateOf(false) }
     val following = if (isSelf) null else rememberBrowseLoader("following:$login", RepoWrite.SOCIAL) { GitHub.isFollowing(login) }
     val blockedState = if (isSelf) null else rememberBrowseLoader("blocked:$login", RepoWrite.SOCIAL) { AccountExtras.isBlocked(login) }
     val followBusy = retain("following-busy:$login") { mutableStateOf(false) }
     fun refreshProfile(fromPull: Boolean = false) {
         user.refresh(fromPull)
-        contrib.refresh()
-        showcase.refresh(fromPull)
-        achievements.refreshSilently()
-        orgs.refresh()
         profileReadme.refresh(fromPull)
-        userStatus.refresh()
-        if (!followBusy.value) following?.refresh()
+        contrib.refresh()
+        showcase.refreshIfIdle()
+        achievements.refreshIfIdle()
+        orgs.refreshIfIdle()
+        userStatus.refreshIfIdle()
+        if (!followBusy.value) following?.refreshIfIdle()
     }
     var showOrgs by remember(login) { mutableStateOf(false) }
     val state = rememberLazyListState()
@@ -375,8 +410,9 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
                     item { ProfileHeader(
                         u, isSelf, following?.data, following?.error != null,
                         followBusy = followBusy.value,
-                        status = userStatus.data,
-                        onEditStatus = if (isSelf) ({ showStatusDialog = true }) else null,
+                        status = visibleStatus,
+                        onEditStatus = if (isSelf && !userStatus.loading && userStatus.error == null) ({ showStatusDialog = true }) else null,
+                        onRetryStatus = if (isSelf && userStatus.error != null) ({ userStatus.refresh() }) else null,
                         onRetryFollow = { following?.refresh() },
                     ) { on ->
                         if (followBusy.value) return@ProfileHeader
@@ -461,9 +497,9 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
     }
     if (showStatusDialog) {
         UserStatusBottomSheet(
-            current = userStatus.data,
+            current = visibleStatus,
             onDismiss = { showStatusDialog = false },
-            onSaved = { userStatus.refresh() },
+            onSaved = { userStatus.accept(it) },
         )
     }
 }
@@ -487,6 +523,7 @@ private fun ProfileHeader(
     followBusy: Boolean = false,
     status: UserStatus? = null,
     onEditStatus: (() -> Unit)? = null,
+    onRetryStatus: (() -> Unit)? = null,
     onRetryFollow: () -> Unit,
     onFollow: (Boolean) -> Unit,
 ) {
@@ -522,10 +559,13 @@ private fun ProfileHeader(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        if (status.displayEmoji.isNotBlank()) Text(status.displayEmoji, fontSize = 13.sp)
-                        if (!status.message.isNullOrBlank()) Text(status.message, Modifier.weight(1f, fill = false), fontSize = 12.sp, color = g.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (status.displayEmoji.isNotBlank()) GitHubEmojiIcon(status.displayEmoji, 13.sp)
+                        if (!status.message.isNullOrBlank()) StatusMessage(status.message, Modifier.weight(1f, fill = false), 12.sp, maxLines = 2)
                         if (status.indicatesLimitedAvailability) Pill(tr("忙碌"), g.attention)
                     }
+                } else if (onRetryStatus != null) {
+                    Text(tr("加载失败，点击重试"), Modifier.clickable(onClick = onRetryStatus).padding(vertical = 6.dp),
+                        fontSize = 12.sp, color = g.accent)
                 } else if (isSelf && onEditStatus != null) {
                     Spacer(Modifier.height(6.dp))
                     Row(
@@ -875,7 +915,7 @@ fun OrgScreen(login: String) {
             })
         },
     ) { pad ->
-        PagedList(repos, Modifier.padding(pad), state = state, itemKey = { it.id }, empty = tr("没有可见的仓库"), onRefresh = { org.refresh(); orgShowcase.refresh(fromPull = true) }, header = {
+        PagedList(repos, Modifier.padding(pad), state = state, itemKey = { it.id }, empty = tr("没有可见的仓库"), onRefresh = { org.refreshIfIdle(); orgShowcase.refreshIfIdle() }, header = {
             item {
                 val o = org.data
                 Column(Modifier.padding(16.dp)) {

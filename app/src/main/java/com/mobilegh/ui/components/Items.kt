@@ -435,11 +435,15 @@ fun EventItem(e: Event, modifier: Modifier = Modifier) {
                 Oc(R.drawable.oc_repo_forked, colors.fgMuted, 16.dp)
                 Text(fork, color = colors.accent, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
+        } else if (description.commits.isNotEmpty()) {
+            // 推送摘要来自同一批提交，逐条显示时无需再排版、翻译一次摘要。
+            description.commits.forEach { commit -> EventCommit(repo, commit, openEvent) }
         } else {
             val repoDisplay = "${repo.owner} / ${repo.name}"
-            if (description.title.isNotBlank() && description.title != repoDisplay && description.title != fullName) {
+            val title = description.cardTitle
+            if (title.isNotBlank() && title != repoDisplay && title != fullName) {
                 TranslatableText(
-                    description.title,
+                    title,
                     Modifier.fillMaxWidth().clickable(onClick = openEvent),
                     color = colors.fg,
                     fontSize = 14.sp,
@@ -462,9 +466,6 @@ fun EventItem(e: Event, modifier: Modifier = Modifier) {
                     translatable = description.translatableDetail,
                 )
             }
-        }
-        description.commits.forEach { commit ->
-            EventCommit(repo, commit, openEvent)
         }
     }
 }
@@ -502,7 +503,7 @@ internal fun EventCommit(repo: Screen.Repo, commit: EventCommitPreview, onOpenEv
         }
         MdText(
             commit.message, Modifier.weight(1f).clickable(onClick = onOpenEvent).padding(vertical = 2.dp),
-            fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1,
+            fontSize = 14.sp, lineHeight = 20.sp, maxLines = 2,
         )
     }
 }
@@ -569,7 +570,13 @@ internal data class EventDesc(
     val translatableTitle: Boolean = false,
     val translatableDetail: Boolean = false,
     val commits: List<EventCommitPreview> = emptyList(),
-)
+) {
+    // 卡片上方的操作已带编号，标题保留原文。其他使用场景仍取完整的 title。
+    val cardTitle: String
+        get() = if (target is Screen.IssueDetail && action.endsWith(" #${target.number}")) {
+            title.removePrefix("#${target.number} ")
+        } else title
+}
 
 private val eventHtmlCommentRegex = Regex("<!--[\\s\\S]*?-->")
 private val eventHtmlTagRegex = Regex("</?[a-zA-Z][^>]*>")

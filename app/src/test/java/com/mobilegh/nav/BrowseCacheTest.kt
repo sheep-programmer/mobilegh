@@ -10,6 +10,7 @@ import com.mobilegh.data.repoGroup
 import com.mobilegh.ui.screens.DiscussionCursorPager
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -33,6 +34,119 @@ class BrowseCacheTest {
 
     private suspend fun waitFor(condition: () -> Boolean) {
         withTimeout(5000) { while (!condition()) delay(1) }
+    }
+
+    @Test fun numberedPageRefreshOverlapsReadsAndPublishesInOrder() = runBlocking {
+        val slot = BrowseStore(folder.root).slot(group, "numbered", BrowseCodec(serializer<BrowsePages<String>>()))
+        slot.save(BrowsePages(List(6) { "old" }, 6, false, null))
+        val active = AtomicInteger()
+        val peak = AtomicInteger()
+        val batchReady = List(2) { CompletableDeferred<Unit>() }
+        val pager = Pager(this, 1) { page, force ->
+            check(force)
+            val n = active.incrementAndGet()
+            peak.updateAndGet { maxOf(it, n) }
+            val gate = batchReady[(page - 1) / 3]
+            try {
+                if (n == 3) gate.complete(Unit)
+                withTimeout(5000) { gate.await() }
+                listOf("new-$page")
+            } finally {
+                active.decrementAndGet()
+            }
+        }
+        pager.loadCached(slot)
+        pager.pullRefresh(keepPages = true)
+        waitFor { !pager.refreshing }
+        assertEquals((1..6).map { "new-$it" }, pager.items.toList())
+        assertEquals(pager.items.toList(), slot.peek()?.data?.items)
+        assertEquals(3, peak.get())
+    }
+
+    @Test fun shorterWindowIgnoresLaterMissingPagesAndCommitsOnlyTheNewEnd() = runBlocking {
+        val slot = BrowseStore(folder.root).slot(group, "short", BrowseCodec(serializer<BrowsePages<String>>()))
+        slot.save(BrowsePages(List(4) { "old" }, 4, false, null))
+        val lastRequested = CompletableDeferred<Unit>()
+        val commits = mutableListOf<Int>()
+        val pager = Pager<String>(this, 1, fetchPage = { page, _ ->
+            when (page) {
+                1 -> {
+                    withTimeout(5000) { lastRequested.await() }
+                    PagerPage(listOf("only"), hasMore = false, onCommit = { commits += page })
+                }
+                2 -> PagerPage(listOf("ignored"), onCommit = { commits += page })
+                3 -> {
+                    lastRequested.complete(Unit)
+                    throw ApiException(404, "past end")
+                }
+                else -> error("No more requests expected")
+            }
+        })
+        pager.loadCached(slot, independentPages = true)
+        pager.pullRefresh(keepPages = true)
+        waitFor { !pager.refreshing }
+        assertNull(pager.error)
+        assertTrue(pager.end)
+        assertEquals(listOf(1), commits)
+        assertEquals(listOf("only"), pager.items.toList())
+        assertEquals(1, slot.peek()?.data?.pages)
+    }
+
+    @Test fun accountSwitchDiscardsTheWholeBatchAndStopsLaterPages() = runBlocking {
+        val generation = Session.generation
+        val slot = BrowseStore(folder.root).slot(group, "account", BrowseCodec(serializer<BrowsePages<String>>()))
+        val saved = BrowsePages(List(5) { "saved" }, 5, false, null)
+        slot.save(saved)
+        val reads = AtomicInteger()
+        val release = CompletableDeferred<Unit>()
+        val pager = Pager(this, 1) { page, _ ->
+            reads.incrementAndGet()
+            release.await()
+            listOf("late-$page")
+        }
+        try {
+            pager.loadCached(slot)
+            pager.pullRefresh(keepPages = true)
+            waitFor { reads.get() >= 3 }
+            Session.generation++
+            release.complete(Unit)
+            waitFor { !pager.refreshing }
+            assertEquals(3, reads.get())
+            assertEquals(saved.items, pager.items.toList())
+            assertNull(slot.peek())
+        } finally {
+            release.complete(Unit)
+            Session.generation = generation
+        }
+        assertEquals(saved, slot.peek()?.data)
+    }
+
+    @Test fun secondaryRefreshReusesActiveReadsAndRetainsContentOnFailure() = runBlocking {
+        val reads = AtomicInteger()
+        val release = CompletableDeferred<Unit>()
+        val loader = Loader(this) { force ->
+            check(force)
+            if (reads.incrementAndGet() == 1) {
+                release.await()
+                throw ApiException(503, "offline")
+            }
+            "new"
+        }
+        loader.accept("old")
+        loader.refreshIfIdle()
+        waitFor { reads.get() == 1 }
+        loader.refreshIfIdle()
+        assertTrue(loader.silentRefreshing)
+        assertFalse(loader.refreshing)
+        release.complete(Unit)
+        waitFor { !loader.silentRefreshing }
+        assertEquals(1, reads.get())
+        assertEquals("old", loader.data)
+        assertEquals("offline", loader.silentErrorMessage)
+        loader.refreshIfIdle()
+        waitFor { !loader.silentRefreshing }
+        assertEquals("new", loader.data)
+        assertNull(loader.silentErrorMessage)
     }
 
     @Test fun diskHitBypassesUnrelatedEncodingButSameKeyWaitsForReplacement() = runBlocking {

@@ -1,12 +1,8 @@
 package com.mobilegh.data
 
-import android.webkit.CookieManager
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -23,9 +19,6 @@ import okhttp3.Response
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.Jsoup
 import java.io.IOException
-
-/** 当前没有可用的 GitHub 账号会话，调用方可以引导用户使用 OAuth 或 Token 登录。 */
-class WebSessionMissing : IllegalStateException(tr("请先登录 GitHub 账号再继续"))
 
 /** 网页附件按返回策略上传。外部存储不带会话，确认请求只能发往 GitHub 同源地址。 */
 class WebAttachmentUploader(
@@ -58,10 +51,10 @@ class WebAttachmentUploader(
                 .header("GitHub-Verified-Fetch", "true")
                 .build(),
         ).await().use { resp ->
+            GitHubSession.checkAccess(resp)
             if (resp.isSuccessful) session.update(resp)
             resp.code to resp.body.string()
         }
-        if (policy.first == 401 || policy.first == 403 || policy.first == 404) throw WebSessionMissing()
         if (policy.first !in 200..299) throw IOException(trf("无法开始上传附件（HTTP {0}）", policy.first))
 
         val json = Api.plain.parseToJsonElement(policy.second).jsonObject
@@ -125,7 +118,7 @@ class WebAttachmentUploader(
         fun header(): String {
             val value = cookies.entries.joinToString("; ") { (name, value) -> "$name=$value" }
             if (generation != Session.generation) throw kotlinx.coroutines.CancellationException("Account changed")
-            if (!hasSession(value)) throw WebSessionMissing()
+            if (!WebCookieVault.belongsTo(value, Session.login)) throw WebSessionMissing()
             return value
         }
 
@@ -147,12 +140,13 @@ class WebAttachmentUploader(
                 .header("Cookie", session.header()).build()
             client.newCall(req).await().use { resp ->
                 session.update(resp)
+                GitHubSession.checkAccess(resp)
                 if (resp.isRedirect) {
                     url = resp.header("Location")?.let { url.resolve(it) }?.takeIf(::sameOrigin)
                         ?: throw WebSessionMissing()
                     return@repeat
                 }
-                if (!resp.isSuccessful) throw WebSessionMissing()
+                if (!resp.isSuccessful) throw IOException(trf("无法开始上传附件（HTTP {0}）", resp.code))
                 val head = Jsoup.parse(resp.body.string().substringBefore("</head>")).head()
                 val nonce = head.selectFirst("meta[name=fetch-nonce]")?.attr("content")
                 if (nonce.isNullOrBlank()) throw WebSessionMissing()
@@ -175,67 +169,6 @@ class WebAttachmentUploader(
     companion object {
         private val ASSET_URL = Regex("""https://github\.com/user-attachments/assets/[A-Za-z0-9-]+""")
 
-        private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-        private var lastRenewTime = 0L
-
-        /** GitHub 登录后写入的会话 cookie（支持校验当前登录账号隔离） */
-        fun hasSession(cookie: String?, expectedLogin: String? = Session.login): Boolean =
-            WebCookieVault.belongsTo(cookie, expectedLogin)
-
-        private var lastRenewGeneration = -1
-
-        /**
-         * 自动保活 / 静默续期 Web Session：
-         * 每个账号每 24 小时最多触发一次轻量心跳请求，更新 GitHub 服务端会话的活跃时间戳（Sliding Expiration），
-         * 将返回的最新 Set-Cookie 写回 CookieManager 并同步至当前账号的加密 Cookie 仓库。
-         */
-        suspend fun renewSession(force: Boolean = false): Boolean = withContext(Dispatchers.IO) {
-            val now = System.currentTimeMillis()
-            val curLogin = Session.login
-            val curGen = Session.generation
-            if (!force && lastRenewGeneration == curGen && now - lastRenewTime < 24 * 3600 * 1000L) return@withContext true
-            val cookieManager = runCatching { CookieManager.getInstance() }.getOrNull() ?: return@withContext false
-            val cookie = runCatching { cookieManager.getCookie("https://github.com") }.getOrNull() ?: return@withContext false
-            if (!WebCookieVault.belongsTo(cookie, curLogin)) return@withContext false
-
-            val req = Request.Builder()
-                .url("https://github.com/")
-                .header("Cookie", cookie)
-                .header("User-Agent", "Mozilla/5.0 (Android; Mobile) AppleWebKit/537.36")
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                .build()
-
-            try {
-                productionClient.routed().newCall(req).await().use { resp ->
-                    if (resp.isSuccessful) {
-                        lastRenewTime = now
-                        lastRenewGeneration = curGen
-                        val setCookies = resp.headers("Set-Cookie")
-                        for (header in setCookies) {
-                            cookieManager.setCookie("https://github.com", header)
-                        }
-                        cookieManager.flush()
-                        Session.snapshotWebCookies(curLogin)
-                        true
-                    } else false
-                }
-            } catch (_: Exception) {
-                false
-            }
-        }
-
-        fun renewSessionAsync(force: Boolean = false) {
-            scope.launch { renewSession(force) }
-        }
-
-        private val productionClient: OkHttpClient by lazy {
-            OkHttpClient.Builder().proxySelector(AppNetwork.proxySelector()).followRedirects(false)
-                .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
-                .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
-                .build()
-        }
-
-        /** 应用里使用的实例：cookie 取自 WebView 的 Cookie 存储（应用内网页登录写入的） */
-        fun forSession(cookie: String?): WebAttachmentUploader = WebAttachmentUploader(productionClient) { cookie }
+        fun forSession(cookie: String?): WebAttachmentUploader = WebAttachmentUploader(GitHubSession.client()) { cookie }
     }
 }

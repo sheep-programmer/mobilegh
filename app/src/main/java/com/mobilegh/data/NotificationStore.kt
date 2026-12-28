@@ -18,25 +18,33 @@ data class LocalNotifications(
 
 /** GitHub 不提供的通知状态按账号加密保存；未提交的撤销窗口不进入此存储。 */
 object NotificationStore {
-    private var prefs: SharedPreferences? = null
-    private val cache = ConcurrentHashMap<String, LocalNotifications>()
+    internal class Storage(val prefs: SharedPreferences?) {
+        val cache = ConcurrentHashMap<String, LocalNotifications>()
+    }
 
-    fun init(ctx: Context) { prefs = ctx.getSharedPreferences("local_notifications", Context.MODE_PRIVATE) }
+    @Volatile internal var storage = Storage(null)
 
-    fun read(login: String): LocalNotifications = cache.getOrPut(login.lowercase()) {
-        prefs?.getString(login.lowercase(), null)?.let { encrypted ->
-            runCatching { Api.plain.decodeFromString(LocalNotifications.serializer(), Crypto.decrypt(encrypted)) }
-                .onFailure { AppLog.warn("notifications", tr("本机通知状态读取失败")) }.getOrNull()
-        } ?: LocalNotifications()
+    fun init(ctx: Context) { storage = Storage(ctx.getSharedPreferences("local_notifications", Context.MODE_PRIVATE)) }
+
+    fun read(login: String): LocalNotifications {
+        val current = storage
+        val key = login.lowercase()
+        return current.cache.getOrPut(key) {
+            current.prefs?.getString(key, null)?.let { encrypted ->
+                runCatching { Api.plain.decodeFromString(LocalNotifications.serializer(), Crypto.decrypt(encrypted)) }
+                    .onFailure { AppLog.warn("notifications", tr("本机通知状态读取失败")) }.getOrNull()
+            } ?: LocalNotifications()
+        }
     }
 
     /** 调用者在 IO 上执行，账号作为参数固定，不使用保存时的当前账号。 */
     fun save(login: String, value: LocalNotifications) {
+        val current = storage
         val key = login.lowercase()
-        if (cache[key] == value) return
+        if (current.cache[key] == value) return
         val encrypted = Crypto.encrypt(Api.plain.encodeToString(LocalNotifications.serializer(), value))
-        check(prefs?.edit()?.putString(key, encrypted)?.commit() == true) { tr("无法保存本机通知状态") }
-        cache[key] = value
+        check(current.prefs?.edit()?.putString(key, encrypted)?.commit() == true) { tr("无法保存本机通知状态") }
+        current.cache[key] = value
         WidgetStore.invalidateInbox(login)
     }
 

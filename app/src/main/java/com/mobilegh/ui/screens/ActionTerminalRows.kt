@@ -83,7 +83,7 @@ private fun AnsiStyle.span(t: TerminalPalette, base: Color): SpanStyle {
 @Composable
 internal fun TerminalLine(
     line: ActionLine, t: TerminalPalette, open: Boolean, selected: Boolean, showTime: Boolean,
-    needle: String, select: () -> Unit, copy: () -> Unit,
+    needle: String, select: () -> Unit, copy: () -> Unit, displayNumber: Int = line.lineInStep,
 ) {
     val color = when (line.kind) {
         LogKind.Error -> t.error
@@ -113,7 +113,7 @@ internal fun TerminalLine(
     }
     Row(Modifier.fillMaxWidth().background(fill).combinedClickable(onClick = select, onLongClick = copy)
         .padding(start = 6.dp, end = 10.dp, top = 1.dp, bottom = 1.dp)) {
-        Text(line.lineInStep.toString(), Modifier.widthIn(min = 36.dp), color = if (selected) t.accent else t.muted,
+        Text(displayNumber.toString(), Modifier.widthIn(min = 36.dp), color = if (selected) t.accent else t.muted,
             style = CodeStyle, textAlign = TextAlign.End)
         if (showTime) Text(line.timestamp.takeIf { it.length >= 19 }?.substring(11, 19) ?: "        ",
             Modifier.padding(start = 10.dp), color = t.muted, style = CodeStyle)

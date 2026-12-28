@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.Executors
 
 /** GitHub 渲染的 HTML 解析成原生块级模型：这些断言对应渲染时实际看到的结构。 */
 class NativeHtmlParserTest {
@@ -175,6 +176,37 @@ class NativeHtmlParserTest {
         assertTrue(parse("<pre><code>ok</code></pre>").blocks.single() is HtmlBlock.Code)
     }
 
+    @Test fun concurrentDocumentsKeepNativeAndSpecialBlocksInOrder() {
+        val html = """<strong>mermaid</strong><p>x<math-renderer>y</math-renderer></p>""" +
+            """<ul><li>diagram<pre lang="mermaid">graph TD</pre></li></ul>""" +
+            """<table><tr><td><code class="language-geojson">{}</code></td></tr></table>""" +
+            """<span class="mermaid">flow</span><p>after</p>"""
+        val pool = Executors.newFixedThreadPool(4)
+        try {
+            val documents = (1..16).map { id ->
+                pool.submit<List<HtmlBlock>> { HtmlParser.parseCached(html, "$base$id/").blocks }
+            }
+            documents.forEachIndexed { index, result ->
+                val blocks = result.get()
+                assertEquals(6, blocks.size)
+                val bold = (blocks[0] as HtmlBlock.Paragraph).inlines.single() as Inline.Text
+                assertTrue(bold.style.bold)
+                assertEquals("mermaid", bold.text)
+                val item = (blocks[2] as HtmlBlock.ListBlock).items.single()
+                assertEquals("diagram", plain((item.first() as HtmlBlock.Paragraph).inlines))
+                val special = listOf(blocks[1], item[1], blocks[3], blocks[4]).map { it as HtmlBlock.Web }
+                assertTrue(special.all { it.baseUrl == "$base${index + 1}/" })
+                assertTrue(special[0].html.contains("<math-renderer>y</math-renderer>"))
+                assertTrue(special[1].html.contains("graph TD"))
+                assertTrue(special[2].html.startsWith("<table"))
+                assertTrue(special[3].html.contains("flow"))
+                assertEquals("after", plain((blocks[5] as HtmlBlock.Paragraph).inlines))
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
     @Test fun badgesStayInlineButLargeImagesBecomeBlocks() {
         val badge = parse("<p>状态 <img src=\"https://x/b.svg\" alt=\"ci\" height=\"20\"> 结束</p>").blocks.single()
         assertTrue(badge is HtmlBlock.Paragraph)
@@ -326,6 +358,18 @@ class NativeHtmlBadgeTest {
         val root = "https://github.com/a/b/blob/main/"
         assertEquals(listOf(root + "badge.svg", root + "day.png"), HtmlParser.readmeHeaderImages(blocks, false))
         assertEquals(listOf(root + "badge.svg", root + "night.png"), HtmlParser.readmeHeaderImages(blocks, true))
+    }
+
+    @Test fun firstGalleryOnlyPreparesTheFirstVisibleStripOfRepositoryImages() {
+        val row = """<p align="center"><img width="32%" src="iris.webp"><img width="21.6%" src="ribbon.webp">
+            <img width="24%" src="stance.webp"><img width="17.2%" src="tiptoe.webp"></p>"""
+        val html = """<details><summary>Hidden</summary>${row.replace("iris", "other")}</details>
+            <p><img src="hero.webp"></p><p><img src="badge-a.svg"><img src="badge-b.svg"><img src="badge-c.svg"></p>
+            $row${row.replace("iris", "later")}"""
+        val blocks = parse(html).blocks
+        assertEquals(listOf("iris", "ribbon", "stance", "tiptoe").map { "$base$it.webp" }, HtmlParser.firstGallery(blocks, false))
+        assertTrue(HtmlParser.readmeHeaderImages(blocks, false).take(3).contains(base + "hero.webp"))
+        assertTrue(HtmlParser.firstGallery(parse(row.replace("src=\"", "src=\"https://other.test/")).blocks, false).isEmpty())
     }
 
     @Test fun extractImageUrlsFindsImagesInVariousBlocks() {

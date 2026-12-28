@@ -254,14 +254,32 @@ internal object ImageContent {
         return null
     }
 
-    fun readLimited(input: InputStream, limit: Int): ByteArray? {
-        val output = ByteArrayOutputStream()
+    fun readLimited(
+        input: InputStream,
+        limit: Int,
+        progress: java.util.concurrent.atomic.AtomicLong? = null,
+        onWebpFrame: ((ByteArray) -> Unit)? = null,
+    ): ByteArray? {
+        val output = object : ByteArrayOutputStream() {
+            fun firstFrame() = AnimatedImageFormats.firstWebpFrame(buf, count)
+            fun animated() = ImageContent.isAnimatedWebp(buf)
+        }
+        var probe = onWebpFrame != null
         val buffer = ByteArray(8192)
         while (true) {
             val n = input.read(buffer)
             if (n < 0) break
-            if (output.size() + n > limit) return null
+            if (n > limit - output.size()) return null
+            if (n > 0) progress?.set(System.nanoTime())
             output.write(buffer, 0, n)
+            if (probe && output.size() >= 30) {
+                // Inspect the existing buffer without copying every growing prefix.
+                probe = output.size() <= 256 * 1024 && output.animated()
+                if (probe) output.firstFrame()?.let { frame ->
+                    probe = false
+                    onWebpFrame?.invoke(frame)
+                }
+            }
         }
         return output.toByteArray()
     }

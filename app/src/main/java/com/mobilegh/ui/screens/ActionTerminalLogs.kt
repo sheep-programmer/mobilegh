@@ -11,9 +11,11 @@ import com.mobilegh.data.ActionLine
 import com.mobilegh.data.ApiException
 import com.mobilegh.data.GitHub
 import com.mobilegh.data.Job
+import com.mobilegh.data.LiveOutput
 import com.mobilegh.data.hasLogSource
 import com.mobilegh.data.parseJobLog
 import com.mobilegh.data.parseStepLog
+import com.mobilegh.data.stepPollDelay
 import com.mobilegh.i18n.tr
 import com.mobilegh.nav.friendly
 import com.mobilegh.nav.retain
@@ -32,6 +34,38 @@ internal class TerminalLogs {
     val errors = mutableStateMapOf<Int, String>()
     val finished = mutableStateMapOf<Int, Boolean>()
     val requests = Semaphore(4)
+    var unpublished by mutableStateOf<Int?>(null)
+    var connection by mutableStateOf<LiveConnection?>(null)
+    var live by mutableStateOf<LiveOutput?>(null)
+        private set
+
+    fun acceptLive(output: LiveOutput) {
+        if (unpublished != output.step || output.step in errors || archive != null) return
+        live = output.extend(live)
+        connection = LiveConnection.Receiving
+    }
+
+    // A web preview is a bounded snapshot, never an authoritative step or archive.
+    fun visibleOutputs(): Map<Int, List<ActionLine>> {
+        val preview = live ?: return outputs.toMap()
+        if (archive != null || preview.step in outputs) return outputs.toMap()
+        return outputs.toMap() + (preview.step to preview.lines)
+    }
+
+    fun clearPreview() {
+        live = null
+        connection = null
+        unpublished = null
+    }
+
+    fun publishStep(number: Int, lines: List<ActionLine>) {
+        if (unpublished == number) {
+            unpublished = null
+            connection = null
+        }
+        if (live?.step == number) live = null
+        outputs[number] = lines
+    }
 }
 
 @Composable
@@ -51,6 +85,7 @@ internal fun rememberTerminalLogs(
                     logs.rawArchive = raw.takeIf { it.length <= 3_000_000 }
                     parseJobLog(raw, job.steps)
                 }
+                logs.clearPreview()
                 logs.archiveError = null
                 break
             } catch (cancelled: CancellationException) {
@@ -74,21 +109,24 @@ internal fun rememberTerminalLogs(
         val number = step.number
         val live = step.status == "in_progress"
         if (!step.hasLogSource() || (!live && logs.finished[number] == true)) continue
-        if (!live && !readAllSteps && number !in expanded && number !in logs.outputs) continue
+        if (!live && !readAllSteps && number !in expanded && number !in logs.outputs &&
+            number != logs.unpublished && number != logs.live?.step) continue
         key(number) {
             LaunchedEffect(job.id, live, retry) {
                 logs.errors.remove(number)
+                if (live && logs.unpublished != number) logs.connection = null
                 var previous: String? = null
                 var misses = 0
                 do {
                     var interval = 2_500L
                     try {
                         val raw = logs.requests.withPermit { GitHub.stepLog(owner, name, job.id, number) }
-                        if (raw != null && (raw.isNotEmpty() || !live)) {
+                        if (raw != null && (raw.isNotBlank() || !live)) {
                             if (raw != previous) {
-                                logs.outputs[number] = withContext(Dispatchers.Default) { parseStepLog(raw, number) }
+                                logs.publishStep(number, withContext(Dispatchers.Default) { parseStepLog(raw, number) })
                                 previous = raw
-                            }
+                                misses = 0
+                            } else if (live) interval = stepPollDelay(++misses)
                             logs.errors.remove(number)
                             if (!live) {
                                 logs.finished[number] = true
@@ -96,6 +134,8 @@ internal fun rememberTerminalLogs(
                             }
                         } else if (live) {
                             logs.errors.remove(number)
+                            if (number !in logs.outputs) logs.unpublished = number
+                            interval = stepPollDelay(++misses)
                         } else if (++misses >= 3) {
                             logs.errors[number] = tr("步骤日志暂不可用")
                             break

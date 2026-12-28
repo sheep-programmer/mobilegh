@@ -591,6 +591,41 @@ class WorkflowImprovementsUiTest {
         }
     }
 
+    @Test fun editingAPullFileUsesTheWritableForkBranchInsteadOfTheBaseRepository() {
+        val previous = Session.login
+        val api = serve { _, path, _ ->
+            when (path.substringBefore('?')) {
+                "/repos/fixture/base" -> 200 to """{"name":"base","permissions":{"push":false}}"""
+                "/repos/contributor/fork" -> 200 to """{"name":"fork","owner":{"login":"contributor"},"permissions":{"push":true}}"""
+                "/repos/fixture/base/pulls/45" -> 200 to """{"id":45,"number":45,"head":{"ref":"fix/demo","sha":"tip","repo":{"name":"fork","full_name":"contributor/fork","owner":{"login":"contributor"}}},"base":{"sha":"base"}}"""
+                "/repos/fixture/base/pulls/45/files" -> 200 to """[{"filename":"src/demo.kt","sha":"blob","status":"modified"}]"""
+                "/repos/fixture/base/pulls/45/comments", "/repos/fixture/base/pulls/45/reviews" -> 200 to "[]"
+                else -> 404 to "{}"
+            }
+        }
+        try {
+            compose.runOnUiThread { Session.signIn("local-fixture-token", com.mobilegh.data.User(login = "mobilegh-fork-fixture")) }
+            show(Screen.PullFiles("fixture", "base", 45)) { PullFilesScreen("fixture", "base", 45) }
+            compose.waitUntil(10_000) {
+                api.requests.contains("GET /repos/contributor/fork") && compose.onNodeWithText("src/demo.kt").isDisplayed()
+            }
+            compose.onNode(hasContentDescription(tr("更多")) and hasAnyAncestor(hasText("src/demo.kt"))).performClick()
+            compose.onNodeWithText(tr("查看文件")).assertIsDisplayed()
+            compose.waitUntil(5_000) { compose.onNodeWithText(tr("编辑 PR 分支上的文件")).isDisplayed() }
+            compose.onNodeWithText(tr("编辑 PR 分支上的文件")).performClick()
+            compose.runOnIdle {
+                assertEquals(Screen.EditFile("contributor", "fork", "fix/demo", "src/demo.kt"), nav?.top?.screen)
+            }
+            assertTrue(api.requests.none { it.startsWith("PUT ") })
+        } finally {
+            compose.runOnUiThread {
+                nav?.dispose()
+                if (Session.login == "mobilegh-fork-fixture") Session.signOut()
+                previous?.let(Session::switchTo)
+            }
+        }
+    }
+
     @Test fun fileViewedStateLoadsFromGitHubAndUnmarkWritesThrough() {
         val api = serve { _, path, body ->
             when (path.substringBefore('?')) {

@@ -36,10 +36,12 @@ import com.mobilegh.data.LogKind
 import com.mobilegh.data.LogPosition
 import com.mobilegh.data.RepoWrite
 import com.mobilegh.data.Session
+import com.mobilegh.data.GitHubSession
 import com.mobilegh.data.Step
 import com.mobilegh.data.actionActive
 import com.mobilegh.data.failedStep
 import com.mobilegh.data.hasLogSource
+import com.mobilegh.data.liveJobUrl
 import com.mobilegh.data.mergeJobLog
 import com.mobilegh.data.nextLogTarget
 import com.mobilegh.data.repoGroup
@@ -55,6 +57,7 @@ import com.mobilegh.nav.retain
 import com.mobilegh.ui.components.CompactSearchField
 import com.mobilegh.ui.components.ErrorState
 import com.mobilegh.ui.components.GhDialog
+import com.mobilegh.ui.components.GitHubWebLogin
 import com.mobilegh.ui.components.InlineError
 import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.MenuAction
@@ -89,6 +92,8 @@ fun JobLogScreen(
         }
     }
     val job = loader.data
+    val entry = LocalEntry.current
+    if (entry.generation != Session.generation || entry.login != Session.login) return
     val dark = Gh.c.dark
     val t = remember(dark) { TerminalPalette(dark) }
     TrackActions(loader, if (actionActive(job?.status)) loader.actionInterval() else null) { loader.pollActions() }
@@ -150,7 +155,7 @@ private fun Terminal(
     val colors = Gh.c
     val id = job.id
     val running = actionActive(job.status)
-    val active = job.steps.firstOrNull { it.status == "in_progress" }?.number
+    val active = job.steps.firstOrNull { it.status == "in_progress" && it.number > 0 }?.number
     val failed = job.failedStep()?.number
     val canRun = rememberRepoInfo(owner, name).data?.let { it.permissions?.push == true && !it.archived } == true
     val targetUrl = job.htmlUrl?.takeIf { it.isNotBlank() } ?: if (runId > 0) {
@@ -183,7 +188,13 @@ private fun Terminal(
     val needle = view.query.trim()
     val needAll = needle.isNotEmpty() || view.onlyIssues || output != null
     val logs = rememberTerminalLogs(owner, name, job, view.expanded, needAll, retry)
-    val outputs = logs.outputs.toMap()
+    val webUrl = liveJobUrl(owner, name, job.runId.takeIf { it > 0 } ?: runId, id, job.htmlUrl)
+    val login = entry.login
+    val webSession = login != null && logs.unpublished != null && GitHubSession.available
+    val stream = running && active != null && active == logs.unpublished && active !in logs.errors &&
+        entry.generation == Session.generation && login == Session.login && !Session.authExpired && webUrl != null
+    val preview = logs.live?.takeIf { logs.archive == null && it.step !in logs.outputs }
+    val outputs = logs.visibleOutputs()
     val lines = remember(logs.archive, outputs, job.steps) {
         mergeJobLog(job.steps, logs.archive, outputs)
     }
@@ -208,6 +219,11 @@ private fun Terminal(
     fun refresh() {
         loader.pollActions()
         retry++
+    }
+    fun signInForLogs() = GitHubWebLogin.verify()
+    fun openJobPage() {
+        if (webUrl != null) GitHubWebLogin.request(tr("实时终端"), webUrl)
+        else ctx.openBrowser(targetUrl)
     }
     LaunchedEffect(output, pending, logs.archive, logs.archiveError, logs.errors.toMap()) {
         val action = output ?: return@LaunchedEffect
@@ -292,7 +308,7 @@ private fun Terminal(
             if (view.jump == target && (target.line != 0 || !waitingForTarget)) view.jump = null
         }
     }
-    LaunchedEffect(active, view.following, rows, lines.lastOrNull(), running) {
+    LaunchedEffect(active, view.following, rows, lines.lastOrNull(), preview?.numbers?.lastOrNull(), running) {
         if (!view.following || active == null || !running || dragged) return@LaunchedEffect
         val last = rows.indexOfLast { it.step == active }
         if (last < 0) return@LaunchedEffect
@@ -358,6 +374,7 @@ private fun Terminal(
             add(MenuAction(tr("导出作业日志"), icon = R.drawable.oc_download, enabled = output == null) { output = OutputAction.Export })
             if (canRun && job.status == "completed") add(MenuAction(tr("重新运行此作业")) { rerun = true })
             if (canRun && running && runId > 0) add(MenuAction(tr("取消运行"), danger = true) { cancel = true })
+            if (running && webUrl != null) add(MenuAction(tr("在 GitHub 网页上查看实时日志")) { openJobPage() })
             if (runId > 0) add(MenuAction(tr("运行详情"), icon = R.drawable.oc_log) { runDetails() })
             add(MenuAction(tr("复制作业链接"), icon = R.drawable.oc_copy) { ctx.copy(targetUrl) })
             add(MenuAction(tr("分享"), icon = R.drawable.oc_share_android) { ctx.share(targetUrl) })
@@ -377,8 +394,22 @@ private fun Terminal(
         }
     }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().background(t.bg)) {
+            if (stream && login != null && webSession && actionsVisible() && GitHubWebLogin.url == null) {
+                LiveJobOutput(webUrl, login, active, retry, logs)
+            }
             TerminalHeader(job, siblings.data.orEmpty(), t) { other ->
                 nav.replace(Screen.JobLog(owner, name, other.id, other.name, runId))
+            }
+            if (stream && preview != null && preview.step == active) {
+                val message = when {
+                    logs.connection == LiveConnection.Unavailable -> tr("实时连接已中断，保留上次输出。点刷新重连。")
+                    logs.connection == LiveConnection.Connecting -> tr("正在连接 GitHub 实时日志…")
+                    preview.truncated || preview.numbers.first() > 1 -> tr("实时预览仅显示最近的输出，结束后载入完整日志")
+                    else -> tr("正在接收 GitHub 网页实时输出")
+                }
+                if (!GitHubSession.changing && (!webSession || logs.connection == LiveConnection.SignIn)) {
+                    SectionActionChip(tr("验证账号"), onClick = ::signInForLogs)
+                } else TerminalMessage(message, t)
             }
             TerminalAnnotations(annotations.data.orEmpty(), t) { note ->
                 val range = note.startLine.takeIf { it > 0 }?.let { it..maxOf(it, note.endLine) }
@@ -405,9 +436,12 @@ private fun Terminal(
             if (selected != null) sections[selected.step]?.getOrNull(selected.line - 1)?.let { line ->
                 Row(Modifier.fillMaxWidth().background(t.bar).padding(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("#${selected.step}:${selected.line}", Modifier.weight(1f), color = t.muted, fontSize = 12.sp)
+                    val source = preview?.takeIf { it.step == selected.step }?.numbers?.getOrNull(selected.line - 1) ?: selected.line
+                    Text("#${selected.step}:${source.takeIf { it > 0 } ?: selected.line}", Modifier.weight(1f), color = t.muted, fontSize = 12.sp)
                     SectionActionChip(tr("复制此行")) { ctx.copy(line.text) }
-                    if (selected.step > 0) SectionActionChip(tr("复制行链接")) { ctx.copy(selected.permalink(targetUrl)) }
+                    if (selected.step > 0 && source > 0) SectionActionChip(tr("复制行链接")) {
+                        ctx.copy(selected.copy(line = source).permalink(targetUrl))
+                    }
                     OcButton(R.drawable.oc_x, { view.selected = null })
                 }
             }
@@ -422,7 +456,10 @@ private fun Terminal(
             }
             LazyColumn(Modifier.weight(1f).fillMaxWidth().lazyScrollbar(state), state = state,
                 flingBehavior = rememberDampedFlingBehavior()) {
-                items(rows, key = { "${it.step}:${it.line}" }, contentType = { it.line == 0 }) { position ->
+                items(rows, key = { position ->
+                    val original = preview?.takeIf { it.step == position.step }?.numbers?.getOrNull(position.line - 1)
+                    "${position.step}:${original?.takeIf { it > 0 } ?: position.line}"
+                }, contentType = { it.line == 0 }) { position ->
                     val number = position.step
                     if (position.line == 0) {
                         val step = steps.getValue(number)
@@ -439,7 +476,11 @@ private fun Terminal(
                             when {
                                 error != null -> InlineError(error, Modifier.padding(horizontal = 12.dp), retry = { refresh() })
                                 step.conclusion == "skipped" -> TerminalMessage(tr("已跳过"), t)
-                                step.status == "in_progress" -> LiveLogPending(t) { ctx.openBrowser(targetUrl) }
+                                step.status == "in_progress" -> LiveLogPending(
+                                    t, if (stream && webSession) logs.connection else null,
+                                    canSignIn = stream && login != null && !GitHubSession.changing && (!webSession || logs.connection == LiveConnection.SignIn),
+                                    signIn = ::signInForLogs, openJob = ::openJobPage,
+                                )
                                 actionActive(step.status) -> TerminalMessage(tr("等待中"), t)
                                 step.hasLogSource() && logs.finished[number] != true -> TerminalMessage(tr("正在加载步骤日志…"), t)
                                 else -> TerminalMessage(tr("日志为空"), t)
@@ -448,19 +489,24 @@ private fun Terminal(
                     } else {
                         val line = sections.getValue(number)[position.line - 1]
                         val groupOpen = position in view.groups
-                        TerminalLine(line, t, groupOpen, selected == position, view.showTime, needle, select = {
-                            view.following = false
-                            view.selected = line
-                            view.jump = null
-                            if (line.kind == LogKind.Group) {
-                                view.expandAll = false
-                                view.groups = if (groupOpen) view.groups - position else view.groups + position
-                            }
-                        }, copy = {
-                            view.following = false
-                            view.selected = line
-                            ctx.copy(line.text)
-                        })
+                        TerminalLine(line, t, groupOpen, selected == position, view.showTime, needle,
+                            displayNumber = preview?.takeIf { it.step == number }
+                                ?.numbers?.getOrNull(position.line - 1)?.takeIf { it > 0 } ?: line.lineInStep,
+                            select = {
+                                view.following = false
+                                view.selected = line
+                                view.jump = null
+                                if (line.kind == LogKind.Group) {
+                                    view.expandAll = false
+                                    view.groups = if (groupOpen) view.groups - position else view.groups + position
+                                }
+                            },
+                            copy = {
+                                view.following = false
+                                view.selected = line
+                                ctx.copy(line.text)
+                            },
+                        )
                     }
                 }
             }
@@ -474,11 +520,20 @@ private fun TerminalMessage(message: String, t: TerminalPalette) {
 }
 
 @Composable
-private fun LiveLogPending(t: TerminalPalette, openBrowser: () -> Unit) {
+private fun LiveLogPending(
+    t: TerminalPalette, connection: LiveConnection?, canSignIn: Boolean, signIn: () -> Unit, openJob: () -> Unit,
+) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(tr("这一步还在运行，GitHub 可能要等它结束后才会显示日志。你可以先展开已完成的步骤查看输出。"),
-            color = t.muted, fontSize = 12.sp, lineHeight = 18.sp)
-        SectionActionChip(tr("在 GitHub 网页上查看实时日志"), onClick = openBrowser)
+        val message = when {
+            canSignIn -> tr("步骤日志尚未发布。验证当前账号后，可在这里接收实时输出。")
+            connection == LiveConnection.Connecting -> tr("正在连接 GitHub 实时日志…")
+            connection == LiveConnection.Waiting -> tr("正在等待这一步的第一行输出…")
+            connection == LiveConnection.Unavailable -> tr("暂时无法连接实时日志。将继续检查步骤输出，也可以点刷新重连。")
+            else -> tr("这一步还在运行，GitHub 可能要等它结束后才会显示日志。你可以先展开已完成的步骤查看输出。")
+        }
+        Text(message, color = t.muted, fontSize = 12.sp, lineHeight = 18.sp)
+        if (canSignIn) SectionActionChip(tr("验证账号"), onClick = signIn)
+        SectionActionChip(tr("在 GitHub 网页上查看实时日志"), onClick = openJob)
     }
 }

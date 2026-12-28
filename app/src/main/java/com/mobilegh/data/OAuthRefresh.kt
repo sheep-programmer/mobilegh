@@ -16,17 +16,22 @@ object OAuthRefresh {
         if (Session.token != expectedToken) {
             return@synchronized Session.oauth?.takeIf { it.token == Session.token && it.previousToken == expectedToken }?.token
         }
+        val generation = Session.generation
         val current = Session.oauth?.takeIf { it.token == expectedToken && it.clientId.isNotBlank() } ?: return@synchronized null
         if (failedToken == expectedToken && System.currentTimeMillis() - lastFailureAt < 30_000) return@synchronized null
         try {
             runBlocking(Dispatchers.IO) {
-                val r = DeviceAuth.refresh(current.clientId, current.refreshToken)
+                val r = if (current.clientId == ApprovalOAuthProtocol.CLIENT_ID) {
+                    MobileApprovalOAuth.refresh(current.refreshToken)
+                } else DeviceAuth.refresh(current.clientId, current.refreshToken)
                 if (r !is DevicePoll.Authorized) {
                     AppLog.warn("auth", tr("OAuth 刷新未成功，需要重新授权"))
                     failedToken = expectedToken; lastFailureAt = System.currentTimeMillis()
                     return@runBlocking null
                 }
-                withContext(Dispatchers.Main) { Session.renewOAuth(expectedToken, r) }
+                withContext(Dispatchers.Main) {
+                    if (generation == Session.generation) Session.renewOAuth(expectedToken, r) else null
+                }
             }
         } catch (e: Exception) {
             // Do not log the refresh response/body: it contains rotating credentials.

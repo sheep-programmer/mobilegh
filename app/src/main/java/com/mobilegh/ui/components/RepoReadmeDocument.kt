@@ -17,6 +17,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import com.mobilegh.data.Api
 import com.mobilegh.nav.retain
 import kotlinx.coroutines.launch
 import com.mobilegh.ui.theme.Gh
@@ -81,10 +83,18 @@ internal fun rememberRepoReadme(
     }
     val document = rendered.takeIf { html != null }
     val dark = Gh.c.dark
+    val context = LocalContext.current
     LaunchedEffect(document, dark, ref, html) {
         if (document == null || document.html != html || document.ref != ref) return@LaunchedEffect
         val urls = withContext(Dispatchers.Default) { HtmlParser.readmeHeaderImages(document.renderedBlocks, dark) }
         for (url in urls) launch { Images.prepareReadmeImage(url) }
+        if (Api.prefetchLimited()) return@LaunchedEffect
+        val gallery = withContext(Dispatchers.IO) {
+            val network = context.getSystemService(android.net.ConnectivityManager::class.java)
+            if (network?.isActiveNetworkMetered == false) HtmlParser.firstGallery(document.renderedBlocks, dark) - urls.toSet()
+            else emptyList()
+        }
+        for (url in gallery) launch { Images.prepareGalleryImage(url) }
     }
     return document
 }

@@ -1897,7 +1897,8 @@ object GitHub {
     /** 读取当前用户的 Actions 分钟数、共享存储与 Packages 流量配额；优先使用新版计费 API，回退到网页端提取或提示连接网页会话。 */
     suspend fun billingUsage(login: String, force: Boolean = false): BillingUsage = coroutineScope {
         val enc = Api.encodePath(login)
-        val planName = runCatching { viewer(false).plan?.name }.getOrNull()
+        val generation = Session.generation
+        val plan = async { runCatching { viewer(false).plan?.name }.getOrNull() }
         val apiHeaders = mapOf("X-GitHub-Api-Version" to "2026-03-10")
 
         // 1. 新版 Enhanced Billing REST API（需要 Plan:read 权限）
@@ -1905,7 +1906,7 @@ object GitHub {
             Api.get<BillingUsageReport>("/users/$enc/settings/billing/usage/summary", force, headers = apiHeaders)
         }
         summaryRes.getOrNull()?.let { report ->
-            return@coroutineScope BillingUsage.fromEnhancedReport(report, planName)
+            return@coroutineScope BillingUsage.fromEnhancedReport(report, plan.await())
         }
 
         // 2. 仅当新版端点返回 404（未迁移账号）时尝试旧版 v3 计费端点
@@ -1923,23 +1924,20 @@ object GitHub {
         }
 
         // 3. REST 不可用时（如 410 已迁移或 OAuth 缺少 Plan:read），改用已登录的 GitHub 网页会话读取
-        val webUsage = runCatching { BillingWebReader.fetchFromWeb(planName) }.getOrNull()
-        if (webUsage != null) return@coroutineScope webUsage
-
-        val hasWebCookie = runCatching {
-            val cookie = android.webkit.CookieManager.getInstance().getCookie("https://github.com")
-            WebAttachmentUploader.hasSession(cookie)
-        }.getOrDefault(false)
-
-        if (!hasWebCookie) {
-            BillingUsage(
-                unavailableReason = tr("请在应用内登录 GitHub 网页，查看 Actions 和存储配额。GitHub 已停用旧版计费接口（410）。"),
-                needsWebSession = true,
-            )
-        } else {
-            // 已有网页会话，通知界面用内置 WebView 等待 React 渲染完成后直接抓取数据
-            BillingUsage(needsWebExtract = true)
+        if (summaryErr !is ApiException || summaryErr.code !in listOf(401, 403, 404, 410)) {
+            throw checkNotNull(summaryErr)
         }
+        if (generation != Session.generation || !login.equals(Session.login, true)) {
+            throw kotlinx.coroutines.CancellationException("Account changed")
+        }
+        try {
+            val webUsage = BillingWebReader.fetchFromWeb(plan.await())
+            if (webUsage != null) return@coroutineScope webUsage
+            if (GitHubSession.header() != null) return@coroutineScope BillingUsage(needsWebExtract = true)
+        } catch (_: WebSessionMissing) {
+            // The server redirected this session to sign-in.
+        }
+        BillingUsage(needsWebSession = true)
     }
 
     // ---------------- GraphQL：贡献热力图 / 置顶仓库 ----------------
@@ -2000,23 +1998,26 @@ object GitHub {
           }
         }"""
 
-    /** 对齐官方 `UserOrganizationQuery` -> `ItemShowcaseFragment`：同时读取手动置顶与热门仓库兜底。 */
-    private const val PROFILE_SHOWCASE_Q = """
-        query(${'$'}login: String!) {
-          repositoryOwner(login: ${'$'}login) {
-            ... on ProfileOwner {
-              itemShowcase {
-                hasPinnedItems
-                items(first: 6) {
-                  nodes { __typename ... on Repository { id name owner { login avatarUrl } description stargazerCount forkCount isPrivate primaryLanguage { name color } } }
-                }
-              }
-            }
+    internal const val SHOWCASE_FIELDS = """
+        itemShowcase {
+          hasPinnedItems
+          items(first: 6) {
+            nodes { __typename ... on Repository { id name owner { login avatarUrl } description stargazerCount forkCount isPrivate primaryLanguage { name color } } }
           }
         }"""
 
-    internal fun parseShowcase(data: JsonObject): ProfileShowcase {
-        val showcase = data.obj("repositoryOwner")?.obj("itemShowcase") ?: return ProfileShowcase()
+    private const val PROFILE_SHOWCASE_Q = """
+        query(${'$'}login: String!) {
+          repositoryOwner(login: ${'$'}login) {
+            ... on ProfileOwner { $SHOWCASE_FIELDS }
+          }
+        }"""
+
+    internal fun parseShowcase(data: JsonObject): ProfileShowcase =
+        parseOwnerShowcase(data.obj("repositoryOwner")) ?: ProfileShowcase()
+
+    internal fun parseOwnerShowcase(owner: JsonObject?): ProfileShowcase? {
+        val showcase = owner.obj("itemShowcase") ?: return null
         val hasPinned = showcase.bool("hasPinnedItems") == true
         val nodes = showcase.obj("items")?.arr("nodes") ?: return ProfileShowcase(hasPinnedItems = hasPinned)
         val repos = nodes.objects().mapNotNull { node ->

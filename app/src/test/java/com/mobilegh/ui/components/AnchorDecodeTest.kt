@@ -1,6 +1,7 @@
 package com.mobilegh.ui.components
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -55,5 +56,29 @@ class AnchorDecodeTest {
         assertEquals("故障排除-faq", headingSlug("故障排除 FAQ"))
         assertEquals("todo", headingSlug("TODO"))
         assertEquals("1-简介", headingSlug("1. 简介"))
+        assertEquals("文档-faq", headingSlug("　文档\t --  \n FAQ　"))
+    }
+
+    @Test fun exactAnchorWinsBeforeDecodingPrefixAndCaseFallbacks() {
+        val encoded = "%E7%89%B9%E6%80%A7"
+        val anchors = mapOf("特性" to 1, encoded to 2, "user-content-特性" to 3, "FAQ" to 4, "" to 5)
+        assertEquals(2, findHtmlAnchor(anchors, " #$encoded "))
+        assertEquals(1, findHtmlAnchor(anchors - encoded, encoded))
+        assertEquals(3, findHtmlAnchor(anchors, "#user-content-特性"))
+        assertEquals(4, findHtmlAnchor(anchors, "#user-content-faq"))
+        assertNull(findHtmlAnchor(anchors, " # "))
+    }
+
+    @Test fun refreshedChunksResolveDuplicateHeadingsInTheNewOrder() {
+        fun document(prefix: String): RepoReadmeDocument {
+            val html = prefix + "<h2 id='user-content-demo'>Demo</h2>" +
+                "<p>text</p>".repeat(12) + "<h2 id='user-content-demo-1'>Demo</h2>"
+            return RepoReadmeDocument(html, "main", base, HtmlParser.parseCached(html, base))
+        }
+        val first = document("")
+        val refreshed = document("<h1>Intro</h1>")
+        assertEquals(0, first.chunkFor("demo"))
+        assertEquals(1, refreshed.chunkFor("Demo"))
+        assertEquals(requireNotNull(first.chunkFor("demo-1")) + 1, refreshed.chunkFor("#demo-1"))
     }
 }

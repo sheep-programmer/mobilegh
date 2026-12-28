@@ -90,7 +90,8 @@ fun HomeScreen() {
         }
         (repositoryCount + organizationCount).takeIf { it > 0 }
     }
-    val showcase = rememberBrowseLoader("home-showcase:$login", RepoWrite.SOCIAL, "showcase:$login") { GitHub.profileShowcase(login, force = it) }
+    val showcase = rememberBrowseLoader("home-showcase:$login", MY_SHOWCASE, "showcase:$login") { GitHub.profileShowcase(login, force = it) }
+    val editPins = rememberEditPins(showcase)
     val cloudFavs by OfficialFavorites.state.collectAsState()
     LaunchedEffect(login, homeGeneration) {
         HomePrefs.warmFavoritesAsync()
@@ -113,7 +114,6 @@ fun HomeScreen() {
     Page(
         title = tr("首页"),
         back = false,
-        contentWindowInsets = WindowInsets(0),
         snackbar = snackbar,
         actions = {
             OcButton(R.drawable.oc_search, { nav.push(Screen.Search()) }, description = tr("搜索"))
@@ -222,6 +222,7 @@ fun HomeScreen() {
                         ) {
                             showcase.refreshIfIdle()
                         }
+                        EditPinsButton(editPins)
                     }
                 }
                 item(key = "pinned", contentType = "pinned") {
@@ -233,10 +234,13 @@ fun HomeScreen() {
                             showcase.load(true)
                         }
                         pins.isNullOrEmpty() -> EmptyHomePinned()
-                        else -> HomePinnedRow(
-                            pins = pins,
-                            onOpen = { p -> nav.push(Screen.Repo(p.owner.login, p.name)) },
-                        )
+                        else -> Column {
+                            if (!showcaseData.hasPinnedItems) PopularReposHint()
+                            HomePinnedRow(
+                                pins = pins,
+                                onOpen = { p -> nav.push(Screen.Repo(p.owner.login, p.name)) },
+                            )
+                        }
                     }
                 }
 
@@ -631,8 +635,10 @@ fun MyIssuesScreen(pulls: Boolean, preset: IssueQuery? = null) {
     val query = rememberIssueQuery(if (start.involves == null) start.copy(involves = Involvement.Created) else start)
     var saving by remember { mutableStateOf(false) }
     val q = query.value
+    val snackbar = rememberIssueSnackbar()
     Page(
         if (pulls) tr("我的 Pull Requests") else tr("我的 Issues"),
+        snackbar = snackbar,
         actions = {
             MoreMenu(buildList {
                 add(MenuAction(tr("保存到首页…")) { saving = true })
@@ -642,7 +648,7 @@ fun MyIssuesScreen(pulls: Boolean, preset: IssueQuery? = null) {
     ) { pad ->
         Column(Modifier.padding(pad)) {
             IssueFilterBar(q, { query.value = it.normalized() }, segments = true)
-            IssueResults(q, { query.value = it.normalized() }, null, null)
+            IssueResults(q, { query.value = it.normalized() }, null, null, snackbar)
         }
     }
     if (saving) SaveSearchDialog(q, "${q.involves?.label ?: ""}${if (pulls) " Pull Requests" else " Issues"}".trim()) { saving = false }

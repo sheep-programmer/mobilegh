@@ -78,8 +78,8 @@ object CommentAttachments {
                 // 仅鉴权拒绝可切换到网页上传，网络超时或存储失败不能自动重试。
             }
         }
-        val cookie = runCatching { android.webkit.CookieManager.getInstance().getCookie("https://github.com") }.getOrNull()
-        if (generation != Session.generation || !WebAttachmentUploader.hasSession(cookie)) throw WebSessionMissing()
+        val cookie = GitHubSession.header()
+        if (generation != Session.generation || !WebCookieVault.belongsTo(cookie, Session.login)) throw WebSessionMissing()
         val bytes = buffered ?: withContext(Dispatchers.IO) { open().use(::readAttachment) }
         if (generation != Session.generation) throw kotlinx.coroutines.CancellationException("Account changed")
         return WebAttachmentUploader.forSession(cookie).upload(repoId, fileName, mime, bytes)

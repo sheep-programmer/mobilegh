@@ -560,6 +560,8 @@ object Net {
         return raw != null && (isPrivate(raw[0], raw[1]) || "${raw[0]}/${raw[1]}".lowercase() in unverifiedImageRepos)
     }
 
+    internal fun lastImageNode(url: String): String? = imageOk[imageClass(url)]
+
     /**
      * 图片候选地址 (节点 id, 地址)。
      *

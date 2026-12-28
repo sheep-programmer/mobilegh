@@ -344,7 +344,11 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
     val profileReadme = rememberReadmeLoader(login, login)
     val achievements = rememberAchievements(login)
     val contrib = rememberContrib(login)
-    val showcase = rememberBrowseLoader("showcase:$login", RepoWrite.SOCIAL) { GitHub.profileShowcase(login, force = it) }
+    val showcase = rememberBrowseLoader(
+        "showcase:$login", if (isSelf) MY_SHOWCASE else RepoWrite.SOCIAL,
+        cacheKey = "showcase:${if (isSelf) Session.login else login}",
+    ) { GitHub.profileShowcase(login, force = it) }
+    val editPins = if (isSelf) rememberEditPins(showcase) else null
     val orgs = rememberBrowseLoader("orgs:$login", RepoWrite.SOCIAL) { if (isSelf) GitHub.myOrgs(it) else GitHub.userOrgs(login, it) }
     val userStatus = if (isSelf) rememberViewerStatus(Session.login ?: login)
     else rememberBrowseLoader("status:$login", RepoWrite.SOCIAL) { UserStatusApi.getStatus(login, force = it) }
@@ -451,8 +455,13 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
                         }
                     }
                     val pins = showcase.data?.items.orEmpty()
-                    if (pins.isNotEmpty()) {
-                        item { SectionTitle(tr("置顶仓库")) }
+                    if (isSelf || pins.isNotEmpty()) {
+                        item {
+                            SectionTitle(tr("置顶仓库")) {
+                                if (editPins != null) EditPinsButton(editPins)
+                            }
+                            if (pins.isNotEmpty() && showcase.data?.hasPinnedItems == false) PopularReposHint()
+                        }
                         items(pins, key = { it.owner.login + "/" + it.name }) { PinnedCard(it) }
                     }
                     item(key = "profile-achievements") { AchievementsStrip(login, achievements.data.orEmpty()) }

@@ -75,6 +75,7 @@ sealed interface Screen {
     /** [commentId] 来自 `#issuecomment-N` / `#pullrequestreview-N` 链接：打开后滚动到这条评论或审查；为空时停在正文 */
     @Serializable data class IssueDetail(val owner: String, val name: String, val number: Int, val isPull: Boolean, val commentId: Long? = null) : Screen
     @Serializable data class PullFiles(val owner: String, val name: String, val number: Int) : Screen
+    @Serializable data class PullReviewers(val owner: String, val name: String, val number: Int) : Screen
     @Serializable data class PullCommits(val owner: String, val name: String, val number: Int) : Screen
     @Serializable data class PullChecks(val owner: String, val name: String, val number: Int?, val sha: String) : Screen
     @Serializable data class NewIssue(val owner: String, val name: String, val parentNodeId: String? = null, val parentNumber: Int? = null, val shareId: String? = null) : Screen
@@ -205,6 +206,7 @@ internal fun Screen.isRepoScope(): Boolean = when (this) {
     is Screen.Issues,
     is Screen.IssueDetail,
     is Screen.PullFiles,
+    is Screen.PullReviewers,
     is Screen.PullCommits,
     is Screen.PullChecks,
     is Screen.NewIssue,
@@ -450,6 +452,7 @@ internal fun repoHomeOf(screen: Screen): Screen.Repo? = when (screen) {
     is Screen.Issues -> Screen.Repo(screen.owner, screen.name)
     is Screen.IssueDetail -> Screen.Repo(screen.owner, screen.name)
     is Screen.PullFiles -> Screen.Repo(screen.owner, screen.name)
+    is Screen.PullReviewers -> Screen.Repo(screen.owner, screen.name)
     is Screen.PullCommits -> Screen.Repo(screen.owner, screen.name)
     is Screen.PullChecks -> Screen.Repo(screen.owner, screen.name)
     is Screen.NewIssue -> Screen.Repo(screen.owner, screen.name)

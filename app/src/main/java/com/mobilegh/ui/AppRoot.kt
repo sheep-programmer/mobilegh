@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -242,14 +244,14 @@ internal fun MainNavigation(nav: Navigator) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     // Token 被 GitHub 判定失效（账号登录的授权过期等）：引导重新登录
-    if (Session.authExpired && nav.stack.lastOrNull()?.screen !in listOf(Screen.Login, Screen.Reauthorize)) {
+    if (Session.showExpiryPrompt && nav.stack.lastOrNull()?.screen !in listOf(Screen.Login, Screen.Reauthorize)) {
         GhDialog(
             tr("GitHub 授权已失效"),
-            onDismiss = { Session.authExpired = false },
+            onDismiss = { Session.dismissExpiryPrompt() },
             dismissOnClickOutside = false,
             confirm = tr("重新登录"),
             onConfirm = {
-                Session.authExpired = false
+                Session.dismissExpiryPrompt()
                 nav.push(Screen.Reauthorize)
             },
         ) { Text(tr("授权可能已过期或被撤销。请重新登录 GitHub。"), fontSize = 14.sp) }
@@ -301,10 +303,14 @@ internal fun MainNavigation(nav: Navigator) {
                 label = "nav",
             ) { entry ->
                 // 底部 Tab 栏和网络提示属于各自这一层页面，随页面一起滑入滑出。
-                // 不在转场内容 lambda 内读取逐帧动画状态，确保滑出全程零重组、稳定满帧。
+                // 不在转场内容 lambda 内读取逐帧动画状态，避免滑出过程重复重组。
                 if (entry == null) {
                     Column(Modifier.fillMaxSize().background(Gh.c.canvas)) {
-                        Box(Modifier.weight(1f).fillMaxWidth()) { RootTabs(nav, holder) }
+                        // The bottom tab bar already reserves the system navigation area.
+                        val tabs = Modifier.weight(1f).fillMaxWidth()
+                        Box(if (useRail) tabs else tabs.consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))) {
+                            RootTabs(nav, holder)
+                        }
                         ConnectivityBanner()
                         if (!useRail) RootNavigationBar(nav)
                     }
@@ -514,6 +520,7 @@ private fun ScreenHost(s: Screen) {
         is Screen.Issues -> IssuesScreen(s.owner, s.name, s.pulls, s.preset)
         is Screen.IssueDetail -> IssueDetailScreen(s.owner, s.name, s.number, s.isPull, s.commentId)
         is Screen.PullFiles -> PullFilesScreen(s.owner, s.name, s.number)
+        is Screen.PullReviewers -> PullReviewersScreen(s.owner, s.name, s.number)
         is Screen.PullCommits -> CommitsScreen(s.owner, s.name, null, null, pullNumber = s.number)
         is Screen.PullChecks -> PullChecksScreen(s.owner, s.name, s.number, s.sha)
         is Screen.NewIssue -> NewIssueScreen(s.owner, s.name, s.parentNodeId, s.parentNumber, s.shareId)

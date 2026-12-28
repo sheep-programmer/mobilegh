@@ -58,6 +58,12 @@ import com.mobilegh.data.Api
 import com.mobilegh.data.BrowseCache
 import com.mobilegh.data.BrowseCodec
 import com.mobilegh.data.GistDraftFile
+import com.mobilegh.data.GistSource
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.mobilegh.data.GitHub
 import com.mobilegh.data.Session
 import com.mobilegh.data.gistCreatePayload
@@ -545,7 +551,7 @@ fun GistEditorScreen(id: String?) {
                 SectionTitle(trf("文件（{0}）", state.files.size))
                 state.files.forEachIndexed { i, f ->
                     GistFileEditor(
-                        f, enabled = !busy, removable = state.files.size > 1,
+                        f, loaded.firstOrNull(), enabled = !busy, removable = state.files.size > 1,
                         onChange = { state.files[i] = it },
                         onRemove = { state.remove(i) },
                     )
@@ -592,6 +598,7 @@ fun GistEditorScreen(id: String?) {
 @Composable
 private fun GistFileEditor(
     file: GistDraftFile,
+    gist: Gist?,
     enabled: Boolean,
     removable: Boolean,
     onChange: (GistDraftFile) -> Unit,
@@ -614,11 +621,16 @@ private fun GistFileEditor(
                 OcButton(R.drawable.oc_trash, onRemove, g.danger, enabled = enabled && removable)
             }
             HDivider()
-            if (file.truncated) {
-                Text(
-                    tr("文件太大，只加载了部分内容。在这里可以改名或删除文件。如需编辑内容，请前往 GitHub 网页。"),
-                    Modifier.padding(12.dp), fontSize = 13.sp, color = g.fgMuted,
-                )
+            val source = gist?.files?.get(file.original)
+            if (file.truncated || source?.truncated == true) {
+                key(file.original) {
+                    if (gist != null && source != null && source.size in 1L..GistSource.LIMIT.toLong()) {
+                        LargeGistFile(file, enabled, { GistSource.read(gist, source) }, onChange)
+                    } else {
+                        Text(tr("仅支持加载 10 MB 以内的文本。仍可改名或删除文件。"),
+                            Modifier.padding(12.dp), fontSize = 13.sp, color = g.fgMuted)
+                    }
+                }
             } else {
                 OutlinedTextField(
                     file.content, { if (enabled) onChange(file.copy(content = it)) },
@@ -636,6 +648,68 @@ private fun GistFileEditor(
             }
             if (file.original != null && file.filename.trim() != file.original) {
                 Text(trf("原文件名：{0}", file.original), Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp), fontSize = 12.sp, color = g.fgMuted)
+            }
+        }
+    }
+}
+
+/** Edit one bounded slice at a time. Only a complete, explicitly applied draft reaches PATCH. */
+@Composable
+internal fun LargeGistFile(file: GistDraftFile, enabled: Boolean, load: suspend () -> String, onChange: (GistDraftFile) -> Unit) {
+    val g = Gh.c
+    val scope = rememberCoroutineScope()
+    var reading by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf(false) }
+    var original by remember { mutableStateOf<String?>(null) }
+    val parts = remember { mutableStateListOf<String>() }
+    var index by remember { mutableIntStateOf(0) }
+
+    Column(Modifier.padding(12.dp)) {
+        if (failure) Text(tr("无法载入完整文本。可以重试，或只改名和删除文件。"), color = g.danger, fontSize = 13.sp)
+        GhButton(if (reading) tr("加载中…") else if (file.truncated) tr("加载完整文件并编辑") else tr("分段编辑"),
+            enabled = enabled && !reading) {
+            reading = true
+            failure = false
+            scope.launch {
+                try {
+                    val text = if (file.truncated) load() else file.content
+                    val slices = withContext(Dispatchers.Default) { GistSource.parts(text) }
+                    check(slices.isNotEmpty())
+                    original = if (file.truncated) text else file.originalContent
+                    index = 0
+                    parts.addAll(slices)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    failure = true
+                } finally {
+                    reading = false
+                }
+            }
+        }
+    }
+    if (parts.isEmpty()) return
+    fun close() {
+        parts.clear()
+        original = null
+    }
+    GhDialog(file.filename, ::close, confirm = tr("应用修改"), confirmEnabled = enabled,
+        dismissOnClickOutside = false, onConfirm = {
+            val draft = parts.joinToString("")
+            onChange(file.copy(truncated = false, originalContent = original, content = draft))
+            close()
+        }) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                GhButton(tr("上一段"), enabled = index > 0) { index-- }
+                Text("${index + 1} / ${parts.size}", Modifier.weight(1f), fontSize = 13.sp,
+                    color = g.fgMuted, textAlign = TextAlign.Center)
+                GhButton(tr("下一段"), enabled = index < parts.lastIndex) { index++ }
+            }
+            key(index) {
+                OutlinedTextField(parts[index], { parts[index] = it }, Modifier.fillMaxWidth().padding(top = 8.dp),
+                    textStyle = CodeStyle.copy(color = g.fg), minLines = 4, maxLines = 12,
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false))
             }
         }
     }

@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,9 +37,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SwipeToDismissBox
@@ -1256,7 +1253,7 @@ fun NotificationsScreen() {
         if (selection) trf("已选择 {0} 条", selected.size) else tr("通知"),
         back = nav.stack.isNotEmpty() || selection,
         onBack = if (selection) { { clearSelection() } } else null,
-        contentWindowInsets = WindowInsets(0),
+        snackbar = snackbar,
         subtitle = when {
             selection -> null
             busy -> if (state.busyTotal <= 0) trf("正在{0}…", state.busyLabel) else trf("正在{0}：{1}/{2}", state.busyLabel, state.busyDone, state.busyTotal)
@@ -1615,16 +1612,6 @@ fun NotificationsScreen() {
                         onRestore = { restoreThread(n.id) },
                     )
                 }
-                }
-                SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp)) { data ->
-                    Snackbar(
-                        data,
-                        shape = RoundedCornerShape(8.dp),
-                        containerColor = g.canvasSubtle,
-                        contentColor = g.fg,
-                        actionColor = g.accent,
-                        dismissActionContentColor = g.fgMuted,
-                    )
                 }
             }
             }

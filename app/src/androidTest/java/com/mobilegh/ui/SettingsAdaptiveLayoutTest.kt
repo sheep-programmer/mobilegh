@@ -33,6 +33,10 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.R
 import com.mobilegh.data.AppLog
+import com.mobilegh.data.Session
+import com.mobilegh.data.User
+import com.mobilegh.data.Net
+import androidx.compose.ui.test.onNodeWithContentDescription
 import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Navigator
@@ -94,6 +98,39 @@ class SettingsAdaptiveLayoutTest {
         compose.onNodeWithText("网络与加速").performClick()
         compose.onNodeWithText("文件与图片").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("下载与克隆").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun oneAccountMenuAndSingleLogoutConfirmation() {
+        org.junit.Assume.assumeTrue(Session.accounts.isEmpty())
+        val proxy = Net.apiProxy
+        val login = "settings-session-fixture"
+        val nav = Navigator()
+        LoopbackApi { _, _, _ -> 200 to """{"login":"$login"}""" }.use { server ->
+            try {
+                compose.runOnUiThread {
+                    Net.apiProxy = server.base
+                    Session.signIn("fixture", User(login = login))
+                }
+                compose.setContent {
+                    CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.root) {
+                        MobileGhTheme { SettingsScreen() }
+                    }
+                }
+                compose.onNodeWithContentDescription("更多").performClick()
+                compose.onNodeWithText("登录网页版").assertDoesNotExist()
+                compose.onNodeWithText("退出此账号").performClick()
+                compose.onNodeWithText("退出").performClick()
+                compose.waitForIdle()
+                assertTrue(Session.accounts.isEmpty() && Session.token == null)
+                compose.onNodeWithText("退出登录").assertDoesNotExist()
+            } finally {
+                compose.runOnUiThread {
+                    if (Session.login == login) Session.signOut()
+                    Net.apiProxy = proxy
+                    nav.dispose()
+                }
+            }
+        }
     }
 
     @Test fun developerSettingsTogglePersistsAndOpensDiagnostics() {

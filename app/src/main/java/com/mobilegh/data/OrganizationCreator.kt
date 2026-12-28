@@ -1,6 +1,5 @@
 package com.mobilegh.data
 
-import android.webkit.CookieManager
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import kotlinx.coroutines.Dispatchers
@@ -8,6 +7,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
@@ -16,6 +16,9 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.Jsoup
 import java.io.IOException
+
+private suspend fun currentCookie(header: suspend () -> String?): String =
+    header()?.takeIf { WebCookieVault.belongsTo(it, Session.login) } ?: throw WebSessionMissing()
 
 /**
  * 通过 GitHub 网页端组织创建端点创建免费组织。
@@ -39,7 +42,7 @@ object OrganizationCreator {
         billingEmail: String,
         corporate: Boolean,
         companyName: String = "",
-        cookieHeader: () -> String? = { runCatching { CookieManager.getInstance().getCookie("https://github.com") }.getOrNull() },
+        cookieHeader: suspend () -> String? = GitHubSession::header,
         client: OkHttpClient? = null,
     ): CreateOrgResult = withContext(Dispatchers.IO) {
         val trimmedLogin = login.trim()
@@ -47,22 +50,16 @@ object OrganizationCreator {
         require(isValidOrgLogin(trimmedLogin)) { tr("组织名限 1–39 个英文字母、数字或连字符。连字符不能连用，也不能放在开头或结尾") }
         require(trimmedEmail.contains('@') && trimmedEmail.contains('.')) { tr("请输入有效的联系邮箱") }
 
-        val cookie = cookieHeader()
-        if (!WebAttachmentUploader.hasSession(cookie)) {
-            throw WebSessionMissing()
-        }
-        val http = requireNotNull(client ?: Api.http).routed()
+        val http = client ?: GitHubSession.client()
 
         val getReq = Request.Builder()
             .url(NEW_FREE_ORG_URL)
-            .header("Cookie", cookie.orEmpty())
+            .header("Cookie", currentCookie(cookieHeader))
             .header("Accept", "text/html,application/xhtml+xml")
             .build()
-        val (getUrl, getCode, html) = http.newCall(getReq).await().use { resp ->
-            Triple(resp.request.url.toString(), resp.code, resp.body.string())
-        }
-        if (getCode == 401 || getCode == 403 || getUrl.contains("/login")) {
-            throw WebSessionMissing()
+        val (getCode, html) = http.newCall(getReq).await().use { resp ->
+            GitHubSession.checkAccess(resp)
+            resp.code to resp.body.string()
         }
         if (getCode !in 200..299) {
             throw IOException(trf("无法加载 GitHub 的组织创建页面（HTTP {0}）", getCode))
@@ -83,6 +80,9 @@ object OrganizationCreator {
         }
 
         val actionUrl = form?.absUrl("action")?.takeIf { it.isNotBlank() } ?: "https://github.com/organizations"
+        if (!GitHubSession.sameOrigin(actionUrl.toHttpUrlOrNull())) {
+            return@withContext CreateOrgResult.Failed(tr("无法提交创建组织的表单，请重新打开页面再试"))
+        }
         val body = FormBody.Builder()
             .add("authenticity_token", token)
             .add("organization[profile_name]", trimmedLogin)
@@ -100,21 +100,21 @@ object OrganizationCreator {
         val postReq = Request.Builder()
             .url(actionUrl)
             .post(body)
-            .header("Cookie", cookie.orEmpty())
+            .header("Cookie", currentCookie(cookieHeader))
             .header("Origin", "https://github.com")
             .header("Referer", NEW_FREE_ORG_URL)
             .header("Accept", "text/html,application/xhtml+xml")
             .build()
 
         val (postUrl, postCode, postHtml) = http.newCall(postReq).await().use { resp ->
-            Triple(resp.request.url.toString(), resp.code, resp.body.string())
+            GitHubSession.checkAccess(resp)
+            val url = if (resp.code in listOf(302, 303)) resp.header("Location")?.let { resp.request.url.resolve(it) }
+                else resp.request.url
+            Triple(url?.takeIf(GitHubSession::sameOrigin), resp.code, resp.body.string())
         }
-        if (postCode == 401 || postCode == 403 || postUrl.contains("/login")) {
-            throw WebSessionMissing()
-        }
-        if (postUrl.contains("/orgs/", ignoreCase = true) ||
-            postUrl.trimEnd('/').endsWith("/$trimmedLogin", ignoreCase = true)
-        ) {
+        val path = postUrl?.pathSegments.orEmpty()
+        if ((postCode in 200..299 || postCode in listOf(302, 303)) && ((path.firstOrNull() == "orgs" && path.getOrNull(1).equals(trimmedLogin, true)) ||
+                path.firstOrNull().equals(trimmedLogin, true))) {
             return@withContext CreateOrgResult.Created(trimmedLogin)
         }
         val postDoc = Jsoup.parse(postHtml, "https://github.com")
@@ -134,7 +134,7 @@ object OrganizationCreator {
 }
 
 /**
- * 组织头像上传：复用 GitHub 网页会话（CookieManager）向 `/upload/policies/avatars` 上传图片并保存为组织头像。
+ * 组织头像上传：复用当前账号的 GitHub 会话向 `/upload/policies/avatars` 上传图片并保存为组织头像。
  */
 object OrgAvatarUploader {
     fun settingsProfileUrl(orgLogin: String): String =
@@ -148,25 +148,23 @@ object OrgAvatarUploader {
         bytes: ByteArray,
         widthPx: Int,
         heightPx: Int,
-        cookieHeader: () -> String? = { runCatching { CookieManager.getInstance().getCookie("https://github.com") }.getOrNull() },
+        cookieHeader: suspend () -> String? = GitHubSession::header,
         client: OkHttpClient? = null,
     ) = withContext(Dispatchers.IO) {
         require(orgId > 0) { tr("无法确定组织编号，请刷新后重试") }
         require(bytes.isNotEmpty()) { tr("所选图片为空") }
-        val cookie = cookieHeader()
-        if (!WebAttachmentUploader.hasSession(cookie)) throw WebSessionMissing()
-        val http = requireNotNull(client ?: Api.http).routed()
+        val http = client ?: GitHubSession.client()
         val profileUrl = settingsProfileUrl(orgLogin)
 
         val pageReq = Request.Builder()
             .url(profileUrl)
-            .header("Cookie", cookie.orEmpty())
+            .header("Cookie", currentCookie(cookieHeader))
             .header("Accept", "text/html,application/xhtml+xml")
             .build()
-        val (pageUrl, pageCode, pageHtml) = http.newCall(pageReq).await().use { resp ->
-            Triple(resp.request.url.toString(), resp.code, resp.body.string())
+        val (pageCode, pageHtml) = http.newCall(pageReq).await().use { resp ->
+            GitHubSession.checkAccess(resp)
+            resp.code to resp.body.string()
         }
-        if (pageCode == 401 || pageCode == 403 || pageUrl.contains("/login")) throw WebSessionMissing()
         if (pageCode !in 200..299) throw IOException(trf("读取组织设置页失败（HTTP {0}）", pageCode))
 
         val doc = Jsoup.parse(pageHtml, "https://github.com")
@@ -185,7 +183,7 @@ object OrgAvatarUploader {
                     .addFormDataPart("owner_id", orgId.toString())
                     .build(),
             )
-            .header("Cookie", cookie.orEmpty())
+            .header("Cookie", currentCookie(cookieHeader))
             .header("Accept", "application/json")
             .header("GitHub-Verified-Fetch", "true")
             .header("X-Requested-With", "XMLHttpRequest")
@@ -193,8 +191,10 @@ object OrgAvatarUploader {
             .header("Origin", "https://github.com")
             .header("Referer", profileUrl)
             .build()
-        val (policyCode, policyBody) = http.newCall(policyReq).await().use { resp -> resp.code to resp.body.string() }
-        if (policyCode == 401 || policyCode == 403) throw WebSessionMissing()
+        val (policyCode, policyBody) = http.newCall(policyReq).await().use { resp ->
+            GitHubSession.checkAccess(resp)
+            resp.code to resp.body.string()
+        }
         if (policyCode !in 200..299) throw IOException(trf("无法开始上传头像（HTTP {0}）", policyCode))
 
         val policyJson = Api.plain.parseToJsonElement(policyBody).jsonObject
@@ -206,6 +206,9 @@ object OrgAvatarUploader {
         val assetToken = (policyJson["asset_upload_authenticity_token"] as? JsonPrimitive)?.content
             ?: throw IllegalStateException(tr("未能获取上传所需的授权，请重试"))
 
+        require(s3Url.toHttpUrlOrNull()?.isHttps == true && GitHubSession.sameOrigin(assetUrl.toHttpUrlOrNull())) {
+            tr("上传地址无效，已停止上传")
+        }
         val s3Body = MultipartBody.Builder().setType(MultipartBody.FORM).apply {
             form.forEach { (k, v) -> addFormDataPart(k, v) }
             addFormDataPart("file", fileName, bytes.toRequestBody(mime.toMediaTypeOrNull()))
@@ -217,7 +220,7 @@ object OrgAvatarUploader {
         val confirmReq = Request.Builder()
             .url(assetUrl)
             .put(MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("authenticity_token", assetToken).build())
-            .header("Cookie", cookie.orEmpty())
+            .header("Cookie", currentCookie(cookieHeader))
             .header("Accept", "application/json")
             .header("GitHub-Verified-Fetch", "true")
             .header("X-Requested-With", "XMLHttpRequest")
@@ -250,13 +253,15 @@ object OrgAvatarUploader {
                     .add("cropped_height", side.toString())
                     .build(),
             )
-            .header("Cookie", cookie.orEmpty())
+            .header("Cookie", currentCookie(cookieHeader))
             .header("Origin", "https://github.com")
             .header("Referer", profileUrl)
             .build()
         http.newCall(saveReq).await().use { resp ->
-            if (resp.code == 401 || resp.code == 403) throw WebSessionMissing()
-            if (resp.code !in 200..399) throw IOException(trf("保存组织头像失败（HTTP {0}）", resp.code))
+            GitHubSession.checkAccess(resp)
+            val redirect = resp.header("Location")?.let { resp.request.url.resolve(it) }
+            if (!resp.isSuccessful && !(resp.code in listOf(302, 303) && GitHubSession.sameOrigin(redirect) &&
+                    redirect?.encodedPath == profileUrl.toHttpUrlOrNull()?.encodedPath)) throw IOException(trf("保存组织头像失败（HTTP {0}）", resp.code))
         }
     }
 }

@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -56,6 +57,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TooltipAnchorPosition
@@ -246,7 +250,7 @@ fun Page(
     /** 副标题（如 owner/repo）可点：仓库内页面用它回到仓库主页，和网页版的面包屑一致 */
     onSubtitleClick: (() -> Unit)? = null,
     /** 页面内的撤销提示（见 offerUndo）；传入后显示在底部，不占用内容区 */
-    snackbar: androidx.compose.material3.SnackbarHostState? = null,
+    snackbar: SnackbarHostState? = null,
     translationInMenu: Boolean = false,
     showTranslateButton: Boolean = true,
     content: @Composable (PaddingValues) -> Unit,
@@ -309,7 +313,17 @@ fun Page(
             },
             bottomBar = bottomBar,
             snackbarHost = {
-                if (snackbar != null) androidx.compose.material3.SnackbarHost(snackbar, Modifier.padding(12.dp))
+                if (snackbar != null) SnackbarHost(snackbar, Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) { data ->
+                    val colors = Gh.c
+                    Snackbar(
+                        data,
+                        shape = RoundedCornerShape(8.dp),
+                        containerColor = colors.canvasSubtle,
+                        contentColor = colors.fg,
+                        actionColor = colors.accent,
+                        dismissActionContentColor = colors.fgMuted,
+                    )
+                }
             },
             floatingActionButton = {
                 Column(horizontalAlignment = Alignment.End) {
@@ -317,7 +331,9 @@ fun Page(
                     ScrollToTopButton(scrollTop)
                 }
             },
-            contentWindowInsets = contentWindowInsets ?: androidx.compose.material3.ScaffoldDefaults.contentWindowInsets,
+            // Scaffold places both the snackbar and the floating actions above these insets.
+            contentWindowInsets = contentWindowInsets ?: if (snackbar != null) WindowInsets.safeDrawing
+                else androidx.compose.material3.ScaffoldDefaults.contentWindowInsets,
             content = content,
         )
     }

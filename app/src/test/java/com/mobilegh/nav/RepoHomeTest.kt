@@ -12,6 +12,7 @@ class RepoHomeTest {
     @Test fun repoScopedPagesBelongToTheirRepositoryHome() {
         assertEquals(Screen.Repo("octo", "hello"), repoHomeOf(Screen.Releases("octo", "hello")))
         assertEquals(Screen.Repo("octo", "hello"), repoHomeOf(Screen.IssueDetail("octo", "hello", 7, false)))
+        assertEquals(Screen.Repo("octo", "hello"), repoHomeOf(Screen.PullReviewers("octo", "hello", 1707)))
         assertEquals(Screen.Repo("octo", "hello"), repoHomeOf(Screen.CommitDetail("octo", "hello", "abc")))
         assertEquals(Screen.Repo("octo", "hello"), repoHomeOf(Screen.RunDetail("octo", "hello", 1L)))
         assertEquals(

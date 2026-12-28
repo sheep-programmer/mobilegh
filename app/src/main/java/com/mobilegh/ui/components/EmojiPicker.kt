@@ -111,7 +111,6 @@ internal fun EmojiPicker(
             }
             CompactSearchField(
                 value = query, onValueChange = { query = it }, label = tr("搜索表情"),
-                hint = tr("搜索 otter 或 🦦"),
                 onSearch = { items.singleOrNull()?.let(onSelect) },
                 trailing = {
                     if (query.isNotEmpty()) FieldAction(R.drawable.oc_x, tr("清除搜索")) { query = "" }

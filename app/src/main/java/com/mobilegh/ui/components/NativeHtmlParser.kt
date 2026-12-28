@@ -8,6 +8,7 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
+import org.jsoup.select.Selector
 import java.net.URI
 
 /** 原生渲染的块级内容。 */
@@ -78,7 +79,6 @@ internal object HtmlParser {
         "input", "ins", "kbd", "label", "mark", "picture", "q", "s", "samp", "small", "span", "strike", "strong", "sub", "sup",
         "themed-picture", "time", "tt", "u", "var",
     )
-    private val WS = Regex("\\s+")
     private val LANG = Regex("language-([\\w+#.-]+)")
     private val SOURCE_LANG = Regex("(?:^|\\s)highlight-(?:source|text)-([\\w+#.-]+)")
 
@@ -184,8 +184,27 @@ internal object HtmlParser {
             val path = (ImageContent.decodeCamoCanonicalUrl(it) ?: it).lowercase()
             "shields.io/" in path || "badge" in path
         }
-        // 给项目 Logo 留一个位置，避免一长排状态图把正文大图也带进队列。
-        return (badges.take(4) + others.take(2)).take(6)
+        // 首图与徽章同时启动，避免慢徽章占满首屏所有名额。
+        return (badges.take(1) + others.take(1) + badges.drop(1).take(3) + others.drop(1).take(1))
+    }
+
+    /** 只预取开头第一排按百分比拼接的仓库小图，不进入折叠区或表格。 */
+    internal fun firstGallery(blocks: List<HtmlBlock>, dark: Boolean): List<String> {
+        fun find(block: HtmlBlock): HtmlBlock.ImageRow? = when (block) {
+            is HtmlBlock.Aligned -> block.blocks.take(8).firstNotNullOfOrNull(::find)
+            is HtmlBlock.ImageRow -> block.takeIf {
+                it.images.size in 2..4 && it.images.all { image ->
+                    image.widthPercent?.let { width -> width <= 50f } == true
+                }
+            }
+            else -> null
+        }
+        val row = blocks.take(16).firstNotNullOfOrNull(::find) ?: return emptyList()
+        return extractImageUrls(listOf(row), dark = dark).filter { url ->
+            val raw = ImageContent.normalize(url)
+            ImageContent.parseUrl(raw)?.first == "raw.githubusercontent.com" &&
+                ImageContent.mimeOf(raw) in setOf("image/webp", "image/png", "image/jpeg")
+        }
     }
 
     /** 预先解析：文档/评论加载完成后在后台逐条解析好，并静默预下载前排图片，滑到时秒开 */
@@ -206,6 +225,8 @@ internal object HtmlParser {
 
     /** 相对地址按页面地址解析；页内锚点原样保留，交给渲染层跳转。 */
     private class Ctx(val baseUrl: String) {
+        // 同一文档的块和行内元素共用选择器，不跨并发解析共享匹配状态。
+        val webOnly by lazy(LazyThreadSafetyMode.NONE) { Selector.evaluatorOf(WEB_ONLY) }
         var taskIndex: Int = 0
         fun url(raw: String): String = safeResolve(baseUrl, raw)
         fun imageUrl(raw: String): String = resolveImageUrl(baseUrl, raw)
@@ -288,8 +309,8 @@ internal object HtmlParser {
                     }
                     when {
                         tag in SKIP || tag in skip || skipByClass -> Unit
-                        tag in INLINE && child.selectFirst(WEB_ONLY) == null -> inlineElement(child, InlineStyle(), ctx, run)
-                        webWhole(child) -> {
+                        tag in INLINE && child.selectFirst(ctx.webOnly) == null -> inlineElement(child, InlineStyle(), ctx, run)
+                        webWhole(child, ctx) -> {
                             flush()
                             out += HtmlBlock.Web(child.outerHtml(), ctx.baseUrl)
                         }
@@ -309,9 +330,9 @@ internal object HtmlParser {
      * 是否把 [el] 整块交给 WebView：它本身就是图表 / 公式，或者里面有图表 / 公式而又不能拆开
      * （段落、表格、标题，或者只含行内内容的容器）。含有其他块级内容的容器继续往下拆，只把图表那一块交出去。
      */
-    private fun webWhole(el: Element): Boolean {
-        if (el.`is`(WEB_ONLY)) return true
-        if (el.selectFirst(WEB_ONLY) == null) return false
+    private fun webWhole(el: Element, ctx: Ctx): Boolean {
+        if (el.`is`(ctx.webOnly)) return true
+        if (el.selectFirst(ctx.webOnly) == null) return false
         val tag = el.normalName()
         if (tag in WEB_WHOLE || tag in INLINE) return true
         return el.children().none { c -> c.normalName() !in INLINE && c.normalName() !in SKIP }
@@ -642,8 +663,11 @@ internal object HtmlParser {
 
     private fun anchorName(id: String) = id.removePrefix("user-content-")
 
-    private fun collapse(s: String) = s.replace(WS, " ")
+    private fun collapse(s: String) = s.replace(whitespaceRun, " ")
 }
+
+private val whitespaceRun = Regex("""\s+""")
+private val hyphenRun = Regex("-+")
 
 /** 把标题文字转换为 GitHub 锚点 slug（全小写、去除非字母数字标点、空格转连字符） */
 internal fun headingSlug(text: String): String {
@@ -655,7 +679,7 @@ internal fun headingSlug(text: String): String {
             clean.append(c)
         }
     }
-    return clean.toString().trim().replace(Regex("""\s+"""), "-").replace(Regex("""-+"""), "-")
+    return clean.toString().trim().replace(whitespaceRun, "-").replace(hyphenRun, "-")
 }
 
 /** 去掉首尾空白（含换行产生的空格和多余的换行符），空文字段一并去掉。 */

@@ -107,7 +107,7 @@ object DeviceAuth {
 
     /** GitHub documents the client-secret exception for tokens issued by the device flow. */
     suspend fun refresh(clientId: String, refreshToken: String): DevicePoll = decodePoll(post(
-        accessTokenUrl(), "client_id" to clientId, "refresh_token" to refreshToken,
+        accessTokenUrl(Net.DEFAULT_LOGIN_BASE), "client_id" to clientId, "refresh_token" to refreshToken,
         "grant_type" to "refresh_token",
     ))
 

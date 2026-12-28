@@ -84,7 +84,6 @@ class App : Application() {
                 com.mobilegh.service.NotificationPollingWorker.sync(this)
                 Update.removeInstalledPackage(this)
                 com.mobilegh.data.Web.warmUp()
-                com.mobilegh.data.WebAttachmentUploader.renewSessionAsync()
                 com.mobilegh.data.HomePrefs.warmFavoritesAsync()
                 com.mobilegh.data.TranslationEngine.warmUpAsync()
             }

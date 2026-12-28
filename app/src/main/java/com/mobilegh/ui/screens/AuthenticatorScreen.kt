@@ -106,7 +106,7 @@ fun AuthenticatorScreen(onBack: (() -> Unit)? = null) {
             }
             item {
                 Box(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 24.dp), contentAlignment = Alignment.Center) {
-                    GhButton(tr("打开 GitHub 两步验证设置")) { ctx.openBrowser("https://github.com/settings/security") }
+                    GhButton(tr("打开 GitHub 两步验证设置")) { GitHubWebLogin.request(tr("两步验证"), "https://github.com/settings/security") }
                 }
             }
         }

@@ -43,7 +43,8 @@ import androidx.compose.ui.window.DialogProperties
 import com.mobilegh.R
 import com.mobilegh.data.MobileApprovalOAuth
 import com.mobilegh.data.Session
-import com.mobilegh.data.WebAttachmentUploader
+import com.mobilegh.data.GitHubSession
+import com.mobilegh.i18n.trf
 import com.mobilegh.i18n.tr
 import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.delay
@@ -58,26 +59,21 @@ object GitHubWebLogin {
         private set
     var title by mutableStateOf<String?>(null)
         private set
-    var sessionRevision by mutableIntStateOf(0)
+    internal var generation = -1
         private set
     internal var requestId by mutableIntStateOf(0)
         private set
     private var onDone: (() -> Unit)? = null
     private var onDismiss: (() -> Unit)? = null
 
-    /** 当前 WebView 里是否已有对应当前激活账号的 GitHub 登录会话 */
-    fun hasSession(): Boolean = runCatching {
-        WebAttachmentUploader.hasSession(
-            CookieManager.getInstance().getCookie("https://github.com"),
-            Session.login,
-        )
-    }.getOrDefault(false)
-
-    /** 刷新持久化 Cookie 并保存到当前账号的隔离库，通知订阅界面重检网页登录态 */
-    fun notifySessionChanged() {
-        runCatching { CookieManager.getInstance().flush() }
-        Session.snapshotWebCookies()
-        sessionRevision++
+    /** Only resume the pending operation for the same account that requested it. */
+    fun verify(onDismiss: (() -> Unit)? = null, done: () -> Unit = {}) {
+        val login = Session.login
+        if (login == null || url != null) {
+            onDismiss?.invoke()
+            return
+        }
+        request(trf("验证 GitHub 账号 @{0}", login), onDismiss = onDismiss, done = done)
     }
 
     /** 需要登录时调用：打开登录页，登录成功后执行 [done]（只执行一次） */
@@ -87,6 +83,8 @@ object GitHubWebLogin {
         onDismiss: (() -> Unit)? = null,
         done: () -> Unit = {},
     ) {
+        GitHubSession.browserOpened()
+        generation = Session.generation
         requestId++
         this.onDone = done
         this.onDismiss = onDismiss
@@ -101,8 +99,10 @@ object GitHubWebLogin {
         title = null
         onDone = null
         onDismiss = null
-        notifySessionChanged()
-        dismiss?.invoke()
+        if (generation == Session.generation) {
+            GitHubSession.browserClosed()
+            dismiss?.invoke()
+        } else GitHubSession.browserFinished()
     }
 
     /**
@@ -111,16 +111,16 @@ object GitHubWebLogin {
      * 会把这次兑换连同 pending 记录一起取消，表现为 2FA 通过、点继续后又回到登录页。
      */
     fun finish() {
+        GitHubSession.browserFinished()
         url = null
         title = null
         onDone = null
         onDismiss = null
-        notifySessionChanged()
     }
 
     internal fun loggedIn() {
-        notifySessionChanged()
-        WebAttachmentUploader.renewSessionAsync(force = true)
+        if (url == null || generation != Session.generation || !GitHubSession.liveMatches(Session.login)) return
+        GitHubSession.browserClosed()
         val callback = onDone
         url = null
         title = null
@@ -158,10 +158,13 @@ private class LoginBrowser(private val requestId: Int, private val address: Stri
         private set
 
     private fun active(view: WebView) =
-        view === web && requestId == GitHubWebLogin.requestId && GitHubWebLogin.url != null
+        view === web && requestId == GitHubWebLogin.requestId && GitHubWebLogin.url != null &&
+            GitHubWebLogin.generation == Session.generation
 
     fun open(view: WebView) {
         web = view
+        view.settings.allowFileAccess = false
+        view.settings.allowContentAccess = false
         view.settings.javaScriptEnabled = true
         view.settings.domStorageEnabled = true
         CookieManager.getInstance().apply {
@@ -242,8 +245,7 @@ private class LoginBrowser(private val requestId: Int, private val address: Stri
         url != null && handleRedirect(view, url)
 
     private fun handleRedirect(view: WebView, url: String): Boolean {
-        if (!active(view) || !MobileApprovalOAuth.handles(url)) return false
-        WebAttachmentUploader.renewSessionAsync(force = true)
+        if (!active(view) || !MobileApprovalOAuth.state.value.waitingForBrowser || !MobileApprovalOAuth.handles(url)) return false
         MobileApprovalOAuth.complete(view.context, url)
         GitHubWebLogin.finish()
         return true
@@ -256,9 +258,12 @@ private class LoginBrowser(private val requestId: Int, private val address: Stri
         canGoBack = view.canGoBack()
         showLoading = false
         progress = 100
-        if (!GitHubWebLogin.hasSession()) return
-        val pureLogin = address.startsWith("https://github.com/login") && !address.contains("/device") && !address.contains("/oauth")
-        if (pureLogin) GitHubWebLogin.loggedIn() else GitHubWebLogin.notifySessionChanged()
+        if (address != "https://github.com/login") return
+        val location = runCatching { java.net.URI(url) }.getOrNull() ?: return
+        if (location.scheme == "https" && location.rawAuthority == "github.com" &&
+            !location.path.startsWith("/login") && !location.path.startsWith("/sessions")) {
+            GitHubWebLogin.loggedIn()
+        }
     }
 }
 
@@ -279,6 +284,11 @@ fun GitHubWebLoginHost() {
     }
     if (address == null) return
     val id = GitHubWebLogin.requestId
+    if (GitHubWebLogin.generation != Session.generation) {
+        LaunchedEffect(id) { if (id == GitHubWebLogin.requestId) GitHubWebLogin.finish() }
+        return
+    }
+    if (GitHubSession.changing) return
     key(id) {
         val browser = remember { LoginBrowser(id, address) }
         val g = Gh.c

@@ -44,6 +44,8 @@ import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.hasAnyAncestor
@@ -128,6 +130,7 @@ import com.mobilegh.ui.screens.FileViewScreen
 import com.mobilegh.ui.screens.IssueDetailScreen
 import com.mobilegh.ui.screens.HomeScreen
 import com.mobilegh.ui.screens.ProfileScreen
+import com.mobilegh.ui.screens.profilePinsChanged
 import com.mobilegh.ui.screens.RepoScreen
 import com.mobilegh.ui.screens.ReposTab
 import com.mobilegh.ui.screens.RepoPrefetch
@@ -274,6 +277,60 @@ class BrowseLoadingOrderTest {
         }
     }
 
+    @Test fun ownerCanStartWithNoPinsAndBothTabsRefreshAfterAnEdit() {
+        val pinned = java.util.concurrent.atomic.AtomicBoolean(false)
+        LoopbackApi { _, path, body ->
+            when {
+                path == "/user" -> 200 to """{"login":"$fixtureLogin"}"""
+                path == "/graphql" && "ProfilePinChoices" in body ->
+                    200 to """{"data":{"viewer":{"login":"$fixtureLogin","viewerCanChangePinnedItems":true,"pinnedItemsRemaining":6,
+                        "pinnedItems":{"nodes":[],"totalCount":0},"pinnableItems":{"nodes":[{"__typename":"Repository","databaseId":1,
+                        "nameWithOwner":"$fixtureLogin/candidate"}],"pageInfo":{"hasNextPage":false}}}}}"""
+                path == "/graphql" && "itemShowcase" in body -> {
+                    val repo = if (pinned.get()) """{"__typename":"Repository","name":"new-pin","owner":{"login":"$fixtureLogin"}}""" else ""
+                    200 to """{"data":{"repositoryOwner":{"itemShowcase":{"hasPinnedItems":${pinned.get()},"items":{"nodes":[$repo]}}}}}"""
+                }
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("browse-loopback-fixture", User(login = fixtureLogin))
+            }
+            mount {
+                CompositionLocalProvider(LocalEntry provides nav.tabEntries.getValue(nav.tab)) {
+                    if (nav.tab == Tab.Home) HomeScreen() else ProfileScreen(fixtureLogin)
+                }
+            }
+            fun editButton() = compose.onNodeWithContentDescription("编辑置顶仓库")
+            fun scrollToEditor() {
+                compose.waitUntil(8000) {
+                    compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).fetchSemanticsNodes().isNotEmpty()
+                }
+                compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).onFirst()
+                    .performScrollToNode(hasContentDescription("编辑置顶仓库"))
+                editButton().assertIsDisplayed().assertHasClickAction()
+            }
+            scrollToEditor()
+            editButton().performClick()
+            compose.waitUntil(8000) { compose.onNodeWithText("$fixtureLogin/candidate").isDisplayed() }
+            compose.onNodeWithText("登录 GitHub 网页版").assertDoesNotExist()
+            compose.onNodeWithText("$fixtureLogin/candidate").assertIsOff()
+            assertEquals(1, server.requestBodies.count { "ProfilePinChoices" in it })
+            compose.onNodeWithContentDescription("关闭").performClick()
+            compose.runOnIdle { nav.select(Tab.Me) }
+            scrollToEditor()
+            compose.runOnIdle {
+                pinned.set(true)
+                profilePinsChanged()
+            }
+            compose.waitUntil(8000) { compose.onNodeWithText("new-pin").isDisplayed() }
+            compose.runOnIdle { nav.select(Tab.Home) }
+            scrollToEditor()
+            compose.waitUntil(8000) { compose.onNodeWithText("new-pin").isDisplayed() }
+        }
+    }
+
     @Test fun homeRequestsStatusOnlyAfterOpeningProfile() {
         val expires = "2099-06-11T04:30:00Z"
         val status = """{"emoji":":hedgehog:","emojiHTML":"<div>🦔</div>","message":"Reading today","expiresAt":"$expires","organization":{"id":"org-1","login":"acme"}}"""
@@ -415,6 +472,8 @@ class BrowseLoadingOrderTest {
         LoopbackApi { _, path, body ->
             when {
                 path == "/users/octo" -> 200 to """{"login":"octo"}"""
+                path == "/graphql" && "itemShowcase" in body ->
+                    200 to """{"data":{"repositoryOwner":{"itemShowcase":{"hasPinnedItems":true,"items":{"nodes":[{"name":"octo-pin","owner":{"login":"octo"}}]}}}}}"""
                 path == "/graphql" && "query UserStatus" in body ->
                     200 to """{"data":{"user":{"status":{"emoji":":otter:","emojiHTML":"<div>🦦</div>"}}}}"""
                 else -> 404 to "{}"
@@ -424,6 +483,8 @@ class BrowseLoadingOrderTest {
             mount { ProfileScreen("octo") }
             compose.waitUntil(8000) { compose.onNodeWithText("🦦").isDisplayed() }
             compose.onNodeWithText(":otter:").assertDoesNotExist()
+            compose.waitUntil(8000) { compose.onNodeWithText("octo-pin").isDisplayed() }
+            compose.onNodeWithContentDescription("编辑置顶仓库").assertDoesNotExist()
             assertTrue("emojiHTML" in server.requestBodies.single { "query UserStatus" in it })
         }
     }

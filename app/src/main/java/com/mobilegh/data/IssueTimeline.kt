@@ -32,6 +32,7 @@ data class IssueTimelineEvent(
     val review: TimelineReview? = null,
     val dismissedReview: TimelineReview? = null,
     val ref: String? = null,
+    val stateReason: String? = null,
 )
 
 typealias TimelineEvent = IssueTimelineEvent
@@ -80,8 +81,16 @@ fun IssueTimelineEvent.crossReference(): TimelineCrossReference? {
 fun IssueTimelineEvent.isDuplicateConversationEvent(): Boolean =
     event.equals("commented", true) || event.equals("reviewed", true)
 
+/** The issue only describes the most recent close. Earlier closes may have different reasons. */
+internal fun IssueTimelineEvent.closeReason(issue: Issue): String? {
+    if (!event.equals("closed", true)) return null
+    return stateReason ?: issue.stateReason?.takeIf {
+        issue.state == "closed" && !createdAt.isNullOrBlank() && createdAt == issue.closedAt
+    }
+}
+
 /** A stable, UI-friendly summary for compact timeline rows. */
-fun IssueTimelineEvent.summary(): String = when (event.lowercase()) {
+fun IssueTimelineEvent.summary(reason: String? = stateReason, isPull: Boolean = false): String = when (event.lowercase()) {
     "committed" -> message?.lineSequence()?.firstOrNull().orEmpty().ifBlank { commitId.orEmpty() }
     "head_ref_force_pushed" -> trf("强制推送了提交 {0}", commitId.orEmpty().take(10)).trim()
     "cross-referenced" -> crossReference()?.let { trf("引用了 #{0} {1}", it.number, it.title) } ?: tr("引用了其他议题")
@@ -93,8 +102,14 @@ fun IssueTimelineEvent.summary(): String = when (event.lowercase()) {
     "unassigned" -> trf("取消指派 {0}", assignee?.login.orEmpty()).trim()
     "milestoned" -> trf("添加了里程碑 {0}", milestone?.title.orEmpty()).trim()
     "demilestoned" -> trf("移除了里程碑 {0}", milestone?.title.orEmpty()).trim()
-    "closed" -> tr("关闭了此议题")
-    "reopened" -> tr("重新开启了此议题")
+    "closed" -> when {
+        isPull -> tr("关闭了此 PR")
+        reason == "completed" -> tr("将此议题标记为已完成")
+        reason == "not_planned" -> tr("以「不计划处理」关闭了此议题")
+        reason == "duplicate" -> tr("将此议题标记为重复")
+        else -> tr("关闭了此议题")
+    }
+    "reopened" -> if (isPull) tr("重新开启了此 PR") else tr("重新开启了此议题")
     "merged" -> tr("合并了此 PR")
     "locked" -> tr("锁定了对话")
     "unlocked" -> tr("解锁了对话")

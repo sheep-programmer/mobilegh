@@ -2345,7 +2345,6 @@ GitHub 官方移动端授权受服务端限制，未开放 Projects v2 API。你
 全部表情	All emoji
 搜索表情	Search emoji
 移除表情	Remove emoji
-搜索 otter 或 🦦	Search otter or 🦦
 仅 {0} 的成员可见	Visible only to members of {0}
 读取状态失败	Failed to load status
 没有匹配的表情	No matching emoji
@@ -3456,6 +3455,13 @@ GitHub 置顶	GitHub pins
 添加了里程碑 {0}	Added milestone {0}
 移除了里程碑 {0}	Removed milestone {0}
 关闭了此议题	Closed this issue
+添加了标签	added
+移除了此标签	removed
+将此议题标记为已完成	closed this as completed
+以「不计划处理」关闭了此议题	closed this as not planned
+将此议题标记为重复	closed this as a duplicate
+关闭了此 PR	closed this pull request
+重新开启了此 PR	reopened this pull request
 重新开启了此议题	Reopened this issue
 合并了此 PR	Merged this PR
 锁定了对话	Locked the conversation
@@ -5123,7 +5129,7 @@ Git 分支	Git branch
 这 {0} 条通知会从收件箱移到「已完成」。当前授权不支持移回收件箱，批量操作后无法撤销。	These {0} notifications will move from your inbox to Done. Your current authorization doesn’t allow moving them back, so you can’t undo this batch.
 来自 {0} 的公开主页	From {0}’s public profile
 从 GitHub 账号移除 {0}？	Remove {0} from your GitHub account?
-只在本机生效。应用在后台时，至少每 15 分钟检查一次未读通知。	This setting applies only to this device. The app checks for unread notifications at least once every 15 minutes in the background.
+只在本机生效。后台约每 15 分钟检查一次未读通知，系统省电限制可能让检查延后。	This setting applies only to this device. Background checks run about every 15 minutes. Battery restrictions may delay them.
 两步验证与数字审批	Two-factor authentication and number matching
 这次请求没有附带设备或 IP 地址。请核对浏览器里的操作和数字，只批准自己发起的登录。	No device or IP address was provided. Check the action and number in your browser. Only approve your own sign-in.
 贡献类型	Contribution types
@@ -5194,3 +5200,48 @@ TopoJSON 无法渲染	Couldn’t render TopoJSON
 文字样式	Text style
 列表和引用	Lists and quotes
 插入	Insert
+实时连接已中断，保留上次输出。点刷新重连。	Live connection lost. Showing the last output. Tap refresh to reconnect.
+实时预览仅显示最近的输出，结束后载入完整日志	Showing recent output. The full log will load when the job finishes.
+正在接收 GitHub 网页实时输出	Receiving live output from GitHub
+步骤日志尚未发布。登录同一 GitHub 网页账号后，可在这里接收实时输出。	Step logs are not available yet. Sign in to GitHub on the web with the same account for live output here.
+正在连接 GitHub 实时日志…	Connecting to GitHub live logs…
+正在等待这一步的第一行输出…	Waiting for the first line of this step…
+暂时无法连接实时日志。将继续检查步骤输出，也可以点刷新重连。	Live connection unavailable. Checking for step output. Tap refresh to reconnect.
+编辑 PR 分支上的文件	Edit file on PR branch
+编辑置顶仓库	Edit pinned repositories
+刷新可置顶仓库	Refresh pinnable repositories
+刷新失败，正在显示缓存的仓库。	Refresh failed. Showing cached repositories.
+正在读取 GitHub 主页置顶…	Loading your GitHub profile pins…
+GitHub 公开主页 · 已选 {0}/{1}，仓库和 Gist 共用名额	Public GitHub profile · {0}/{1} selected, including repositories and Gists
+搜索仓库或 Gist	Search repositories or Gists
+没有匹配的项目	No matching items
+请用 @{0} 登录 GitHub。登录成功后会把当前选择保存到公开主页。	Sign in to GitHub as @{0} to save your selection to your public profile.
+登录并保存	Sign in and save
+正在核对置顶…	Checking pins…
+置顶已在其他地方修改，请重新加载后再编辑。	Your pins changed elsewhere. Reload them before editing.
+暂时无法确认置顶是否已保存，请重新加载核对。	Couldn't confirm whether your pins were saved. Reload to check.
+无法读取 GitHub 主页置顶，请重试。	Couldn’t load your GitHub profile pins. Try again.
+无法验证 GitHub 的置顶表单，请重新加载。	Couldn’t verify the GitHub pin form. Reload and try again.
+尚未置顶，以下是 GitHub 显示的热门仓库。	No pinned items yet. GitHub is showing popular repositories.
+请验证当前 GitHub 账号后继续	Verify your current GitHub account to continue
+验证 GitHub 账号 @{0}	Verify your GitHub account @{0}
+GitHub 拒绝了操作，请检查账号权限后重试。	GitHub denied this action. Check your account permissions and try again.
+验证账号	Verify account
+步骤日志尚未发布。验证当前账号后，可在这里接收实时输出。	The step log is not available yet. Verify your account to see live output here.
+验证当前账号后，请再次确认删除。	After verifying your account, confirm the deletion again.
+在应用内完成 GitHub 授权后，置顶和附件等功能会共用这次登录。使用 Token 登录时，部分操作可能需要再验证一次。	Sign in with GitHub in the app to use the same session for pins, attachments, and more. If you use a token, some actions may require an extra verification.
+验证当前账号后即可查看 Actions 和存储用量。	Verify your account to view Actions and storage usage.
+创建仓库后，在应用内打开 GitHub Apps 安装设置。	Open GitHub Apps installation settings in the app after you create the repository.
+应用会自动更新 GitHub 允许续期的授权。GitHub 要求再次验证时，需要你本人确认。\n	MobileGH renews eligible authorizations automatically. GitHub may ask you to verify your identity again.\n
+无法核对 Gist 原文件，请重新打开后再试。	Couldn’t verify the original Gist file. Reopen it and try again.
+文件不完整或不是文本，未载入编辑器。	The editor couldn’t load this file. It is incomplete or contains binary data.
+仅支持加载 10 MB 以内的文本。仍可改名或删除文件。	The editor supports text files up to 10 MB. You can still rename or delete this file.
+无法载入完整文本。可以重试，或只改名和删除文件。	Couldn’t load the entire file. Retry, rename the file, or delete it.
+加载完整文件并编辑	Load entire file to edit
+分段编辑	Edit in sections
+应用修改	Apply changes
+上一段	Previous
+下一段	Next
+查看全部审查者	View all reviewers
+已加载的审查者中没有匹配结果	No matches among the reviewers loaded so far
+暂无审查者	No reviewers yet

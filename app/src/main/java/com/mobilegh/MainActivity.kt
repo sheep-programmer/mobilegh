@@ -144,9 +144,7 @@ class MainActivity : FragmentActivity() {
         super.onResume()
         updateSecureFlags()
         com.mobilegh.data.HomePrefs.warmFavoritesAsync()
-        // OAuth is completed in the in-app WebView. Keep its GitHub cookie alive so
-        // the browser-only attachment fallback never asks the user to log in again.
-        com.mobilegh.data.WebAttachmentUploader.renewSessionAsync()
+        com.mobilegh.data.GitHubSession.maintain()
     }
 
     override fun onPause() {
@@ -179,7 +177,10 @@ class MainActivity : FragmentActivity() {
             }
             LaunchedEffect(Session.generation, vm.pendingUrl, vm.pendingShare) { vm.openPending(nav, this@MainActivity) }
             // 登录、切换账号、退出登录后刷新桌面小组件
-            LaunchedEffect(Session.generation) { Widgets.update(applicationContext) }
+            LaunchedEffect(Session.generation) {
+                Widgets.update(applicationContext)
+                com.mobilegh.data.GitHubSession.maintain()
+            }
             LaunchedEffect(AppLock.enabled, AppLock.locked) { updateSecureFlags() }
             MobileGhTheme {
                 CompositionLocalProvider(LocalTranslationCache provides vm.translationCache) { AppRoot(nav) }

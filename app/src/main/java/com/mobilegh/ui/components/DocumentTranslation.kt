@@ -1117,6 +1117,20 @@ private fun TranslatedDocumentBlock(
     }
 }
 
+// 双语模式下居中容器经常把标题、徽章和插图包在一起。译文只画变化的文字。
+internal fun bilingualAlignedText(block: HtmlBlock.Aligned): HtmlBlock.Aligned {
+    fun textOnly(parts: List<Inline>) = parts.filterNot { it is Inline.Image }
+    return block.copy(blocks = block.blocks.mapNotNull { child ->
+        when (child) {
+            is HtmlBlock.Image, is HtmlBlock.ImageRow, is HtmlBlock.Video, is HtmlBlock.YouTube -> null
+            is HtmlBlock.Paragraph -> child.copy(inlines = textOnly(child.inlines))
+                .takeIf { p -> p.inlines.any { it is Inline.Text && it.text.isNotBlank() } }
+            is HtmlBlock.Aligned -> bilingualAlignedText(child).takeIf { it.blocks.isNotEmpty() }
+            else -> child
+        }
+    })
+}
+
 @Composable
 private fun RenderTranslatedHtmlBlock(
     block: HtmlBlock,
@@ -1151,7 +1165,10 @@ private fun RenderTranslatedHtmlBlock(
             } else {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     render(block)
-                    BilingualBlockFrame { render(translatedBlock) }
+                    val translation = remember(translatedBlock) {
+                        if (translatedBlock is HtmlBlock.Aligned) bilingualAlignedText(translatedBlock) else translatedBlock
+                    }
+                    BilingualBlockFrame { render(translation) }
                 }
             }
         }

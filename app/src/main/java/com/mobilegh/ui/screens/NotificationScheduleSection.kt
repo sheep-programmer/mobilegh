@@ -89,7 +89,7 @@ fun NotificationScheduleSection() {
     MenuGroup {
         SwitchRow(
             tr("接收 GitHub 通知"),
-                tr("只在本机生效。应用在后台时，至少每 15 分钟检查一次未读通知。"),
+            tr("只在本机生效。后台约每 15 分钟检查一次未读通知，系统省电限制可能让检查延后。"),
             config.enabled,
             enabled = Session.token != null,
         ) { update(config.copy(enabled = it)) }

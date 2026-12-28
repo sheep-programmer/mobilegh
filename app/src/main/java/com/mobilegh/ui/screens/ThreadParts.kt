@@ -1,14 +1,6 @@
 package com.mobilegh.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.snapshotFlow
-import com.mobilegh.ui.components.InlineError
-import com.mobilegh.ui.components.Loading
-import com.mobilegh.ui.components.ScrollbarLazyColumn
 import com.mobilegh.ui.components.verticalScrollWithBar
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,8 +43,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.Role
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -68,6 +63,7 @@ import com.mobilegh.data.Pull
 import com.mobilegh.data.Reactions
 import com.mobilegh.data.User
 import com.mobilegh.data.IssueTimelineEvent
+import com.mobilegh.data.closeReason
 import com.mobilegh.data.crossReference
 import com.mobilegh.data.summary
 import com.mobilegh.nav.LocalNav
@@ -252,7 +248,7 @@ internal fun TimelineCard(
     val g = Gh.c
     val nav = LocalNav.current
     val shape = RoundedCornerShape(8.dp)
-    Column(modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(shape).border(1.dp, borderColor, shape)) {
+    Column(modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(shape).background(g.canvas).border(1.dp, borderColor, shape)) {
         Row(
             Modifier.fillMaxWidth().background(g.canvasSubtle, RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)),
             verticalAlignment = Alignment.CenterVertically,
@@ -291,33 +287,137 @@ internal fun TimelineCard(
     }
 }
 
+private val eventInset = 24.dp
+private val eventBadge = 30.dp
+
+/** Draw behind opaque cards so the rail remains visible only in the gaps. */
 @Composable
-internal fun TimelineEventRow(event: IssueTimelineEvent, owner: String, name: String) {
+internal fun TimelineEntryFrame(first: Boolean, last: Boolean, content: @Composable () -> Unit) {
+    val rail = Gh.c.borderMuted
+    Box(Modifier.fillMaxWidth().drawBehind {
+        val inset = (eventInset + eventBadge / 2).toPx()
+        val x = if (layoutDirection == LayoutDirection.Rtl) size.width - inset else inset
+        if (!first || !last) drawLine(
+            rail, Offset(x, if (first) center.y else 0f),
+            Offset(x, if (last) center.y else size.height), strokeWidth = 2.dp.toPx(),
+        )
+    }) { content() }
+}
+
+internal fun timelineIcon(kind: String, reason: String?, isPull: Boolean): Int = when (kind) {
+    "labeled", "unlabeled" -> R.drawable.oc_tag
+    "closed" -> when {
+        isPull -> R.drawable.oc_git_pull_request_closed
+        reason == "not_planned" -> R.drawable.oc_skip
+        reason == "duplicate" -> R.drawable.oc_copy
+        else -> R.drawable.oc_issue_closed
+    }
+    "reopened" -> if (isPull) R.drawable.oc_git_pull_request else R.drawable.oc_issue_reopened
+    "merged" -> R.drawable.oc_git_merge
+    "assigned", "unassigned" -> R.drawable.oc_person
+    "milestoned", "demilestoned" -> R.drawable.oc_milestone
+    "renamed" -> R.drawable.oc_pencil
+    "pinned", "unpinned" -> R.drawable.oc_pin
+    "locked" -> R.drawable.oc_lock
+    "unlocked" -> R.drawable.oc_unlock
+    "referenced", "committed" -> R.drawable.oc_git_commit
+    "cross-referenced" -> R.drawable.oc_cross_reference
+    "head_ref_force_pushed", "head_ref_deleted", "head_ref_restored", "base_ref_changed" -> R.drawable.oc_git_branch
+    "transferred" -> R.drawable.oc_arrow_switch
+    "convert_to_draft" -> R.drawable.oc_git_pull_request_draft
+    "ready_for_review" -> R.drawable.oc_git_pull_request
+    "review_requested", "review_request_removed", "review_dismissed" -> R.drawable.oc_eye
+    "mentioned" -> R.drawable.oc_mention
+    "added_to_project", "removed_from_project", "moved_columns_in_project" -> R.drawable.oc_project
+    else -> R.drawable.oc_history
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun TimelineAction(
+    icon: Int,
+    tint: Color,
+    actor: User?,
+    summary: String,
+    time: String?,
+    modifier: Modifier = Modifier,
+    label: com.mobilegh.data.Label? = null,
+    authorName: String? = null,
+    menu: List<MenuAction> = emptyList(),
+) {
     val g = Gh.c
     val nav = LocalNav.current
-    val reference = event.crossReference()
-    val clickable = event.event.equals("committed", true) || event.event.equals("referenced", true) || reference != null
+    val login = actor?.login?.takeIf { it.isNotBlank() }
     Row(
-        Modifier.fillMaxWidth().then(if (clickable) Modifier.clickable {
-            when {
-                event.commitId?.isNotBlank() == true && (event.event.equals("committed", true) || event.event.equals("referenced", true)) ->
-                    nav.push(Screen.CommitDetail(owner, name, event.commitId))
-                reference != null -> {
-                    val parts = reference.repo.split('/', limit = 2)
-                    if (parts.size == 2) nav.push(Screen.IssueDetail(parts[0], parts[1], reference.number, reference.isPull))
-                }
-            }
-        } else Modifier).padding(horizontal = 20.dp, vertical = 7.dp),
+        modifier.fillMaxWidth().padding(start = eventInset, end = 16.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        Oc(R.drawable.oc_history, g.fgMuted, 16.dp)
-        Spacer(Modifier.width(8.dp))
-        Text(event.actor?.login ?: "ghost", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
-        Spacer(Modifier.width(5.dp))
-        Text(event.summary(), Modifier.weight(1f), fontSize = 13.sp, color = g.fgMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Spacer(Modifier.width(6.dp))
-        Text(relTime(event.createdAt), fontSize = 12.sp, color = g.fgMuted)
+        Box(Modifier.size(eventBadge).background(g.canvasSubtle, CircleShape).border(1.dp, g.borderMuted, CircleShape),
+            contentAlignment = Alignment.Center) { Oc(icon, tint, 17.dp) }
+        FlowRow(
+            Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                if (login == null) Modifier else Modifier.clickable { nav.push(Screen.Profile(login)) },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (login != null) Avatar(actor.avatarUrl, 19.dp)
+                Text(login ?: authorName?.takeIf { it.isNotBlank() } ?: "ghost",
+                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = g.fg,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Text(summary, fontSize = 13.sp, lineHeight = 19.sp, color = g.fgMuted,
+                maxLines = 3, overflow = TextOverflow.Ellipsis)
+            if (label != null) LabelChip(label.name, label.color)
+            val elapsed = relTime(time)
+            if (elapsed.isNotBlank()) Text(elapsed, fontSize = 12.sp, color = g.fgMuted, maxLines = 1)
+        }
+        if (menu.isNotEmpty()) MoreMenu(menu)
     }
+}
+
+@Composable
+internal fun TimelineEventRow(event: IssueTimelineEvent, owner: String, name: String, issue: Issue, isPull: Boolean) {
+    val g = Gh.c
+    val nav = LocalNav.current
+    val kind = event.event.lowercase()
+    val reason = event.closeReason(issue)
+    val label = event.label?.takeIf { it.name.isNotBlank() && (kind == "labeled" || kind == "unlabeled") }
+    val summary = when {
+        label == null -> event.summary(reason, isPull)
+        kind == "labeled" -> tr("添加了标签")
+        else -> tr("移除了此标签")
+    }
+    val tint = when (kind) {
+        "closed" -> when {
+            isPull -> g.danger
+            reason == "not_planned" || reason == "duplicate" -> g.fgMuted
+            else -> g.done
+        }
+        "merged" -> g.done
+        "reopened", "ready_for_review" -> g.success
+        else -> g.fgMuted
+    }
+    val commit = event.commitId?.takeIf { it.isNotBlank() && (kind == "committed" || kind == "referenced") }
+    val reference = event.crossReference()
+    val target = when {
+        commit != null -> Screen.CommitDetail(owner, name, commit)
+        reference != null -> {
+            val parts = reference.repo.split('/', limit = 2)
+            if (parts.size == 2) Screen.IssueDetail(parts[0], parts[1], reference.number, reference.isPull) else null
+        }
+        else -> null
+    }
+    TimelineAction(
+        timelineIcon(kind, reason, isPull), tint, event.actor, summary, event.createdAt ?: event.author?.date,
+        modifier = if (target == null) Modifier else Modifier.clickable { nav.push(target) },
+        label = label, authorName = event.author?.name,
+    )
 }
 
 /**
@@ -326,15 +426,11 @@ internal fun TimelineEventRow(event: IssueTimelineEvent, owner: String, name: St
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun MetaBlock(
+internal fun MetaBlock(
     issue: Issue,
-    reviewers: List<Pair<User, String?>>? = null,
-    reviewerTotal: Int? = null,
+    reviewers: ReviewerListState? = null,
     reviewersLoading: Boolean = false,
-    reviewersCanLoadMore: Boolean = false,
-    reviewersLoadingMore: Boolean = false,
-    reviewersError: String? = null,
-    onLoadMoreReviewers: (() -> Unit)? = null,
+    onViewReviewers: (() -> Unit)? = null,
     copilot: CopilotAction? = null,
     issueType: com.mobilegh.data.IssueType? = null,
     showIssueType: Boolean = false,
@@ -348,12 +444,8 @@ fun MetaBlock(
     assignees = issue.assignees.map { it.login to it.avatarUrl },
     milestone = issue.milestone?.title,
     reviewers = reviewers,
-    reviewerTotal = reviewerTotal,
     reviewersLoading = reviewersLoading,
-    reviewersCanLoadMore = reviewersCanLoadMore,
-    reviewersLoadingMore = reviewersLoadingMore,
-    reviewersError = reviewersError,
-    onLoadMoreReviewers = onLoadMoreReviewers,
+    onViewReviewers = onViewReviewers,
     copilot = copilot,
     issueType = issueType?.toMetaOpt(),
     showIssueType = showIssueType,
@@ -367,17 +459,13 @@ fun MetaBlock(
 /** 元数据三行的展示部分：labels 为（名称, 颜色），assignees 为（登录名, 头像）；新建 Issue 时也用它 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun MetaRows(
+internal fun MetaRows(
     labels: List<Pair<String, String>>,
     assignees: List<Pair<String, String?>>,
     milestone: String?,
-    reviewers: List<Pair<User, String?>>? = null,
-    reviewerTotal: Int? = null,
+    reviewers: ReviewerListState? = null,
     reviewersLoading: Boolean = false,
-    reviewersCanLoadMore: Boolean = false,
-    reviewersLoadingMore: Boolean = false,
-    reviewersError: String? = null,
-    onLoadMoreReviewers: (() -> Unit)? = null,
+    onViewReviewers: (() -> Unit)? = null,
     copilot: CopilotAction? = null,
     issueType: MetaOpt? = null,
     showIssueType: Boolean = false,
@@ -405,14 +493,10 @@ fun MetaRows(
         if (reviewers != null) {
             row(R.drawable.oc_code_review, tr("审查者"), "reviewers") {
                 when {
-                    reviewersLoading && reviewers.isEmpty() -> Text(tr("加载中…"), fontSize = 13.sp, color = g.fgMuted)
-                    reviewers.isNotEmpty() || (reviewerTotal ?: 0) > 0 -> ReviewerList(
-                        reviewers = reviewers,
-                        totalCount = reviewerTotal,
-                        canLoadMore = reviewersCanLoadMore,
-                        loadingMore = reviewersLoadingMore,
-                        loadError = reviewersError,
-                        onLoadMore = onLoadMoreReviewers,
+                    reviewersLoading && reviewers.sorted.isEmpty() -> Text(tr("加载中…"), fontSize = 13.sp, color = g.fgMuted)
+                    reviewers.total > 0 || onViewReviewers != null -> ReviewerList(
+                        model = reviewers,
+                        onViewAll = onViewReviewers,
                         rerequest = onRerequestReview,
                     )
                     else -> Text(tr("无"), fontSize = 13.sp, color = g.fgMuted)
@@ -936,76 +1020,38 @@ internal fun filterReviewers(reviewers: List<Reviewer>, input: String): List<Rev
 
 @Composable
 private fun ReviewerList(
-    reviewers: List<Reviewer>,
-    totalCount: Int?,
-    canLoadMore: Boolean,
-    loadingMore: Boolean,
-    loadError: String?,
-    onLoadMore: (() -> Unit)?,
+    model: ReviewerListState,
+    onViewAll: (() -> Unit)?,
     rerequest: ((String) -> Unit)?,
 ) {
     val g = Gh.c
     val nav = LocalNav.current
-    val model = remember(reviewers, totalCount) { reviewerListState(reviewers, totalCount) }
-    var expanded by remember { mutableStateOf(false) }
-    val profile: (User) -> Unit = { expanded = false; nav.push(Screen.Profile(it.login)) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(trf("共 {0} 位", model.total), fontSize = 12.sp, color = g.fgMuted)
-        model.preview.forEach { ReviewerRow(it, profile, rerequest) }
-        if (model.remaining > 0) Text(
-            trf("还有 {1} 位，查看全部 {0} 位", model.total, model.remaining),
-            Modifier.clickable { expanded = true }.padding(vertical = 6.dp), fontSize = 13.sp, color = g.accent,
-        )
-    }
-    if (expanded) GhDialog(trf("审查者（{0}）", model.total), { expanded = false }) {
-        var input by remember { mutableStateOf("") }
-        val matches = remember(model, input) { filterReviewers(model.sorted, input) }
-        val listState = rememberLazyListState()
-        var searchAutoPages by remember(input) { mutableIntStateOf(0) }
-        LaunchedEffect(listState, canLoadMore, loadingMore, loadError, onLoadMore) {
-            if (onLoadMore == null) return@LaunchedEffect
-            snapshotFlow {
-                val li = listState.layoutInfo
-                canLoadMore && !loadingMore && loadError == null && li.totalItemsCount > 0 &&
-                    (li.visibleItemsInfo.lastOrNull()?.index ?: 0) >= li.totalItemsCount - 8
-            }.collect { if (it) onLoadMore() }
-        }
-        LaunchedEffect(input, matches.size, canLoadMore, loadingMore, loadError, onLoadMore) {
-            if (onLoadMore != null && input.isNotBlank() && matches.size < 10 &&
-                canLoadMore && !loadingMore && loadError == null && searchAutoPages < 3
+        if (model.total > 0) Text(trf("共 {0} 位", model.total), fontSize = 12.sp, color = g.fgMuted)
+        model.preview.forEach { (user, state) ->
+            Row(
+                Modifier.fillMaxWidth().clickable { nav.push(Screen.Profile(user.login)) }.padding(vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                searchAutoPages++
-                onLoadMore()
-            }
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            GhField(input, { input = it }, tr("搜索用户名或审查状态"))
-            if (matches.isEmpty() && !loadingMore) {
-                if (loadError != null && onLoadMore != null) InlineError(loadError) { onLoadMore() }
-                else Text(tr("无匹配结果"), color = g.fgMuted)
-            } else {
-                ScrollbarLazyColumn(Modifier.heightIn(max = 360.dp), state = listState) {
-                    items(matches, key = { it.first.login.lowercase() }, contentType = { "reviewer" }) { reviewer ->
-                        ReviewerRow(reviewer, profile, rerequest)
-                    }
-                    if (loadingMore || (canLoadMore && loadError == null)) {
-                        item(key = "reviewers-loading", contentType = "loading") {
-                            Loading(Modifier.fillMaxWidth().height(40.dp))
-                        }
-                    } else if (loadError != null && onLoadMore != null) {
-                        item(key = "reviewers-error", contentType = "error") {
-                            InlineError(loadError, Modifier.padding(vertical = 4.dp)) { onLoadMore() }
-                        }
-                    }
+                Avatar(user.avatarUrl, 18.dp)
+                Spacer(Modifier.width(6.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(user.login, fontSize = 13.sp, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    ReviewStatus(state)
                 }
+                RerequestButton(user.login, state, rerequest)
             }
         }
+        if (onViewAll != null) Text(
+            if (model.remaining > 0) trf("还有 {1} 位，查看全部 {0} 位", model.total, model.remaining) else tr("查看全部审查者"),
+            Modifier.fillMaxWidth().clickable(onClick = onViewAll).padding(vertical = 10.dp),
+            fontSize = 13.sp, color = g.accent,
+        )
     }
 }
 
 @Composable
-private fun ReviewerRow(reviewer: Reviewer, profile: (User) -> Unit, rerequest: ((String) -> Unit)?) {
-    val (user, state) = reviewer
+internal fun ReviewStatus(state: String?) {
     val g = Gh.c
     val (icon, color) = when (state) {
         "APPROVED" -> R.drawable.oc_check to g.success
@@ -1014,15 +1060,16 @@ private fun ReviewerRow(reviewer: Reviewer, profile: (User) -> Unit, rerequest: 
         "DISMISSED" -> R.drawable.oc_circle_slash to g.fgMuted
         else -> R.drawable.oc_dot_fill to g.attention
     }
-    Row(Modifier.fillMaxWidth().clickable { profile(user) }.padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-        Avatar(user.avatarUrl, 18.dp)
-        Spacer(Modifier.width(6.dp))
-        Text(user.login, Modifier.weight(1f), fontSize = 13.sp, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Oc(icon, color, 12.dp)
-        Spacer(Modifier.width(3.dp))
-        Text(reviewLabel(state), fontSize = 12.sp, color = color, maxLines = 1)
-        if (rerequest != null && (state == "APPROVED" || state == "CHANGES_REQUESTED" || state == "COMMENTED")) {
-            OcButton(R.drawable.oc_sync, { rerequest(user.login) }, tint = g.fgMuted, description = tr("重新请求审查"))
-        }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Oc(icon, color, 14.dp)
+        Spacer(Modifier.width(4.dp))
+        Text(reviewLabel(state), fontSize = 13.sp, color = color)
+    }
+}
+
+@Composable
+internal fun RerequestButton(login: String, state: String?, rerequest: ((String) -> Unit)?, enabled: Boolean = true) {
+    if (rerequest != null && (state == "APPROVED" || state == "CHANGES_REQUESTED" || state == "COMMENTED")) {
+        OcButton(R.drawable.oc_sync, { rerequest(login) }, tint = Gh.c.fgMuted, enabled = enabled, description = tr("重新请求审查"))
     }
 }

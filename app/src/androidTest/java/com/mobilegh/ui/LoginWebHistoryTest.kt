@@ -85,19 +85,28 @@ class LoginWebHistoryTest {
         })
     }
 
-    private fun find(path: String): Rect? = compose.runOnUiThread {
+    private fun find(path: String): WebView? = compose.runOnUiThread {
         WindowInspector.getGlobalWindowViews().firstNotNullOfOrNull { root ->
-            findView<WebView>(root)?.takeIf { it.url?.endsWith(path) == true && it.progress == 100 }?.visibleScreenBounds()
+            findView<WebView>(root)?.takeIf {
+                it.url?.endsWith(path) == true && it.progress == 100 && it.visibleScreenBounds() != null
+            }
         }
     }
 
     private fun await(path: String): Rect {
-        var rect: Rect? = null
-        compose.waitUntil(12_000) {
-            rect = find(path)
-            rect != null
+        compose.waitUntil(12_000) { find(path) != null }
+        val web = checkNotNull(find(path))
+        // Navigation progress can reach 100 before the new link is drawn and accepts taps.
+        val drawn = CountDownLatch(1)
+        compose.runOnUiThread {
+            web.postVisualStateCallback(0L, object : WebView.VisualStateCallback() {
+                override fun onComplete(requestId: Long) {
+                    web.postOnAnimation { web.postOnAnimation { drawn.countDown() } }
+                }
+            })
         }
-        return checkNotNull(rect)
+        assertTrue("WebView did not draw $path", drawn.await(5, TimeUnit.SECONDS))
+        return compose.runOnUiThread { web.screenBounds() }
     }
 
     private fun shot(name: String) {

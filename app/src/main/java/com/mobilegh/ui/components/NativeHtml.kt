@@ -77,6 +77,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import com.mobilegh.data.ImageFetch
 import com.mobilegh.data.VideoRoute
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
@@ -218,11 +221,12 @@ internal fun percentDecode(s: String): String {
 
 internal fun <T : Any> findHtmlAnchor(anchors: Map<String, T>, anchor: String): T? {
     val raw = anchor.trim().removePrefix("#")
+    if (raw.isNotBlank()) anchors[raw]?.let { return it }
     val decoded = percentDecode(raw)
     val clean = raw.removePrefix("user-content-")
     val decodedClean = decoded.removePrefix("user-content-")
     val slug = headingSlug(decodedClean)
-    val candidates = listOf(raw, decoded, clean, decodedClean, slug, headingSlug(clean),
+    val candidates = listOf(raw, decoded, clean, decodedClean, slug, if (clean == decodedClean) slug else headingSlug(clean),
         "user-content-$clean", "user-content-$slug").filter { it.isNotBlank() }.distinct()
     return candidates.firstNotNullOfOrNull(anchors::get) ?: anchors.entries.firstOrNull { (key) ->
         val cleanKey = key.removePrefix("user-content-")
@@ -742,21 +746,39 @@ private fun rememberReadmeImage(src: String, requestKey: String, visible: Boolea
         if (!everVisible) return@LaunchedEffect
         val revalidate = refresh != null && attempt == 0
         if (image.failed) image = ReadmeImage()
-        val bitmap = when {
-            revalidate -> Images.refreshReadme(src, pixels, refresh, fitWidth = true)
-            image.bitmap != null -> image.bitmap
-            else -> Images.loadWithRecovery(src, pixels, force = attempt > 0, fitWidth = true)
+        val version = if (revalidate) refresh.version(src) else ImageFetch.version(src)
+        val preview = if (version != null && image.bitmap == null && image.svg == null &&
+            ImageFetch.mimeOf(src)?.let { it == "image/webp" || it == "image/gif" } != false
+        ) launch {
+            val frame = version.preview.filterNotNull().first()
+            val still = withContext(Dispatchers.Default) { Images.decode(frame, pixels, fitWidth = true) }
+            if (still != null && version.ifCurrent { true } == true && image.bitmap == null) {
+                image = ReadmeImage(still)
+            }
+        } else null
+        val bitmap = try {
+            when {
+                revalidate -> Images.refreshReadme(src, pixels, refresh, fitWidth = true)
+                image.bitmap != null -> image.bitmap
+                else -> Images.loadWithRecovery(src, pixels, force = attempt > 0, fitWidth = true)
+            }
+        } finally {
+            preview?.cancel()
         }
         if (bitmap == null) {
             val missing = ImageFetch.isMissing(src)
-            val svg = if (missing) null else Images.loadAnimatedSvg(src)
+            val svg = if (missing || ImageFetch.mimeOf(src)?.let { it != "image/svg+xml" } == true) null
+                else Images.loadAnimatedSvg(src)
             if (svg != null) image = ReadmeImage(svg = svg)
             else if (image.bitmap == null && image.svg == null) image = ReadmeImage(failed = true, missing = missing)
             return@LaunchedEffect
         }
         image = when (Images.animationKind(bitmap)) {
             Images.AnimationKind.Svg -> ReadmeImage(bitmap, svg = Images.loadAnimatedSvg(src))
-            Images.AnimationKind.Raster -> ReadmeImage(bitmap, drawable = Images.loadAnimatedDrawable(src, pixels, fitWidth = true))
+            Images.AnimationKind.Raster -> {
+                image = ReadmeImage(bitmap)
+                ReadmeImage(bitmap, drawable = Images.loadAnimatedDrawable(src, pixels, fitWidth = true))
+            }
             null -> ReadmeImage(bitmap)
         }
     }
@@ -970,6 +992,7 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp) {
         } else if (loaded == null) {
             val placeholderH = when {
                 img.height != null -> img.height.dp
+                relativeWidth != null -> relativeWidth.coerceIn(32.dp, 120.dp)
                 (img.width ?: 0) > 120 -> 120.dp
                 else -> 24.dp
             }
@@ -1007,7 +1030,7 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp) {
                 val retrying = retry > 0
                 Box(
                     Modifier
-                        .size((img.width ?: 72).dp, placeholderH)
+                        .size(relativeWidth ?: (img.width ?: 72).dp, placeholderH)
                         .clip(shape)
                         .background(g.canvasSubtle)
                         .border(1.dp, if (retrying) g.accent.copy(alpha = 0.55f) else g.borderMuted, shape),

@@ -122,7 +122,7 @@ class ContentEditsTest {
     }
 
     @Test
-    fun deleteThrowsWebSessionMissingOnUnauthorizedOrForbidden() = runBlocking {
+    fun deleteDistinguishesExpiredLoginFromPermissionDenial() = runBlocking {
         val client401 = OkHttpClient.Builder().addInterceptor { chain ->
             Response.Builder()
                 .request(chain.request())
@@ -160,8 +160,8 @@ class ContentEditsTest {
                 cookieHeader = { "user_session=no_access" },
                 client = client403,
             )
-            fail("Expected WebSessionMissing on 403")
-        } catch (e: WebSessionMissing) {
+            fail("Expected WebAccessDenied on 403")
+        } catch (e: WebAccessDenied) {
             // expected
         }
     }

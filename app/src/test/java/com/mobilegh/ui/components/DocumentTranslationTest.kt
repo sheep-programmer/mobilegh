@@ -14,6 +14,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DocumentTranslationTest {
+    @Test fun bilingualCaptionKeepsLinksWithoutRepeatingTheIllustrations() {
+        val link = Inline.Text("打开编辑器", InlineStyle(link = "https://example.org"))
+        val badge = Inline.Image("https://example.org/mit", "MIT", 80, 20, null)
+        val title = HtmlBlock.Heading(2, emptyList(), listOf(Inline.Text("支持项目")))
+        val source = HtmlBlock.Aligned(BlockAlign.Center, listOf(
+            HtmlBlock.Paragraph(listOf(link, badge)), HtmlBlock.ImageRow(listOf(badge)), title,
+            HtmlBlock.Image("portrait.webp", "portrait", 120, 120),
+        ))
+        assertEquals(listOf(HtmlBlock.Paragraph(listOf(link)), title), bilingualAlignedText(source).blocks)
+        assertEquals(4, source.blocks.size)
+    }
+
     @Test fun currentScreenStatusTracksVisibleResultsIndependentlyOfTheSwitch() {
         val page = PageTranslation(TranslationDisplayMode.Bilingual, syncedToGlobal = false)
         val other = PageTranslation(TranslationDisplayMode.Bilingual, syncedToGlobal = false)

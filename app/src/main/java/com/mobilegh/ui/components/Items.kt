@@ -157,7 +157,12 @@ fun RepoItem(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun UserItem(user: User, subtitle: String? = null) {
+fun UserItem(
+    user: User,
+    subtitle: String? = null,
+    status: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
     val nav = LocalNav.current
     val g = Gh.c
     val isOrg = user.type == "Organization"
@@ -206,7 +211,10 @@ fun UserItem(user: User, subtitle: String? = null) {
                 }
             }
             val sub = subtitle ?: user.bio?.takeIf { it.isNotBlank() } ?: user.description?.takeIf { it.isNotBlank() }
-            if (!sub.isNullOrBlank()) {
+            if (status != null) {
+                Spacer(Modifier.height(3.dp))
+                status()
+            } else if (!sub.isNullOrBlank()) {
                 Spacer(Modifier.height(3.dp))
                 MdText(sub, fontSize = 13.sp, color = g.fgMuted, maxLines = 2)
             }
@@ -232,6 +240,7 @@ fun UserItem(user: User, subtitle: String? = null) {
                 }
             }
         }
+        trailing?.invoke()
     }
 }
 

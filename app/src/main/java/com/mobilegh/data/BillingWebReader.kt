@@ -1,6 +1,5 @@
 package com.mobilegh.data
 
-import android.webkit.CookieManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -28,25 +27,26 @@ object BillingWebReader {
 
     suspend fun fetchFromWeb(
         planName: String? = null,
-        cookieHeader: () -> String? = { runCatching { CookieManager.getInstance().getCookie("https://github.com") }.getOrNull() },
+        cookieHeader: suspend () -> String? = GitHubSession::header,
         client: OkHttpClient? = null,
     ): BillingUsage? = withContext(Dispatchers.IO) {
         val cookie = cookieHeader()
-        if (!WebAttachmentUploader.hasSession(cookie)) return@withContext null
-        val http = (client ?: Api.http).routed()
+        if (!WebCookieVault.belongsTo(cookie, Session.login)) return@withContext null
+        val http = client ?: GitHubSession.client()
         for (url in CANDIDATE_URLS) {
             val req = Request.Builder()
                 .url(url)
                 .header("Cookie", cookie.orEmpty())
                 .header("Accept", "text/html,application/xhtml+xml,application/json")
                 .build()
-            val html = runCatching {
+            val html = try {
                 http.newCall(req).await().use { resp ->
+                    if (GitHubSession.loginRedirect(resp) || resp.code == 401) throw WebSessionMissing()
                     if (resp.code in 200..299 && !resp.request.url.encodedPath.contains("/login")) {
                         resp.body.string()
                     } else null
                 }
-            }.getOrNull() ?: continue
+            } catch (_: java.io.IOException) { null } ?: continue
             parseBillingHtml(html, planName)?.let { return@withContext it }
         }
         null

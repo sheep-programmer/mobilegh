@@ -21,6 +21,7 @@ class NavRestoreTest {
         Screen.Projects(ProjectOwnerKind.Org, "octo", ""),
         Screen.Issues("octo", "hello", pulls = true,
             preset = IssueQuery(pulls = true, repo = "octo/hello", state = IssueStateFilter.Closed, text = "bug")),
+        Screen.PullReviewers("octo", "hello", 1707),
         Screen.EditRelease("octo", "hello", 42L),
         Screen.Users(UserKind.Followers, "octo"),
         Screen.Repos(RepoKind.Org, "octo"),

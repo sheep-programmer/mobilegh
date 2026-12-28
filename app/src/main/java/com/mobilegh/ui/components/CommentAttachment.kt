@@ -99,8 +99,7 @@ internal suspend fun Entry.uploadWithLogin(
     loginPrompt: suspend () -> Boolean = {
         if (GitHubWebLogin.url != null) throw WebSessionMissing()
         suspendCancellableCoroutine { continuation ->
-            GitHubWebLogin.request(
-                customTitle = tr("登录 GitHub 后继续上传附件"),
+            GitHubWebLogin.verify(
                 onDismiss = { if (continuation.isActive) continuation.resume(false) },
                 done = { if (continuation.isActive) continuation.resume(true) },
             )

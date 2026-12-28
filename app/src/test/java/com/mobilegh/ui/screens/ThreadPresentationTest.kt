@@ -3,6 +3,7 @@ package com.mobilegh.ui.screens
 import com.mobilegh.data.Api
 import com.mobilegh.data.Pull
 import com.mobilegh.data.PullReviewer
+import com.mobilegh.data.Review
 import com.mobilegh.data.User
 import com.mobilegh.data.collaboratorInvitePayload
 import com.mobilegh.data.parsePullReviewerPage
@@ -36,6 +37,19 @@ class ThreadPresentationTest {
         assertEquals("dev0", filterReviewers(reviewers, "已评论").single().first.login)
         assertEquals("dev1", filterReviewers(reviewers, "已驳回").single().first.login)
         assertSame(reviewers, filterReviewers(reviewers, " "))
+    }
+
+    @Test fun fallbackReviewerKeysAreUniqueAndExcludeTheAuthor() {
+        val pull = Pull(user = User(login = "author"), requestedReviewers = listOf(User(login = "ALICE"), User(login = "Author")))
+        val reviews = listOf(
+            Review(user = User(login = "alice"), state = "APPROVED"),
+            Review(user = User(login = "bob"), state = "CHANGES_REQUESTED"),
+            Review(user = User(login = "Bob"), state = "COMMENTED"),
+            Review(user = User(login = "AUTHOR"), state = "COMMENTED"),
+            Review(user = User(login = ""), state = "APPROVED"),
+        )
+        val rows = reviewerStates(pull, reviews)
+        assertEquals(listOf("ALICE" to null, "bob" to "CHANGES_REQUESTED"), rows.map { it.first.login to it.second })
     }
 
     @Test fun filesStopAtTheApiLimitOrTheActualEnd() {

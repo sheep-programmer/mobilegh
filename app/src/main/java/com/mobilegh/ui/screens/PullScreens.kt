@@ -748,6 +748,12 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
         pending.refreshSilently()
     }
 
+    if (headRepo != null) {
+        com.mobilegh.nav.OnRepoChanged(headRepo.owner.login, headRepo.name, canRefresh = {
+            nav.top === entry && !updating && !files.loading && !files.silentRefreshing
+        }) { refreshChanges() }
+    }
+
     LaunchedEffect(cloud, viewed) {
         if (cloud != null && Session.generation == entry.generation) Session.setViewedFiles(owner, name, number, viewed)
     }
@@ -1090,6 +1096,9 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                                 val head = pr?.head
                                 nav.push(Screen.FileView(head?.repo?.owner?.login ?: owner, head?.repo?.name ?: name, pf.file.filename, head?.sha))
                             },
+                            onEditFile = if (canApply && pf.file.status != "removed" && !pf.file.sha.isNullOrBlank()) ({
+                                nav.push(Screen.EditFile(headRepo.owner.login, headRepo.name, head.ref, pf.file.filename))
+                            }) else null,
                             onReply = { t -> target = CommentTarget(t.path, t.line, t.side, replyTo = t.root) },
                             onEdit = { c -> target = CommentTarget(c.path.orEmpty(), c.line, c.side ?: "RIGHT", edit = c) },
                             onDelete = { c -> deleting = c },
@@ -1142,7 +1151,7 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                     commit.commit(owner, name, number, RepoWrite.commitMessage(title, description))
                     applying = null
                     ctx.toast(tr("建议已提交到 PR 分支"))
-                    refreshChanges()
+                    // RepoWrite.changed 已通知上方的分支监听器。
                 }
             }) {
             Column(Modifier.verticalScrollWithBar(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1245,6 +1254,7 @@ private fun LazyListScope.pullFileDiff(
     onCopyPath: () -> Unit,
     onFileComment: () -> Unit,
     onOpen: () -> Unit,
+    onEditFile: (() -> Unit)?,
     onReply: (ReviewThread) -> Unit,
     onEdit: (ReviewComment) -> Unit,
     onDelete: (ReviewComment) -> Unit,
@@ -1282,6 +1292,7 @@ private fun LazyListScope.pullFileDiff(
             comments = threads.comments,
             menu = buildList {
                 if (f.status != "removed") add(MenuAction(tr("查看文件")) { onOpen() })
+                if (onEditFile != null) add(MenuAction(tr("编辑 PR 分支上的文件")) { onEditFile() })
                 add(MenuAction(tr("评论此文件")) { onFileComment() })
                 add(MenuAction(tr("复制文件路径")) { onCopyPath() })
             },

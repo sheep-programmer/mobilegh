@@ -10,6 +10,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AnimatedImageFormatsTest {
+    @Test fun previewIsAFullCanvasFrameAndNeverAPartialPayload() {
+        val data = buildSyntheticAnimatedWebp(20, 14, 3)
+        val first = AnimatedImageFormats.parseAnimatedWebp(data)!!.frames.first()
+        val complete = (30..data.size).first { AnimatedImageFormats.firstWebpFrame(data.copyOf(it)) != null }
+        assertTrue(complete < data.size)
+        val prefix = data.copyOf(complete)
+        assertNull(AnimatedImageFormats.firstWebpFrame(prefix.copyOf(complete - 1)))
+        assertTrue(first.standaloneWebp.contentEquals(AnimatedImageFormats.firstWebpFrame(prefix)))
+        assertNull(AnimatedImageFormats.firstWebpFrame(prefix.clone().apply { this[52] = 1 }))
+        assertNull(AnimatedImageFormats.firstWebpFrame(prefix.clone().apply { this[58] = 1 }))
+        assertNull(AnimatedImageFormats.firstWebpFrame(prefix.clone().apply { this[51] = 127 }))
+        val frames = mutableListOf<ByteArray>()
+        val result = ImageContent.readLimited(data.inputStream(), data.size) { frames += it }
+        assertTrue(data.contentEquals(result))
+        assertTrue(first.standaloneWebp.contentEquals(frames.single()))
+    }
+
     @Test
     fun detectsAnimatedAndStaticWebpAccurately() {
         val animated = buildSyntheticAnimatedWebp(canvasW = 16, canvasH = 12, loopCount = 0)

@@ -2,13 +2,16 @@
 
 MobileGH is an Android client for GitHub built with Kotlin and Jetpack Compose. Explore a project, trace a change through the commit graph, review a pull request and follow its build from your phone or tablet.
 
-[简体中文](README.zh-CN.md) · [Download v0.47.0](https://github.com/sheep-programmer/mobilegh/releases/tag/v0.47.0) · [Release notes](docs/RELEASE_v0.47.0.md) · [Report an issue](https://github.com/sheep-programmer/mobilegh/issues)
+[简体中文](README.zh-CN.md) · [Download v0.48.0](https://github.com/sheep-programmer/mobilegh/releases/tag/v0.48.0) · [Release notes](docs/RELEASE_v0.48.0.md) · [Report an issue](https://github.com/sheep-programmer/mobilegh/issues)
 
-## What's new in v0.47.0
+## What's new in v0.48.0
 
-- **Home** shows account and invitation updates while Star lists, pinned repositories and shortcuts finish loading. Refreshing a long list can fetch up to three independent pages at once.
-- **Comments** have a searchable emoji picker next to the text field. You can also insert emoji when editing a reply or writing an issue. Open **Format** for lists, quotes and links.
-- **Profile status** now displays GitHub emoji such as `:otter:`. Editing just the message keeps the original emoji, expiration time and organization visibility.
+- **Native GitHub workflow** keeps API and same-account web authorization together, restores the saved web session after an app restart and refreshes it without asking for a second login when GitHub still accepts the session.
+- **Profile pins** can be arranged from a native screen. The editor reads candidates through GraphQL and preserves pinned Gists when saving repositories.
+- **Actions** has a native terminal-style live output screen. It uses the API logs when they are published and follows the authenticated GitHub session for running steps that have not published logs yet.
+- **Home and long lists** refresh sooner by publishing critical data independently and overlapping numbered page reads where the API allows it. Cached content stays visible while secondary data updates.
+- **Comments and issues** have a searchable emoji picker while composing or editing. The status emoji rendering fix from [Issue #47](https://github.com/sheep-programmer/mobilegh/issues/47) is included.
+- **Images and README pages** use progressive loading, shared caching and safer animated-image handling. Reviewers now open in a full native screen with search and paging.
 
 ## Screenshots
 
@@ -62,12 +65,12 @@ Requires **Android 8.0 (API 26) or later**. Most phones use **ARM64**. Choose th
 
 | Device | Download |
 | --- | --- |
-| 64-bit ARM phones and tablets | [`app-arm64-v8a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.47.0/app-arm64-v8a-release.apk) |
-| 32-bit ARM devices | [`app-armeabi-v7a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.47.0/app-armeabi-v7a-release.apk) |
-| x86-64 devices and emulators | [`app-x86_64-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.47.0/app-x86_64-release.apk) |
-| Universal | [`app-universal-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.47.0/app-universal-release.apk) |
+| 64-bit ARM phones and tablets | [`app-arm64-v8a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.48.0/app-arm64-v8a-release.apk) |
+| 32-bit ARM devices | [`app-armeabi-v7a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.48.0/app-armeabi-v7a-release.apk) |
+| x86-64 devices and emulators | [`app-x86_64-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.48.0/app-x86_64-release.apk) |
+| Universal | [`app-universal-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.48.0/app-universal-release.apk) |
 
-Compare the SHA-256 digest of the downloaded file with [`SHA256SUMS.txt`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.47.0/SHA256SUMS.txt). Sign in with GitHub authorization or a personal access token (PAT). Available actions depend on account permissions, token scopes and organization policies. [Authentication and permissions](docs/AUTH_CAPABILITIES.md)
+Compare the SHA-256 digest of the downloaded file with [`SHA256SUMS.txt`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.48.0/SHA256SUMS.txt). Sign in with GitHub authorization or a personal access token (PAT). Available actions depend on account permissions, token scopes and organization policies. [Authentication and permissions](docs/AUTH_CAPABILITIES.md)
 
 ## Features
 

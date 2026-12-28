@@ -285,7 +285,7 @@ fun EditOrgScreen(login: String) {
             val scope = rememberCoroutineScope()
             SideEffect { dirty = fields != OrgFields.from(original) }
 
-            fun uploadSelectedUri(uri: Uri) {
+            fun uploadSelectedUri(uri: Uri, verified: Boolean = false) {
                 avatarUploading = true
                 error = null
                 scope.launch {
@@ -320,10 +320,8 @@ fun EditOrgScreen(login: String) {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: WebSessionMissing) {
-                        GitHubWebLogin.request(
-                            customTitle = tr("登录 GitHub 网页版以更换组织头像"),
-                            urlToOpen = "https://github.com/login",
-                        ) { uploadSelectedUri(uri) }
+                        if (verified) error = tr("GitHub 拒绝了操作，请检查账号权限后重试。")
+                        else GitHubWebLogin.verify { uploadSelectedUri(uri, verified = true) }
                     } catch (e: Exception) {
                         error = e.friendly()
                     } finally {

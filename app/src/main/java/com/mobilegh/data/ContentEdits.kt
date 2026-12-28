@@ -1,6 +1,5 @@
 package com.mobilegh.data
 
-import android.webkit.CookieManager
 import com.mobilegh.i18n.trf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -88,15 +87,15 @@ object ContentEdits {
      */
     suspend fun delete(
         revisionId: String,
-        cookieHeader: () -> String? = { runCatching { CookieManager.getInstance().getCookie("https://github.com") }.getOrNull() },
+        cookieHeader: suspend () -> String? = GitHubSession::header,
         client: OkHttpClient? = null,
     ) = withContext(Dispatchers.IO) {
         val cookie = cookieHeader()
-        if (!WebAttachmentUploader.hasSession(cookie)) {
+        if (!WebCookieVault.belongsTo(cookie, Session.login)) {
             throw WebSessionMissing()
         }
         val req = Request.Builder()
-            .url("https://github.com/user_content_edits/$revisionId.json")
+            .url("https://github.com/user_content_edits/${Api.encodePath(revisionId)}.json")
             .delete()
             .header("Cookie", cookie.orEmpty())
             .header("Accept", "application/json")
@@ -105,10 +104,8 @@ object ContentEdits {
             .header("Origin", "https://github.com")
             .header("Referer", "https://github.com/")
             .build()
-        requireNotNull(client ?: Api.http).routed().newCall(req).await().use { resp ->
-            if (resp.code == 401 || resp.code == 403) {
-                throw WebSessionMissing()
-            }
+        (client ?: GitHubSession.client()).newCall(req).await().use { resp ->
+            GitHubSession.checkAccess(resp)
             if (!resp.isSuccessful) {
                 throw IOException(trf("删除这条编辑记录失败（HTTP {0}）", resp.code))
             }

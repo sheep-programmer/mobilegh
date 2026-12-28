@@ -88,8 +88,7 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
                 currentCoroutineContext().ensureActive()
                 checkAccount(v.user)
                 Session.signIn(result.token, v.user, result.refreshToken, result.expiresIn, BuildConfig.GITHUB_CLIENT_ID, scopes = v.scopes)
-                GitHubWebLogin.close()
-                WebAttachmentUploader.renewSessionAsync(force = true)
+                GitHubWebLogin.finish()
                 AppLog.info("auth", tr("OAuth 登录成功"))
             },
             tokenLogin = { clean ->
@@ -107,6 +106,15 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
     var remaining by remember { mutableIntStateOf(0) }
     var retryIn by remember { mutableIntStateOf(0) }
     var isStartingAuth by remember { mutableStateOf(false) }
+
+    // Leaving a failed account-add flow must not strand the original account without its session.
+    DisposableEffect(adding, reauthorizing) {
+        onDispose {
+            if (adding && !reauthorizing && GitHubWebLogin.url == null && !MobileApprovalOAuth.state.value.busy) {
+                Session.restoreActiveWebCookies()
+            }
+        }
+    }
 
     // 当从网页授权返回且未完成时，自动重置授权状态，避免按钮保持禁用
     LaunchedEffect(GitHubWebLogin.url) {
@@ -194,7 +202,10 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
                     enabled = token.isNotBlank() && !busy) { flow.signIn(token) }
                 Spacer(Modifier.height(8.dp))
                 GhButton(tr("在网页生成 Token"), Modifier.fillMaxWidth(), primary = false, icon = R.drawable.oc_link_external) {
-                    ctx.openBrowser(TOKEN_URL)
+                    if (adding && !reauthorizing) Session.prepareWebCookiesForNewLogin()
+                    GitHubWebLogin.request(tr("在网页生成 Token"), TOKEN_URL, onDismiss = {
+                        if (adding && !reauthorizing) Session.restoreActiveWebCookies()
+                    })
                 }
             } else {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -234,11 +245,11 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
                                     urlToOpen = authUrl,
                                     onDismiss = {
                                         MobileApprovalOAuth.cancel(ctx)
-                                        if (adding && !reauthorizing) Session.restoreActiveWebCookies()
                                     },
                                 )
                             }.onFailure { err ->
                                 isStartingAuth = false
+                                if (adding && !reauthorizing) Session.restoreActiveWebCookies()
                                 approvalStartError = err.message?.takeIf { m -> m.isNotBlank() } ?: tr("无法打开 GitHub 授权页，请重试")
                             }
                         }
@@ -304,7 +315,10 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
                     }
                     GhButton(tr("在应用内打开授权"), Modifier.fillMaxWidth(), primary = true, enabled = !flow.confirming, icon = R.drawable.oc_shield_lock) {
                         ctx.copy(d.userCode, trf("已复制授权码 {0}，请粘贴到 GitHub 授权页", d.userCode))
-                        GitHubWebLogin.request(tr("输入授权码"), d.verificationUri, onDismiss = { flow.cancel() })
+                        GitHubWebLogin.request(tr("输入授权码"), d.verificationUri, onDismiss = {
+                            flow.cancel()
+                            if (adding && !reauthorizing) Session.restoreActiveWebCookies()
+                        })
                     }
                     ButtonRowAdaptive(Modifier.fillMaxWidth()) {
                         GhButton(tr("系统浏览器"), primary = false, icon = R.drawable.oc_link_external) {
@@ -371,7 +385,7 @@ private fun LoginHelpDialog(onDismiss: () -> Unit) {
     GhDialog(tr("登录帮助"), onDismiss, confirm = tr("知道了"), onConfirm = onDismiss) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(tr("使用经典 Token 时，查看组织需要 read:org，访问私有仓库需要 repo。到期时间在 GitHub 设置。"), fontSize = 14.sp)
-            Text(tr("用浏览器登录 GitHub 时，可以使用验证器或通行密钥。"), fontSize = 14.sp)
+            Text(tr("在应用内完成 GitHub 授权后，置顶和附件等功能会共用这次登录。使用 Token 登录时，部分操作可能需要再验证一次。"), fontSize = 14.sp)
             Text(tr("开启数字审批后，登录时请在手机弹窗里输入浏览器上的数字。"), fontSize = 14.sp)
             Text(tr("看不到组织仓库？在「组织访问诊断」中检查应用授权、Token 策略和 SSO。"), fontSize = 14.sp)
         }

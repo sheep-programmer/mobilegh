@@ -32,7 +32,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.Text
@@ -421,12 +420,15 @@ private fun ActiveFilters(query: IssueQuery, onChange: (IssueQuery) -> Unit) {
     }
 }
 
+@Composable
+internal fun rememberIssueSnackbar() = retain("issue-results:snackbar") { SnackbarHostState() }
+
 /**
  * 筛选结果列表：只有状态与排序时走仓库列表接口，否则走 Search API。
  * 空状态区分「没有内容」与「没有符合筛选的内容」。
  */
 @Composable
-internal fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: String?, name: String?, batch: IssueBatchSelection? = null) {
+internal fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, owner: String?, name: String?, snackbar: SnackbarHostState, batch: IssueBatchSelection? = null) {
     val nav = LocalNav.current
     val q = remember(query) { query.normalized() }
     val queryKey = remember(q) { q.key() }
@@ -452,9 +454,7 @@ internal fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, own
         val repo = issue.repositoryUrl?.substringAfter("/repos/")?.takeIf { it.contains('/') } ?: "$owner/$name"
         nav.push(Screen.IssueDetail(repo.substringBefore('/'), repo.substringAfter('/'), issue.number, issue.pullRequest != null))
     }
-    val snackbar = retain("issue-results:snackbar") { SnackbarHostState() }
     val listState = androidx.compose.runtime.key(queryKey) { rememberLazyListState() }
-    Box(Modifier.fillMaxSize()) {
     when {
         q.needsSearch -> {
             // Independent loaders keep a direct hit available even if Search is throttled or not indexed yet.
@@ -588,8 +588,6 @@ internal fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, own
                 }
             }
         }
-    }
-    SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp))
     }
 }
 

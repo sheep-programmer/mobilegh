@@ -121,7 +121,11 @@ fun SavedRepliesPicker(onDismiss: () -> Unit, onPick: (SavedReply) -> Unit) {
             }
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
                 GhButton(tr("管理保存的回复"), icon = R.drawable.oc_link_external) {
-                    ExternalLinkDialog.show(savedRepliesSettingsUrl(), tr("管理保存的回复"))
+                    val url = savedRepliesSettingsUrl()
+                    if (url.startsWith("https://github.com/")) {
+                        onDismiss()
+                        GitHubWebLogin.request(tr("管理保存的回复"), url)
+                    } else ExternalLinkDialog.show(url, tr("管理保存的回复"))
                 }
             }
         }

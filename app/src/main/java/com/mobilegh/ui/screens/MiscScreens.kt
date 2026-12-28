@@ -8,9 +8,6 @@ import com.mobilegh.ui.components.findFragmentActivity
 import com.mobilegh.ui.components.InlineError
 import com.mobilegh.ui.components.RadioRow
 
-import android.webkit.CookieManager
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -52,7 +49,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -63,7 +59,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import com.mobilegh.BuildConfig
 import com.mobilegh.R
 import com.mobilegh.ui.components.LinkDefaultRow
@@ -74,6 +69,7 @@ import com.mobilegh.data.BillingWebReader
 import com.mobilegh.data.DeviceAuth
 import com.mobilegh.data.Downloads
 import com.mobilegh.data.GitHub
+import com.mobilegh.data.GitHubSession
 import com.mobilegh.data.CdnNode
 import com.mobilegh.data.Net
 import com.mobilegh.data.NodeType
@@ -89,6 +85,8 @@ import com.mobilegh.data.canReadAnyDeveloperKeys
 import com.mobilegh.data.canReadEmails
 import com.mobilegh.data.canReadInstalledApps
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.mobilegh.nav.LocalNav
@@ -97,7 +95,6 @@ import com.mobilegh.nav.rememberLoader
 import com.mobilegh.ui.components.Avatar
 import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.GitHubWebLogin
-import com.mobilegh.ui.components.ExternalLinkDialog
 import com.mobilegh.ui.components.MenuIcon
 import com.mobilegh.ui.components.Dropdown
 import com.mobilegh.ui.components.GhButton
@@ -216,7 +213,6 @@ fun SettingsScreen() {
     val nav = LocalNav.current
     val ctx = rememberCtx()
     var page by rememberSaveable { mutableStateOf(SettingsPage.Home) }
-    var confirmOut by remember { mutableStateOf(false) }
     var addNode by remember { mutableStateOf(false) }
     var apiDialog by remember { mutableStateOf(false) }
     var loginDialog by remember { mutableStateOf(false) }
@@ -230,7 +226,7 @@ fun SettingsScreen() {
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().verticalScrollWithBar()) {
             when (page) {
-                SettingsPage.Home -> SettingsHome(open = { page = it }, onLogout = { confirmOut = true })
+                SettingsPage.Home -> SettingsHome(open = { page = it })
                 SettingsPage.Appearance -> AppearanceSettings(openTranslation = { page = SettingsPage.Translation })
                 SettingsPage.Translation -> {
                     val quickTranslate = com.mobilegh.ui.components.LocalQuickTranslate.current
@@ -323,20 +319,15 @@ fun SettingsScreen() {
                     }
                     SectionTitle(tr("GitHub 账号设置"))
                     MenuGroup {
-                        MenuRow(R.drawable.oc_link_external, tr("管理 GitHub Token")) { ExternalLinkDialog.show("https://github.com/settings/tokens", tr("管理 GitHub Token")) }
-                        MenuRow(R.drawable.oc_shield_lock, tr("已授权的 OAuth 应用")) { ExternalLinkDialog.show("https://github.com/settings/applications", tr("已授权的 OAuth 应用")) }
-                        MenuRow(R.drawable.oc_bell, tr("GitHub 通知设置")) { ExternalLinkDialog.show("https://github.com/settings/notifications", tr("GitHub 通知设置")) }
+                        MenuRow(R.drawable.oc_link_external, tr("管理 GitHub Token")) { GitHubWebLogin.request(tr("管理 GitHub Token"), "https://github.com/settings/tokens") }
+                        MenuRow(R.drawable.oc_shield_lock, tr("已授权的 OAuth 应用")) { GitHubWebLogin.request(tr("已授权的 OAuth 应用"), "https://github.com/settings/applications") }
+                        MenuRow(R.drawable.oc_bell, tr("GitHub 通知设置")) { GitHubWebLogin.request(tr("GitHub 通知设置"), "https://github.com/settings/notifications") }
                     }
                 }
             }
             Spacer(Modifier.height(32.dp))
         }
     }
-
-    if (confirmOut) GhDialog(tr("退出登录"), { confirmOut = false }, confirm = tr("退出"), danger = true, onConfirm = {
-        confirmOut = false
-        Session.signOut()
-    }) { Text(trf("将从这台设备上移除 {0} 的 Token。", Session.login), color = g.fg) }
 
     if (addNode) {
         var name by remember { mutableStateOf("") }
@@ -412,20 +403,16 @@ private fun ProxyWarning(message: String) {
 
 /** 设置首页：账号 + 分类入口 + 退出登录 */
 @Composable
-private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
+private fun SettingsHome(open: (SettingsPage) -> Unit) {
     val g = Gh.c
     val nav = LocalNav.current
 
     // 只有当前账号能根据实际 API 响应判断授权是否过期。
     val curLogin = Session.login
     val accountList = Session.accounts.toList()
-    var promptWebLogin by remember { mutableStateOf(false) }
     var confirmRemoveLogin by remember { mutableStateOf<String?>(null) }
     if (accountList.isNotEmpty()) {
         val viewer = rememberLoader("settings_viewer") { GitHub.viewer(false) }.data
-        val hasWebSession = remember(curLogin, Session.generation, GitHubWebLogin.sessionRevision, Session.webSessionRevision) {
-            GitHubWebLogin.hasSession()
-        }
         Card(
             Modifier
                 .fillMaxWidth()
@@ -489,9 +476,6 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
                                 if (isCurrent) {
                                     add(MenuAction(tr("查看个人主页"), icon = R.drawable.oc_person) { nav.push(Screen.Me) })
                                     add(MenuAction(tr("重新登录并授权"), icon = R.drawable.oc_mark_github) { nav.push(Screen.Reauthorize) })
-                                    if (!hasWebSession) {
-                                        add(MenuAction(tr("登录网页版"), icon = R.drawable.oc_globe) { promptWebLogin = true })
-                                    }
                                     add(MenuAction(tr("退出此账号"), danger = true, icon = R.drawable.oc_sign_out) {
                                         confirmRemoveLogin = acc.login
                                     })
@@ -520,11 +504,7 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
             danger = true,
             onConfirm = {
                 confirmRemoveLogin = null
-                if (isTargetCurrent && accountList.size <= 1) {
-                    onLogout()
-                } else {
-                    Session.removeAccount(target)
-                }
+                Session.removeAccount(target)
             },
         ) {
             Text(
@@ -539,23 +519,6 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
             )
         }
     }
-    if (promptWebLogin) {
-        GhDialog(
-            title = tr("登录 GitHub 网页版？"),
-            onDismiss = { promptWebLogin = false },
-            confirm = tr("去登录"),
-            onConfirm = {
-                promptWebLogin = false
-                GitHubWebLogin.request(tr("登录 GitHub 网页版"), "https://github.com/login")
-            },
-        ) {
-            Text(
-                tr("创建组织等操作需要登录 GitHub 网页版。现在登录吗？"),
-                color = g.fg, fontSize = 14.sp, lineHeight = 20.sp,
-            )
-        }
-    }
-
     SectionTitle(tr("显示与阅读"))
     MenuGroup {
         MenuRow(R.drawable.oc_sun, tr("外观与语言"), g.accent, value = themeName() + " · " + languageName()) { open(SettingsPage.Appearance) }
@@ -601,7 +564,9 @@ private fun SettingsHome(open: (SettingsPage) -> Unit, onLogout: () -> Unit) {
     }
     if (curLogin != null) {
         Spacer(Modifier.height(18.dp))
-        GhButton(tr("退出当前账号"), Modifier.padding(horizontal = 16.dp).fillMaxWidth(), danger = true, icon = R.drawable.oc_sign_out, onClick = onLogout)
+        GhButton(tr("退出当前账号"), Modifier.padding(horizontal = 16.dp).fillMaxWidth(), danger = true, icon = R.drawable.oc_sign_out) {
+            confirmRemoveLogin = curLogin
+        }
     }
 }
 
@@ -689,13 +654,17 @@ private fun LoginLifetimeSection() {
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                tr("GitHub 决定 OAuth 授权何时到期。已有授权不会自动延期。\n") +
+                tr("应用会自动更新 GitHub 允许续期的授权。GitHub 要求再次验证时，需要你本人确认。\n") +
                     tr("Token 按你在 GitHub 设置的日期到期。如果提前撤销了授权，需要重新登录。"),
                 fontSize = 12.sp, lineHeight = 18.sp, color = g.fgMuted,
             )
         }
         MenuRow(R.drawable.oc_mark_github, tr("重新授权")) { nav.push(Screen.Reauthorize) }
-        MenuRow(R.drawable.oc_link_external, tr("检查 OAuth 过期设置")) { ctx.openBrowser(BuildConfig.GITHUB_CLIENT_SETTINGS_URL) }
+        MenuRow(R.drawable.oc_link_external, tr("检查 OAuth 过期设置")) {
+            val url = BuildConfig.GITHUB_CLIENT_SETTINGS_URL
+            if (url.startsWith("https://github.com/")) GitHubWebLogin.request(tr("检查 OAuth 过期设置"), url)
+            else ctx.openBrowser(url)
+        }
     }
     Text(
         tr("只有 OAuth 应用所有者能修改。看到 Opt-in 表示已关闭固定到期时间。若显示 Opt-out，点它并验证身份即可关闭。"),
@@ -767,13 +736,13 @@ internal fun ActionsQuotaCard() {
                 billing.error != null && data == null -> InlineError(billing.error!!) {
                     webExtracted = null; webExtractFailed = false; billing.refresh()
                 }
-                data?.needsWebSession == true -> {
+                data?.needsWebSession == true || (data?.needsWebExtract == true && !GitHubSession.available && !GitHubSession.changing) -> {
                     Text(
-                        data.unavailableReason ?: tr("登录 GitHub 网页版，查看 Actions 和存储用量。"),
+                        data.unavailableReason ?: tr("验证当前账号后即可查看 Actions 和存储用量。"),
                         fontSize = 13.sp, color = g.fgMuted, lineHeight = 19.sp,
                     )
-                    GhButton(tr("连接网页查看配额"), primary = true) {
-                        GitHubWebLogin.request(tr("登录 GitHub 查看用量"), "https://github.com/login") {
+                    GhButton(tr("验证账号"), primary = true) {
+                        GitHubWebLogin.verify() {
                             webExtracted = null
                             webExtractFailed = false
                             billing.refresh()
@@ -794,6 +763,7 @@ internal fun ActionsQuotaCard() {
                         planName = planName,
                         onExtracted = { webExtracted = it },
                         onFailed = { webExtractFailed = true },
+                        onSignIn = { webExtracted = BillingUsage(needsWebSession = true) },
                     )
                 }
                 data?.needsWebExtract == true && webExtractFailed -> {
@@ -1018,63 +988,47 @@ private fun BillingWebExtractor(
     planName: String?,
     onExtracted: (BillingUsage) -> Unit,
     onFailed: () -> Unit,
+    onSignIn: () -> Unit,
 ) {
-    var pageReady by remember { mutableStateOf(false) }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-
-    LaunchedEffect(pageReady) {
-        if (!pageReady) return@LaunchedEffect
-        repeat(12) { attempt ->
-            delay(550)
-            val wv = webViewRef ?: return@LaunchedEffect
-            wv.evaluateJavascript("document.body ? document.body.innerText : ''") { raw ->
-                val text = decodeJsString(raw)
-                val parsed = BillingWebReader.parseBillingText(text, planName)
-                if (parsed != null) {
-                    onExtracted(parsed)
-                } else if (attempt == 11) {
-                    onFailed()
-                }
+    val login = Session.login ?: return
+    if (GitHubSession.changing || GitHubWebLogin.url != null) return
+    val generation = Session.generation
+    key(generation, GitHubSession.revision) {
+        val page = remember { GitHubPage(BillingWebReader.BILLING_URL) }
+        if (page.failure == null) GitHubPageView(page)
+        LaunchedEffect(page.failure, page.ready) {
+            when (page.failure) {
+                PageFailure.SignIn -> return@LaunchedEffect onSignIn()
+                PageFailure.Unavailable -> return@LaunchedEffect onFailed()
+                null -> Unit
             }
+            if (!page.ready) {
+                delay(10_000)
+                return@LaunchedEffect onFailed()
+            }
+            val web = page.web ?: return@LaunchedEffect onFailed()
+            val script = """
+                (() => {
+                  if (location.origin + location.pathname !== '${page.url}') return null;
+                  const user = document.querySelector('meta[name="user-login"]');
+                  if (!user || user.content.toLowerCase() !== ${kotlinx.serialization.json.JsonPrimitive(login.lowercase())}) return false;
+                  return document.body ? document.body.innerText.slice(0, 131072) : '';
+                })()
+            """.trimIndent()
+            repeat(12) {
+                val raw = kotlinx.coroutines.withTimeoutOrNull(2_000) { web.evaluatePage(script) }
+                if (generation != Session.generation || login != Session.login || web !== page.web) return@LaunchedEffect
+                if (raw == "false") return@LaunchedEffect onSignIn()
+                if (raw == null || raw == "null" || !page.matches(web.url)) return@LaunchedEffect onFailed()
+                val parsed = withContext(Dispatchers.Default) {
+                    runCatching { BillingWebReader.parseBillingText(Api.plain.decodeFromString<String>(raw), planName) }.getOrNull()
+                }
+                if (parsed != null) return@LaunchedEffect onExtracted(parsed)
+                delay(550)
+            }
+            onFailed()
         }
     }
-
-    LaunchedEffect(Unit) {
-        delay(10_000)
-        onFailed()
-    }
-
-    AndroidView(
-        modifier = Modifier.size(1.dp).alpha(0f),
-        factory = { ctx ->
-            WebView(ctx).apply {
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                CookieManager.getInstance().setAcceptCookie(true)
-                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                webViewClient = object : WebViewClient() {
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        if (url?.contains("/login") == true) {
-                            onFailed()
-                        } else {
-                            pageReady = true
-                        }
-                    }
-                }
-                loadUrl(BillingWebReader.BILLING_URL)
-                webViewRef = this
-            }
-        },
-        update = { webViewRef = it },
-    )
-    DisposableEffect(Unit) {
-        onDispose { webViewRef?.destroy(); webViewRef = null }
-    }
-}
-
-private fun decodeJsString(raw: String?): String {
-    if (raw.isNullOrBlank() || raw == "null") return ""
-    return runCatching { Api.plain.decodeFromString<String>(raw) }.getOrDefault(raw.trim('"'))
 }
 
 @Composable

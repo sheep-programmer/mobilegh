@@ -491,7 +491,7 @@ fun CreateRepoScreen() {
                 Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = Gh.c.fgMuted, fontSize = 12.sp,
             )
             // GitHub Apps 的安装只能在网页上授权完成：创建后直接打开该仓库的 GitHub Apps 设置页
-            SwitchRow(tr("创建后安装 GitHub Apps"), tr("创建仓库后会在浏览器中打开 GitHub Apps 设置，你可以在那里安装应用。"), connectApps) { connectApps = it }
+            SwitchRow(tr("创建后安装 GitHub Apps"), tr("创建仓库后，在应用内打开 GitHub Apps 安装设置。"), connectApps) { connectApps = it }
             Spacer(Modifier.height(16.dp))
             GhButton(tr("创建仓库"), Modifier.padding(horizontal = 16.dp).fillMaxWidth(), primary = true, enabled = name.isNotBlank() && !busy) {
                 busy = true
@@ -499,7 +499,7 @@ fun CreateRepoScreen() {
                     val r = GitHub.createRepo(if (owner == 0) null else owners[owner], name.trim(), desc.trim(), private, readme, gitignore, license)
                     ctx.toast(trf("已创建 {0}", r.fullName))
                     nav.replace(Screen.Repo(r.owner.login, r.name))
-                    if (connectApps) ctx.openBrowser("https://github.com/${r.owner.login}/${r.name}/settings/installations")
+                    if (connectApps) GitHubWebLogin.request("GitHub Apps", "https://github.com/${r.owner.login}/${r.name}/settings/installations")
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -542,7 +542,7 @@ fun CreateOrgScreen() {
         }
     }
 
-    fun submit() {
+    fun submit(verified: Boolean = false) {
         val cleanLogin = orgLogin.trim()
         val cleanEmail = billingEmail.trim()
         if (!OrganizationCreator.isValidOrgLogin(cleanLogin)) {
@@ -580,12 +580,8 @@ fun CreateOrgScreen() {
                 }
             } catch (_: WebSessionMissing) {
                 busy = false
-                GitHubWebLogin.request(
-                    customTitle = tr("登录 GitHub 网页版以创建组织"),
-                    urlToOpen = "https://github.com/login",
-                ) {
-                    submit()
-                }
+                if (verified) error = tr("GitHub 拒绝了操作，请检查账号权限后重试。")
+                else GitHubWebLogin.verify { submit(verified = true) }
             }
         }
     }

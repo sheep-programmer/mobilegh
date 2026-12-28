@@ -76,7 +76,7 @@ object MobileApprovalOAuth {
     private var job: kotlinx.coroutines.Job? = null
     // 网络失败后保留回调与已换得的 Token：重试时不必重开浏览器，也不重复兑换一次性的授权码
     private var lastCallback: String? = null
-    private var issued: Triple<String, String, Set<String>?>? = null
+    private var issued: Triple<String, DevicePoll.Authorized, Set<String>?>? = null
     private var initiatingGeneration: Int? = null
     @Volatile private var operation = 0
     private var retryRegistration: (() -> Unit)? = null
@@ -133,6 +133,7 @@ object MobileApprovalOAuth {
             try {
                 val encrypted = prefs.getString("pending", null)
                 if (encrypted == null) {
+                    Session.restoreActiveWebCookies()
                     mutableState.value = ApprovalSetupState(error = tr("授权请求已结束，请重新开始"))
                     return@launch
                 }
@@ -151,20 +152,21 @@ object MobileApprovalOAuth {
                 checkSession()
                 stage = "token"
                 AppLog.info("2fa_setup", tr("开始完成 GitHub 授权"))
-                val (token, grantedScopes) = issued?.takeIf { it.first == url }?.let { it.second to it.third }
+                val (grant, grantedScopes) = issued?.takeIf { it.first == url }?.let { it.second to it.third }
                     ?: exchange(code, pending.getValue("verifier").jsonPrimitive.content, base).also { issued = Triple(url, it.first, it.second) }
                 checkSession()
-                val user = MobileApproval.user(token)
+                val user = MobileApproval.user(grant.token)
                 checkSession()
                 finishVerified(
                     app, purpose, pending["enableApproval"]?.jsonPrimitive?.booleanOrNull == true,
-                    startingLogin, token, user, grantedScopes,
+                    startingLogin, grant.token, user, grantedScopes,
                 )
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
                 val hint = e.networkHint() ?: (e as? ApiException)?.takeIf { it.canRetryApproval() }?.message
                 AppLog.warn("auth", trf("GitHub 授权失败：{0}，{1}", stage, e.javaClass.simpleName))
                 if (hint == null) {
+                    Session.restoreActiveWebCookies()
                     prefs.edit().remove("pending").apply()
                     lastCallback = null
                     issued = null
@@ -186,7 +188,10 @@ object MobileApprovalOAuth {
             check(startingLogin.equals(user.login, true)) { trf("请用当前账号 @{0} 完成授权", startingLogin) }
         }
         if (purpose != ApprovalOAuthPurpose.ApprovalOnly || Session.token == null) {
-            Session.signIn(token, user, clientId = ApprovalOAuthProtocol.CLIENT_ID, scopes = grantedScopes)
+            val grant = issued?.second?.takeIf { it.token == token }
+            Session.signIn(token, user, grant?.refreshToken, grant?.expiresIn, ApprovalOAuthProtocol.CLIENT_ID, grantedScopes)
+        } else {
+            GitHubSession.activate()
         }
         // 授权码已消费。后续的设备注册失败不能要求用户重新登录或再次兑换授权码。
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("pending").apply()
@@ -194,7 +199,6 @@ object MobileApprovalOAuth {
         issued = null
         initiatingGeneration = null
         mutableState.value = ApprovalSetupState()
-        WebAttachmentUploader.renewSessionAsync(force = true)
         if (purpose == ApprovalOAuthPurpose.ApprovalOnly || enableApproval) {
             register(app, user.login, token, activate)
         }
@@ -262,8 +266,19 @@ object MobileApprovalOAuth {
         complete(context, url)
     }
 
-    /** 返回 Token 与 GitHub 实际授予的权限范围（兑换响应的 scope 字段，可能缺省） */
-    private suspend fun exchange(code: String, verifier: String, base: String): Pair<String, Set<String>?> {
+    internal suspend fun refresh(refreshToken: String): DevicePoll {
+        val form = FormBody.Builder()
+            .add("client_id", ApprovalOAuthProtocol.CLIENT_ID).add("client_secret", CLIENT_SECRET)
+            .add("grant_type", "refresh_token").add("refresh_token", refreshToken).build()
+        val request = Request.Builder().url(ApprovalOAuthProtocol.tokenUrl())
+            .header("Accept", "application/json").post(form).build()
+        return client.routed().newCall(request).await().use {
+            if (!it.isSuccessful) throw java.io.IOException("OAuth HTTP ${it.code}")
+            DeviceAuth.decodePoll(Api.plain.parseToJsonElement(it.body.string()).jsonObject)
+        }
+    }
+
+    private suspend fun exchange(code: String, verifier: String, base: String): Pair<DevicePoll.Authorized, Set<String>?> {
         val form = FormBody.Builder().add("client_id", ApprovalOAuthProtocol.CLIENT_ID).add("client_secret", CLIENT_SECRET)
             .add("code", code).add("code_verifier", verifier)
             .add("redirect_uri", ApprovalOAuthProtocol.REDIRECT).build()
@@ -276,7 +291,7 @@ object MobileApprovalOAuth {
                     check(it.isSuccessful) { trf("无法完成 GitHub 授权 ({0})", it.code) }
                     Api.plain.parseToJsonElement(it.body.string()).jsonObject
                 } }
-                val token = response["access_token"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                val token = DeviceAuth.decodePoll(response) as? DevicePoll.Authorized
                     ?: error(tr("GitHub 未完成授权，请重新开始"))
                 return token to DeviceAuth.parseScopes(response["scope"]?.jsonPrimitive?.content)
             } catch (e: java.io.IOException) {
@@ -289,6 +304,7 @@ object MobileApprovalOAuth {
     }
 
     fun cancel(context: Context) {
+        Session.restoreActiveWebCookies()
         operation++
         job?.cancel()
         retryRegistration = null

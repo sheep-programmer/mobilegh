@@ -70,7 +70,7 @@ class AnimatedImageSaveDeviceTest {
         ((value ushr 16) and 0xFF).toByte(),
     )
 
-    private fun buildRealAnimatedWebp(w: Int = 16, h: Int = 16): ByteArray {
+    internal fun buildRealAnimatedWebp(w: Int = 16, h: Int = 16): ByteArray {
         val (tag1, data1) = encodeSingleWebpPayload(Color.RED, w, h)
         val (tag2, data2) = encodeSingleWebpPayload(Color.BLUE, w, h)
 

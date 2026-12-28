@@ -51,12 +51,34 @@ internal data class GifFrameData(
  * 纯 Kotlin 动图容器解复用（Animated WebP / APNG）与 GIF89a 编码器。
  *
  * 用于把手机系统相册/聊天软件无法直接播放动画的动图格式（如动图 WebP、APNG）
- * 保留全部帧与帧间隔转码为通用 GIF89a，确保保存到相册后依然是流畅动图。
+ * 保留全部帧与帧间隔转码为通用 GIF89a，让保存到相册后的动图继续流畅播放。
  */
 internal object AnimatedImageFormats {
     private val PNG_SIG = byteArrayOf(
         0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
     )
+
+    /** 只在首帧覆盖整个画布时预览，避免把局部增量帧拉伸成整图。 */
+    fun firstWebpFrame(prefix: ByteArray, length: Int = prefix.size): ByteArray? {
+        if (length !in 30..prefix.size || !ImageContent.isAnimatedWebp(prefix)) return null
+        if (String(prefix, 12, 4, Charsets.US_ASCII) != "VP8X" || readU32LE(prefix, 16) != 10) return null
+        val w = readU24LE(prefix, 24) + 1
+        val h = readU24LE(prefix, 27) + 1
+        if (w.toLong() * h > 16L * 1024 * 1024) return null
+        var pos = 30
+        while (pos <= length - 8) {
+            val size = readU32LE(prefix, pos + 4)
+            val start = pos + 8
+            if (size < 0 || size > length - start) return null
+            if (String(prefix, pos, 4, Charsets.US_ASCII) == "ANMF") {
+                if (size < 24 || readU24LE(prefix, start) != 0 || readU24LE(prefix, start + 3) != 0 ||
+                    readU24LE(prefix, start + 6) + 1 != w || readU24LE(prefix, start + 9) + 1 != h) return null
+                return buildStandaloneWebpFrame(prefix, start + 16, start + size, w, h)
+            }
+            pos = start + size + (size and 1)
+        }
+        return null
+    }
 
     fun parseAnimatedWebp(bytes: ByteArray): ParsedWebpAnimation? {
         if (bytes.size < 20 || ImageContent.mimeOf("", bytes) != "image/webp") return null
@@ -73,8 +95,8 @@ internal object AnimatedImageFormats {
             val size = readU32LE(bytes, pos + 4)
             if (size < 0) break
             val dataStart = pos + 8
+            if (size > bytes.size - dataStart) break
             val dataEnd = dataStart + size
-            if (dataEnd > bytes.size) break
 
             when (fourCc) {
                 "VP8X" -> if (size >= 10) {
@@ -137,10 +159,9 @@ internal object AnimatedImageFormats {
             val fourCc = String(src, pos, 4, Charsets.ISO_8859_1)
             val size = readU32LE(src, pos + 4)
             if (size < 0) break
-            val padded = size + (size and 1)
-            val chunkEnd = pos + 8 + padded
-            val actualEnd = minOf(chunkEnd, end)
-            val totalLen = actualEnd - pos
+            if (size > end - pos - 8) return null
+            val chunkEnd = pos + 8 + size + (size and 1)
+            val totalLen = minOf(chunkEnd, end) - pos
             when (fourCc) {
                 "ALPH" -> {
                     alphStart = pos

@@ -28,7 +28,6 @@ import com.mobilegh.i18n.trf
 @Composable
 fun OrgDiagnosticsScreen() {
     val g = Gh.c
-    val ctx = rememberCtx()
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
     val directory = rememberLoader("org-diagnostics") { GitHub.orgAccess(it) }
@@ -78,7 +77,7 @@ fun OrgDiagnosticsScreen() {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(check.name, fontWeight = FontWeight.SemiBold, color = if (check.ok) g.success else g.attention)
                         Text(check.message, fontSize = 14.sp, color = g.fgMuted)
-                        check.ssoUrl?.let { url -> SectionActionChip(tr("完成 SSO 授权")) { ctx.openBrowser(url) } }
+                        check.ssoUrl?.let { url -> SectionActionChip(tr("完成 SSO 授权")) { GitHubWebLogin.request(tr("完成 SSO 授权"), url) } }
                     }
                 }
             } }
@@ -86,9 +85,9 @@ fun OrgDiagnosticsScreen() {
             item {
                 MenuGroup(Modifier.fillMaxWidth()) {
                     MenuRow(R.drawable.oc_shield_lock, tr("检查 OAuth 组织授权")) {
-                        ctx.openBrowser("https://github.com/settings/connections/applications/${BuildConfig.GITHUB_CLIENT_ID}")
+                        GitHubWebLogin.request(tr("检查 OAuth 组织授权"), "https://github.com/settings/connections/applications/${BuildConfig.GITHUB_CLIENT_ID}")
                     }
-                    MenuRow(R.drawable.oc_key, tr("检查令牌权限和 SSO 授权")) { ctx.openBrowser("https://github.com/settings/tokens") }
+                    MenuRow(R.drawable.oc_key, tr("检查令牌权限和 SSO 授权")) { GitHubWebLogin.request(tr("检查令牌权限和 SSO 授权"), "https://github.com/settings/tokens") }
                     MenuRow(R.drawable.oc_mail, tr("待处理组织邀请")) { nav.push(Screen.Invitations) }
                     MenuRow(R.drawable.oc_key, tr("更换授权")) { nav.push(Screen.Reauthorize) }
                 }

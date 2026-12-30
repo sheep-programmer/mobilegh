@@ -1746,23 +1746,51 @@ object GitHub {
         perBranch: Int = MAX_COMMITS_PER_BRANCH,
         limit: Int = PUSH_PAGE,
     ): Pair<List<CommitPush>, List<Branch>> {
-        val list = branches ?: branchesOnce(o, n, force)
-        val out = mutableListOf<CommitPush>()
-        for (b in list) {
-            if (out.size >= limit) break
-            val commits = runCatching {
-                Api.get<List<Commit>>("${r(o, n)}/commits?sha=${Api.q(b.name)}&per_page=$perBranch&page=1", force)
-            }.getOrDefault(emptyList())
-            out += splitPushes("refs/heads/${b.name}", commits)
+        val generation = Session.generation
+        fun checkAccount() {
+            if (generation != Session.generation) throw CancellationException("Account changed")
         }
+        val list = branches ?: branchesOnce(o, n, force, generation)
+        val out = mutableListOf<CommitPush>()
+        suspend fun history(branch: Branch): List<CommitPush> {
+            checkAccount()
+            val commits = try {
+                Api.get<List<Commit>>("${r(o, n)}/commits?sha=${Api.q(branch.name)}&per_page=$perBranch&page=1", force)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return emptyList()
+            }
+            return splitPushes("refs/heads/${branch.name}", commits)
+        }
+        // 活跃仓库第一个分支就能填满一页。其余分支小批并行，按原顺序截断。
+        var index = 0
+        while (index < list.size && out.size < limit) {
+            val width = if (index == 0 || Api.prefetchLimited()) 1 else minOf(3, limit - out.size)
+            val end = minOf(list.size, index + width)
+            if (end == index + 1) out += history(list[index])
+            else coroutineScope {
+                val reads = (index until end).map { async { history(list[it]) } }
+                for (read in reads) {
+                    if (out.size >= limit) read.cancel() else out += read.await()
+                }
+            }
+            index = end
+        }
+        checkAccount()
         return out.sortedByDescending { it.at }.take(limit) to list
     }
 
     /** 分支列表，按最近提交排序；拉取失败时退回只含默认分支的一项，保证页面仍能显示提交记录 */
-    private suspend fun branchesOnce(o: String, n: String, force: Boolean): List<Branch> {
-        val all = runCatching { branches(o, n, 1, force) }.getOrDefault(emptyList())
+    private suspend fun branchesOnce(o: String, n: String, force: Boolean, generation: Int): List<Branch> {
+        val all = try { branches(o, n, 1, force) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { emptyList() }
         if (all.isNotEmpty()) return all.take(MAX_BRANCHES)
-        val repo = runCatching { repo(o, n, force) }.getOrNull() ?: return emptyList()
+        if (generation != Session.generation) throw CancellationException("Account changed")
+        val repo = try { repo(o, n, force) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { return emptyList() }
         return listOf(Branch(repo.defaultBranch))
     }
 

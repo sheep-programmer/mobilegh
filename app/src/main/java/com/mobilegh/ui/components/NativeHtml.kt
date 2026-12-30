@@ -75,6 +75,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import com.mobilegh.data.ImageFetch
+import com.mobilegh.data.Session
 import com.mobilegh.data.VideoRoute
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.filterNotNull
@@ -736,7 +737,7 @@ private fun rememberReadmeImage(src: String, requestKey: String, visible: Boolea
     val refresh = LocalReadmeImageRefresh.current
     val pixels = Images.previewWidth(with(LocalDensity.current) { width.roundToPx() })
     var image by remember(requestKey, pixels) {
-        val cached = Images.cached(src, pixels, fitWidth = true)
+        val cached = Images.cachedByKey(requestKey, pixels, fitWidth = true)
         // A rasterized fallback cannot position responsive SVG labels correctly.
         mutableStateOf(ReadmeImage(cached?.takeUnless { Images.animationKind(it) == Images.AnimationKind.Svg }))
     }
@@ -789,7 +790,7 @@ private fun rememberReadmeImage(src: String, requestKey: String, visible: Boolea
 private fun BlockImage(block: HtmlBlock.Image, maxWidth: Dp) {
     val g = Gh.c
     val src = if (g.dark && !block.darkSrc.isNullOrBlank()) block.darkSrc else block.src
-    val requestKey = ImageFetch.cacheKey(src)
+    val requestKey = remember(src, Session.generation, Session.login) { ImageFetch.cacheKey(src) }
     var visible by remember { mutableStateOf(false) }
     var attempt by remember(requestKey, LocalReadmeImageRefresh.current) { mutableIntStateOf(0) }
     val width = block.width?.takeIf { it > 0 }?.dp?.coerceAtMost(maxWidth) ?: maxWidth
@@ -945,7 +946,7 @@ private fun ImageRowBlock(block: HtmlBlock.ImageRow) {
 private fun RowImage(img: Inline.Image, maxWidth: Dp) {
     val g = Gh.c
     val effectiveSrc = if (g.dark && !img.darkSrc.isNullOrBlank()) img.darkSrc else img.src
-    val requestKey = ImageFetch.cacheKey(effectiveSrc)
+    val requestKey = remember(effectiveSrc, Session.generation, Session.login) { ImageFetch.cacheKey(effectiveSrc) }
     var visible by remember { mutableStateOf(false) }
     val relativeWidth = img.widthPercent?.let { percent ->
         with(LocalDensity.current) { (maxWidth.roundToPx() * percent / 100f).toInt().coerceAtLeast(1).toDp() }

@@ -928,11 +928,13 @@ object ImageFetch {
         if (type != null && (type.startsWith("text/html") || type.startsWith("application/json"))) {
             return Outcome(null, true, failure = "HTML or JSON response")
         }
-        if (resp.body.contentLength() > MAX_BYTES) return Outcome(null, true, quarantineNode = false, failure = "image too large")
+        val length = resp.body.contentLength()
+        if (length > MAX_BYTES) return Outcome(null, true, quarantineNode = false, failure = "image too large")
         val bytes = resp.body.byteStream().use { input ->
-            ImageContent.readLimited(input, MAX_BYTES, progress,
-                preview.takeIf { type == "image/webp" || mimeOf(url) == "image/webp" })
-        } ?: return Outcome(null, true, quarantineNode = false, failure = "image too large")
+            ImageContent.readLimited(input, MAX_BYTES, progress, length,
+                preview.takeIf { type == "image/webp" || type == "image/gif" ||
+                    mimeOf(url)?.let { it == "image/webp" || it == "image/gif" } == true })
+        } ?: return Outcome(null, true, quarantineNode = false, failure = "invalid image length")
         if (bytes.isEmpty() || looksLikeHtml(bytes)) return Outcome(null, true, failure = "empty or HTML response")
         val mime = mimeOf(url, bytes) ?: return Outcome(null, true, failure = "unrecognized image data")
         return Outcome(Result(bytes, mime), false, finalUrl = resp.request.url.toString())

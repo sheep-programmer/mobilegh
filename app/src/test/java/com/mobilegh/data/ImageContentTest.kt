@@ -30,6 +30,26 @@ class ImageContentTest {
         assertArrayEquals(exactly, ImageContent.readLimited(exactly.inputStream(), 64))
     }
 
+    @Test fun imageBufferGrowthPreservesEveryByteAndChecksDeclaredLength() {
+        for (size in listOf(0, 1, 8191, 8192, 8193, 16384, 32769, 100000)) {
+            val bytes = ByteArray(size) { (it * 17).toByte() }
+            assertArrayEquals(bytes, ImageContent.readLimited(bytes.inputStream(), size))
+            assertArrayEquals(bytes, ImageContent.readLimited(bytes.inputStream(), size + 1, contentLength = size.toLong()))
+            assertNull(ImageContent.readLimited(bytes.inputStream(), size + 1, contentLength = size + 1L))
+            if (size > 0) assertNull(ImageContent.readLimited(bytes.inputStream(), size, contentLength = size - 1L))
+        }
+        val input = ByteArray(1).inputStream()
+        assertNull(ImageContent.readLimited(input, 8192, contentLength = Long.MAX_VALUE))
+        assertEquals(1, input.available())
+    }
+
+    @Test fun imageQueryEndsAtTheFragment() {
+        assertEquals(Triple("example.org", "/img", null),
+            ImageContent.parseUrl("https://example.org:443/img#section?other"))
+        assertEquals(Triple("example.org", "/img", "x=1&y=2"),
+            ImageContent.parseUrl("https://example.org/img?x=1&y=2#section"))
+    }
+
     @Test fun blobNormalizationKeepsSignedQueryAndEncodedPaths() {
         assertEquals(
             "https://raw.githubusercontent.com/owner/repo/main/docs/my%20photo.png?token=example&raw=true",

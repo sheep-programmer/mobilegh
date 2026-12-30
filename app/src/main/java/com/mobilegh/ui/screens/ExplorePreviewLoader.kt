@@ -1,6 +1,7 @@
 package com.mobilegh.ui.screens
 
 import android.content.Context
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
@@ -19,6 +20,7 @@ import com.mobilegh.data.browseKey
 import com.mobilegh.data.repoGroup
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Pager
+import com.mobilegh.nav.Tab
 import com.mobilegh.ui.components.Images
 import com.mobilegh.nav.retain
 import kotlinx.coroutines.CancellationException
@@ -28,7 +30,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -122,6 +123,27 @@ internal class ExploreReads(private val scope: CoroutineScope) {
     }
     private val reads = mutableMapOf<Key, Read>()
 
+    // 首页和探索页共用探索标签的生命周期。首帧测量较慢时也不能中断已经发出的下载。
+    private var warmRow: Job? = null
+
+    fun warmFirstRow(keep: () -> Boolean, prepare: suspend () -> Unit) {
+        stopWarming()
+        warmRow = scope.launch {
+            val worker = launch { prepare() }
+            val monitor = launch {
+                snapshotFlow { keep() }.first { !it }
+                worker.cancel()
+            }
+            worker.join()
+            monitor.cancel()
+        }
+    }
+
+    fun stopWarming() {
+        warmRow?.cancel()
+        warmRow = null
+    }
+
     suspend fun observe(repo: Repo, slot: BrowseSlot<ExplorePreview>, display: suspend (ExplorePreview?) -> Unit) {
         withRead(repo, slot, null) { read -> snapshotFlow { read.value.value }.collect { display(it) } }
     }
@@ -193,66 +215,100 @@ private suspend fun ExploreReads.prepareRow(
             val url = preview?.cover ?: return@launch
             if (coverPixels == null || preview.pushedAt != repo.pushedAt || MediaProxy.hasExpiredToken(url)) return@launch
             // 预取和可见卡片共享同一尺寸、下载及解码任务，离开时释放当前读者。
-            if (!isExploreGif(url) && allowed()) Images.prepareExploreCover(url, coverPixels, firstRow)
+            val cover = Images.prepareExploreCover(url, coverPixels, firstRow) {
+                !isExploreGif(url) && allowed()
+            }
+            if (cover != null) withContext(previewParser) { cover.usableCover() }
         }
     }
 }
 
 @Composable
 internal fun PrepareExploreCovers(feed: ExploreRecommendations, onScreen: Boolean = false, active: () -> Boolean) {
-    val context = LocalContext.current
+    val context = LocalContext.current.applicationContext
+    val nav = LocalNav.current
     val reads = rememberExploreReads()
     val count = if (LocalConfiguration.current.screenWidthDp < 300) 1 else 2
     val pixels = exploreCoverPixels()
     LaunchedEffect(feed, reads, count, pixels, onScreen) {
         val row = feed.awaitFirstRow(count)
-        if (!active()) return@LaunchedEffect
-        val prepare = launch {
-            reads.prepareRow(context, row, pixels, firstRow = true, onScreen = onScreen, active = active)
+        if (!onScreen) {
+            if (!active()) return@LaunchedEffect
+            fun entering() = nav.tab == Tab.Explore && nav.top === nav.root
+            reads.warmFirstRow(keep = { active() || entering() }) {
+                reads.prepareRow(context, row, pixels, firstRow = true, active = active)
+            }
+            try {
+                snapshotFlow { active() }.first { !it }
+            } finally {
+                if (!entering()) reads.stopWarming()
+            }
+            return@LaunchedEffect
         }
-        // 首排滚出屏幕后，仅保留仍被可见卡片使用的请求。
-        val monitor = launch {
+        // 可见任务会复用同一份下载，也可补齐首页因网络配额而跳过的图片。
+        try {
+            if (!active()) return@LaunchedEffect
+            val prepare = launch {
+                reads.prepareRow(context, row, pixels, firstRow = true, onScreen = true, active = active)
+            }
             snapshotFlow { active() }.first { !it }
             prepare.cancel()
+        } finally {
+            reads.stopWarming()
         }
-        prepare.join()
-        monitor.cancel()
     }
 }
 
-/** 列表和瀑布流只在停稳时计算一次可见仓库。短滑保留当前卡片，持续滚动时停止旧任务。 */
+/** 只准备滑动方向上的下一排。跳转、换批时，旧布局的锚点可能已经不在新列表里。 */
+internal fun nearbyExploreRepos(
+    repos: List<Repo>, visible: List<Long>, backward: Boolean, count: Int,
+): List<Repo> {
+    if (visible.isEmpty() || repos.isEmpty()) return emptyList()
+    val anchor = if (backward) visible.first() else visible.last()
+    val start = repos.indexOfFirst { it.id == anchor }
+    if (start < 0) return emptyList()
+    val step = if (backward) -1 else 1
+    return buildList {
+        for (i in 1..count) {
+            val repo = repos.getOrNull(start + step * i) ?: break
+            if (repo.id !in visible) add(repo)
+        }
+    }
+}
+
+/** 滑动时跟随可见卡片，只有详情页元数据需要等到列表停稳。 */
 @Composable
 internal fun rememberExploreViewport(
-    pager: Pager<Repo>, state: Any, covers: Boolean = false, visibleIds: () -> List<Long>?,
+    pager: Pager<Repo>, state: ScrollableState, columns: Int = 0, visibleIds: () -> List<Long>,
 ): State<Set<Long>> {
     val context = LocalContext.current
     val reads = rememberExploreReads()
     val nav = LocalNav.current
-    val pixels = if (covers) exploreCoverPixels() else null
+    val pixels = if (columns > 0) exploreCoverPixels() else null
     val visible = remember(pager, state) { mutableStateOf(emptySet<Long>()) }
     RepoPrefetch.Metadata(state, pager) {
-        val id = if (nav.top === nav.root) visibleIds()?.firstOrNull() else null
+        val id = if (nav.top === nav.root && !state.isScrollInProgress) visible.value.firstOrNull() else null
         if (id == null || pager.refreshing) null else pager.items.firstOrNull { it.id == id }
     }
-    LaunchedEffect(pager, state, pixels) {
+    LaunchedEffect(pager, state, pixels, columns) {
+        val preparing = mutableMapOf<Repo, Job>()
         snapshotFlow {
-            if (nav.top !== nav.root) null else visibleIds()?.let { Triple(it, pager.items.size, pager.refreshing) }
-        }.collectLatest { viewport ->
-            if (viewport == null) {
-                if (nav.top === nav.root) delay(120)
-                visible.value = emptySet()
-                return@collectLatest
-            }
-            val ids = viewport.first
+            val ids = if (nav.top === nav.root) visibleIds() else emptyList()
+            val canPrepare = !pager.refreshing && (columns > 0 || !state.isScrollInProgress)
+            Triple(ids, if (canPrepare) pager.items.toList() else emptyList(), state.lastScrolledBackward)
+        }.collect { (ids, repos, backward) ->
             visible.value = ids.toSet()
-            val anchor = ids.lastOrNull() ?: return@collectLatest
-            if (viewport.third) return@collectLatest
-            delay(240)
-            val start = pager.items.indexOfFirst { it.id == anchor }
-            if (start < 0) return@collectLatest
-            val row = listOfNotNull(pager.items.getOrNull(start + 1), pager.items.getOrNull(start + 2))
-            reads.prepareRow(context, row, pixels) {
-                nav.top === nav.root && !pager.refreshing && visibleIds() != null
+            val row = nearbyExploreRepos(repos, ids, backward, if (columns > 0) columns else 2)
+            // 同一排每次只移走一张时，另一张的下载与解码继续，不重新排队。
+            for (repo in preparing.keys.toList()) if (repo !in row) preparing.remove(repo)?.cancel()
+            for (repo in row) preparing.getOrPut(repo) {
+                launch {
+                    // 快速掠过的卡片不发起额外预取，已进入视口的请求不受延迟影响。
+                    delay(if (columns > 0) 80L else 240L)
+                    reads.prepareRow(context, listOf(repo), pixels) {
+                        nav.top === nav.root && !pager.refreshing && repo in preparing
+                    }
+                }
             }
         }
     }

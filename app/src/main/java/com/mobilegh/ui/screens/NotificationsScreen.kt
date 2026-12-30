@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -72,6 +73,8 @@ import com.mobilegh.data.Notification
 import com.mobilegh.data.ThreadApi
 import java.time.Instant
 import com.mobilegh.data.Session
+import com.mobilegh.data.LocalNotifications
+import com.mobilegh.data.NotificationStore
 import com.mobilegh.nav.Links
 import com.mobilegh.data.GitLinks
 import com.mobilegh.nav.LocalEntry
@@ -113,6 +116,8 @@ import com.mobilegh.ui.components.relTime
 import com.mobilegh.ui.components.rememberCtx
 import com.mobilegh.ui.components.toast
 import com.mobilegh.ui.theme.Gh
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
@@ -224,8 +229,10 @@ private fun subjectIcon(type: String) = when (type) {
 }
 
 /** 从 subject.url 取 #编号（仅 issue / PR 有） */
+private val SUBJECT_NUMBER = Regex("/+\\d+$")
+
 private fun subjectNumber(n: Notification): Int? =
-    Regex("/+\\d+$").find(n.subject.url.orEmpty())?.value?.trimStart('/')?.toIntOrNull()
+    SUBJECT_NUMBER.find(n.subject.url.orEmpty())?.value?.trimStart('/')?.toIntOrNull()
 
 // ---------------- 本机状态 ----------------
 
@@ -235,7 +242,7 @@ private fun subjectNumber(n: Notification): Int? =
  * 标为未读、取消完成、已完成列表都没有服务端接口，只能保存在本机。
  * 实例放在页面 Entry 的 bag 里，切走再回来不会丢。
  */
-internal class NotifState(saved: com.mobilegh.data.LocalNotifications) {
+internal class NotifState(saved: LocalNotifications) {
     val known = mutableStateListOf<Notification>().apply { addAll(saved.known) }
     /** 服务端仍为 unread，但本机已点开或标为已读 */
     val read = mutableStateListOf<String>().apply { addAll(saved.read) }
@@ -272,10 +279,34 @@ internal class NotifState(saved: com.mobilegh.data.LocalNotifications) {
         var committing by mutableStateOf(false)
     }
 
-    fun unread(n: Notification): Boolean = when {
-        n.id in done -> false
-        n.id in markedUnread -> true
-        else -> n.unread && n.id !in read
+    // 可见行、分组头、未读计数共用索引。列表仍保留写入顺序，供保存最近的本机记录。
+    val readIds by derivedStateOf { read.toList().toHashSet() }
+    val markedUnreadIds by derivedStateOf { markedUnread.toList().toHashSet() }
+    val doneIds by derivedStateOf { done.toList().toHashSet() }
+
+    fun unread(n: Notification): Boolean =
+        n.id !in doneIds && (n.id in markedUnreadIds || n.unread && n.id !in readIds)
+
+    fun markMany(items: List<Notification>, asRead: Boolean) {
+        val ids = items.mapTo(LinkedHashSet()) { it.id }
+        val (add, remove) = if (asRead) read to markedUnread else markedUnread to read
+        remove.removeAll(ids)
+        ids.removeAll(add.toList().toSet())
+        add.addAll(ids)
+    }
+
+    fun snapshot(): LocalNotifications {
+        val undo = pending.toMap()
+        fun ids(list: List<String>, restore: (Pending) -> Boolean): List<String> =
+            if (undo.isEmpty()) list.takeLast(5000)
+            else (list.filterNot { it in undo } + undo.filterValues(restore).keys).takeLast(5000)
+        return LocalNotifications(
+            read = ids(read.toList()) { it.wasRead },
+            unread = ids(markedUnread.toList()) { it.wasUnread },
+            done = doneItems.toList().asSequence().filterNot { it.id in undo }.take(500).toList(),
+            known = known.toList(),
+            ignored = ignored.toList(),
+        )
     }
 
     fun markRead(id: String) {
@@ -798,9 +829,8 @@ fun NotificationsScreen() {
     // 单条「忽略此线程」先确认，与批量忽略的确认保持一致
     var askIgnore by remember { mutableStateOf<Notification?>(null) }
     val selected = remember { mutableStateListOf<String>() }
+    val selectedIds = remember(selected.toList()) { selected.toSet() }
 
-    // 放在 Entry 的 bag 里：切到别的 Tab 再回来，本机的已读 / 已完成状态不会丢
-    val state = retain("notif:state") { NotifState(com.mobilegh.data.NotificationStore.read(it.login.orEmpty())) }
     val snackbar = retain("notif:snackbar") { SnackbarHostState() }
     val cloudNotif by com.mobilegh.data.OfficialNotifications.state.collectAsState()
     var selectedCloudFilter by remember { mutableStateOf<com.mobilegh.data.OfficialNotificationFilter?>(null) }
@@ -853,6 +883,18 @@ fun NotificationsScreen() {
     val listState = rememberLazyListState()
     com.mobilegh.nav.OnTabReselect(Tab.Notifications) { listState.fastScrollToTop() }
 
+    // 服务器请求已启动。本机冷读涉及解密和反序列化，完成前不允许用空状态覆盖旧记录。
+    var restored by remember(entry) { mutableStateOf(entry.bag["notif:state"] as? NotifState) }
+    val state = restored
+    if (state == null) {
+        LaunchedEffect(entry) {
+            val saved = withContext(Dispatchers.IO) { NotificationStore.read(entry.login.orEmpty()) }
+            restored = entry.bag.getOrPut("notif:state") { NotifState(saved) } as NotifState
+        }
+        Page(tr("通知"), back = nav.stack.isNotEmpty()) { pad -> Loading(Modifier.padding(pad).fillMaxSize()) }
+        return
+    }
+
     LaunchedEffect(pager) {
         androidx.compose.runtime.snapshotFlow { pager.items.toList() }.collect { loaded ->
             val merged = (loaded + state.known).distinctBy { it.id }.take(1000)
@@ -862,29 +904,41 @@ fun NotificationsScreen() {
     // 在 Entry 作用域保存：切换 Tab 不取消保存；本机状态与撤销中的操作分开处理。
     retain("notif:persistence") {
         entry.scope.launch {
-            androidx.compose.runtime.snapshotFlow {
-                val pending = state.pending.toMap()
-                val reads = state.read.filter { it !in pending } + pending.filterValues { it.wasRead }.keys
-                val unreads = state.markedUnread.filter { it !in pending } + pending.filterValues { it.wasUnread }.keys
-                com.mobilegh.data.LocalNotifications(reads.takeLast(5000), unreads.takeLast(5000),
-                    state.doneItems.filter { it.id !in pending }.take(500), state.known.toList(),
-                    ignored = state.ignored.toList())
-            }.collect { saved ->
+            val login = entry.login ?: return@launch
+            // 写入期间的变化由 snapshotFlow 合并，单次操作无需额外等待。
+            androidx.compose.runtime.snapshotFlow { state.snapshot() }.collect { saved ->
                 try {
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        entry.login?.let { com.mobilegh.data.NotificationStore.save(it, saved) }
-                    }
+                    withContext(Dispatchers.IO) { NotificationStore.save(login, saved) }
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e
                 } catch (e: Exception) { com.mobilegh.data.AppLog.warn("notifications", tr("本机通知状态保存失败"), e) }
             }
         }
     }
-    val localUnread = (pager.items.toList() + state.known.filter { it.id in state.markedUnread })
-        .distinctBy { it.id }.filter { state.unread(it) }
-    LaunchedEffect(f, localUnread, pager.loadedOnce, pager.end) {
-        if (f == 0 && pager.loadedOnce) {
-            Badges.unread = localUnread.size
-            entry.login?.let { com.mobilegh.data.WidgetStore.saveInbox(it, pager.items.toList(), !pager.end) }
+    val pagerItems = pager.items.toList()
+    val knownItems = state.known.toList()
+    val markedUnreadIds = state.markedUnreadIds
+    val doneIds = state.doneIds
+    val extraUnread = remember(knownItems, markedUnreadIds, doneIds) {
+        if (markedUnreadIds.isEmpty()) emptyList()
+        else knownItems.filter { it.id in markedUnreadIds && it.id !in doneIds }
+    }
+    val visible = remember(pagerItems, extraUnread, doneIds) {
+        val seen = HashSet<String>()
+        (pagerItems.asSequence() + extraUnread.asSequence())
+            .filter { it.id !in doneIds && seen.add(it.id) }.toList()
+    }
+    val unreadCount = remember(visible, state.readIds, markedUnreadIds) { visible.count(state::unread) }
+    LaunchedEffect(f, unreadCount, pager.loadedOnce) {
+        if (f == 0 && pager.loadedOnce) Badges.unread = unreadCount
+    }
+    // 本地状态变化会通过 NotificationStore 重新计算角标，无需再次序列化服务端列表。
+    val more = !pager.end
+    LaunchedEffect(f, pagerItems, pager.loadedOnce, more) {
+        val login = entry.login ?: return@LaunchedEffect
+        if (f == 0 && pager.loadedOnce) withContext(Dispatchers.IO) {
+            if (entry.generation == Session.generation && login == Session.login) {
+                com.mobilegh.data.WidgetStore.saveInbox(login, pagerItems, more)
+            }
         }
     }
 
@@ -1136,11 +1190,9 @@ fun NotificationsScreen() {
         entry.scope.launch {
             try {
                 ThreadApi.markRepoRead(repo.owner.login, repo.name, Instant.now().toString())
-                targets.forEach { n ->
-                    val wasUnread = state.unread(n)
-                    state.markRead(n.id)
-                    if (wasUnread) bumpBadge(-1)
-                }
+                val count = targets.count(state::unread)
+                state.markMany(targets, asRead = true)
+                bumpBadge(-count)
                 ctx.toast(trf("已将 {0} 的通知标为已读", repo.fullName))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -1208,23 +1260,27 @@ fun NotificationsScreen() {
     }
 
     // 本地筛掉已完成的条目：如果留给 item lambda 提前 return，会渲染成空白块并撑坏分页
-    val extraUnread = state.known.filter { it.id in state.markedUnread && it.id !in state.done }
-    val visible = (pager.items + extraUnread).distinctBy { it.id }.filter { it.id !in state.done }
     val availableRepos = remember(visible) { visible.map { it.repository.fullName }.distinct().sorted() }
-    val selectedTypesSet = selectedTypes.toSet()
-    val selectedReasonsSet = selectedReasons.toSet()
-    val selectedReposSet = selectedRepos.toSet()
-    val selectedOrganizationsSet = selectedOrganizations.toSet()
-    val reasonOptions = notificationReasonOptions(visible, selectedReasonsSet)
+    val selectedTypesSet = remember(selectedTypes.toList()) { selectedTypes.toSet() }
+    val selectedReasonsSet = remember(selectedReasons.toList()) { selectedReasons.toSet() }
+    val selectedReposSet = remember(selectedRepos.toList()) { selectedRepos.toSet() }
+    val selectedOrganizationsSet = remember(selectedOrganizations.toList()) { selectedOrganizations.toSet() }
+    val reasonOptions = remember(visible, selectedReasonsSet) { notificationReasonOptions(visible, selectedReasonsSet) }
     val organizationOptions = remember(visible, selectedOrganizationsSet) {
         notificationOrganizationOptions(visible, selectedOrganizationsSet)
     }
-    val matched = visible.filter { n ->
-        !com.mobilegh.data.NotificationMuteRules.isMuted(n) &&
-            matchNotifFilters(n, selectedTypesSet, selectedReasonsSet, selectedReposSet, selectedOrganizationsSet)
+    val muteConfig = com.mobilegh.data.NotificationMuteRules.config
+    val matched = remember(visible, selectedTypesSet, selectedReasonsSet, selectedReposSet, selectedOrganizationsSet, muteConfig) {
+        visible.filter { n ->
+            !com.mobilegh.data.NotificationMuteRules.isMuted(n, muteConfig) &&
+                matchNotifFilters(n, selectedTypesSet, selectedReasonsSet, selectedReposSet, selectedOrganizationsSet)
+        }
     }
     var muteDialog by remember { mutableStateOf(false) }
-    val matchedIds = matched.mapTo(HashSet()) { it.id }
+    val matchedIds = remember(matched) { matched.mapTo(HashSet()) { it.id } }
+    val matchedUnread = remember(matched, state.readIds, markedUnreadIds) {
+        if (matched.size == visible.size) unreadCount else matched.count(state::unread)
+    }
     val busy = state.busyLabel != null
     val hasActiveFilter = selectedTypes.isNotEmpty() || selectedReasons.isNotEmpty() ||
         selectedRepos.isNotEmpty() || selectedOrganizations.isNotEmpty()
@@ -1259,25 +1315,24 @@ fun NotificationsScreen() {
             busy -> if (state.busyTotal <= 0) trf("正在{0}…", state.busyLabel) else trf("正在{0}：{1}/{2}", state.busyLabel, state.busyDone, state.busyTotal)
             matched.isEmpty() -> null
             hasActiveFilter -> trf("已加载 {1} 条，筛选后剩 {0} 条", matched.size, visible.size)
-            filter == 0 -> trf("{0} 条未读", matched.count { state.unread(it) })
+            filter == 0 -> trf("{0} 条未读", matchedUnread)
             else -> trf("{0} 条", matched.size)
         },
         actions = {
             when {
                 selection -> {
-                    val all = matched.isNotEmpty() && matched.all { it.id in selected }
+                    val all = matchedIds.isNotEmpty() && selectedIds.containsAll(matchedIds)
                     SectionActionChip(if (all) tr("取消全选") else tr("全选")) {
-                        val ids = matched.map { it.id }
-                        if (ids.isNotEmpty() && ids.all { it in selected }) selected.removeAll(ids)
+                        if (all) selected.removeAll(matchedIds)
                         else {
-                            selected.addAll(ids.filterNot { it in selected })
+                            selected.addAll(matchedIds.filterNot { it in selectedIds })
                             // 全选只作用于已加载的条目：还有未加载的页时明确告知，避免误以为是全部
-                            if (!pager.end && ids.isNotEmpty()) ctx.toast(trf("只选中了已加载的 {0} 条通知", ids.size))
+                            if (!pager.end && matchedIds.isNotEmpty()) ctx.toast(trf("只选中了已加载的 {0} 条通知", matchedIds.size))
                         }
                     }
                     val canAct = selected.isNotEmpty() && !busy && state.writing.isEmpty()
                     OcButton(R.drawable.oc_eye, {
-                        runBatch(BulkKind.Read, visible.filter { it.id in selected })
+                        runBatch(BulkKind.Read, visible.filter { it.id in selectedIds })
                         clearSelection()
                     }, enabled = canAct, description = tr("标为已读"))
                     OcButton(R.drawable.oc_check, { askBulk = BulkKind.Done }, enabled = canAct, description = tr("标为已完成"))
@@ -1285,16 +1340,16 @@ fun NotificationsScreen() {
                         listOf(
                             MenuAction(tr("标为已读"), enabled = canAct) {
                                 if (canAct) {
-                                    runBatch(BulkKind.Read, visible.filter { it.id in selected })
+                                    runBatch(BulkKind.Read, visible.filter { it.id in selectedIds })
                                     clearSelection()
                                 }
                             },
                             MenuAction(tr("标为已完成"), enabled = canAct) { if (canAct) askBulk = BulkKind.Done },
                             MenuAction(tr("标为未读"), enabled = canAct) {
                                 if (!canAct) return@MenuAction
-                                val items = visible.filter { it.id in selected }
+                                val items = visible.filter { it.id in selectedIds }
                                 val wasUnread = items.count { state.unread(it) }
-                                items.forEach { state.markUnread(it.id) }
+                                state.markMany(items, asRead = false)
                                 bumpBadge(items.size - wasUnread)
                                 clearSelection()
                                 if (items.isNotEmpty()) {
@@ -1356,7 +1411,7 @@ fun NotificationsScreen() {
                     onUnsave = { toggleSaved(it) },
                 )
             } else if (filter == 4) {
-                val mergedDone = remember(cloudDoneItems, state.doneItems.toList()) {
+                val mergedDone = remember(cloudDoneItems, state.doneItems.toList(), state.pending.toMap()) {
                     (state.doneItems.filter { it.id in state.pending } + cloudDoneItems + state.doneItems)
                         .distinctBy { it.id }
                 }
@@ -1497,8 +1552,8 @@ fun NotificationsScreen() {
             Box(Modifier.weight(1f)) {
                 val activeCloudFilter = selectedCloudFilter
                 if (activeCloudFilter != null) {
-                    val cloudFiltered = remember(cloudQueryItems, state.done.toList()) {
-                        cloudQueryItems.filter { it.id !in state.done }
+                    val cloudFiltered = remember(cloudQueryItems, doneIds) {
+                        cloudQueryItems.filter { it.id !in doneIds }
                     }
                     ScrollbarLazyColumn(Modifier.fillMaxSize()) {
                         item {
@@ -1599,7 +1654,7 @@ fun NotificationsScreen() {
                         canRestore = n.id in state.ignored || n.id in cloudNotif.ignoredThreadIds,
                         cloudSavedSupported = cloudNotif.support != com.mobilegh.data.MobileCloudSupport.Unavailable,
                         selection = selection,
-                        selected = n.id in selected,
+                        selected = n.id in selectedIds,
                         busy = busy || n.id in state.writing,
                         onOpen = { if (selection) toggleSelect(n) else open(n) },
                         onToggleSelect = { toggleSelect(n) },
@@ -1630,9 +1685,15 @@ fun NotificationsScreen() {
                 try {
                     GitHub.markAllRead()
                     state.markedUnread.clear()
-                    (pager.items + state.known).distinctBy { it.id }.forEach { state.markRead(it.id) }
+                    state.markMany(pager.items + state.known, asRead = true)
                     Badges.unread = 0
-                    entry.login?.let { com.mobilegh.data.WidgetStore.saveInbox(it, emptyList(), false) }
+                    entry.login?.let { login ->
+                        withContext(Dispatchers.IO) {
+                            if (entry.generation == Session.generation && login == Session.login) {
+                                com.mobilegh.data.WidgetStore.saveInbox(login, emptyList(), false)
+                            }
+                        }
+                    }
                     ctx.toast(tr("已全部标为已读"))
                     pager.refresh()
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1647,7 +1708,7 @@ fun NotificationsScreen() {
     }
 
     askBulk?.let { kind ->
-        val items = visible.filter { it.id in selected }
+        val items = visible.filter { it.id in selectedIds }
         if (items.isNotEmpty()) {
             GhDialog(
                 if (kind == BulkKind.Done) tr("将所选通知标为已完成？") else tr("忽略所选对话？"),

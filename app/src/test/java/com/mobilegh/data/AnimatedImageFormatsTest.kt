@@ -10,6 +10,35 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AnimatedImageFormatsTest {
+    @Test fun gifPreviewSkipsTheGlobalPaletteAndRejectsEmptyImageData() {
+        val gif = "47494638396101000100800000000000ffffff2c00000000010001000002024401003b"
+            .chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        assertTrue(gif.contentEquals(AnimatedImageFormats.GifPreview().read(gif, gif.size)))
+        val invalid = gif.clone().apply { this[30] = 0 }
+        assertNull(AnimatedImageFormats.GifPreview().read(invalid, invalid.size))
+    }
+
+    @Test fun gifPreviewHandlesSplitExtensionsAndLocalColorTables() {
+        val first = GifFrameData(IntArray(128 * 80) { it or 0xff000000.toInt() }, 100)
+        val second = GifFrameData(IntArray(128 * 80) { 0xff000000.toInt() }, 120)
+        val single = AnimatedImageFormats.encodeGif89a(128, 80, listOf(first))
+        val full = AnimatedImageFormats.encodeGif89a(128, 80, listOf(first, second))
+        // The animation adds a 19-byte NETSCAPE loop extension after the logical screen descriptor.
+        val expected = full.copyOfRange(0, 13 + 19) + single.copyOfRange(13, single.size)
+        val reader = AnimatedImageFormats.GifPreview()
+        for (length in 0 until expected.lastIndex) assertNull(reader.read(full, length))
+        assertTrue(expected.contentEquals(reader.read(full, expected.lastIndex)))
+        assertNull(reader.read(full, full.size))
+        val frames = mutableListOf<ByteArray>()
+        assertTrue(full.contentEquals(ImageContent.readLimited(full.inputStream(), full.size) { frames.add(it) }))
+        assertTrue(expected.contentEquals(frames.single()))
+        // An oversized canvas or a frame smaller than the canvas must not become the cover.
+        for (width in listOf(129, 65535)) {
+            val bad = full.copyOf().apply { this[6] = width.toByte(); this[7] = (width shr 8).toByte() }
+            assertNull(AnimatedImageFormats.GifPreview().read(bad, bad.size))
+        }
+    }
+
     @Test fun previewIsAFullCanvasFrameAndNeverAPartialPayload() {
         val data = buildSyntheticAnimatedWebp(20, 14, 3)
         val first = AnimatedImageFormats.parseAnimatedWebp(data)!!.frames.first()
@@ -24,6 +53,10 @@ class AnimatedImageFormatsTest {
         val frames = mutableListOf<ByteArray>()
         val result = ImageContent.readLimited(data.inputStream(), data.size) { frames += it }
         assertTrue(data.contentEquals(result))
+        assertTrue(first.standaloneWebp.contentEquals(frames.single()))
+        frames.clear()
+        val known = ImageContent.readLimited(data.inputStream(), data.size, contentLength = data.size.toLong()) { frames += it }
+        assertTrue(data.contentEquals(known))
         assertTrue(first.standaloneWebp.contentEquals(frames.single()))
     }
 

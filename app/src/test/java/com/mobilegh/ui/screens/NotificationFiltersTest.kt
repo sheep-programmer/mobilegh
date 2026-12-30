@@ -1,5 +1,6 @@
 package com.mobilegh.ui.screens
 
+import com.mobilegh.data.LocalNotifications
 import com.mobilegh.data.Notification
 import com.mobilegh.data.Repo
 import com.mobilegh.data.Subject
@@ -8,6 +9,39 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class NotificationFiltersTest {
+    @Test fun unreadIndexesTrackBulkChangesAndKeepLocalOrder() {
+        val state = NotifState(LocalNotifications(read = List(5000) { "id$it" }))
+        val batch = List(1000) { Notification(id = "id${it + 4200}", unread = true) }
+        assertEquals(200, batch.count(state::unread))
+        state.markMany(batch + batch.first(), asRead = false)
+        assertEquals(1000, batch.count(state::unread))
+        assertEquals(batch.map { it.id }, state.snapshot().unread)
+        state.markMany(batch, asRead = true)
+        assertEquals(0, batch.count(state::unread))
+        assertEquals(List(5000) { "id${it + 200}" }, state.snapshot().read)
+        assertEquals(emptyList<String>(), state.snapshot().unread)
+    }
+
+    @Test fun pendingCompletionPersistsOnlyAfterCommitAndCanBeUndone() {
+        val item = Notification(id = "local")
+        val saved = LocalNotifications(unread = listOf(item.id), known = listOf(item))
+        val state = NotifState(saved)
+        repeat(2) { attempt ->
+            state.pending[item.id] = NotifState.Pending(wasRead = false, wasUnread = true)
+            state.complete(item)
+            state.markRead(item.id)
+            assertEquals(false, state.unread(item))
+            assertEquals(saved, state.snapshot())
+            if (attempt == 0) {
+                state.restore(item.id)
+                assertEquals(true, state.unread(item))
+            } else {
+                state.pending.remove(item.id)
+                assertEquals(listOf(item), state.snapshot().done)
+            }
+        }
+    }
+
     @Test fun documentedReasonsAreSelectableWithoutLoadingAMatchingThread() {
         val missingReasons = setOf(
             "manual", "approval_requested", "agent_session_finished", "member_feature_requested", "security_advisory_credit",

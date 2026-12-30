@@ -5,6 +5,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ActionLiveOutputTest {
+    @Test fun visibleOutputReusesThePreviewUntilPublishedStepsChange() {
+        val logs = TerminalLogs()
+        logs.unpublished = 2
+        logs.acceptLive(requireNotNull(decodeLiveOutput("""{"step":2,"rows":[["preview","",""]]}""", 2)))
+        val preview = logs.visibleOutputs()
+        assertSame(preview, logs.visibleOutputs())
+        logs.publishStep(1, parseStepLog("first", 1))
+        val combined = logs.visibleOutputs()
+        assertEquals(setOf(1, 2), combined.keys)
+        assertSame(combined, logs.visibleOutputs())
+        assertEquals(setOf(2), preview.keys)
+        logs.clearPreview()
+        assertEquals(setOf(1), logs.visibleOutputs().keys)
+        assertEquals(setOf(1, 2), combined.keys)
+    }
+
+    @Test fun openingSearchDoesNotReadAnyRowsUntilThereIsAQuery() {
+        val archive = object : AbstractList<ActionLine>() {
+            override val size = 100000
+            override fun get(index: Int): ActionLine = error("Unexpected row read")
+        }
+        assertTrue(archive.targets("").isEmpty())
+    }
+
     @Test fun onlyBuildsUrlsForTheSelectedJob() {
         assertEquals("https://github.com/acme/widgets/actions/runs/4/job/8", liveJobUrl("acme", "widgets", 4, 8))
         listOf("", "..", ".", "org/other", "repo?next=", "x%23", "x#end").forEach {

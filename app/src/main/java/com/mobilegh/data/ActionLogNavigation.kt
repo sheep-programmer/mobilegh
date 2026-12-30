@@ -53,9 +53,12 @@ internal data class LogPosition(val step: Int, val line: Int) {
     fun permalink(url: String): String = url.substringBefore('#') + "#step:$step:$line"
 }
 
-internal fun List<ActionLine>.targets(needle: String? = null): List<Int> = indices.filter { index ->
-    val line = this[index]
-    if (needle == null) line.kind == LogKind.Error else needle.isNotEmpty() && line.text.contains(needle, ignoreCase = true)
+internal fun List<ActionLine>.targets(needle: String? = null): List<Int> {
+    if (needle == "") return emptyList()
+    return indices.filter { index ->
+        val line = this[index]
+        if (needle == null) line.kind == LogKind.Error else line.text.contains(needle, ignoreCase = true)
+    }
 }
 
 internal fun Job.failedStep(): Step? = steps.firstOrNull { it.conclusion in failedConclusions }

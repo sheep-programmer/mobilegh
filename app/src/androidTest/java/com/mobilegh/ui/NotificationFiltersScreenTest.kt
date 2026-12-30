@@ -142,6 +142,35 @@ class NotificationFiltersScreenTest {
         compose.onNodeWithText(item.subject.title).assertIsDisplayed()
     }
 
+    @Test fun coldInboxMergesRestoredOverridesWithAlreadyLoadedRows() {
+        val loaded = thread(11, "Read locally", "Acme", "Organization", "manual")
+        val local = thread(12, "Unread locally", "Acme", "Organization", "mention").copy(unread = false)
+        val entry = nav.top
+        val previous = NotificationStore.storage
+        val isolated = NotificationStore.Storage(null)
+        isolated.cache[""] = LocalNotifications(read = listOf(loaded.id), unread = listOf(local.id), known = listOf(local))
+        try {
+            NotificationStore.storage = isolated
+            entry.bag.remove("notif:state")
+            entry.bag["notif:0"] = Pager<Notification>(entry.scope).apply {
+                restoreFrom(listOf(loaded), pages = 1, ended = true)
+            }
+            entry.bag["rinv"] = Loader<List<Invitation>>(entry.scope) { emptyList() }.apply { accept(emptyList()) }
+            entry.bag["oinv"] = Loader<List<OrgMembership>>(entry.scope) { emptyList() }.apply { accept(emptyList()) }
+            compose.setContent {
+                CompositionLocalProvider(LocalNav provides nav, LocalEntry provides entry) {
+                    MobileGhTheme { NotificationsScreen() }
+                }
+            }
+            compose.waitUntil(5000) { compose.onNodeWithText("1 条未读").isDisplayed() }
+            compose.onNodeWithText(local.subject.title).assertIsDisplayed()
+            compose.onNodeWithText(loaded.subject.title).assertIsDisplayed()
+            compose.runOnIdle { assertEquals(1, Badges.unread) }
+        } finally {
+            NotificationStore.storage = previous
+        }
+    }
+
     @Test fun restoredInboxTracksLocalUnreadAndMuteChangesWithoutReloading() {
         val loaded = thread(11, "Loaded issue", "Acme", "Organization", "manual")
         val local = thread(12, "Local issue", "Acme", "Organization", "mention").copy(unread = false)

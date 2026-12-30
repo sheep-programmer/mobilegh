@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -37,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
+import com.mobilegh.data.ImageFetch
 import com.mobilegh.data.Repo
 import com.mobilegh.data.SavedItem
 import com.mobilegh.data.SavedItems
@@ -49,6 +51,8 @@ import com.mobilegh.nav.Screen
 import com.mobilegh.ui.components.*
 import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
@@ -109,9 +113,6 @@ internal fun ExploreChannelBar(
 internal fun ExploreWaterfall(pager: Pager<Repo>, state: LazyStaggeredGridState, onRefresh: () -> Unit) {
     RegisterScrollTop(state)
     val nav = LocalNav.current
-    val visible = rememberExploreViewport(pager, state, covers = true) {
-        if (state.isScrollInProgress) null else state.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Long }
-    }
     val repos by remember(pager) { derivedStateOf { pager.items.distinctBy { it.id } } }
     LaunchedEffect(pager, state) {
         snapshotFlow {
@@ -129,7 +130,10 @@ internal fun ExploreWaterfall(pager: Pager<Repo>, state: LazyStaggeredGridState,
     RefreshBox(pager.refreshing, refresh, Modifier.fillMaxSize().clipToBounds(), pager.error.takeIf { repos.isNotEmpty() }) {
         CompositionLocalProvider(LocalListScrolling provides scrolling) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
-                val columns = if (maxWidth < 300.dp) 1 else (maxWidth.value / 186).toInt().coerceIn(2, 5)
+                val columns = exploreColumns(maxWidth.value.toInt())
+                val visible = rememberExploreViewport(pager, state, columns) {
+                    state.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Long }
+                }
                 val emptyHeight = maxHeight * 0.78f
                 LazyVerticalStaggeredGrid(
                     columns = StaggeredGridCells.Fixed(columns),
@@ -142,10 +146,14 @@ internal fun ExploreWaterfall(pager: Pager<Repo>, state: LazyStaggeredGridState,
                 ) {
                     itemsIndexed(repos, key = { _, repo -> repo.id }, contentType = { _, _ -> "repository" }) { index, repo ->
                         // 首次布局时视口还没有上报，首排可直接开始读图。恢复滚动位置时只加载当前视口。
-                        val ids = visible.value
-                        val firstRow = ids.isEmpty() && index < columns && nav.top === nav.root &&
-                            !state.isScrollInProgress && state.firstVisibleItemIndex == 0
-                        ExploreTile(repo, firstRow || repo.id in ids)
+                        val onScreen by remember(visible, repo.id, index, columns) {
+                            derivedStateOf {
+                                val ids = visible.value
+                                repo.id in ids || (ids.isEmpty() && index < columns && nav.top === nav.root &&
+                                    !state.isScrollInProgress && state.firstVisibleItemIndex == 0)
+                            }
+                        }
+                        ExploreTile(repo, onScreen)
                     }
                     item(key = if (repos.isEmpty()) "empty" else "footer", span = StaggeredGridItemSpan.FullLine) {
                         val fill = Modifier.fillMaxWidth().heightIn(min = if (repos.isEmpty()) emptyHeight else 0.dp)
@@ -173,7 +181,7 @@ private fun ExploreTile(repo: Repo, visible: Boolean) {
     val owner = repo.owner.login
     val fullName = "$owner/${repo.name}"
     val shape = RoundedCornerShape(12.dp)
-    val preview = rememberRepoPreview(repo, visible)
+    val preview = rememberRepoPreview(repo, visible, showCover = true)
     Column(
         Modifier.fillMaxWidth().testTag("explore-tile-$fullName")
             .clip(shape).background(g.canvas).border(1.dp, g.borderMuted, shape)
@@ -248,7 +256,7 @@ private fun ExploreTile(repo: Repo, visible: Boolean) {
 // 读像素只在后台执行一次。回滚到看过的封面时直接复用检查结果。
 private val checkedCovers = java.util.WeakHashMap<ImageBitmap, Boolean>()
 
-private fun ImageBitmap.usableCover(): ImageBitmap? {
+internal fun ImageBitmap.usableCover(): ImageBitmap? {
     val checked = synchronized(checkedCovers) { checkedCovers[this] }
     if (checked != null) return takeIf { checked }
     val valid = width >= 100 && height >= 60 && width.toFloat() / height in 0.35f..3.2f && !asAndroidBitmap().isUniform()
@@ -258,8 +266,19 @@ private fun ImageBitmap.usableCover(): ImageBitmap? {
 
 private val coverRatios = listOf(1.04f, 1.37f, 1.19f, 1.48f, 0.98f)
 
+private fun exploreColumns(widthDp: Int) = if (widthDp < 300) 1 else (widthDp / 186).coerceIn(2, 5)
+
+// 首页预热、下一排预取和屏内显示使用同一尺寸。按列宽扣除两侧边距和列间距。
+internal fun exploreCoverWidthDp(widthDp: Int): Int {
+    val columns = exploreColumns(widthDp)
+    return ((widthDp - 24 - (columns - 1) * 10 + columns - 1) / columns).coerceIn(96, 192)
+}
+
 @Composable
-internal fun exploreCoverPixels() = Images.previewWidth(with(LocalDensity.current) { 192.dp.roundToPx() })
+internal fun exploreCoverPixels(): Int {
+    val width = exploreCoverWidthDp(LocalConfiguration.current.screenWidthDp)
+    return Images.previewWidth(with(LocalDensity.current) { width.dp.roundToPx() })
+}
 
 @Composable
 private fun ExploreCover(repo: Repo, url: String?, visible: Boolean) {
@@ -267,21 +286,35 @@ private fun ExploreCover(repo: Repo, url: String?, visible: Boolean) {
     val ratio = coverRatios[repo.id.mod(coverRatios.size)]
     val generation = Session.generation
     val pixels = exploreCoverPixels()
-    val scrolling = LocalListScrolling.current
     var photo by remember(url, generation, pixels) {
         val cached = url?.let { Images.cached(it, pixels) }
         mutableStateOf(cached?.takeIf { synchronized(checkedCovers) { checkedCovers[it] == true } })
     }
+    var still by remember(url, generation, pixels) { mutableStateOf<ImageBitmap?>(null) }
     if (visible && url != null && photo == null) {
         LaunchedEffect(url, generation, pixels) {
-            val loaded = withContext(Dispatchers.Default) {
-                Images.loadWithRecovery(url, pixels, request = Images.ImageRequest.Cover)?.usableCover()
+            // 临时帧只用于绘制。继续读取原图，查看大图和重访时共用完整缓存。
+            val mime = ImageFetch.mimeOf(url)
+            val preview = if (mime == null || mime == "image/webp" || mime == "image/gif") launch {
+                val version = ImageFetch.version(url)
+                val frame = version.preview.filterNotNull().first()
+                val bitmap = withContext(Dispatchers.Default) { Images.decode(frame, pixels)?.usableCover() }
+                if (version.ifCurrent { true } == true && photo == null) still = bitmap
+            } else null
+            val loaded = try {
+                withContext(Dispatchers.Default) {
+                    Images.loadWithRecovery(url, pixels, request = Images.ImageRequest.Cover)?.usableCover()
+                }
+            } finally {
+                preview?.cancel()
             }
-            awaitScrollSettle(scrolling)
-            if (generation == Session.generation) photo = loaded
+            if (generation == Session.generation && loaded != null) {
+                photo = loaded
+                still = null
+            }
         }
     }
-    val image = photo
+    val image = photo ?: still
     val overlay = Color.Black.copy(alpha = 0.60f)
     Box(Modifier.fillMaxWidth().aspectRatio(ratio).clipToBounds().background(Gh.c.canvasSubtle)) {
         if (image != null && url != null) {

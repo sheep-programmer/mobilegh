@@ -4,10 +4,16 @@ import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -19,6 +25,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.data.BrowseCache
+import com.mobilegh.data.AnimatedImageFormats
+import com.mobilegh.data.GifFrameData
 import com.mobilegh.data.ImageFetch
 import com.mobilegh.data.Net
 import com.mobilegh.data.Repo
@@ -31,15 +39,19 @@ import com.mobilegh.i18n.I18n
 import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Navigator
+import com.mobilegh.nav.Pager
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.Tab
+import com.mobilegh.ui.components.LocalListScrolling
 import com.mobilegh.ui.screens.ExploreScreen
+import com.mobilegh.ui.screens.ExploreWaterfall
 import com.mobilegh.ui.screens.ExploreReads
 import com.mobilegh.ui.screens.ExploreRecommendations
 import com.mobilegh.ui.screens.ExplorePreview
 import com.mobilegh.ui.screens.explorePreviewSlot
 import com.mobilegh.ui.screens.loadExplorePreview
 import com.mobilegh.ui.screens.readmeSlot
+import com.mobilegh.ui.screens.rememberRepoPreview
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.cancelAndJoin
@@ -248,6 +260,138 @@ class ExploreWaterfallDeviceTest {
             } finally {
                 gate.countDown()
             }
+        }
+    }
+
+    @Test fun newlyVisibleCoverIsFetchedAndDrawnBeforeScrollEnds() {
+        val art = """<svg xmlns="http://www.w3.org/2000/svg" width="400" height="320">
+            <rect width="400" height="320" fill="navy"/><circle cx="200" cy="160" r="80" fill="gold"/></svg>"""
+        val requests = ConcurrentLinkedQueue<String>()
+        LoopbackApi.media { path ->
+            if (path.startsWith("/scroll/")) {
+                requests.add(path)
+                LoopbackApi.Response(200, "image/svg+xml", art.toByteArray())
+            } else LoopbackApi.Response(404, "application/json")
+        }.use { server ->
+            val state = LazyStaggeredGridState()
+            val entry = nav.tabEntries.getValue(Tab.Explore)
+            val pager = Pager<Repo>(entry.scope)
+            val repos = (1L..60L).map { Repo(id = it, owner = User(login = "fixture"), name = "scroll-$it") }
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                repos.forEach { repo ->
+                    explorePreviewSlot(repo)!!.save(ExplorePreview(cover = "${server.base}/scroll/${repo.id}.svg"))
+                }
+                pager.restoreFrom(repos, pages = 2, ended = true)
+            }
+            compose.setContent {
+                CompositionLocalProvider(LocalNav provides nav, LocalEntry provides entry) {
+                    MobileGhTheme { ExploreWaterfall(pager, state) {} }
+                }
+            }
+            fun cover(id: Long) = compose.onNode(
+                hasContentDescription("查看大图") and hasAnyAncestor(hasTestTag("explore-tile-fixture/scroll-$id")),
+                useUnmergedTree = true,
+            )
+            compose.waitUntil(8_000) { cover(1).isDisplayed() }
+            val moves = kotlinx.coroutines.channels.Channel<Pair<Float, CompletableDeferred<Long>>>(capacity = 1)
+            try {
+                // 连续换屏再反向滑回，全程不结束这次拖动。
+                compose.runOnUiThread {
+                    entry.scope.launch {
+                        state.scroll {
+                            for ((distance, result) in moves) {
+                                scrollBy(state.layoutInfo.viewportSize.height * distance)
+                                val items = state.layoutInfo.visibleItemsInfo.filter { it.key is Long }
+                                result.complete(items[items.size / 2].key as Long)
+                            }
+                        }
+                    }
+                }
+                fun move(distance: Float): Long {
+                    val result = CompletableDeferred<Long>()
+                    val started = android.os.SystemClock.elapsedRealtime()
+                    check(moves.trySend(distance to result).isSuccess)
+                    compose.waitUntil(5_000) { result.isCompleted }
+                    val target = runBlocking { result.await() }
+                    compose.waitUntil(4_000) { cover(target).isDisplayed() }
+                    assertTrue(state.isScrollInProgress)
+                    assertEquals(1, requests.count { it == "/scroll/$target.svg" })
+                    android.util.Log.i("ExploreTiming", "move=$distance cover=${android.os.SystemClock.elapsedRealtime() - started} ms")
+                    return target
+                }
+                val first = move(2.5f)
+                assertTrue(move(1.25f) > first)
+                assertEquals(first, move(-1.25f))
+            } finally {
+                moves.close()
+            }
+        }
+    }
+
+    @Test fun coldReadmePublishesTheCoverBeforeChangingTileHeight() {
+        val repo = Repo(id = 808, name = "cold", defaultBranch = "main", owner = User(login = "fixture"))
+        val scrolling = mutableStateOf(true)
+        val updates = ConcurrentLinkedQueue<ExplorePreview>()
+        LoopbackApi { _, path, _ ->
+            if (path == "/repos/fixture/cold/readme") {
+                200 to """<p>New description</p><img src="preview.png">"""
+            } else 404 to "{}"
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base }
+            compose.setContent {
+                CompositionLocalProvider(
+                    LocalNav provides nav,
+                    LocalEntry provides nav.tabEntries.getValue(Tab.Explore),
+                    LocalListScrolling provides { scrolling.value },
+                ) {
+                    val preview = rememberRepoPreview(repo, visible = true, showCover = true)
+                    SideEffect { if (preview?.cover != null) updates.add(preview) }
+                }
+            }
+            compose.waitUntil(8_000) { updates.isNotEmpty() }
+            assertEquals("https://raw.githubusercontent.com/fixture/cold/main/preview.png", updates.first().cover)
+            assertEquals(null, updates.first().text)
+            compose.runOnUiThread { scrolling.value = false }
+            compose.waitUntil(5_000) { updates.any { it.text == "New description" } }
+            assertEquals(1, server.requests.count { it.endsWith("/readme") })
+        }
+    }
+
+    @Test fun animatedCoverAppearsBeforeTheFinalBytesWithoutStartingAnotherDownload() {
+        val frames = (0..1).map { n ->
+            GifFrameData(IntArray(240 * 160) { if ((it % 240 < 120) == (n == 0)) 0xff225577.toInt() else -1 }, 100)
+        }
+        val gif = AnimatedImageFormats.encodeGif89a(240, 160, frames)
+        MockWebServer().use { server ->
+            val reads = AtomicInteger()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.target.startsWith("/search/repositories?")) {
+                        return MockResponse.Builder().body(results(801..801)).build()
+                    }
+                    if (request.target != "/hero.gif") return MockResponse.Builder().code(404).build()
+                    reads.incrementAndGet()
+                    return MockResponse.Builder().body(okio.Buffer().write(gif)).setHeader("Content-Type", "image/gif")
+                        .throttleBody((gif.size - 10).toLong(), 4, TimeUnit.SECONDS).build()
+                }
+            }
+            server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+            val base = "http://127.0.0.1:${server.port}"
+            val url = "$base/hero.gif"
+            compose.runOnUiThread {
+                Net.apiProxy = base
+                val repo = Repo(id = 801, owner = User(login = "fixture"), name = "paper-801")
+                explorePreviewSlot(repo)!!.save(ExplorePreview(cover = url))
+            }
+            mount(base)
+            compose.waitUntil(8_000) {
+                compose.onNodeWithContentDescription("查看大图", useUnmergedTree = true).isDisplayed()
+            }
+            assertTrue("Cover must be visible before the full GIF arrives", ImageFetch.cached(url) == null)
+            compose.waitUntil(10_000) { ImageFetch.cached(url) != null }
+            assertTrue(gif.contentEquals(ImageFetch.cached(url)?.bytes))
+            assertEquals(1, reads.get())
         }
     }
 

@@ -305,9 +305,11 @@ object Images {
         return loadCurrent(version, maxDim, readme = true, fitWidth = fitWidth, decoder = decoder)?.bitmap
     }
 
-    internal suspend fun prepareExploreCover(url: String, pixels: Int, firstRow: Boolean) {
+    internal suspend fun prepareExploreCover(
+        url: String, pixels: Int, firstRow: Boolean, allowNetwork: (() -> Boolean)? = null,
+    ): ImageBitmap? {
         val kind = if (firstRow) ImageRequest.FirstRow else ImageRequest.NextRow
-        load(ImageFetch.version(url), pixels, request = kind)
+        return load(ImageFetch.version(url), pixels, request = kind, allowNetwork = allowNetwork)?.bitmap
     }
 
     internal suspend fun prepareGalleryImage(url: String) {
@@ -326,6 +328,7 @@ object Images {
         fitWidth: Boolean = false,
         request: ImageRequest? = null,
         onSource: ((ImageFetch.Source) -> Unit)? = null,
+        allowNetwork: (() -> Boolean)? = null,
         decoder: (ByteArray, Int, Boolean) -> ImageBitmap? = ::decode,
     ): Decoded? {
         val isAvatar = version.entry.isAvatar
@@ -437,6 +440,10 @@ object Images {
                     }
                 }
                 if (fastCached != null) return fastCached
+                // 已保存的封面可在离线时提前解码。只有确实需要下载才检查可见性和预取配额。
+                if (allowNetwork != null && !kotlinx.coroutines.withContext(Dispatchers.Main.immediate) { allowNetwork() }) {
+                    return null
+                }
                 // 作者头像不在普通 README 大图后排队。官方头像仍受单独的主机限额约束。
                 val budget = when {
                     !isAvatar -> globalLoads
@@ -1000,7 +1007,7 @@ fun Avatar(
         frame,
         contentDescription = contentDescription,
         targetDim = bucket,
-        deferWhileScrolling = true,
+        deferWhileScrolling = exploreVisible == null,
         startLoading = exploreVisible != false,
         exploreAvatar = exploreVisible != null,
     )

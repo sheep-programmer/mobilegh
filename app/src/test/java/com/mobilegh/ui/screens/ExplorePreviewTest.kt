@@ -12,6 +12,24 @@ import java.time.LocalDate
 class ExplorePreviewTest {
     private val repo = Repo(id = 2, name = "demo", owner = User(login = "octo"), defaultBranch = "trunk")
 
+    @Test fun previewsFitTheirGridColumn() {
+        assertEquals(163, exploreCoverWidthDp(360))
+        assertEquals(189, exploreCoverWidthDp(411))
+        assertEquals(186, exploreCoverWidthDp(600))
+        assertEquals(192, exploreCoverWidthDp(280))
+        assertEquals(192, exploreCoverWidthDp(1400))
+    }
+
+    @Test fun nextRowFollowsDirectionAndDoesNotWrapOrUseASupersededAnchor() {
+        val repos = (1L..9L).map { repo.copy(id = it) }
+        val visible = listOf(3L, 4L, 5L, 6L)
+        assertEquals(listOf(7L, 8L), nearbyExploreRepos(repos, visible, false, 2).map { it.id })
+        assertEquals(listOf(2L, 1L), nearbyExploreRepos(repos, visible, true, 3).map { it.id })
+        assertTrue(nearbyExploreRepos(repos, listOf(9L), false, 2).isEmpty())
+        assertTrue(nearbyExploreRepos(repos, listOf(77L), true, 2).isEmpty())
+        assertTrue(nearbyExploreRepos(repos, emptyList(), false, 2).isEmpty())
+    }
+
     @Test fun coverPrefersDemosAndKeepsTheReadmeSummary() {
         val html = """
             <div id="readme" data-path="docs/README.md">

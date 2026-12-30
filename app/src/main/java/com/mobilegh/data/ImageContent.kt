@@ -1,11 +1,14 @@
 package com.mobilegh.data
 
-import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
 
 /** 不依赖 Android 的图片地址、格式及限读校验。 */
 internal object ImageContent {
+    private val SVG_PREFIX = Regex(
+        "(?is)^(?:\\uFEFF|\\s|<\\?xml.*?\\?>|<!--.*?-->|<!DOCTYPE[^>]*>)*<svg(?:\\s|>)",
+    )
+
     /** 用户名头像 URL（如 avatars.githubusercontent.com/login）→ 规范数字 ID 头像地址映射 */
     private val avatarAliases = ConcurrentHashMap<String, String>()
 
@@ -17,6 +20,7 @@ internal object ImageContent {
      */
     fun canonicalAvatarIdentity(url: String): String? {
         val (host, path, _) = parseUrl(url) ?: return null
+        if (host != "avatars.githubusercontent.com" && host != "github.com") return null
         val segs = path.split('/').filter { it.isNotEmpty() }
         return when (host) {
             "avatars.githubusercontent.com" -> when {
@@ -68,22 +72,17 @@ internal object ImageContent {
     }
     /** 安全解析 URL 中的 host、path、query，避免 URI 遇空格/特殊字符时抛异常导致解析直接失败 */
     fun parseUrl(url: String): Triple<String, String, String?>? {
-        val idx = url.indexOf("://")
-        if (idx <= 0) return null
-        val after = url.substring(idx + 3)
-        var pathStart = after.length
-        for (c in charArrayOf('/', '?', '#')) {
-            val p = after.indexOf(c)
-            if (p in 0 until pathStart) pathStart = p
-        }
-        val host = (if (pathStart < after.length) after.substring(0, pathStart) else after)
-            .substringBefore(':')
-            .trim()
-            .lowercase()
-        val rest = if (pathStart < after.length) after.substring(pathStart) else "/"
-        val path = rest.substringBefore('?').substringBefore('#')
-        val query = if (rest.contains('?')) rest.substringAfter('?').substringBefore('#') else null
-        return Triple(host, path, query)
+        val scheme = url.indexOf("://")
+        if (scheme <= 0) return null
+        val start = scheme + 3
+        var end = start
+        while (end < url.length && url[end] != '/' && url[end] != '?' && url[end] != '#') end++
+        val host = url.substring(start, end).substringBefore(':').trim().lowercase()
+        if (end == url.length) return Triple(host, "/", null)
+        val fragment = url.indexOf('#', end).let { if (it < 0) url.length else it }
+        val query = url.indexOf('?', end)
+        if (query !in end until fragment) return Triple(host, url.substring(end, fragment), null)
+        return Triple(host, url.substring(end, query), url.substring(query + 1, fragment))
     }
 
     fun normalize(url: String): String {
@@ -116,7 +115,10 @@ internal object ImageContent {
     fun mimeOf(url: String, bytes: ByteArray? = null): String? {
         val b = bytes
         if (b != null && b.size >= 12) {
-            if (b.take(8).toByteArray().contentEquals(byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a))) return "image/png"
+            if (b[0] == 0x89.toByte() && b[1] == 0x50.toByte() && b[2] == 0x4e.toByte() &&
+                b[3] == 0x47.toByte() && b[4] == 0x0d.toByte() && b[5] == 0x0a.toByte() &&
+                b[6] == 0x1a.toByte() && b[7] == 0x0a.toByte()
+            ) return "image/png"
             if (b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() && b[2] == 0xFF.toByte()) return "image/jpeg"
             if (String(b, 0, 6, Charsets.ISO_8859_1) in setOf("GIF87a", "GIF89a")) return "image/gif"
             if (String(b, 0, 4, Charsets.ISO_8859_1) == "RIFF" && String(b, 8, 4, Charsets.ISO_8859_1) == "WEBP") return "image/webp"
@@ -130,7 +132,7 @@ internal object ImageContent {
         }
         if (b != null) {
             val head = String(b, 0, minOf(b.size, 4096), Charsets.UTF_8)
-            return if (Regex("(?is)^(?:\\uFEFF|\\s|<\\?xml.*?\\?>|<!--.*?-->|<!DOCTYPE[^>]*>)*<svg(?:\\s|>)").containsMatchIn(head)) "image/svg+xml" else null
+            return if (SVG_PREFIX.containsMatchIn(head)) "image/svg+xml" else null
         }
         return when (url.substringBefore('?').substringBefore('#').substringAfterLast('.').lowercase()) {
             "png" -> "image/png"
@@ -258,30 +260,51 @@ internal object ImageContent {
         input: InputStream,
         limit: Int,
         progress: java.util.concurrent.atomic.AtomicLong? = null,
-        onWebpFrame: ((ByteArray) -> Unit)? = null,
+        contentLength: Long = -1,
+        onFirstFrame: ((ByteArray) -> Unit)? = null,
     ): ByteArray? {
-        val output = object : ByteArrayOutputStream() {
-            fun firstFrame() = AnimatedImageFormats.firstWebpFrame(buf, count)
-            fun animated() = ImageContent.isAnimatedWebp(buf)
-        }
-        var probe = onWebpFrame != null
-        val buffer = ByteArray(8192)
+        if (limit < 0 || contentLength > limit) return null
+        val expected = if (contentLength < 0) limit else contentLength.toInt()
+        // 小图直接读到目标数组。大图收到至少四分之一后才按声明长度分配，慢线路只占已读部分。
+        var bytes = ByteArray(minOf(expected, 8192))
+        var count = 0
+        var probe = onFirstFrame != null
+        var gif: AnimatedImageFormats.GifPreview? = null
         while (true) {
-            val n = input.read(buffer)
-            if (n < 0) break
-            if (n > limit - output.size()) return null
-            if (n > 0) progress?.set(System.nanoTime())
-            output.write(buffer, 0, n)
-            if (probe && output.size() >= 30) {
-                // Inspect the existing buffer without copying every growing prefix.
-                probe = output.size() <= 256 * 1024 && output.animated()
-                if (probe) output.firstFrame()?.let { frame ->
+            if (count == bytes.size) {
+                // 先确认还有数据，刚好填满时省去扩容，也能拒绝超过上限的流。
+                val next = input.read()
+                if (next < 0) break
+                if (count == expected) return null
+                val growTo = if (contentLength >= 0 && count >= expected / 4) expected
+                    else count + minOf(count, expected - count)
+                bytes = bytes.copyOf(growTo)
+                bytes[count++] = next.toByte()
+            } else {
+                val n = input.read(bytes, count, minOf(bytes.size - count, 8192))
+                if (n < 0) break
+                if (n == 0) continue
+                count += n
+            }
+            progress?.set(System.nanoTime())
+            if (probe && count >= 30) {
+                val frame = when {
+                    count > 256 * 1024 -> { probe = false; null }
+                    bytes[0] == 'G'.code.toByte() -> {
+                        val reader = gif ?: AnimatedImageFormats.GifPreview().also { gif = it }
+                        reader.read(bytes, count)
+                    }
+                    isAnimatedWebp(bytes) -> AnimatedImageFormats.firstWebpFrame(bytes, count)
+                    else -> { probe = false; null }
+                }
+                if (frame != null) {
                     probe = false
-                    onWebpFrame?.invoke(frame)
+                    onFirstFrame?.invoke(frame)
                 }
             }
         }
-        return output.toByteArray()
+        if (contentLength >= 0 && count != expected) return null
+        return if (count == bytes.size) bytes else bytes.copyOf(count)
     }
 
     data class DataUri(

@@ -200,13 +200,17 @@ private fun Terminal(
     }
     val sections = remember(lines) { lines.groupBy { it.position.step } }
     val steps = remember(job.steps) { job.steps.filter { it.number > 0 }.associateBy(Step::number) }
-    val groupIds = remember(lines) { lines.filter { it.kind == LogKind.Group }.map { it.position }.toSet() }
+    val groupIds = remember(lines) {
+        lines.mapNotNullTo(LinkedHashSet()) { if (it.kind == LogKind.Group) it.position else null }
+    }
     val pending = logs.archive == null && job.steps.any {
         it.hasLogSource() && it.status == "completed" && it.number !in logs.errors && logs.finished[it.number] != true
     }
     val targets = remember(lines, view.searching, needle) { lines.targets(if (view.searching) needle else null) }
     val selected = view.selected?.position
-    val current = remember(selected, targets, lines) { targets.indexOfFirst { lines[it].position == selected } }
+    val current = remember(selected, targets, lines) {
+        if (selected == null) -1 else targets.indexOfFirst { lines[it].position == selected }
+    }
     fun navigate(forward: Boolean) {
         val anchor = when {
             current >= 0 -> targets[current]
@@ -286,6 +290,7 @@ private fun Terminal(
     val rows = remember(sections, steps, view.expanded, view.groups, view.onlyIssues) {
         buildList {
             fun appendLines(number: Int) {
+                if (!view.onlyIssues && number != 0 && number !in view.expanded) return
                 for (line in sections[number].orEmpty()) {
                     if (line.visible(view.expanded, view.groups, view.onlyIssues)) add(line.position)
                 }

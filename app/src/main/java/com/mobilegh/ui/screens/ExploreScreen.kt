@@ -47,6 +47,7 @@ import com.mobilegh.ui.theme.Dimens
 import com.mobilegh.ui.theme.Gh
 import com.mobilegh.ui.theme.GhColors
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -200,7 +201,7 @@ private fun ExploreList(
     val nav = LocalNav.current
     val g = Gh.c
     val visible = rememberExploreViewport(hotPager, activityState) {
-        if (activityState.isScrollInProgress) null else activityState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Long }
+        activityState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Long }
     }
     PagedList(
         pager = hotPager,
@@ -252,7 +253,8 @@ private fun ExploreList(
         itemKey = { it.id },
     ) { repo ->
         Box(Modifier.padding(horizontal = Dimens.pagePadding).padding(bottom = 12.dp)) {
-            RecommendedRepoCard(repo, repo.id in visible.value)
+            val onScreen by remember(visible, repo.id) { derivedStateOf { repo.id in visible.value } }
+            RecommendedRepoCard(repo, onScreen)
         }
     }
 }
@@ -282,7 +284,7 @@ internal object ExplorePreviewGate {
 }
 
 @Composable
-internal fun rememberRepoPreview(repo: Repo, visible: Boolean): ExplorePreview? {
+internal fun rememberRepoPreview(repo: Repo, visible: Boolean, showCover: Boolean = false): ExplorePreview? {
     if (repo.isPrivate || repo.owner.login.isBlank() || repo.name.isBlank() || Net.isPrivate(repo.owner.login, repo.name)) return null
     val slot = remember(repo.id, repo.owner.login, repo.name, repo.defaultBranch, Session.generation, Net.apiBase) {
         explorePreviewSlot(repo)
@@ -292,15 +294,23 @@ internal fun rememberRepoPreview(repo: Repo, visible: Boolean): ExplorePreview? 
     if (!visible) return preview
     val reads = rememberExploreReads()
     val scrolling = LocalListScrolling.current
-    LaunchedEffect(reads, slot, repo.pushedAt) {
+    LaunchedEffect(reads, slot, repo.pushedAt, showCover) {
         if (initial != null && initial.data.pushedAt == repo.pushedAt && !slot.stale(initial) &&
             !MediaProxy.hasExpiredToken(initial.data.cover.orEmpty())) {
             preview = initial.data
             return@LaunchedEffect
         }
-        reads.observe(repo, slot) {
-            awaitScrollSettle(scrolling)
-            preview = it
+        // 高速滑过的卡片经常只存在一两帧。只对没有本地预览的新请求做短暂合并。
+        if (initial == null && scrolling() && !slot.mayHaveSnapshot()) delay(48)
+        reads.observe(repo, slot) { next ->
+            // 封面有固定高度，拿到地址即可下载。只在新增摘要会改变卡片高度时等待。
+            if (next?.text != preview?.text && (!showCover || repo.description.isNullOrBlank())) {
+                if (showCover && next != null && next.cover != preview?.cover) {
+                    preview = next.copy(text = preview?.text)
+                }
+                awaitScrollSettle(scrolling)
+            }
+            preview = next
         }
     }
     return preview

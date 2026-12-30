@@ -57,6 +57,30 @@ class BusyImageLoadingTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val badge = """<svg xmlns="http://www.w3.org/2000/svg" width="64" height="20"><rect width="64" height="20" fill="green"/></svg>"""
 
+    @Test fun exploreCanPrepareDiskCoversWithoutUsingNetworkBudget() = runBlocking {
+        LoopbackApi.media { LoopbackApi.Response(200, "image/svg+xml", badge.toByteArray()) }.use { server ->
+            val url = "${server.base}/${UUID.randomUUID()}.svg"
+            assertNotNull(Images.load(url, 256))
+            Images.clearCache()
+            ImageFetch.clearCache()
+            val checks = AtomicInteger()
+            fun offline(): Boolean {
+                checks.incrementAndGet()
+                return false
+            }
+            val prepared = Images.prepareExploreCover(url, 256, firstRow = false, allowNetwork = ::offline)
+            assertNotNull(prepared)
+            assertEquals(0, checks.get())
+            assertSame(prepared, Images.cached(url, 256))
+            val missing = "${server.base}/${UUID.randomUUID()}.svg"
+            assertEquals(null, Images.prepareExploreCover(missing, 256, firstRow = true, allowNetwork = ::offline))
+            assertEquals(1, checks.get())
+            assertEquals(1, server.requests.size)
+            assertNotNull(Images.load(missing, 256))
+            assertEquals(2, server.requests.size)
+        }
+    }
+
     @Test fun bitmapHitDoesNotWaitForTheSameUrlEntry() = runBlocking {
         LoopbackApi.media { LoopbackApi.Response(200, "image/svg+xml", badge.toByteArray()) }.use { server ->
             val url = "${server.base}/${UUID.randomUUID()}.svg"

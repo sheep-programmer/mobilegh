@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -46,11 +47,14 @@ internal class TerminalLogs {
     }
 
     // A web preview is a bounded snapshot, never an authoritative step or archive.
-    fun visibleOutputs(): Map<Int, List<ActionLine>> {
-        val preview = live ?: return outputs.toMap()
-        if (archive != null || preview.step in outputs) return outputs.toMap()
-        return outputs.toMap() + (preview.step to preview.lines)
+    private val visible by derivedStateOf {
+        val published = outputs.toMap()
+        val preview = live
+        if (preview == null || archive != null || preview.step in published) published
+        else published + (preview.step to preview.lines)
     }
+
+    fun visibleOutputs(): Map<Int, List<ActionLine>> = visible
 
     fun clearPreview() {
         live = null

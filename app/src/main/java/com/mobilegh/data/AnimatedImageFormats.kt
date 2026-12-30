@@ -58,6 +58,62 @@ internal object AnimatedImageFormats {
         0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
     )
 
+    /** 顺序跳过色表、扩展块和图像子块，只在第一帧完整时复制一次。 */
+    class GifPreview {
+        private var offset = 0
+        private var inBlocks = false
+        private var image = false
+        private var hasData = false
+
+        private fun paletteSize(flags: Int) = if (flags and 0x80 == 0) 0 else 6 shl (flags and 7)
+
+        fun read(bytes: ByteArray, length: Int): ByteArray? {
+            if (length !in 13..bytes.size || offset < 0) return null
+            if (offset == 0) {
+                val header = String(bytes, 0, 6, Charsets.US_ASCII)
+                if (header != "GIF89a" && header != "GIF87a") return null
+                val area = readU16LE(bytes, 6).toLong() * readU16LE(bytes, 8)
+                if (area !in 1..16L * 1024 * 1024) return null
+                offset = 13 + paletteSize(bytes[10].toInt())
+            }
+            while (offset < length) {
+                val tag = bytes[offset].toInt() and 255
+                if (inBlocks) {
+                    offset += tag + 1
+                    if (image && tag > 0) hasData = true
+                    if (tag == 0) {
+                        if (image) {
+                            if (!hasData) {
+                                offset = -1
+                                return null
+                            }
+                            val frame = bytes.copyOf(offset + 1)
+                            frame[offset] = 0x3b
+                            offset = -1
+                            return frame
+                        }
+                        inBlocks = false
+                    }
+                    continue
+                }
+                when (tag) {
+                    0x21 -> offset += 2 // 扩展标识和类型
+                    0x2c -> {
+                        if (length - offset < 10) return null
+                        if (readU16LE(bytes, offset + 1) != 0 || readU16LE(bytes, offset + 3) != 0 ||
+                            readU16LE(bytes, offset + 5) != readU16LE(bytes, 6) ||
+                            readU16LE(bytes, offset + 7) != readU16LE(bytes, 8)) return null
+                        offset += 11 + paletteSize(bytes[offset + 9].toInt())
+                        image = true
+                    }
+                    else -> return null
+                }
+                inBlocks = true
+            }
+            return null
+        }
+    }
+
     /** 只在首帧覆盖整个画布时预览，避免把局部增量帧拉伸成整图。 */
     fun firstWebpFrame(prefix: ByteArray, length: Int = prefix.size): ByteArray? {
         if (length !in 30..prefix.size || !ImageContent.isAnimatedWebp(prefix)) return null

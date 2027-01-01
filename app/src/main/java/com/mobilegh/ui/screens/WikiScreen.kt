@@ -14,6 +14,7 @@ import com.mobilegh.data.repoGroup
 import com.mobilegh.data.wikiContent
 import com.mobilegh.i18n.tr
 import com.mobilegh.nav.rememberBrowseLoader
+import com.mobilegh.ui.components.Skeleton
 import com.mobilegh.ui.components.EmptyState
 import com.mobilegh.ui.components.ErrorState
 import com.mobilegh.ui.components.HtmlView
@@ -61,7 +62,7 @@ fun WikiScreen(owner: String, name: String, page: String?) {
             ErrorState(failure, content, retry = refresh)
             return@Page
         }
-        LoadBox(html, content, onRefresh = refresh, refreshError = null) { body ->
+        LoadBox(html, content, onRefresh = refresh, refreshError = null, skeleton = Skeleton.Text) { body ->
             if (body.isBlank()) {
                 EmptyState(
                     msg = tr("此 Wiki 页面暂无内容"),

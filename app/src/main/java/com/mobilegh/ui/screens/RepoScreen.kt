@@ -3,6 +3,7 @@ package com.mobilegh.ui.screens
 import com.mobilegh.data.RepoChanges
 import com.mobilegh.data.canSyncFork
 import com.mobilegh.data.RepoWrite
+import com.mobilegh.ui.components.Skeleton
 import com.mobilegh.ui.components.verticalScrollWithBar
 import com.mobilegh.ui.components.ScrollbarDragState
 import com.mobilegh.ui.components.ScrollbarLazyColumn
@@ -38,6 +39,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
@@ -75,6 +77,7 @@ import com.mobilegh.data.browseKey
 import com.mobilegh.data.repoGroup
 import com.mobilegh.data.ProjectOwnerKind
 import com.mobilegh.data.GitHub
+import com.mobilegh.data.hasWikiHome
 import com.mobilegh.data.MergeQueues
 import com.mobilegh.data.ReadmeBody
 import com.mobilegh.data.HomePrefs
@@ -142,6 +145,7 @@ import com.mobilegh.ui.components.RepoReadmeDocument
 import com.mobilegh.ui.components.rememberRepoReadme
 import com.mobilegh.ui.components.HtmlAnchorRequest
 import com.mobilegh.ui.components.ReadmeHeading
+import com.mobilegh.ui.components.rememberReadmeTitles
 import com.mobilegh.ui.components.readmeHeadings
 import com.mobilegh.ui.components.ReadmeZoomResetPill
 import com.mobilegh.ui.components.IconText
@@ -264,12 +268,13 @@ internal class RepoShortcutVisibility(
     signedIn: Boolean,
     discussionInfo: Pair<Boolean, Int>?,
     grantedScopes: Set<String>? = null,
+    wikiHasHome: Boolean = false,
 ) {
     val issues = repo.hasIssues
     val discussions = signedIn && (repo.hasDiscussions || discussionInfo?.first == true || (discussionInfo?.second ?: 0) > 0)
     val projects = repo.hasProjects && signedIn && canReadProjects(grantedScopes)
     val packages = signedIn && repo.permissions?.pull == true && canReadPackages(grantedScopes)
-    val wiki = repo.hasWiki
+    val wiki = repo.hasWiki && wikiHasHome
     val securityAlerts = signedIn && (repo.securityAndAnalysis != null ||
         repo.permissions?.let { it.admin || it.maintain || it.push } != false)
 }
@@ -312,6 +317,10 @@ fun RepoScreen(owner: String, name: String) {
         MergeQueues.load(owner, name)
     } else null
     val langs = rememberBrowseLoader("langs", group) { detailsReady.await(); GitHub.languages(owner, name, it) }
+    val wikiHome = if (r?.hasWiki == true) rememberBrowseLoader("wiki-home-v1", group, freshMs = 10 * 60_000L) {
+        detailsReady.await()
+        hasWikiHome(owner, name, it)
+    } else null
     val openPulls = rememberBrowseLoader("open-pulls", repoGroup(owner, name, RepoWrite.ISSUES), verifyCached = true) {
         detailsReady.await(); GitHub.openPullCount(owner, name, it)
     }
@@ -352,6 +361,7 @@ fun RepoScreen(owner: String, name: String) {
         if (signedIn) watching.refreshIfIdle()
         directory?.let { if (!it.items.loading && !it.items.silentRefreshing) it.refresh() }
         langs.refreshIfIdle()
+        wikiHome?.refreshIfIdle()
         openPulls.refreshIfIdle()
         releaseCount.refreshIfIdle()
         discussionInfo?.refreshIfIdle()
@@ -601,7 +611,19 @@ fun RepoScreen(owner: String, name: String) {
                     }
                 }
             }
-            RepoReadmeLazyColumn(listState, zoom, document, headings, readmeIndex) { translationHeader, translate ->
+            val cacheKey = if (r?.visibility == "public" && !r.isPrivate && !Net.isPrivate(owner, name) &&
+                document != null && document.html == html && document.ref == readmeRef
+            ) browseKey(positionKey, readmeRef) else null
+            val tocState = if (tocOpen) rememberLazyListState() else null
+            RepoReadmeLazyColumn(
+                listState, zoom, document, headings, readmeIndex, cacheKey, tocState,
+                toc = { titles ->
+                    if (tocState != null && titles.isNotEmpty()) ReadmeTocSheet(titles, tocState, onDismiss = { tocOpen = false }) { h ->
+                        tocOpen = false
+                        anchorRequest = HtmlAnchorRequest(h.anchor)
+                    }
+                },
+            ) { translationHeader, translate ->
                 item(key = "repo-header") {
                     header?.let { RepoHeader(it, ownerPhoto.value) }
                     if (r == null) {
@@ -678,7 +700,10 @@ fun RepoScreen(owner: String, name: String) {
                     HomeShortcuts(buildList {
                         // GitHub's repository count includes PRs. Reuse both results already loaded on this page.
                         val issueCount = openPulls.data?.let { (r.openIssuesCount - it).coerceAtLeast(0) }
-                        val visible = RepoShortcutVisibility(r, Session.token != null, discussionInfo?.data, Session.grantedScopes)
+                        val visible = RepoShortcutVisibility(
+                            r, Session.token != null, discussionInfo?.data, Session.grantedScopes,
+                            wikiHasHome = wikiHome?.data == true,
+                        )
                         if (visible.issues) add(HomeShortcut(
                             R.drawable.oc_issue_opened, "Issues", g.success, { nav.push(Screen.Issues(owner, name, false)) },
                             id = "Issues", count = issueCount,
@@ -791,7 +816,7 @@ fun RepoScreen(owner: String, name: String) {
                                             linkedImagesOpenLink = true, translate = translate,
                                         )
                                     }
-                                    html != null || readme.loading -> Loading(Modifier.fillMaxWidth().height(120.dp))
+                                    html != null || readme.loading -> Loading(Modifier.fillMaxWidth().height(200.dp), Skeleton.Text)
                                     readme.error != null -> ErrorState(readme.error!!, Modifier.fillMaxWidth()) { readme.load(true) }
                                     else -> Text(tr("该仓库没有 README"), Modifier.padding(16.dp), color = g.fgMuted)
                                 }
@@ -828,10 +853,6 @@ fun RepoScreen(owner: String, name: String) {
     if (showSubscription && entry.sameAccount()) SubscriptionDialog(owner, name, { showSubscription = false }) { watching.accept(it) }
     if (showLists && r != null) {
         AddToStarListsDialog(r, knownStarred = starStatus.data, onStar = { changeStar(true) }) { showLists = false }
-    }
-    if (tocOpen && headings.isNotEmpty()) ReadmeTocSheet(headings, onDismiss = { tocOpen = false }) { h ->
-        tocOpen = false
-        anchorRequest = HtmlAnchorRequest(h.anchor)
     }
     if (showBranches && r != null) {
         RepoRefPicker(owner, name, branch ?: r.defaultBranch, onDismiss = { showBranches = false }, currentIsTag = ref.isTag) { selected, isTag ->
@@ -1284,6 +1305,9 @@ private fun RepoReadmeLazyColumn(
     document: RepoReadmeDocument?,
     headings: List<ReadmeHeading>,
     readmeIndex: Int,
+    publicReadmeKey: String?,
+    tocState: LazyListState?,
+    toc: @Composable (List<ReadmeHeading>) -> Unit,
     content: LazyListScope.((@Composable () -> Unit)?, @Composable (HtmlBlock, @Composable (HtmlBlock) -> Unit) -> Unit) -> Unit,
 ) {
     var dragState by remember(state) { mutableStateOf(ScrollbarDragState()) }
@@ -1309,7 +1333,18 @@ private fun RepoReadmeLazyColumn(
                 allowed = true,
                 renderedBlocks = document.renderedBlocks,
                 chunked = document.isChunked,
+                publicReadmeKey = publicReadmeKey,
+                readmeList = state,
+                firstBlockIndex = readmeIndex + 1,
             ) { header, translate ->
+                val titles = rememberReadmeTitles(document, headings) {
+                    tocState?.firstVisibleItemIndex ?: activeNodeIndex.takeIf { it >= 0 } ?: run {
+                        val first = state.firstVisibleItemIndex
+                        val index = sectionNodes.binarySearchBy(first) { it.itemIndex }
+                        if (index < 0) -index - 2 else index
+                    }
+                }
+                toc(titles)
                 ScrollbarLazyColumn(
                     Modifier.fillMaxSize().readmeZoomViewport(zoom),
                     state = state,
@@ -1318,22 +1353,29 @@ private fun RepoReadmeLazyColumn(
                     activeSectionIndex = { activeNodeIndex },
                     onDragStateChange = { dragState = it },
                 ) { content(header, translate) }
+                val outline = remember(sectionNodes, titles) {
+                    if (titles === headings) sectionNodes
+                    else sectionNodes.mapIndexed { index, node -> node.copy(title = titles[index].text) }
+                }
+                ScrollbarOutlineOverlay(
+                    visible = showReadmeOutline,
+                    nodes = outline,
+                    activeIndex = activeNodeIndex,
+                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 26.dp),
+                )
             }
         }
-        ScrollbarOutlineOverlay(
-            visible = showReadmeOutline,
-            nodes = sectionNodes,
-            activeIndex = activeNodeIndex,
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 26.dp),
-        )
     }
 }
 
 /** README 目录：平稳的底部弹层，点一项滚动到对应位置。绝无多余回弹或弹簧乱跳，滑动极为平稳。 */
 @Composable
-internal fun ReadmeTocSheet(headings: List<ReadmeHeading>, onDismiss: () -> Unit, onPick: (ReadmeHeading) -> Unit) {
+internal fun ReadmeTocSheet(
+    headings: List<ReadmeHeading>,
+    state: LazyListState = rememberLazyListState(),
+    onDismiss: () -> Unit,
+    onPick: (ReadmeHeading) -> Unit,
+) {
     val g = Gh.c
     Dialog(
         onDismissRequest = onDismiss,
@@ -1358,7 +1400,7 @@ internal fun ReadmeTocSheet(headings: List<ReadmeHeading>, onDismiss: () -> Unit
                         indication = null,
                         onClick = {}, // 拦截内部点击，防止误触发关闭
                     ),
-                shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
                 color = g.canvas,
                 border = BorderStroke(1.dp, g.borderMuted.copy(alpha = 0.5f)),
                 shadowElevation = 0.dp,
@@ -1423,6 +1465,7 @@ internal fun ReadmeTocSheet(headings: List<ReadmeHeading>, onDismiss: () -> Unit
 
                     // 目录列表：纯粹平稳的原生列表滑动，无弹性跳动
                     ScrollbarLazyColumn(
+                        state = state,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
@@ -1528,7 +1571,7 @@ private fun RepoRefPicker(
         onDismissRequest = onDismiss,
         containerColor = g.canvas,
         tonalElevation = 0.dp,
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
         dragHandle = { BottomSheetDefaults.DragHandle(color = g.borderMuted) },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {

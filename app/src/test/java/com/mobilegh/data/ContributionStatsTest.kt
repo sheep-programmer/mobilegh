@@ -310,10 +310,14 @@ class ContributionStatsTest {
         assertTrue(runCatching { readContributorRanking("[]".byteInputStream(), false) }.isFailure)
     }
 
-    @Test fun compactRankingKeepsCumulativeCountsAndOnlyLatestYearOfWeeklyData() {
+    @Test fun rankingKeepsHistoryUntilTheWeeklyBudgetIsExceeded() {
         val weeks = (1L..1600L).joinToString { """{"w":${it * 604800L},"c":1}""" }
         val json = """[{"total":1600,"author":{"login":"dev"},"weeks":[$weeks]}]"""
-        val compact = readContributorRanking(json.byteInputStream(), true)
+        val compact = readContributorRanking(json.byteInputStream(), weekBudget = 52).asPartialRanking()
+        assertTrue(compact.historyTrimmed)
+        val full = readContributorRanking(json.byteInputStream(), web = true).asPartialRanking()
+        assertFalse(full.historyTrimmed)
+        assertEquals(1600, full.records.single().weeks.size)
         assertEquals(1600L, compact.records.single().total)
         assertEquals(52, compact.records.single().weeks.size)
         assertEquals(1600 * 604800L, compact.records.single().weeks.last().start)

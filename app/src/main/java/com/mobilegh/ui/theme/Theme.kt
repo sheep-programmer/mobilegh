@@ -1,5 +1,6 @@
 package com.mobilegh.ui.theme
 
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -14,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -64,6 +66,29 @@ data class GhColors(
     val heat: List<Color>,
 ) {
     val selectedTab: Color get() = if (dark) fg else Color.Black
+
+    /** 骨架屏底色（Primer skeletonLoader-bgColor） */
+    val skeleton: Color get() = if (dark) Color(0x33656C76) else Color(0x1A818B98)
+
+    /**
+     * 前景语义色对应的实心底色（Primer 的 *-emphasis）：状态徽章、图标方块这类「色块 + 白字」使用。
+     * 深色模式的前景色偏亮，直接铺成色块会刺眼，也压不住白色图标。未收录的颜色（如自定义主题色）原样返回。
+     */
+    fun emphasis(color: Color): Color = when (color) {
+        fgMuted -> if (dark) Color(0xFF656C76) else Color(0xFF59636E)
+        success -> if (dark) Color(0xFF238636) else Color(0xFF1F883D)
+        danger -> if (dark) Color(0xFFDA3633) else Color(0xFFCF222E)
+        done -> if (dark) Color(0xFF8957E5) else Color(0xFF8250DF)
+        attention, star -> if (dark) Color(0xFF9E6A03) else Color(0xFF9A6700)
+        severe -> if (dark) Color(0xFFBD561D) else Color(0xFFBC4C00)
+        sponsors -> if (dark) Color(0xFFBF4B8A) else Color(0xFFBF3989)
+        DarkGh.accent -> Color(0xFF1F6FEB)
+        else -> color
+    }
+
+    /** 色块上的图标和文字：绝大多数为白色，浅色的自定义主题色上改用深色以保证对比度 */
+    fun onEmphasis(background: Color): Color =
+        if (background.luminance() > 0.36f) Color(0xFF1F2328) else Color.White
 }
 
 val LightGh = GhColors(
@@ -182,9 +207,21 @@ val Mono: FontFamily get() = AppFonts.current?.codeFont?.family ?: bundledMono
 object Dimens {
     val pagePadding = 16.dp
     val cardPadding = 12.dp
-    val cardRadius = 10.dp
+    /** Primer borderRadius-medium：按钮、输入框、卡片统一 6dp */
+    val cardRadius = 6.dp
     val radiusSmall = 6.dp
-    val radius = 8.dp
+    val radius = 6.dp
+    /** Primer borderRadius-large：菜单、弹窗、底部弹层 */
+    val radiusOverlay = 12.dp
+}
+
+/** Primer 动效：短促、无回弹。进入减速，来回移动用对称曲线。 */
+object Motion {
+    const val FAST = 80
+    const val NORMAL = 160
+    const val SLOW = 240
+    val Out = CubicBezierEasing(0.3f, 0.8f, 0.6f, 1f)
+    val InOut = CubicBezierEasing(0.6f, 0f, 0.2f, 1f)
 }
 
 object TextSizes {

@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer as FoundationSelectionContainer
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -38,7 +37,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
-import com.mobilegh.data.Net
 import com.mobilegh.data.Session
 import com.mobilegh.data.TranslationEngine
 import com.mobilegh.data.TranslationProviderKind
@@ -196,9 +194,7 @@ private fun TranslationComparison(text: String, dismiss: () -> Unit) {
     var detectedSource by remember(text) { mutableStateOf(localSource) }
     val target = requested ?: selectionTarget(localSource, preferred)
     val activeProvider = providerOverride ?: TranslationEngine.provider
-    val scope = remember(activeProvider, TranslationEngine.configRevision) {
-        "${Net.apiHost}:${Session.login.orEmpty()}:${activeProvider.name}:${TranslationEngine.configRevision}"
-    }
+    val scope = rememberTranslationScope(activeProvider)
     var progress by remember(text, requested, scope, attempt, preferred) { mutableStateOf("") }
     var state by remember(text, requested, scope, attempt, preferred) {
         mutableStateOf<ComparisonState>(ComparisonState.Loading)
@@ -282,7 +278,7 @@ private fun TranslationComparison(text: String, dismiss: () -> Unit) {
                     add(TranslationProviderKind.Auto to tr("自动"))
                     add(TranslationProviderKind.Bing to tr("必应"))
                     add(TranslationProviderKind.Google to "Google")
-                    if (TranslationEngine.aiModel.isNotBlank() && (TranslationEngine.aiHasKey || TranslationEngine.aiBaseUrl.contains("127.0.0.1") || TranslationEngine.aiBaseUrl.contains("localhost"))) {
+                    if (TranslationEngine.activeChannel != null) {
                         add(TranslationProviderKind.CustomAi to "AI")
                     }
                 }
@@ -426,7 +422,7 @@ private fun TranslationProgress(text: String) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (text.isBlank()) Text(tr("正在翻译…"), color = Gh.c.fgMuted, fontSize = 13.sp)
         else BilingualBlockFrame { Text(text, color = Gh.c.fg, fontSize = 14.sp, lineHeight = 21.sp) }
-        LinearProgressIndicator(Modifier.fillMaxWidth())
+        GhProgressBar(Modifier.fillMaxWidth())
     }
 }
 

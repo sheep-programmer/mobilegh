@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.mobilegh.nav.retain
+import com.mobilegh.ui.components.Skeleton
 import com.mobilegh.ui.components.DocumentTranslationContent
 import com.mobilegh.ui.components.HtmlAnchorRequest
 import com.mobilegh.ui.components.Loading
@@ -43,7 +44,7 @@ internal fun MarkdownFilePreview(
 ) {
     val document = rememberRepoReadme(html, ref, positionKey) { baseUrl }
     if (document == null) {
-        Loading(modifier.fillMaxSize())
+        Loading(modifier.fillMaxSize(), Skeleton.Text)
         return
     }
     val chunks = remember(document) { document.chunks.ifEmpty { listOf(document.parsed.blocks) } }
@@ -66,6 +67,7 @@ internal fun MarkdownFilePreview(
         allowed = true,
         renderedBlocks = document.renderedBlocks,
         chunked = document.isChunked,
+        readmeList = zoom.list,
     ) { header, translate ->
         ScrollbarLazyColumn(modifier.fillMaxSize().readmeZoomViewport(zoom, panOnDown = false), state = zoom.list) {
             itemsIndexed(chunks, key = { index, _ -> "$positionKey:$index" }) { index, blocks ->

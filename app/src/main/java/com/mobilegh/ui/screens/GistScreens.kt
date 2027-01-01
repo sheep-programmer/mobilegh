@@ -1,6 +1,7 @@
 package com.mobilegh.ui.screens
 
 import androidx.compose.foundation.background
+import com.mobilegh.ui.components.Skeleton
 import com.mobilegh.ui.components.codeSelectionChunkCount
 import com.mobilegh.ui.components.codeSelectionChunkRange
 import com.mobilegh.ui.components.verticalScrollWithBar
@@ -152,6 +153,7 @@ fun GistsScreen(login: String?) {
                 emptyIcon = if (showStarred) R.drawable.oc_star else R.drawable.oc_code_square,
                 emptyAction = if (!showStarred && !showPublic && own && Session.token != null) tr("新建 Gist") else tr("刷新"),
                 onEmptyAction = if (!showStarred && !showPublic && own && Session.token != null) ({ nav.push(Screen.GistEditor()) }) else null,
+                skeleton = Skeleton.Issue,
             ) { gist ->
                 GistRow(gist) { nav.push(Screen.GistDetail(gist.id)) }
             }
@@ -313,7 +315,7 @@ fun GistDetailScreen(id: String) {
             }
         },
     ) { pad ->
-        LoadBox(gist, Modifier.padding(pad).fillMaxSize(), { gist.refresh(true); comments.pullRefresh(); starState.refreshSilently() }) { (d, files) ->
+        LoadBox(gist, Modifier.padding(pad).fillMaxSize(), { gist.refresh(true); comments.pullRefresh(); starState.refreshSilently() }, skeleton = Skeleton.Text) { (d, files) ->
             ScrollbarLazyColumn(Modifier.fillMaxSize()) {
                 item {
                     SelectionContainer {
@@ -608,7 +610,7 @@ private fun GistFileEditor(
     Card(Modifier.padding(horizontal = 16.dp)) {
         Column {
             Row(
-                Modifier.fillMaxWidth().background(g.canvasSubtle, RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                Modifier.fillMaxWidth().background(g.canvasSubtle, RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
                     .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

@@ -1,6 +1,9 @@
 package com.mobilegh.ui.screens
 
 import androidx.activity.compose.BackHandler
+import com.mobilegh.ui.aboveNavigation
+import com.mobilegh.ui.components.Skeleton
+import com.mobilegh.ui.components.GhProgressBar
 import com.mobilegh.ui.components.ScrollbarLazyColumn
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -9,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,7 +40,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -432,13 +435,13 @@ private fun BulkBanner(label: String, finished: Int, total: Int, onCancel: (() -
         }
         Spacer(Modifier.height(6.dp))
         if (total <= 0) {
-            LinearProgressIndicator(
+            GhProgressBar(
                 modifier = Modifier.fillMaxWidth().height(4.dp),
                 color = g.accent,
                 trackColor = g.neutralMuted,
             )
         } else {
-            LinearProgressIndicator(
+            GhProgressBar(
                 progress = { finished.toFloat() / total },
                 modifier = Modifier.fillMaxWidth().height(4.dp),
                 color = g.accent,
@@ -687,7 +690,7 @@ private fun DoneView(
 ) {
     val g = Gh.c
     val listState = rememberLazyListState()
-    ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState) {
+    ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(0.dp).aboveNavigation()) {
         item {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -706,7 +709,7 @@ private fun DoneView(
             item { InlineError(error, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { onRefresh() } }
         }
         if (loading && items.isEmpty()) {
-            item { Loading(Modifier.fillMaxWidth().height(160.dp)) }
+            item { Loading(Modifier.fillMaxWidth().height(288.dp), Skeleton.Issue) }
         } else if (items.isEmpty()) {
             item {
                 EmptyState(tr("还没有已完成的通知"), R.drawable.oc_check_circle, Modifier.fillMaxWidth().height(240.dp))
@@ -742,7 +745,7 @@ private fun SavedThreadsView(
 ) {
     val g = Gh.c
     val listState = rememberLazyListState()
-    ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState) {
+    ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(0.dp).aboveNavigation()) {
         item {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -761,7 +764,7 @@ private fun SavedThreadsView(
             item { InlineError(error, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { onRefresh() } }
         }
         if (loading && items.isEmpty()) {
-            item { Loading(Modifier.fillMaxWidth().height(160.dp)) }
+            item { Loading(Modifier.fillMaxWidth().height(288.dp), Skeleton.Issue) }
         } else if (items.isEmpty()) {
             item {
                 EmptyState(
@@ -891,7 +894,7 @@ fun NotificationsScreen() {
             val saved = withContext(Dispatchers.IO) { NotificationStore.read(entry.login.orEmpty()) }
             restored = entry.bag.getOrPut("notif:state") { NotifState(saved) } as NotifState
         }
-        Page(tr("通知"), back = nav.stack.isNotEmpty()) { pad -> Loading(Modifier.padding(pad).fillMaxSize()) }
+        Page(tr("通知"), back = nav.stack.isNotEmpty()) { pad -> Loading(Modifier.padding(pad).fillMaxSize(), Skeleton.Issue) }
         return
     }
 
@@ -1532,9 +1535,9 @@ fun NotificationsScreen() {
                 if (hasActiveFilter) {
                     Box(
                         Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(6.dp))
                             .background(g.danger.copy(alpha = 0.08f))
-                            .border(1.dp, g.danger.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                            .border(1.dp, g.danger.copy(alpha = 0.25f), RoundedCornerShape(6.dp))
                             .clickable(onClick = ::clearFilters)
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center,
@@ -1555,7 +1558,7 @@ fun NotificationsScreen() {
                     val cloudFiltered = remember(cloudQueryItems, doneIds) {
                         cloudQueryItems.filter { it.id !in doneIds }
                     }
-                    ScrollbarLazyColumn(Modifier.fillMaxSize()) {
+                    ScrollbarLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(0.dp).aboveNavigation()) {
                         item {
                             Row(
                                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -1572,7 +1575,7 @@ fun NotificationsScreen() {
                             item { InlineError(cloudViewError!!, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { refreshCloudView(filter, activeCloudFilter) } }
                         }
                         if (cloudViewLoading && cloudFiltered.isEmpty()) {
-                            item { Loading(Modifier.fillMaxWidth().height(160.dp)) }
+                            item { Loading(Modifier.fillMaxWidth().height(288.dp), Skeleton.Issue) }
                         } else if (cloudFiltered.isEmpty()) {
                             item { EmptyState(tr("没有符合此 GitHub 筛选条件的通知"), R.drawable.oc_bell, Modifier.fillMaxWidth().height(240.dp)) }
                         } else {
@@ -1645,6 +1648,7 @@ fun NotificationsScreen() {
                             )
                         }
                     },
+                    skeleton = Skeleton.Issue,
                 ) { n ->
                     NotificationRow(
                         n = n,
@@ -1881,7 +1885,7 @@ private fun MuteRuleListSection(
 ) {
     val g = Gh.c
     var fullDialogOpen by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(6.dp)
     Column(
         Modifier.fillMaxWidth()
             .clip(shape)
@@ -1915,7 +1919,7 @@ private fun MuteRuleListSection(
             Text(emptyText, fontSize = 12.sp, color = g.fgMuted)
         } else {
             val preview = items.take(MUTE_RULE_PREVIEW_LIMIT)
-            val rowShape = RoundedCornerShape(8.dp)
+            val rowShape = RoundedCornerShape(6.dp)
             Column(
                 Modifier.fillMaxWidth()
                     .clip(rowShape)
@@ -1955,7 +1959,7 @@ private fun MuteRuleListSection(
             if (items.isEmpty()) {
                 Text(emptyText, fontSize = 13.sp, color = g.fgMuted)
             } else {
-                val listShape = RoundedCornerShape(10.dp)
+                val listShape = RoundedCornerShape(6.dp)
                 Column(
                     Modifier.fillMaxWidth()
                         .heightIn(max = 360.dp)

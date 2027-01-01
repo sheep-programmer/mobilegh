@@ -123,7 +123,7 @@ fun ClipboardLinkHost(nav: Navigator, modifier: Modifier = Modifier) {
     SnackbarHost(host, modifier) { data ->
         Snackbar(
             data,
-            shape = RoundedCornerShape(8.dp),
+            shape = RoundedCornerShape(6.dp),
             containerColor = g.canvasSubtle,
             contentColor = g.fg,
             actionColor = g.accent,

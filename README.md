@@ -2,13 +2,14 @@
 
 MobileGH is an Android client for GitHub built with Kotlin and Jetpack Compose. Explore a project, trace a change through the commit graph, review a pull request and follow its build from your phone or tablet.
 
-[简体中文](README.zh-CN.md) · [Download v0.48.1](https://github.com/sheep-programmer/mobilegh/releases/tag/v0.48.1) · [Release notes](docs/RELEASE_v0.48.1.md) · [Report an issue](https://github.com/sheep-programmer/mobilegh/issues)
+[简体中文](README.zh-CN.md) · [Download v0.49.0](https://github.com/sheep-programmer/mobilegh/releases/tag/v0.49.0) · [Release notes](docs/RELEASE_v0.49.0.md) · [Report an issue](https://github.com/sheep-programmer/mobilegh/issues)
 
-## What's new in v0.48.1
+## What's new in v0.49.0
 
-- **Explore** loads cover images and avatars while you scroll. It prepares the next row in the direction you’re moving and reuses downloads started on Home.
-- **Image previews** use the width of a tile. Supported GIF and animated WebP covers can show their first frame while the rest downloads.
-- **Notifications, Actions and recent pushes** do less work when you filter a busy inbox, follow long logs or browse a repository with many branches.
+- **Batch uploads** now count changed paths and list files that were unchanged or skipped. You can search the report by path ([#48](https://github.com/sheep-programmer/mobilegh/issues/48)).
+- **Explore** prepares upcoming projects and caches small cover images. README outlines follow your translation settings, and returning to a public README can reuse recent translations.
+- **Repository previews** add PDF zoom, searchable text in supported office documents, and read-only inspection of ELF libraries and other binaries.
+- The **Contributors** page tries GitHub’s web chart first for public repositories and can show more than a year of weekly history.
 
 ## Screenshots
 
@@ -62,12 +63,12 @@ Requires **Android 8.0 (API 26) or later**. Most phones use **ARM64**. Choose th
 
 | Device | Download |
 | --- | --- |
-| 64-bit ARM phones and tablets | [`app-arm64-v8a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.48.1/app-arm64-v8a-release.apk) |
-| 32-bit ARM devices | [`app-armeabi-v7a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.48.1/app-armeabi-v7a-release.apk) |
-| x86-64 devices and emulators | [`app-x86_64-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.48.1/app-x86_64-release.apk) |
-| Universal | [`app-universal-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.48.1/app-universal-release.apk) |
+| 64-bit ARM phones and tablets | [`app-arm64-v8a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.49.0/app-arm64-v8a-release.apk) |
+| 32-bit ARM devices | [`app-armeabi-v7a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.49.0/app-armeabi-v7a-release.apk) |
+| x86-64 devices and emulators | [`app-x86_64-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.49.0/app-x86_64-release.apk) |
+| Universal | [`app-universal-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.49.0/app-universal-release.apk) |
 
-Compare the SHA-256 digest of the downloaded file with [`SHA256SUMS.txt`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.48.1/SHA256SUMS.txt). Sign in with GitHub authorization or a personal access token (PAT). Available actions depend on account permissions, token scopes and organization policies. [Authentication and permissions](docs/AUTH_CAPABILITIES.md)
+Compare the SHA-256 digest of the downloaded file with [`SHA256SUMS.txt`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.49.0/SHA256SUMS.txt). Sign in with GitHub authorization or a personal access token (PAT). Available actions depend on account permissions, token scopes and organization policies. [Authentication and permissions](docs/AUTH_CAPABILITIES.md)
 
 ## Features
 
@@ -87,7 +88,7 @@ Compare the SHA-256 digest of the downloaded file with [`SHA256SUMS.txt`](https:
 
 **Recent activity** counts the commits loaded so far, including merges. **Top contributors** uses GitHub's statistics, which exclude merge and empty commits. The two totals can differ. If GitHub only returns part of the author list, a count such as `500+` is a lower bound.
 
-For oversized repositories, the app keeps up to 52 weeks of chart data alongside the cumulative totals. On a metered network, you can choose when to load the ranking.
+The app tries GitHub’s web chart first for public repositories, with the statistics API as a fallback. When a large chart exceeds the local storage budget, the app keeps recent weeks for each author and retains the cumulative totals. On a metered network, you can choose when to load the ranking.
 
 ### Translation
 

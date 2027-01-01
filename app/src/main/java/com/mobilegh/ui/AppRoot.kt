@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -39,8 +38,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
@@ -304,7 +303,9 @@ internal fun MainNavigation(nav: Navigator) {
             ) { entry ->
                 // 底部 Tab 栏和网络提示属于各自这一层页面，随页面一起滑入滑出。
                 // 不在转场内容 lambda 内读取逐帧动画状态，避免滑出过程重复重组。
-                if (entry == null) {
+                if (entry == null && !useRail && Session.floatingNavigation) {
+                    FloatingTabLayout(nav) { RootTabs(nav, holder) }
+                } else if (entry == null) {
                     Column(Modifier.fillMaxSize().background(Gh.c.canvas)) {
                         // The bottom tab bar already reserves the system navigation area.
                         val tabs = Modifier.weight(1f).fillMaxWidth()
@@ -312,7 +313,7 @@ internal fun MainNavigation(nav: Navigator) {
                             RootTabs(nav, holder)
                         }
                         ConnectivityBanner()
-                        if (!useRail) RootNavigationBar(nav)
+                        if (!useRail) RootNavigationBar(nav, floating = false)
                     }
                 } else {
                     DisposableEffect(entry) {
@@ -416,26 +417,26 @@ private fun RootTabLabel(tab: Tab, selected: Boolean) {
 }
 
 @Composable
-internal fun RootNavigationBar(nav: Navigator, floating: Boolean = Session.floatingNavigation) {
+internal fun RootNavigationBar(
+    nav: Navigator,
+    floating: Boolean = Session.floatingNavigation,
+    backdrop: GraphicsLayer? = null,
+) {
     val palette = Gh.c
-    val shape = RoundedCornerShape(20.dp)
-    val frame = if (floating) Modifier.navigationBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp) else Modifier
-    val bar = if (floating) Modifier.widthIn(max = 520.dp).clip(shape).border(1.dp, palette.border, shape) else Modifier
     val selectedTab = nav.tab
-    Column(frame.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        if (!floating) HDivider()
+    val tabs: @Composable () -> Unit = {
         Row(
-            bar.fillMaxWidth().background(palette.canvas)
-                .then(if (floating) Modifier else Modifier.navigationBarsPadding())
-                .selectableGroup(),
+            Modifier.fillMaxWidth().selectableGroup(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             rootTabs.forEach { tab ->
                 val selected = tab == selectedTab
                 Column(
-                    Modifier.weight(1f).heightIn(min = 64.dp)
+                    Modifier.weight(1f).heightIn(min = if (floating) 56.dp else 64.dp)
+                        .then(if (floating) Modifier.clip(CircleShape) else Modifier)
+                        .then(if (floating && selected) Modifier.background(palette.selectedTab.copy(alpha = 0.14f)) else Modifier)
                         .selectable(selected = selected, role = Role.Tab) { nav.selectRootTab(tab) }
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = if (floating) 6.dp else 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
                 ) {
@@ -444,6 +445,11 @@ internal fun RootNavigationBar(nav: Navigator, floating: Boolean = Session.float
                 }
             }
         }
+    }
+    if (floating) NavigationGlass(backdrop, tabs)
+    else Column(Modifier.fillMaxWidth().background(palette.canvas)) {
+        HDivider()
+        Box(Modifier.navigationBarsPadding()) { tabs() }
     }
 }
 

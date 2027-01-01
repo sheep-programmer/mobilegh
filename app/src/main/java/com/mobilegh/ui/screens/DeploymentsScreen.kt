@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -25,6 +24,7 @@ import com.mobilegh.nav.Loader
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.rememberLoader
+import com.mobilegh.ui.components.GhPullToRefreshBox
 import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.InlineError
@@ -51,7 +51,7 @@ fun DeploymentsScreen(owner: String, name: String) {
     val repo = rememberRepoInfo(owner, name)
     val loaders = listOfNotNull(site, deployments, builds)
     Page(tr("部署"), subtitle = "$owner/$name") { pad ->
-        PullToRefreshBox(loaders.any { it.refreshing }, { loaders.forEach { it.refresh(fromPull = true) } }, Modifier.padding(pad)) {
+        GhPullToRefreshBox(loaders.any { it.refreshing }, { loaders.forEach { it.refresh(fromPull = true) } }, Modifier.padding(pad)) {
             ScrollbarLazyColumn(Modifier.fillMaxSize()) {
                 if (site.loading && deployments.loading) item { Loading(Modifier.fillMaxWidth().padding(24.dp)) }
                 if (!site.panelHidden()) item {

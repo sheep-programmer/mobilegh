@@ -28,6 +28,17 @@ import com.mobilegh.i18n.trf
  */
 class PackObject(val type: Int, val size: Long, val open: () -> InputStream?)
 
+internal interface PackTransport {
+    suspend fun advertise(owner: String, name: String): List<GitPack.Ref>
+    suspend fun push(
+        owner: String,
+        name: String,
+        command: String,
+        objects: List<Pair<String, PackObject>>,
+        onObject: suspend (Int, String) -> Unit = { _, _ -> },
+    ): GitPack.Receipt
+}
+
 /**
  * 用 git 自己的传输（smart HTTP 的 `git-receive-pack`）把对象推进仓库。
  *
@@ -42,7 +53,7 @@ class PackObject(val type: Int, val size: Long, val open: () -> InputStream?)
  * 而分支 sha 一位都没变。之后再用 Data API：在基准树上叠加新树 → 生成提交 → 快进分支。
  * 「哪些文件要保留」始终由服务端 `base_tree` 合并决定，不会因为自己拼树漏掉没选中的文件。
  */
-object GitPack {
+internal object GitPack : PackTransport {
     /** git 对象类型号（写在对象头的高 3 位） */
     const val TYPE_COMMIT = 1
     const val TYPE_TREE = 2
@@ -317,7 +328,7 @@ object GitPack {
         val unpackOk: Boolean get() = code in 200..299 && lines.any { it == "unpack ok" }
 
         /** 分支有没有真的更新/建出来：`ok <ref>` 那一行 */
-        val refUpdated: Boolean get() = lines.any { it.startsWith("ok ") }
+        fun updatedBranch(branch: String) = unpackOk && "ok refs/heads/$branch" in lines && declinedRef == null
 
         /** 引用被拒时的原文（`ng <ref> <原因>`） */
         val declinedRef: String? get() = lines.firstOrNull { it.startsWith("ng ") }?.removePrefix("ng ")?.trim()
@@ -389,7 +400,7 @@ object GitPack {
      * 而当时 444 个单测全绿——那行 URL 从没被执行过（E2E 里的服务发现是手工 curl 替做的），
      * 用户于是看到「上传未完成。读取分支列表失败（HTTP 404）」。
      */
-    internal suspend fun advertise(owner: String, name: String): List<Ref> {
+    override suspend fun advertise(owner: String, name: String): List<Ref> {
         val token = Session.token ?: throw ApiException(401, tr("请先登录 GitHub"))
         val request = Request.Builder()
             .url(infoRefsUrl(owner, name))
@@ -460,12 +471,12 @@ object GitPack {
      * 把 [objects] 推进仓库。每个对象是 `(sha, 内容)`；[command] 由 [noOpCommand] /
      * [createCommand] 生成，保证指令行合法。返回 [Receipt]；网络失败抛异常。
      */
-    internal suspend fun push(
+    override suspend fun push(
         owner: String,
         name: String,
         command: String,
         objects: List<Pair<String, PackObject>>,
-        onObject: suspend (Int, String) -> Unit = { _, _ -> },
+        onObject: suspend (Int, String) -> Unit,
     ): Receipt {
         // 没东西可推时不发包。给的回执与真发过一次成功一样（带 unpack ok 与 ok <ref> 两行），
         // 免得调用方把「空包」当成失败

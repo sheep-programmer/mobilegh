@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,6 +35,7 @@ import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.friendly
 import com.mobilegh.nav.guarded
 import com.mobilegh.nav.sameAccount
+import com.mobilegh.ui.components.GhProgressBar
 import com.mobilegh.ui.components.GhDialog
 import com.mobilegh.ui.components.MenuAction
 import com.mobilegh.ui.components.MoreMenu
@@ -194,7 +194,7 @@ internal fun IssueBatchActions(owner: String, name: String, pulls: Boolean, sele
             dismissText = if (selection.stop) tr("正在停止…") else tr("停止"), dismissOnClickOutside = false) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(trf("已更新 {0}/{1} 条", completed, selection.total))
-                LinearProgressIndicator(progress = { completed.toFloat() / selection.total }, Modifier.fillMaxWidth(), color = Gh.c.accent)
+                GhProgressBar(progress = { completed.toFloat() / selection.total }, Modifier.fillMaxWidth(), color = Gh.c.accent)
             }
         }
     }

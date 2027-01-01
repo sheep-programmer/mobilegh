@@ -29,7 +29,6 @@ import kotlinx.serialization.json.put
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trc
 import com.mobilegh.i18n.trf
-import java.io.ByteArrayOutputStream
 
 internal enum class ForkSort(val restQuery: String?) {
     Newest("newest"), Oldest("oldest"), Stars("stargazers"), Watchers("watchers"), Name(null),
@@ -379,23 +378,17 @@ object GitHub {
         path: String,
         ref: String?,
         maxBytes: Int = 32 * 1024 * 1024,
+        allowPrefix: Boolean = false,
+        force: Boolean = false,
     ): ByteArray {
         require(maxBytes > 0) { "maxBytes must be positive" }
         val url = "${r(o, n)}/contents/${Api.encodePath(path)}" + (ref?.let { "?ref=${Api.q(it)}" } ?: "")
-        return Api.streamJson(url, headers = mapOf("Accept" to Api.RAW)) { input ->
-            val out = ByteArrayOutputStream(minOf(maxBytes, 64 * 1024))
-            val buffer = ByteArray(64 * 1024)
-            var total = 0L
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                total += read
-                if (total > maxBytes) {
-                    throw ApiException(-413, trf("文件超过 {0} MiB，无法在应用内预览", (maxBytes / (1024 * 1024)).coerceAtLeast(1)))
-                }
-                out.write(buffer, 0, read)
-            }
-            out.toByteArray()
+        return Api.streamJson(url, force, headers = mapOf("Accept" to Api.RAW)) { input ->
+            var prefix: ByteArray? = null
+            ImageContent.readLimited(input, maxBytes, onOverflow = { bytes, _ ->
+                if (allowPrefix) prefix = bytes
+            }) ?: prefix ?: throw ApiException(-413,
+                trf("文件超过 {0} MiB，无法在应用内预览", (maxBytes / (1024 * 1024)).coerceAtLeast(1)))
         } ?: throw ApiException(204, tr("文件没有内容"))
     }
 
@@ -446,19 +439,41 @@ object GitHub {
         })
 
     // ---------------- Git 数据接口（配合 GitPack：对象走 git pack 传，树与提交走这里） ----------------
+    @kotlinx.serialization.Serializable
+    private class UploadTree(val sha: String, val tree: List<RepositoryTreeEntry>, val truncated: Boolean)
+
+    @kotlinx.serialization.Serializable
+    private class CreatedCommit(val sha: String, val tree: ShaRef, val parents: List<ShaRef>)
+
     /** 某个提交对应的文件树 sha */
     suspend fun commitTreeSha(o: String, n: String, sha: String): String =
-        Api.get<Commit>("${r(o, n)}/commits/$sha", force = true).commit.tree?.sha?.takeIf { it.length >= 40 }
+        Api.get<Commit>("${r(o, n)}/commits/$sha", force = true).takeIf { it.sha == sha }
+            ?.commit?.tree?.sha?.takeIf { it.length == 40 }
             ?: throw ApiException(500, tr("无法加载这次提交的文件树，请稍后再试"))
 
     /**
      * 递归读取一棵树，得到「仓库里已经有哪些文件」。
-     * 树太大时 GitHub 会返回 truncated，这份表就不完整，调用方应当作全部重写处理，否则会漏文件。
+     * 树太大时 GitHub 会返回 truncated，上传前后的核对都必须拒绝不完整结果。
      */
     suspend fun treeIndex(o: String, n: String, tree: String): TreeIndex {
-        val t = Api.get<RepositoryTree>("${r(o, n)}/git/trees/$tree?recursive=1", force = true)
+        fun incomplete(): Nothing = throw ApiException(409, tr("未能加载完整的仓库目录。为保留文件权限，上传已停止，请稍后再试"))
+        val t = try {
+            Api.get<UploadTree>("${r(o, n)}/git/trees/$tree?recursive=1", force = true)
+        } catch (_: kotlinx.serialization.SerializationException) {
+            incomplete()
+        }
+        if (t.sha != tree) incomplete()
         val blobs = HashMap<String, RepoBlob>()
-        t.tree.forEach { if (it.type == "blob") blobs[it.path] = RepoBlob(it.sha, it.mode.ifEmpty { "100644" }) }
+        for (entry in t.tree) {
+            if (entry.type == "tree") continue
+            when (entry.type) {
+                "blob" -> if (entry.mode != "100644" && entry.mode != "100755" && entry.mode != "120000") incomplete()
+                "commit" -> if (entry.mode != "160000") incomplete()
+                else -> incomplete()
+            }
+            if (entry.path.isEmpty() || entry.sha.length != 40 ||
+                blobs.put(entry.path, RepoBlob(entry.sha, entry.mode)) != null) incomplete()
+        }
         return TreeIndex(blobs, t.truncated)
     }
 
@@ -468,7 +483,8 @@ object GitHub {
             put("base_tree", base)
             put("tree", JsonArray(entries))
         }
-        return shaOf("POST", "${r(o, n)}/git/trees", body = body, what = tr("文件树"))
+        return Api.send<ShaRef>("POST", "${r(o, n)}/git/trees", body).sha.takeIf { it.length == 40 }
+            ?: throw ApiException(500, trf("无法确认新{0}是否已创建。请先查看提交列表，再决定是否重试", tr("文件树")))
     }
 
     /** 用现成的树生成一个提交（作者与提交者由 GitHub 按 Token 归属，和网页提交一致） */
@@ -478,27 +494,18 @@ object GitHub {
             put("tree", tree)
             put("parents", JsonArray(parents.map { JsonPrimitive(it) }))
         }
-        return shaOf("POST", "${r(o, n)}/git/commits", body = body, what = trc("提交", "noun"))
+        val created = Api.send<CreatedCommit>("POST", "${r(o, n)}/git/commits", body)
+        if (created.sha.length != 40 || created.tree.sha != tree || created.parents.map { it.sha } != parents)
+            throw ApiException(409, tr("提交与核对过的文件树或基准版本不符，已停止更新分支"))
+        return created.sha
     }
 
     /** 把分支快进到 [sha]，等价于 `git push`；受保护分支或非快进会被 GitHub 拒绝 */
     suspend fun updateBranch(o: String, n: String, branch: String, sha: String) =
-        Api.exec("PATCH", "${r(o, n)}/git/refs/${Api.encodePath("heads/$branch")}", buildJsonObject { put("sha", sha) })
+        Api.send<GitRef>("PATCH", "${r(o, n)}/git/refs/${Api.encodePath("heads/$branch")}", buildJsonObject { put("sha", sha) })
 
-    /** 新分支直接指向 [sha] */
-    suspend fun createRef(o: String, n: String, branch: String, sha: String) =
-        Api.send<GitRef>("POST", "${r(o, n)}/git/refs", buildJsonObject {
-            put("ref", "refs/heads/$branch")
-            put("sha", sha)
-        })
-
-    /** 发出写入请求并取回响应里的 sha；[what] 只用于出错时把话说清楚 */
-    private suspend fun shaOf(method: String, path: String, body: JsonElement? = null, what: String): String {
-        val resp = Api.ensureOk(Api.call(method, path, body, force = true))
-        val sha = runCatching { (Api.json.parseToJsonElement(resp.body) as? JsonObject)?.get("sha") as? JsonPrimitive }
-            .getOrNull()?.takeIf { it !is JsonNull }?.contentOrNull
-        return sha ?: throw ApiException(500, trf("无法确认新{0}是否已创建。请先查看提交列表，再决定是否重试", what))
-    }
+    suspend fun branchRef(o: String, n: String, branch: String) =
+        Api.get<GitRef>("${r(o, n)}/git/ref/${Api.encodePath("heads/$branch")}", force = true)
 
     // ---------------- 分支 ----------------
     /** 分支、标签或提交 SHA 对应的提交 SHA */
@@ -641,7 +648,32 @@ object GitHub {
             (ref?.let { "&sha=${Api.q(it)}" } ?: "") +
             (if (path.isEmpty()) "" else "&path=${Api.q(path)}"), force).firstOrNull()
 
-    suspend fun commit(o: String, n: String, sha: String, force: Boolean = false) = Api.get<Commit>("${r(o, n)}/commits/$sha", force)
+    /** 大提交只在 Link 标明还有下一页时继续读，后续请求锁定首个响应的提交。 */
+    suspend fun commit(o: String, n: String, sha: String, force: Boolean = false): Commit {
+        val generation = Session.generation
+        suspend fun read(ref: String, page: Int): Pair<Commit, Boolean> {
+            if (generation != Session.generation) throw CancellationException()
+            val path = "${r(o, n)}/commits/${Api.encodePath(ref)}" + if (page == 1) "" else "?page=$page"
+            val resp = Api.ensureOk(Api.call("GET", path, force = force))
+            val detail = Api.decodeJson<Commit>(path, resp.body)
+            if (generation != Session.generation) throw CancellationException()
+            return detail to resp.headers.values("Link").any { it.contains("rel=\"next\"") }
+        }
+        val (first, more) = read(sha, 1)
+        if (!more) return first
+        val files = first.files.orEmpty().toMutableList()
+        val names = files.mapTo(HashSet()) { it.filename }
+        var page = 2
+        while (files.size < 3000) {
+            val (next, hasMore) = read(first.sha, page++)
+            val extra = next.files.orEmpty()
+            if (next.sha != first.sha || extra.isEmpty() || extra.any { !names.add(it.filename) })
+                throw ApiException(409, tr("未能完整加载提交的文件列表，请刷新重试"))
+            files.addAll(extra)
+            if (!hasMore) break
+        }
+        return first.copy(files = files)
+    }
     suspend fun commitPulls(o: String, n: String, sha: String, force: Boolean = false) = Api.get<List<Issue>>("${r(o, n)}/commits/$sha/pulls", force)
     suspend fun commitBranches(o: String, n: String, sha: String, force: Boolean = false) = Api.get<List<Branch>>("${r(o, n)}/commits/$sha/branches-where-head", force)
     suspend fun commitPatch(o: String, n: String, sha: String): String = Api.ensureOk(Api.call("GET", "${r(o, n)}/commits/$sha", accept = "application/vnd.github.patch", force = true)).body

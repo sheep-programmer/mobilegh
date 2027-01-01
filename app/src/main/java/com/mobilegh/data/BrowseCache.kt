@@ -69,7 +69,11 @@ internal object BrowseCache {
     fun invalidate(vararg groups: String) = store?.invalidate(groups.map(String::snapshotDigest), keepData = false)
     fun expire(vararg groups: String) = store?.invalidate(groups.map(String::snapshotDigest), keepData = true)
     fun dropMemory() = store?.dropMemory()
-    fun clear() = store?.invalidate("")
+    fun clear() = store?.let {
+        it.invalidate("")
+        ExploreThumbnails.clear()
+        ReadmeTranslations.clear()
+    }
 }
 
 internal class BrowseStore(

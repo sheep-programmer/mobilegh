@@ -96,7 +96,7 @@ private fun <T> BreakdownSheet(
                             slices.forEachIndexed { index, slice ->
                                 val active = selected == index
                                 Row(
-                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
                                         .background(if (active) g.accentSubtle else Color.Transparent)
                                         .clickable { selected = if (active) -1 else index }
                                         .heightIn(min = 40.dp).padding(horizontal = 6.dp, vertical = 4.dp),

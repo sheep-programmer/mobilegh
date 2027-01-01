@@ -1,6 +1,7 @@
 package com.mobilegh.ui.screens
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -10,14 +11,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.asAndroidBitmap
 import com.mobilegh.data.ApiException
 import com.mobilegh.data.BrowseCache
 import com.mobilegh.data.BrowseSlot
+import com.mobilegh.data.ExploreThumbnails
+import com.mobilegh.data.ImageFetch
 import com.mobilegh.data.MediaProxy
 import com.mobilegh.data.Net
 import com.mobilegh.data.Repo
+import com.mobilegh.data.bool
 import com.mobilegh.data.browseKey
 import com.mobilegh.data.repoGroup
+import com.mobilegh.data.str
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Pager
 import com.mobilegh.nav.Tab
@@ -38,6 +44,8 @@ import kotlinx.coroutines.withContext
 // 当前屏幕的请求不必等待后台预取或动态页的仓库元数据。
 private val visibleReads = Semaphore(3)
 private val nearbyReads = Semaphore(1)
+// 在登记共享下载前限流。可见卡片不需要等尚未启动的预取。
+private val nearbyCovers = Semaphore(3)
 private val previewParser = Dispatchers.Default.limitedParallelism(2)
 
 internal fun explorePreviewSlot(repo: Repo) = BrowseCache.slot<ExplorePreview>(
@@ -46,23 +54,27 @@ internal fun explorePreviewSlot(repo: Repo) = BrowseCache.slot<ExplorePreview>(
     freshMs = 10 * 60_000L,
 )
 
+private suspend fun BrowseSlot<ExplorePreview>.cachedPreview() = peek() ?: takeIf { mayHaveSnapshot() }?.read()
+
 internal suspend fun loadExplorePreview(
     repo: Repo,
     slot: BrowseSlot<ExplorePreview>,
     prefetchAllowed: (() -> Boolean)? = null,
+    batches: ExploreCoverBatches? = null,
+    allowIndividual: (() -> Boolean)? = null,
     display: (ExplorePreview?) -> Unit,
 ) {
     val owner = repo.owner.login
     val name = repo.name
-    if (repo.isPrivate || Net.isPrivate(owner, name)) return
+    if (repo.isPrivate || repo.visibility == "internal" || Net.isPrivate(owner, name)) return
     val version = slot.version()
     fun current() = slot.current() && slot.version() == version && !Net.isPrivate(owner, name)
-    val stored = slot.peek() ?: slot.takeIf { it.mayHaveSnapshot() }?.read()
+    val stored = slot.cachedPreview()
     if (!current()) return
     val changed = stored != null && stored.data.pushedAt != repo.pushedAt
     val expiredCover = MediaProxy.hasExpiredToken(stored?.data?.cover.orEmpty())
     if (stored != null) {
-        display(if (expiredCover) stored.data.copy(cover = null) else stored.data)
+        display(if (expiredCover) stored.data.copy(cover = null, alternate = null) else stored.data)
         if (!slot.stale(stored) && !changed && !expiredCover) return
     }
 
@@ -88,12 +100,51 @@ internal suspend fun loadExplorePreview(
 
     if (!current()) return
     try {
+        var custom: String? = null
+        // 已有全文继续使用原来的缓存校验。只有摘要的卡片过期后仍可批量更新。
+        if (saved == null && !expiredCover && batches?.eligible(repo) == true) {
+            val node = batches.node(repo) { current() && prefetchAllowed?.invoke() != false }
+            if (!current()) return
+            if (node?.bool("isPrivate") == true && node.str("nameWithOwner").equals("$owner/$name", true)) {
+                Net.markPrivate("$owner/$name")
+                return
+            }
+            if (node != null) {
+                val result = withContext(previewParser) {
+                    try {
+                        exploreNodePreview(repo, node)
+                    } catch (_: IllegalArgumentException) {
+                        null
+                    }
+                }
+                if (result != null) {
+                    if (current()) {
+                        slot.save(result, version)
+                        display(result)
+                    }
+                    return
+                }
+                // README 文件名不同或内容被截断时，已验证的项目海报可先显示，全文继续加载。
+                if (!current()) return
+                custom = customExploreCover(repo, node)
+                if (custom != null && (fallback?.cover == null || expiredCover)) {
+                    display(ExplorePreview(text = fallback?.text, cover = custom, pushedAt = repo.pushedAt))
+                }
+            }
+        }
+        // 只为远处的项目补齐批量索引，缺项等进入图片窗口后再单独读取。
+        if (allowIndividual?.invoke() == false) return
         val html = visibleReads.withPermit {
             // 首屏常会占满并发名额。排到时再检查卡片是否仍在附近，避免慢网下直接漏掉下一排。
-            if (!current() || prefetchAllowed?.invoke() == false) return
+            if (!current() || (allowIndividual ?: prefetchAllowed)?.invoke() == false) return
             defaultReadmeHtml(owner, name, force = refresh)
         }
-        val result = if (!refresh && html != null && html === cachedHtml && fallback != null) fallback else parse(html)
+        val parsed = if (!refresh && html != null && html === cachedHtml && fallback != null) fallback else parse(html)
+        val result = when {
+            custom == null || parsed.cover == custom -> parsed
+            parsed.cover == null -> parsed.copy(cover = custom)
+            else -> parsed.copy(alternate = parsed.alternate ?: custom)
+        }
         if (current()) {
             slot.save(result, version)
             display(result)
@@ -110,18 +161,46 @@ internal suspend fun loadExplorePreview(
     }
 }
 
+/** 刷到过的卡片不再占用预读名额。跳过的卡片仍保留一分钟，限制连续跳转的额外流量。 */
+internal class ExploreLookahead {
+    private val unseen = mutableMapOf<Long, Long>()
+
+    fun visible(ids: List<Long>) {
+        for (id in ids) unseen.remove(id)
+    }
+
+    fun reserve(id: Long, now: Long): Boolean {
+        unseen.values.removeAll { now - it >= 60_000 }
+        if (id in unseen) return true
+        if (unseen.size >= EXPLORE_COVER_BATCH) return false
+        unseen[id] = now
+        return true
+    }
+}
+
 /** 列表和瀑布流交接时保留正在加载的卡片。最后一个观察者离开后，短暂等待再取消。 */
 internal class ExploreReads(private val scope: CoroutineScope) {
     private data class Key(val slot: String, val version: Long, val pushedAt: String?)
+    private class Reader(val allowed: (() -> Boolean)?, val indexOnly: Boolean)
     private class Read(initial: ExplorePreview?) {
         val value = mutableStateOf(initial)
-        var readers = 0
-        var visible = 0
+        val readers = mutableSetOf<Reader>()
+        val visible get() = readers.any { it.allowed == null }
+        var skipped = false
+        fun permitted(individual: Boolean): Boolean {
+            val ok = visible || readers.any { (!individual || !it.indexOnly) && it.allowed?.invoke() == true }
+            skipped = !ok
+            return ok
+        }
         var release: Job? = null
         lateinit var job: Job
         fun running() = ::job.isInitialized && job.isActive
     }
     private val reads = mutableMapOf<Key, Read>()
+    private val batches = ExploreCoverBatches(scope, visibleReads)
+    val lookahead = ExploreLookahead()
+
+    fun canBatch(repo: Repo) = batches.eligible(repo)
 
     // 首页和探索页共用探索标签的生命周期。首帧测量较慢时也不能中断已经发出的下载。
     private var warmRow: Job? = null
@@ -148,35 +227,44 @@ internal class ExploreReads(private val scope: CoroutineScope) {
         withRead(repo, slot, null) { read -> snapshotFlow { read.value.value }.collect { display(it) } }
     }
 
-    suspend fun prefetch(repo: Repo, slot: BrowseSlot<ExplorePreview>, allowed: () -> Boolean): ExplorePreview? =
-        withRead(repo, slot, allowed) { read ->
+    suspend fun prefetch(
+        repo: Repo, slot: BrowseSlot<ExplorePreview>, indexOnly: Boolean = false, allowed: () -> Boolean,
+    ): ExplorePreview? =
+        withRead(repo, slot, allowed, indexOnly) { read ->
             read.job.join()
             read.value.value
         }
 
     // 预取中的卡片滚进视口后接手同一个任务，避免重新下载和解析。
     private suspend fun <T> withRead(
-        repo: Repo, slot: BrowseSlot<ExplorePreview>, allowed: (() -> Boolean)?, use: suspend (Read) -> T,
+        repo: Repo, slot: BrowseSlot<ExplorePreview>, allowed: (() -> Boolean)?,
+        indexOnly: Boolean = false, use: suspend (Read) -> T,
     ): T {
         val key = Key(slot.key, slot.version(), repo.pushedAt)
         val read = reads.getOrPut(key) { Read(slot.peek()?.data) }
         read.release?.cancel()
-        if (allowed == null) read.visible++
-        if (read.readers++ == 0 && !read.running()) {
+        val reader = Reader(allowed, indexOnly)
+        read.readers.add(reader)
+        if (!read.running() && (read.readers.size == 1 || !indexOnly && read.skipped)) {
+            read.skipped = false
             read.job = scope.launch {
-                loadExplorePreview(repo, slot, prefetchAllowed = {
-                    read.visible > 0 || (read.readers > 0 && allowed?.invoke() == true)
-                }) { read.value.value = it }
+                loadExplorePreview(repo, slot, batches = batches,
+                    prefetchAllowed = { read.permitted(individual = false) },
+                    allowIndividual = { read.permitted(individual = true) },
+                ) { read.value.value = it }
+                if (read.value.value == null && read.visible) {
+                    read.value.value = ExplorePreview(pushedAt = repo.pushedAt)
+                }
             }
         }
         try {
             return use(read)
         } finally {
-            if (allowed == null) read.visible--
-            if (--read.readers == 0) {
+            read.readers.remove(reader)
+            if (read.readers.isEmpty()) {
                 read.release = scope.launch {
                     if (read.job.isActive) delay(180)
-                    if (read.readers == 0 && reads[key] === read) {
+                    if (read.readers.isEmpty() && reads[key] === read) {
                         reads.remove(key)
                         read.job.cancel()
                     }
@@ -189,13 +277,14 @@ internal class ExploreReads(private val scope: CoroutineScope) {
 @Composable
 internal fun rememberExploreReads() = retain("explore-active-reads") { ExploreReads(it.scope) }
 
-/** 首页和瀑布流只提前准备一排。两张卡片独立读取，慢的 README 不阻塞另一张封面。 */
+/** 首页只预热首排，探索页按可见范围预读。 */
 private suspend fun ExploreReads.prepareRow(
     context: Context, row: List<Repo>, coverPixels: Int?, firstRow: Boolean = false,
-    onScreen: Boolean = false, active: () -> Boolean,
+    onScreen: Boolean = false, indexOnly: Boolean = false, active: () -> Boolean,
 ) = coroutineScope {
     for (repo in row) {
-        if (repo.isPrivate || repo.owner.login.isBlank() || repo.name.isBlank() || Net.isPrivate(repo.owner.login, repo.name)) continue
+        if (repo.isPrivate || repo.visibility == "internal" || repo.owner.login.isBlank() || repo.name.isBlank() ||
+            Net.isPrivate(repo.owner.login, repo.name)) continue
         val slot = explorePreviewSlot(repo) ?: continue
         val version = slot.version()
         launch {
@@ -205,20 +294,43 @@ private suspend fun ExploreReads.prepareRow(
                 if (!active() || !slot.current() || slot.version() != version || Net.isPrivate(repo.owner.login, repo.name)) return false
                 if (onScreen) return true
                 if (reserved) return RepoPrefetch.canPrefetch(context)
-                reserved = RepoPrefetch.allowNetwork(context, directory = false)
+                reserved = if (!firstRow && coverPixels != null) {
+                    RepoPrefetch.canPrefetch(context) && lookahead.reserve(repo.id, SystemClock.elapsedRealtime())
+                } else RepoPrefetch.allowNetwork(context, directory = false)
                 return reserved
             }
-            val preview = if (firstRow) prefetch(repo, slot, ::allowed) else nearbyReads.withPermit {
+            // 仓库没有新推送时，先用已知地址准备封面。卡片进入视口再按原策略校验过期的 README。
+            val known = if (coverPixels != null && (repo.pushedAt != null || indexOnly)) {
+                slot.cachedPreview()?.data?.takeIf {
+                    it.cover != null && it.pushedAt == repo.pushedAt && !MediaProxy.hasExpiredToken(it.cover)
+                }
+            } else null
+            if (!active() || !slot.current() || slot.version() != version) return@launch
+            if (indexOnly) {
+                if (known == null && canBatch(repo)) prefetch(repo, slot, indexOnly = true, allowed = ::allowed)
+                return@launch
+            }
+            val preview = known ?: if (firstRow || coverPixels != null && canBatch(repo)) prefetch(repo, slot, allowed = ::allowed) else nearbyReads.withPermit {
                 if (!active()) return@launch
-                prefetch(repo, slot, ::allowed)
+                prefetch(repo, slot, allowed = ::allowed)
             }
             val url = preview?.cover ?: return@launch
             if (coverPixels == null || preview.pushedAt != repo.pushedAt || MediaProxy.hasExpiredToken(url)) return@launch
-            // 预取和可见卡片共享同一尺寸、下载及解码任务，离开时释放当前读者。
-            val cover = Images.prepareExploreCover(url, coverPixels, firstRow) {
-                !isExploreGif(url) && allowed()
+            if (checkedCover(url, coverPixels) != null) return@launch
+            val thumbnail = ExploreThumbnails.key(repo, slot, url, ImageFetch.version(url))
+            if (thumbnail != null) {
+                if (thumbnail.cachedCover() != null) return@launch
+                val alternative = preview.alternate
+                if (alternative != null &&
+                    ExploreThumbnails.key(repo, slot, alternative, ImageFetch.version(alternative))?.cachedCover() != null) return@launch
             }
-            if (cover != null) withContext(previewParser) { cover.usableCover() }
+            // 预取和可见卡片共享同一尺寸、下载及解码任务，离开时释放当前读者。
+            // 解码完成直接在后台校验并发布，滑动时不必等主线程调度两次。
+            withContext(previewParser) {
+                suspend fun prepare() = Images.prepareExploreCover(url, coverPixels, firstRow, ::allowed)
+                val cover = if (firstRow) prepare() else nearbyCovers.withPermit { prepare() }
+                if (cover?.usableCover() != null && thumbnail != null) ExploreThumbnails.save(thumbnail, cover.asAndroidBitmap())
+            }
         }
     }
 }
@@ -231,7 +343,8 @@ internal fun PrepareExploreCovers(feed: ExploreRecommendations, onScreen: Boolea
     val count = if (LocalConfiguration.current.screenWidthDp < 300) 1 else 2
     val pixels = exploreCoverPixels()
     LaunchedEffect(feed, reads, count, pixels, onScreen) {
-        val row = feed.awaitFirstRow(count)
+        val initial = feed.awaitFirstRow(if (onScreen) EXPLORE_COVER_BATCH else count)
+        val row = initial.take(count)
         if (!onScreen) {
             if (!active()) return@LaunchedEffect
             fun entering() = nav.tab == Tab.Explore && nav.top === nav.root
@@ -249,6 +362,8 @@ internal fun PrepareExploreCovers(feed: ExploreRecommendations, onScreen: Boolea
         try {
             if (!active()) return@LaunchedEffect
             val prepare = launch {
+                // 复用首排查询剩余的位置，在网格完成测量前开始找下一排的地址。
+                launch { reads.prepareRow(context, initial.drop(count), pixels, indexOnly = true, active = active) }
                 reads.prepareRow(context, row, pixels, firstRow = true, onScreen = true, active = active)
             }
             snapshotFlow { active() }.first { !it }
@@ -259,13 +374,32 @@ internal fun PrepareExploreCovers(feed: ExploreRecommendations, onScreen: Boolea
     }
 }
 
-/** 只准备滑动方向上的下一排。跳转、换批时，旧布局的锚点可能已经不在新列表里。 */
+/** 位置变化而卡片没变时，复用上次的 ID 列表。页头和页尾没有仓库 ID。 */
+internal class ExploreVisibleIds {
+    private var previous: List<Long> = emptyList()
+
+    fun <T> update(items: List<T>, key: (T) -> Any): List<Long> {
+        var count = 0
+        for (i in items.indices) {
+            val id = key(items[i]) as? Long ?: continue
+            if (previous.getOrNull(count) != id) {
+                previous = items.mapNotNull { key(it) as? Long }
+                return previous
+            }
+            count++
+        }
+        if (count < previous.size) previous = previous.take(count)
+        return previous
+    }
+}
+
+/** 只准备滑动方向上的卡片。跳转、换批时，旧布局的锚点可能已经不在新列表里。 */
 internal fun nearbyExploreRepos(
-    repos: List<Repo>, visible: List<Long>, backward: Boolean, count: Int,
+    repos: List<Repo>, visible: List<Long>, backward: Boolean, count: Int, anchorIndex: Int = -1,
 ): List<Repo> {
     if (visible.isEmpty() || repos.isEmpty()) return emptyList()
     val anchor = if (backward) visible.first() else visible.last()
-    val start = repos.indexOfFirst { it.id == anchor }
+    val start = if (repos.getOrNull(anchorIndex)?.id == anchor) anchorIndex else repos.indexOfFirst { it.id == anchor }
     if (start < 0) return emptyList()
     val step = if (backward) -1 else 1
     return buildList {
@@ -276,10 +410,18 @@ internal fun nearbyExploreRepos(
     }
 }
 
+internal fun nextExploreReads(window: List<Repo>, preparing: Set<Repo>, columns: Int): List<Repo> {
+    val missing = window.filterNot { it in preparing }
+    // 瀑布流常常一次只移出一张。近处一排已经在准备时，远端攒够两张再合并请求。
+    if (columns > 0 && missing.size == 1 && window.indexOf(missing.first()) >= columns) return emptyList()
+    return missing
+}
+
 /** 滑动时跟随可见卡片，只有详情页元数据需要等到列表停稳。 */
 @Composable
 internal fun rememberExploreViewport(
-    pager: Pager<Repo>, state: ScrollableState, columns: Int = 0, visibleIds: () -> List<Long>,
+    pager: Pager<Repo>, state: ScrollableState, columns: Int = 0,
+    anchorIndex: (Boolean) -> Int = { -1 }, visibleIds: () -> List<Long>,
 ): State<Set<Long>> {
     val context = LocalContext.current
     val reads = rememberExploreReads()
@@ -288,25 +430,40 @@ internal fun rememberExploreViewport(
     val visible = remember(pager, state) { mutableStateOf(emptySet<Long>()) }
     RepoPrefetch.Metadata(state, pager) {
         val id = if (nav.top === nav.root && !state.isScrollInProgress) visible.value.firstOrNull() else null
-        if (id == null || pager.refreshing) null else pager.items.firstOrNull { it.id == id }
+        if (id == null || pager.refreshing) null else {
+            pager.items.getOrNull(anchorIndex(true))?.takeIf { it.id == id } ?: pager.items.firstOrNull { it.id == id }
+        }
     }
     LaunchedEffect(pager, state, pixels, columns) {
         val preparing = mutableMapOf<Repo, Job>()
+        val indexing = mutableMapOf<Repo, Job>()
         snapshotFlow {
             val ids = if (nav.top === nav.root) visibleIds() else emptyList()
             val canPrepare = !pager.refreshing && (columns > 0 || !state.isScrollInProgress)
-            Triple(ids, if (canPrepare) pager.items.toList() else emptyList(), state.lastScrolledBackward)
-        }.collect { (ids, repos, backward) ->
+            val rows = if (columns > 0 && state.isScrollInProgress) 3 else 2
+            val count = if (columns > 0) (columns * rows).coerceAtMost(EXPLORE_COVER_BATCH) else 2
+            ExploreWindow(ids, if (canPrepare) pager.items.toList() else emptyList(), state.lastScrolledBackward, count)
+        }.collect { (ids, repos, backward, count) ->
             visible.value = ids.toSet()
-            val row = nearbyExploreRepos(repos, ids, backward, if (columns > 0) columns else 2)
+            reads.lookahead.visible(ids)
+            val window = nearbyExploreRepos(repos, ids, backward, if (columns > 0) EXPLORE_COVER_BATCH else count, anchorIndex(backward))
+            val row = window.take(count)
+            // 松手时让已经发出的下一排请求读完，反向或跳屏才取消。
+            val distant = window.drop(count).filterNot { it in preparing }
+            for (repo in indexing.keys.toList()) if (repo !in distant) indexing.remove(repo)?.cancel()
             // 同一排每次只移走一张时，另一张的下载与解码继续，不重新排队。
-            for (repo in preparing.keys.toList()) if (repo !in row) preparing.remove(repo)?.cancel()
-            for (repo in row) preparing.getOrPut(repo) {
-                launch {
-                    // 快速掠过的卡片不发起额外预取，已进入视口的请求不受延迟影响。
-                    delay(if (columns > 0) 80L else 240L)
-                    reads.prepareRow(context, listOf(repo), pixels) {
-                        nav.top === nav.root && !pager.refreshing && repo in preparing
+            for (repo in preparing.keys.toList()) if (repo !in window) preparing.remove(repo)?.cancel()
+            val near = nextExploreReads(row, preparing.keys, columns)
+            val far = distant.filterNot { it in indexing }
+            // 索引和图片同时发起，近处优先。只剩一个远处仓库时留到下一批。
+            for (repo in near + far.takeIf { it.size + near.size > 1 }.orEmpty()) {
+                val indexOnly = repo in distant
+                val jobs = if (indexOnly) indexing else preparing
+                jobs[repo] = launch {
+                    // 封面已有在途上限，批量地址查询自身也有合并窗口。
+                    if (columns == 0) delay(240L)
+                    reads.prepareRow(context, listOf(repo), pixels, indexOnly = indexOnly) {
+                        nav.top === nav.root && !pager.refreshing && repo in jobs
                     }
                 }
             }
@@ -314,3 +471,5 @@ internal fun rememberExploreViewport(
     }
     return visible
 }
+
+private data class ExploreWindow(val ids: List<Long>, val repos: List<Repo>, val backward: Boolean, val count: Int)

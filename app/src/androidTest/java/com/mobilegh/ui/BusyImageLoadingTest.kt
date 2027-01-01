@@ -81,6 +81,20 @@ class BusyImageLoadingTest {
         }
     }
 
+    @Test fun exploreSvgRendersWithoutFetchingNestedLinks() = runBlocking {
+        LoopbackApi.media { LoopbackApi.Response(200, "image/svg+xml", badge.toByteArray()) }.use { nested ->
+            val art = """<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="600" height="300">
+                <rect width="600" height="300" fill="navy"/><image width="64" height="20" xlink:href="${nested.base}/external.svg"/>
+                <circle cx="300" cy="150" r="80" fill="gold"/></svg>"""
+            LoopbackApi.media { LoopbackApi.Response(200, "image/svg+xml", art.toByteArray()) }.use { local ->
+                val url = "${local.base}/${UUID.randomUUID()}.svg"
+                assertNotNull(Images.prepareExploreCover(url, 512, firstRow = true))
+                assertEquals(1, local.requests.size)
+                assertTrue(nested.requests.isEmpty())
+            }
+        }
+    }
+
     @Test fun bitmapHitDoesNotWaitForTheSameUrlEntry() = runBlocking {
         LoopbackApi.media { LoopbackApi.Response(200, "image/svg+xml", badge.toByteArray()) }.use { server ->
             val url = "${server.base}/${UUID.randomUUID()}.svg"

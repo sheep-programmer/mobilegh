@@ -112,7 +112,7 @@ internal fun ContributionRangeFilter(
                         options.forEach { option ->
                             val active = option == range
                             val index = option.ordinal
-                            val shape = RoundedCornerShape(8.dp)
+                            val shape = RoundedCornerShape(6.dp)
                             val weight = if (singleRow) cellWidths[index].value else 1f
                             Box(
                                 Modifier.weight(weight).fillMaxHeight().heightIn(min = 48.dp).clip(shape)
@@ -184,7 +184,7 @@ private fun ContributionDateField(
                 contentDescription = label
                 if (validationError != null) error(validationError)
             },
-            textStyle = style, singleLine = true, isError = validationError != null, shape = RoundedCornerShape(10.dp),
+            textStyle = style, singleLine = true, isError = validationError != null, shape = RoundedCornerShape(6.dp),
             keyboardOptions = KeyboardOptions(imeAction = action),
             placeholder = { Text("YYYY-MM-DD", style = style) },
             trailingIcon = {

@@ -10,12 +10,16 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
+import com.mobilegh.ui.aboveNavigation
+import com.mobilegh.ui.components.Skeleton
+import com.mobilegh.ui.components.GhSpinner
 import com.mobilegh.ui.components.fmtRegistrationSpan
 import com.mobilegh.ui.components.registrationDays
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import com.mobilegh.ui.components.ScrollbarLazyColumn
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,7 +43,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -191,7 +194,7 @@ fun ContributionBody(state: ContribState, full: Boolean) {
                 if (c == null) tr("贡献") else trf("{0} · {1} 次贡献", state.year?.let { trf("{0} 年", it) } ?: tr("最近一年"), fmtCount(c.contributionCalendar.totalContributions)),
                 fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = g.fg, modifier = Modifier.weight(1f),
             )
-            if (state.loader.loading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = g.fgMuted)
+            if (state.loader.loading) GhSpinner(Modifier.size(14.dp), strokeWidth = 2.dp, color = g.fgMuted)
             if (full && state.years.size > 1) {
                 val yearOptions = listOf(tr("最近一年")) + state.years.map { "$it" }
                 Spacer(Modifier.width(8.dp))
@@ -217,8 +220,8 @@ fun ContributionBody(state: ContribState, full: Boolean) {
                     Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp, vertical = 4.dp)
-                        .background(g.canvasSubtle, RoundedCornerShape(10.dp))
-                        .border(1.dp, g.borderMuted, RoundedCornerShape(10.dp)),
+                        .background(g.canvasSubtle, RoundedCornerShape(6.dp))
+                        .border(1.dp, g.borderMuted, RoundedCornerShape(6.dp)),
                 ) {
                     // 读作「当前连续 N 天」：标签是类别，数值带单位
                     StatCell(trf("{0} 天", st.current), tr("当前连续"), Modifier.weight(1f))
@@ -402,7 +405,7 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
     ) { pad ->
         when {
             u == null && user.error != null -> ErrorState(user.error!!, Modifier.padding(pad).fillMaxSize()) { user.load(true) }
-            u == null -> Loading(Modifier.padding(pad).fillMaxSize())
+            u == null -> Loading(Modifier.padding(pad).fillMaxSize(), Skeleton.Profile)
             else -> RefreshBox(
                 user.refreshing || profileReadme.refreshing,
                 { refreshProfile(fromPull = true) },
@@ -410,7 +413,7 @@ private fun ProfileContent(login: String, me: Boolean, isSelf: Boolean = me) {
                 user.error ?: profileReadme.error,
             ) {
                 RegisterScrollTop(state)
-                ScrollbarLazyColumn(Modifier.fillMaxSize().readmeZoomViewport(zoom), state = state) {
+                ScrollbarLazyColumn(Modifier.fillMaxSize().readmeZoomViewport(zoom), state = state, contentPadding = PaddingValues(0.dp).aboveNavigation()) {
                     item { ProfileHeader(
                         u, isSelf, following?.data, following?.error != null,
                         followBusy = followBusy.value,
@@ -618,7 +621,7 @@ private fun ProfileHeader(
             }
         }
         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            val cell = Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
+            val cell = Modifier.weight(1f).clip(RoundedCornerShape(6.dp))
             val divider = Modifier.width(1.dp).height(26.dp).background(g.borderMuted)
             StatCell(fmtCount(u.publicRepos), tr("公开仓库"), cell.clickable { nav.push(Screen.Repos(RepoKind.User, u.login)) })
             Spacer(divider)
@@ -631,7 +634,7 @@ private fun ProfileHeader(
             Spacer(Modifier.height(12.dp))
             if (following == true) GhButton(tr("取消关注"), Modifier.fillMaxWidth(), enabled = !followBusy) { onFollow(false) }
             // 状态未知时：查询中禁用；查询失败则允许直接关注（PUT 是幂等的，已关注时也只会确认），并提供重试
-            else GhButton(tr("关注"), Modifier.fillMaxWidth(), primary = true, enabled = !followBusy && (following != null || followFailed)) { onFollow(true) }
+            else GhButton(tr("关注"), Modifier.fillMaxWidth(), enabled = !followBusy && (following != null || followFailed)) { onFollow(true) }
             if (following == null && followFailed) Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("无法查看关注状态"), Modifier.weight(1f), fontSize = 13.sp, color = g.fgMuted)
                 SectionActionChip(tr("重试"), onClick = onRetryFollow)
@@ -708,9 +711,9 @@ internal fun ProfileDetailsCard(u: User, isSelf: Boolean, initiallyExpanded: Boo
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(6.dp))
                                 .background(g.canvasSubtle)
-                                .border(1.dp, g.borderMuted.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                                .border(1.dp, g.borderMuted.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(7.dp),
                         ) {
@@ -800,9 +803,9 @@ private fun ProfileMetricTile(
     val g = Gh.c
     Column(
         modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(6.dp))
             .background(if (accent) g.accent.copy(alpha = 0.08f) else g.canvasSubtle)
-            .border(1.dp, if (accent) g.accent.copy(alpha = 0.25f) else g.borderMuted.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+            .border(1.dp, if (accent) g.accent.copy(alpha = 0.25f) else g.borderMuted.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
         Text(label, fontSize = 11.sp, color = g.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -858,7 +861,7 @@ private fun PinnedCard(p: PinnedRepo) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 com.mobilegh.ui.components.Oc(R.drawable.oc_repo, g.fgMuted)
                 Spacer(Modifier.width(6.dp))
-                Text(p.name, color = g.accent, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f, false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(p.name, color = g.fg, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f, false), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.width(6.dp))
                 com.mobilegh.ui.components.VisibilityBadge(p.isPrivate)
             }
@@ -980,7 +983,7 @@ fun OrgScreen(login: String) {
                 }
                 HDivider()
             }
-        }) { RepoItem(it, showOwner = false) }
+        }, skeleton = Skeleton.Repo) { RepoItem(it, showOwner = false) }
     }
     if (showInvitations && isAdmin) GhDialog(tr("组织邀请"), { showInvitations = false }) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -1060,7 +1063,7 @@ fun UsersScreen(kind: UserKind, a: String, b: String) {
             }
             PagedList(pager, Modifier.padding(pad), state = state, empty = empty, itemKey = { user ->
                 if (kind == UserKind.Watchers) user.login else user.id
-            }) { user ->
+            }, skeleton = Skeleton.User) { user ->
                 UserItem(user, subtitle = user.contributions?.let { trf("{0} 次提交", it) })
             }
         }
@@ -1092,6 +1095,7 @@ fun ActivityScreen(login: String) {
             // 非「全部」分类是本地过滤：关闭自动翻页，避免稀有分类连续拉取空页；底部保留「加载更多」
             autoLoad = cat == com.mobilegh.ui.components.EventCat.All,
             itemFilter = { cat == com.mobilegh.ui.components.EventCat.All || com.mobilegh.ui.components.eventCat(it) == cat },
+            skeleton = Skeleton.Issue,
         ) { EventItem(it) }
     }
 }

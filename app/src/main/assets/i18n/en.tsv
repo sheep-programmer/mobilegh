@@ -1659,7 +1659,6 @@ GitHub 拒绝访问，请检查账号或令牌权限	GitHub denied access. Check
 平均每周提交	Commits per week
 上一周	Previous week
 下一周	Next week
-已显示最近 {0} 周	Showing the last {0} weeks
 正在加载最近 3 周趋势…	Loading the last 3 weeks…
 GitHub 未提供贡献者总数	GitHub did not provide a contributor count
 选择后立即生效	Applied immediately when selected
@@ -2497,7 +2496,7 @@ README / 项目速览（内容预览）	README / Overview (Preview)
 移到最前面	Move to front
 移到最后面	Move to end
 查看全部 {0} 个收藏	View all {0} favorites
-这个视频无法在应用内播放	This video cannot be played in the app
+打开原视频	Open original video
 展开全部分组	Expand all groups
 折叠全部分组	Collapse all groups
 放大播放	Expand and play
@@ -2672,6 +2671,7 @@ Copilot 代理会话已完成	Copilot agent session finished
 可选	Optional
 输入下面的文件名以确认：	Type the filename below to confirm:
 加载图片中…	Loading image…
+查找封面…	Finding cover…
 重试中…	Retrying…
 立即安装	Install now
 查看更新进度	View update progress
@@ -3601,7 +3601,7 @@ AI 接口地址格式无效	Invalid AI API endpoint URL
 翻译引擎	Translation service
 配置自定义 AI 模型	Configure custom AI model
 未配置	Not configured
-清空本次翻译缓存	Clear translation cache
+清空翻译缓存	Clear translation cache
 已清空翻译缓存	Translation cache cleared
 翻译设置	Translation settings
 自定义 AI 翻译模型	Custom AI translation model
@@ -3916,7 +3916,7 @@ GitHub 决定 OAuth 授权何时到期。已有授权不会自动延期。\n	Git
 在 GitHub 选择「验证器应用」，再填入这里的六位验证码。	Select Authenticator app on GitHub, then enter the six-digit code shown here.
 GitHub 确认缓存内容未变时，这次请求不计入主要 API 配额。	When GitHub confirms cached content hasn’t changed, the request doesn’t count against your primary API rate limit.
 授权可能已过期或被撤销。请重新登录 GitHub。	Your authorization may have expired or been revoked. Sign in to GitHub again.
-视频可能不允许嵌入播放。请在 YouTube 打开。	This video may not allow embedded playback. Open it on YouTube.
+前往 YouTube 观看	Watch on YouTube
 输入 GitHub 要求的六位验证码，检查是否与本机一致。	Enter the six-digit code requested by GitHub to compare it with the code on this device.
 桌面只显示未读数，隐藏仓库名和通知标题。应用锁无法保护桌面内容。	Show only the unread count on your home screen. App lock doesn’t protect widgets.
 创建组织等操作需要登录 GitHub 网页版。现在登录吗？	Some actions, such as creating an organization, require signing in to GitHub on the web. Sign in now?
@@ -4074,7 +4074,9 @@ GitHub 列表超过 {0} 个，请到 GitHub 网页查看全部列表	There are m
 MobileGH 不在前台时，收到 GitHub 数字验证请求就提醒你	Get alerts for GitHub number verification requests when MobileGH is in the background.
 头像已上传，请在应用内打开组织设置，完成裁剪	Avatar uploaded. Finish cropping it in the organization settings in MobileGH.
 这里只显示公开内容。请登录 GitHub 网页查看这项内容	Sign in on the GitHub website to view this. Only public content is available here.
-找不到这个 Wiki 页面。页面可能不存在，或你没有查看权限	This wiki page may not exist, or you may lack permission to view it.
+找不到这个 Wiki 页面	Wiki page not found
+此仓库暂无 Wiki 首页	This repository has no wiki home page yet
+无法读取 Wiki 首页	Couldn't read the wiki home page
 GitHub 服务器出错（500），请稍后再试	GitHub server error (500). Try again later.
 无法查看每行代码的提交记录，请检查文件路径、分支和仓库权限	Couldn’t load blame for this file. Check the path, branch, and repository permissions.
 还不能确认讨论是否已发布。请先刷新查看，以免重复发布	Couldn’t confirm whether the discussion was posted. Refresh before posting again to avoid duplicates.
@@ -4689,10 +4691,8 @@ CI / Actions 工作流状态变化	CI / Actions workflow status changes
 关注动态|explore	Following
 GitHub 首次统计时可能要稍等片刻	GitHub may take a moment to calculate these statistics for the first time.
 正在加载贡献排名…	Loading contributor rankings…
-GitHub 提供的每周数据不完整，暂时显示贡献者列表。	GitHub’s weekly data is incomplete. Showing the contributor list for now.
 刷新统计	Refresh statistics
 这里只统计已加载的近期提交，包括合并提交。	Only recent commits loaded so far are counted, including merges.
-GitHub 只提供了 {0} 位作者，排名不完整。图表显示最近 52 周的趋势。	This ranking covers only the {0} authors GitHub listed. The chart shows the last 52 weeks.
 暂时显示上次的统计结果。{0}	Showing the last available statistics. {0}
 请输入有效日期。结束日期不能晚于今天（UTC）。	Enter valid dates. The end date can’t be later than today (UTC).
 请检查日期范围	Check the date range
@@ -4730,7 +4730,6 @@ GitHub 还在统计每周数据	GitHub is still calculating weekly statistics
 新增行（有数据的周）	Lines added (available weeks)
 删除行（有数据的周）	Lines deleted (available weeks)
 作者未关联 GitHub 账号，无法查看每周趋势。	Weekly trends are unavailable because this author has no linked GitHub account.
-查看每周趋势（默认近 3 周）	Show weekly trends (last 3 weeks by default)
 收起每周趋势	Hide weekly trends
 最早有记录的活跃周：{0}	Earliest recorded active week: {0}
 最近有记录的活跃周：{0}	Latest recorded active week: {0}
@@ -4753,8 +4752,6 @@ GitHub 搜索已收录 {0} 次提交	GitHub search has indexed {0} commits
 这里只统计已加载的近期提交，包括合并提交。累计排名请看「详细统计」。	Only recent commits loaded so far are counted, including merges. See “Detailed statistics” for cumulative rankings.
 按累计提交数排名。GitHub 的统计可能有延迟。	Ranked by cumulative commits. GitHub’s counts may lag behind.
 {0} 至 {1} 的每周提交记录，已知单周最高 {2} 次，缺少 {3} 周的数据	Weekly commits from {0} to {1}. Highest recorded count: {2}. Weeks with missing data: {3}.
-图中共 {0} 周，单周最多提交 {1} 次	{0} weeks shown, up to {1} commits per week
-{2} 至 {3}，共 {0} 周，提交 {1} 次。点按或拖动图表可查看每周数据。	{1} commits over {0} weeks from {2} to {3}. Tap or drag the chart to see each week.
 灰色竖线表示缺少数据，空白表示当周没有提交。	Gray lines mark missing data. Blank weeks have no commits.
 按主语言统计此分类中已加载的 {0} 个仓库	Grouped by primary language across the {0} repositories loaded in this category
 只统计当前目录已加载的 {0} 个文件，不含子目录和链接	Counts only the {0} files loaded in this folder, excluding subfolders and links
@@ -4905,7 +4902,7 @@ GitHub 上的文件已有新提交，直接提交会覆盖他人的修改。\n�
 未上传的原因见文件列表	See the file list for skipped files and reasons
 已移除 {0} 个路径重复或无效的项目	Removed {0} items with duplicate or invalid paths
 仓库还是空的。所选文件将直接提交到 {0}，作为仓库的首次提交。	The repository is empty. The selected files will be committed directly to {0} as its first commit.
-每次最多选择 {0} 个文件，文件夹会保留原有目录结构。超过 {1} MiB 的文件会尝试通过 Git LFS 上传。\n本次上传只生成一个提交，未选中的文件不受影响。	Select up to {0} files at a time. Folders keep their structure. Files over {1} MiB use Git LFS when available.\nThis creates one commit and leaves unselected files unchanged.
+每次最多选择 {0} 个文件。单独选的文件放在当前目录，要保留 .github/workflows/ 等路径，请选择文件夹。超过 {1} MiB 的文件会尝试通过 Git LFS 上传。\n本次上传只生成一个提交，未选中的文件不受影响。	Select up to {0} files. Individual files go in the current directory. Select a folder to keep paths such as .github/workflows/. Files over {1} MiB use Git LFS when available.\nThis creates one commit and leaves unselected files unchanged.
 这是仓库的首次提交	This is the first commit in this repository
 所有文件上传成功后才会更新分支	The branch updates only after all files upload successfully
 从 {0} 新建分支	Create a branch from {0}
@@ -5245,3 +5242,133 @@ GitHub 拒绝了操作，请检查账号权限后重试。	GitHub denied this ac
 查看全部审查者	View all reviewers
 已加载的审查者中没有匹配结果	No matches among the reviewers loaded so far
 暂无审查者	No reviewers yet
+目标路径无效	Invalid destination path
+不上传 Git 内部目录	Git’s internal directory is excluded
+目标路径重复，已保留先选的文件	Duplicate destination path. The first file selected takes precedence.
+超过每次 {0} 个文件的上限，请分批上传	Over the limit of {0} files per upload. Split the files into smaller batches.
+核对上传文件	Verifying uploaded files
+文件树核对失败，未创建提交。以下路径与预期不符。{0}	The file tree didn’t match. No commit was created. Check these paths.{0}
+上传清单与所选路径不一致，请重新选择文件	The upload list doesn’t match the selected paths. Select the files again.
+所选项目 {0}	Selected item {0}
+无法读取有效的文件名	Couldn’t read a valid file name
+目录深度超过 {0} 层	Folder depth exceeds {0} levels
+目录仍在加载，请稍后重新选择	This folder is still loading. Select it again later.
+无法读取该目录	Couldn’t read this folder
+留空时按实际变更自动生成	Leave blank to use the actual changes
+包含 .github/ 下的 {0} 个文件	Includes {0} files under .github/
+有 {0} 项不会上传	Excluded items ({0})
+仅上传可用文件	Upload remaining files
+返回检查	Review selection
+没有改动可提交	No changes to commit
+未上传（{0}）	Not uploaded ({0})
+内容和权限未变（{0}）	Unchanged content and permissions ({0})
+已提交（{0}）	Committed ({0})
+未能完整加载提交的文件列表，请刷新重试	Couldn’t load the full list of changed files. Refresh to try again.
+提交与核对过的文件树或基准版本不符，已停止更新分支	The commit doesn’t match the verified file tree or base revision. The branch was left unchanged.
+上传不能覆盖子模块 {0}	Uploads can’t overwrite the submodule at {0}
+选择上传路径	Choose upload paths
+添加到清单	Add to list
+保留所选文件夹	Include the selected folder
+只上传文件夹内的内容	Upload only the folder’s contents
+要让 GitHub 识别工作流，文件应放在仓库根目录的 .github/workflows/ 下。	GitHub looks for workflow files in .github/workflows/ at the repository root.
+搜索路径或跳过原因	Search paths or reasons for skipping
+匹配 {0} 项，搜索不改变上传范围	{0} matches. Searching doesn’t change which files will upload.
+扫描到 {0} 个文件，其中 .github/ 下有 {1} 个	Found {0} files, including {1} under .github/
+当前授权无法写入 .github/workflows/，请检查工作流写入权限后重试	Can’t write to .github/workflows/ with this authorization. Check workflow write permissions and try again.
+渠道没有返回模型列表，可手动填写模型名称。	No models returned. Enter a model ID manually.
+模型列表过大，请手动填写模型名称。	The model list is too large. Enter a model ID manually.
+翻译渠道	Translation services
+添加渠道	Add service
+点选渠道用于翻译。每个渠道单独保存模型和密钥。	Tap a service to use it for translation. Each has its own model and key.
+无法读取密钥，请重新填写。	Couldn’t read the API key. Enter it again.
+编辑渠道 {0}	Edit {0}
+新建渠道	New service
+极低	Minimal
+极高	Extra high
+最大	Max
+认证失败，请检查 API Key 和渠道权限。	Authentication failed. Check the API key and service permissions.
+无法获取模型列表，可刷新或手动填写模型名称。	Couldn’t load models. Refresh or enter a model ID manually.
+编辑渠道	Edit service
+删除渠道	Delete service
+连接成功，用时 {0} 毫秒	Connected in {0} ms
+连接失败，请检查地址、密钥和模型参数。	Connection failed. Check the URL, key, and model settings.
+保存并使用	Save and use
+保存失败，请检查渠道配置后重试。	Couldn’t save. Check the settings and try again.
+服务接口	API connection
+本地 Ollama 可留空	Optional for local Ollama
+地址已更改，请填写新渠道的密钥。	Address changed. Enter the key for the new service.
+翻译模型	Translation model
+选择模型（{0}）	Models ({0})
+刷新模型列表	Refresh models
+正在获取模型列表…	Loading models…
+填入地址和密钥后自动获取模型，也可手动填写。	Enter a URL and key to load models, or type a model ID.
+输入模型 ID	Enter model ID
+渠道未提供档位，手动选择前请确认模型支持。	No levels reported. Check model support before choosing one manually.
+此模型使用服务默认设置。	This model uses the service default.
+渠道名称（可选）	Service name (optional)
+默认使用服务域名	Defaults to the hostname
+测试连接会发送一条简短翻译请求，可能产生费用。	Testing sends a short translation request and may incur charges.
+同时删除密钥并切回自动翻译。	This also deletes the key and switches to automatic translation.
+同时删除此渠道的密钥。	This also deletes the key for this service.
+选择模型	Choose a model
+搜索模型	Search models
+没有匹配的模型	No matching models
+让内容在半透明的玻璃底栏下方滚动	Scroll content behind a translucent glass navigation bar
+关闭|reasoning	Off
+推理强度 · {0}	Reasoning · {0}
+按官方模型规格列出，实际权限以渠道为准。	Based on the published model specifications. Access may vary by service.
+服务默认使用「{0}」。	Service default is {0}.
+上下文 {0} tokens	{0} token context
+暂时显示上次的周榜	Showing the last available weekly stats
+提交排名	Ranked by commits
+在贡献者列表中查找	Search the contributor list
+大仓库仅汇总榜内作者，趋势最多显示最近 52 周。	For large repositories, totals cover ranked authors and charts show up to 52 recent weeks.
+周趋势和行数仅统计有记录的周。	Trends and line counts cover recorded weeks only.
+新增 {0} 行	{0} lines added
+删除 {0} 行	{0} lines removed
+活跃 {0} 周	{0} active weeks
+查看 {0} 的每周趋势	Show weekly activity for {0}
+周榜提交 {0} 次，不含合并提交	{0} commits in Insights, excluding merges
+查看更早的周	Earlier weeks
+查看更新的周	Later weeks
+共 {0} 周，提交 {1} 次	{1} commits over {0} weeks
+单周最高	Peak week
+架构	Architecture
+文件类型	File type
+字节序	Byte order
+小端	Little endian
+大端	Big endian
+程序头数量	Program headers
+节区数量	Sections
+页大小	Page size
+页数	Page count
+用户版本	User version
+类定义	Class definitions
+方法引用	Method references
+主版本号	Major version
+常量池槽位	Constant pool slots
+尺寸	Dimensions
+通道数	Channels
+二进制文件	Binary file
+贡献者过多	Too many contributors
+文件读取失败	Could not read the file
+仅分析前 {0}	Inspecting the first {0}
+搜索依赖库、节区或程序段	Search libraries, sections or segments
+程序段 · {0}	Segments · {0}
+字体样张	Type sample
+Aa Bb Cc   0123\nQuick brown fox\n中文字体预览	Aa Bb Cc   0123\nQuick brown fox\nThe lazy dog
+依赖库 · {0}	Dependencies · {0}
+节区 · {0}	Sections · {0}
+十六进制与 ASCII	Hex and ASCII
+显示前 {0}	Showing the first {0}
+仅汇总榜内作者，累计提交数按 GitHub 贡献图计算。	Totals use GitHub’s contributor graph and include only ranked authors.
+周趋势只保留最近的记录，累计数包含全部历史。	The chart shows recent weeks. Totals cover all time.
+幻灯片 {0}	Slide {0}
+工作表 {0}	Sheet {0}
+正文预览	Text preview
+只显示部分内容	Partial preview
+仅显示文字和表格值	Text and cell values only
+文件目录	File list
+搜索正文	Search document
+适应宽度	Fit width
+此页无法渲染	Could not render this page

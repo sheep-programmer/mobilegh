@@ -2,6 +2,7 @@ package com.mobilegh.ui.screens
 
 import com.mobilegh.ui.theme.Mono
 import androidx.compose.foundation.background
+import com.mobilegh.ui.components.Skeleton
 import com.mobilegh.ui.components.ScrollbarLazyColumn
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -158,8 +159,8 @@ fun CommitsScreen(owner: String, name: String, ref: String?, path: String?, auth
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (pullNumber != null) Text(trf("提交 ({0})", commits.size), Modifier.weight(1f), fontSize = 14.sp, color = Gh.c.fg)
                 else Row(
-                    Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(Gh.c.btnBg)
-                        .border(1.dp, Gh.c.border, RoundedCornerShape(8.dp))
+                    Modifier.weight(1f).clip(RoundedCornerShape(6.dp)).background(Gh.c.btnBg)
+                        .border(1.dp, Gh.c.border, RoundedCornerShape(6.dp))
                         .clickable(onClickLabel = tr("切换分支 / 标签")) { picking = true }.padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -182,6 +183,7 @@ fun CommitsScreen(owner: String, name: String, ref: String?, path: String?, auth
                 pager, Modifier.weight(1f), state = rememberEntryLazyListState(historyKey),
                 itemKey = { it.sha }, boxed = !tree, divider = false, onRefresh = ::refreshRefs,
                 itemSort = if (tree) graph.order else null,
+                skeleton = Skeleton.Issue,
             ) { commit ->
                 val row = graph.rows[commit.sha]
                 val commitBranches = branchNames[commit.sha].orEmpty()
@@ -313,7 +315,7 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
             })
         },
     ) { pad ->
-        LoadBox(data, Modifier.padding(pad).fillMaxSize()) { c ->
+        LoadBox(data, Modifier.padding(pad).fillMaxSize(), skeleton = Skeleton.Thread) { c ->
             val files = remember(c) { c.files.orEmpty().map { ParsedFile(it) } }
             val visible = remember(files, pathFilter) {
                 if (pathFilter.isBlank()) files else files.filter { it.file.filename.contains(pathFilter.trim(), ignoreCase = true) }
@@ -355,7 +357,7 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
                             Text(trf("{0} 于 {1} 合入", c.committer.login, fmtDateTime(c.commit.committer?.date)), fontSize = 12.sp, color = g.fgMuted, modifier = Modifier.padding(top = 4.dp))
                         }
                         Spacer(Modifier.height(12.dp))
-                        val metaShape = RoundedCornerShape(10.dp)
+                        val metaShape = RoundedCornerShape(6.dp)
                         Column(
                             Modifier
                                 .fillMaxWidth()
@@ -512,7 +514,7 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         val expand = visible.any { collapsed[it.file.filename] != false }
-                        val toggleShape = RoundedCornerShape(8.dp)
+                        val toggleShape = RoundedCornerShape(6.dp)
                         val toggleEnabled = visible.isNotEmpty()
                         Row(
                             Modifier

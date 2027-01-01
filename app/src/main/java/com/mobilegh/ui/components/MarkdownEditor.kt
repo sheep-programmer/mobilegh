@@ -34,8 +34,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
@@ -177,7 +175,7 @@ fun MarkdownModeBar(
             val style = LocalTextStyle.current.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             val labels = measurer.measure(edit, style).size.width + measurer.measure(read, style).size.width
             val showLabels = constraints.maxWidth >= labels + with(LocalDensity.current) { 92.dp.roundToPx() }
-            Row(Modifier.background(g.canvasSubtle, RoundedCornerShape(10.dp)).padding(2.dp)) {
+            Row(Modifier.background(g.canvasSubtle, RoundedCornerShape(6.dp)).padding(2.dp)) {
                 SegBtn(R.drawable.oc_pencil, edit, !preview, showLabels) { onPreviewChange(false) }
                 SegBtn(R.drawable.oc_eye, read, preview, showLabels) { onPreviewChange(true) }
             }
@@ -191,7 +189,7 @@ private fun SegBtn(icon: Int, label: String, active: Boolean, showLabel: Boolean
     val g = Gh.c
     GhTooltip(label) {
         Row(
-            Modifier.clip(RoundedCornerShape(8.dp)).background(if (active) g.canvas else Color.Transparent)
+            Modifier.clip(RoundedCornerShape(6.dp)).background(if (active) g.canvas else Color.Transparent)
                 .clickable(role = Role.Tab, onClick = onClick)
                 .semantics {
                     selected = active
@@ -326,7 +324,7 @@ private fun FormatGroup(title: String, actions: List<Format>, onPick: (Format) -
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         row.forEach { action ->
                             val label = tr(action.label)
-                            val button = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                            val button = Modifier.weight(1f).clip(RoundedCornerShape(6.dp))
                                 .clickable(role = Role.Button) { onPick(action) }.heightIn(min = 48.dp)
                             if (columns == 2) {
                                 Row(
@@ -392,7 +390,7 @@ private fun AttachStrip(
                 )
             } else if (uploading != null) {
                 Spacer(Modifier.weight(1f))
-                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = g.accent)
+                GhSpinner(Modifier.size(16.dp), strokeWidth = 2.dp, color = g.accent)
             }
         }
         if (attachments.isNotEmpty()) {
@@ -404,7 +402,7 @@ private fun AttachStrip(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 attachments.forEachIndexed { index, item ->
-                    val chipShape = RoundedCornerShape(8.dp)
+                    val chipShape = RoundedCornerShape(6.dp)
                     Row(
                         Modifier
                             .clip(chipShape)
@@ -428,7 +426,7 @@ private fun AttachStrip(
                 }
             }
         }
-        if (uploading != null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = g.accent)
+        if (uploading != null) GhProgressBar(Modifier.fillMaxWidth(), color = g.accent)
     }
 }
 
@@ -467,9 +465,9 @@ private fun AttachmentsPreviewDialog(
         Column(
             Modifier.fillMaxWidth()
                 .padding(horizontal = 20.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(g.canvas)
-                .border(1.dp, g.border, RoundedCornerShape(14.dp))
+                .border(1.dp, g.border, RoundedCornerShape(12.dp))
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -492,7 +490,7 @@ private fun AttachmentsPreviewDialog(
                 ) {
                     attachments.forEachIndexed { i, item ->
                         val active = i == selected
-                        val chipShape = RoundedCornerShape(8.dp)
+                        val chipShape = RoundedCornerShape(6.dp)
                         Row(
                             Modifier
                                 .clip(chipShape)
@@ -519,9 +517,9 @@ private fun AttachmentsPreviewDialog(
             Box(
                 Modifier.fillMaxWidth()
                     .heightIn(min = 180.dp, max = 300.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(6.dp))
                     .background(if (current.isVideo) Color.Black else g.canvasSubtle)
-                    .border(1.dp, g.borderMuted, RoundedCornerShape(10.dp)),
+                    .border(1.dp, g.borderMuted, RoundedCornerShape(6.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 if (current.isVideo) {
@@ -588,7 +586,7 @@ fun MarkdownPreview(text: String, contextRepo: String?, modifier: Modifier = Mod
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CircularProgressIndicator(Modifier.size(18.dp), color = g.fgMuted, strokeWidth = 2.dp)
+            GhSpinner(Modifier.size(18.dp), color = g.fgMuted, strokeWidth = 2.dp)
             Spacer(Modifier.width(8.dp))
             Text(tr("渲染中…"), color = g.fgMuted, fontSize = 13.sp)
         }

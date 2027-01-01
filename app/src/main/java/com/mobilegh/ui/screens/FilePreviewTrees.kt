@@ -200,3 +200,42 @@ internal fun buildArchiveTree(entries: List<ArchiveEntryInfo>): ArchiveTree {
     nodes.values.forEach { if (it.children.size > 1) it.children.sortWith(order) }
     return ArchiveTree(roots, files, nodes.size - files, bytes)
 }
+
+/** TAR has no central directory. Scan headers with a hard limit on inflated bytes, without extracting files. */
+internal fun readTarDirectory(bytes: ByteArray): List<ArchiveEntryInfo> {
+    require(bytes.size <= ARCHIVE_SIZE_LIMIT)
+    val raw = bytes.inputStream()
+    val stream = if (bytes.size >= 2 && bytes[0] == 31.toByte() && bytes[1] == (-117).toByte())
+        java.util.zip.GZIPInputStream(raw) else raw
+    val entries = mutableListOf<ArchiveEntryInfo>()
+    java.io.DataInputStream(stream.buffered()).use { input ->
+        var remaining = 64L * 1024 * 1024
+        val header = ByteArray(512)
+        fun field(start: Int, length: Int) = String(header, start, length, Charsets.UTF_8).substringBefore('\u0000')
+        while (true) {
+            require(remaining >= 512)
+            input.readFully(header)
+            remaining -= 512
+            if (header.all { it == 0.toByte() }) break
+            val sum = header.indices.sumOf { if (it in 148..155) 32 else header[it].toInt() and 255 }
+            require(field(148, 8).trim().toIntOrNull(8) == sum)
+            val size = field(124, 12).trim().toLong(8)
+            require(size in 0..remaining)
+            val type = header[156].toInt().toChar()
+            if (type in listOf('\u0000', '0', '5')) {
+                val prefix = if (field(257, 6) == "ustar") field(345, 155) else ""
+                val path = (if (prefix.isBlank()) "" else "$prefix/") + field(0, 100)
+                require(entries.size < ARCHIVE_NODE_LIMIT)
+                entries += ArchiveEntryInfo(path, size, -1, type == '5')
+            }
+            var skip = ((size + 511) / 512) * 512
+            remaining -= skip
+            while (skip > 0) {
+                val skipped = input.skip(skip)
+                require(skipped > 0)
+                skip -= skipped
+            }
+        }
+    }
+    return entries
+}

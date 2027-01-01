@@ -123,7 +123,7 @@ internal fun EmojiPicker(
                         items(items, key = { it.shortcode }) { item ->
                             val checked = item === selected || current == item.unicode
                             Box(
-                                Modifier.height(48.dp).clip(RoundedCornerShape(10.dp))
+                                Modifier.height(48.dp).clip(RoundedCornerShape(6.dp))
                                     .background(if (checked) g.accentSubtle else g.canvas)
                                     .selectable(checked) { onSelect(item) }
                                     .semantics { contentDescription = item.shortcode },

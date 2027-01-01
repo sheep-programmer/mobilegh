@@ -34,6 +34,7 @@ import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import com.mobilegh.nav.Loader
 import com.mobilegh.nav.retain
+import com.mobilegh.ui.components.GhSpinner
 import com.mobilegh.ui.components.CompactSearchField
 import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.GitHubWebLogin
@@ -199,7 +200,7 @@ internal fun ProfilePinEditor(
                 if (catalog != null && failure == null && !needsCheck) {
                     if (choices.silentRefreshing || choices.refreshing) {
                         Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.accent)
+                            GhSpinner(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.accent)
                         }
                     } else {
                         OcButton(R.drawable.oc_sync, {

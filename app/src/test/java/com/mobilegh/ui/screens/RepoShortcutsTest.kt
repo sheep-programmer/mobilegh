@@ -22,12 +22,19 @@ class RepoShortcutsTest {
 
     @Test fun signedOutUsersKeepPublicIssuesAndWiki() {
         val repo = reader.copy(hasDiscussions = true, permissions = Permissions(admin = true))
-        val visible = RepoShortcutVisibility(repo, signedIn = false, discussionInfo = true to 3)
+        val visible = RepoShortcutVisibility(repo, signedIn = false, discussionInfo = true to 3, wikiHasHome = true)
         assertTrue(visible.issues)
         assertTrue(visible.wiki)
         assertFalse(visible.discussions)
         assertFalse(visible.projects)
         assertFalse(visible.securityAlerts)
+    }
+
+    @Test fun adminOnlySeesWikiAfterTheHomePageHasBeenConfirmed() {
+        val repo = reader.copy(permissions = Permissions(admin = true))
+        assertFalse(RepoShortcutVisibility(repo, true, null).wiki)
+        assertTrue(RepoShortcutVisibility(repo, true, null, wikiHasHome = true).wiki)
+        assertFalse(RepoShortcutVisibility(repo.copy(hasWiki = false), true, null, wikiHasHome = true).wiki)
     }
 
     @Test fun signedInUsersSeeEnabledProjectsAndDiscussionsFromEitherSource() {

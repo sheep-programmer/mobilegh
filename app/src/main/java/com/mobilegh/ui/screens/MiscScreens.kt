@@ -1,5 +1,6 @@
 package com.mobilegh.ui.screens
 
+import com.mobilegh.ui.components.GhSpinner
 import com.mobilegh.ui.components.ApprovalSettingsRows
 import com.mobilegh.ui.components.verticalScrollWithBar
 import com.mobilegh.data.AppLock
@@ -33,7 +34,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -212,6 +212,7 @@ fun SettingsScreen() {
     val g = Gh.c
     val nav = LocalNav.current
     val ctx = rememberCtx()
+    val translations = com.mobilegh.ui.components.LocalTranslationCache.current
     var page by rememberSaveable { mutableStateOf(SettingsPage.Home) }
     var addNode by remember { mutableStateOf(false) }
     var apiDialog by remember { mutableStateOf(false) }
@@ -280,6 +281,8 @@ fun SettingsScreen() {
                         MenuRow(R.drawable.oc_log, tr("日志与诊断"), value = AppLog.entryCount.toString() + tr(" 条")) { nav.push(Screen.Logs) }
                         MenuRow(R.drawable.oc_trash, tr("清除缓存")) {
                             Api.clearCache()
+                            translations?.clear()
+                            com.mobilegh.data.TranslationEngine.invalidateCaches()
                             com.mobilegh.data.BrowseCache.clear()
                             com.mobilegh.data.ImageFetch.clearCache()
                             com.mobilegh.ui.components.Images.clearCache()
@@ -624,7 +627,7 @@ private fun AppearanceSettings(openTranslation: () -> Unit) {
     }
     SectionTitle(tr("阅读"))
     MenuGroup {
-        SwitchRow(tr("悬浮底栏"), tr("首页底部使用圆角导航栏"), Session.floatingNavigation, onChange = Session::chooseFloatingNavigation)
+        SwitchRow(tr("悬浮底栏"), tr("让内容在半透明的玻璃底栏下方滚动"), Session.floatingNavigation, onChange = Session::chooseFloatingNavigation)
         MenuRow(
             R.drawable.oc_translate,
             tr("翻译引擎与双语对照"),
@@ -755,7 +758,7 @@ internal fun ActionsQuotaCard() {
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = g.accent)
+                        GhSpinner(Modifier.size(16.dp), strokeWidth = 2.dp, color = g.accent)
                         Spacer(Modifier.width(8.dp))
                         Text(tr("正在查询 GitHub 用量…"), fontSize = 13.sp, color = g.fgMuted)
                     }
@@ -935,7 +938,7 @@ private fun NativeBillingDetailDialog(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = g.accent)
+                    GhSpinner(Modifier.size(15.dp), strokeWidth = 2.dp, color = g.accent)
                     Spacer(Modifier.width(8.dp))
                     Text(tr("正在读取计费明细…"), fontSize = 12.sp, color = g.fgMuted)
                 }
@@ -1085,7 +1088,7 @@ private fun NetworkSection(onAdd: () -> Unit, onApi: () -> Unit, onLogin: () -> 
         Net.refreshMirrorsAndProbeAsync(fullProbe = true)
     }
     SectionTitle(tr("加速节点")) {
-        if (Net.testing) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = g.fgMuted)
+        if (Net.testing) GhSpinner(Modifier.size(14.dp), strokeWidth = 2.dp, color = g.fgMuted)
         else SectionActionChip(tr("立即测速")) { Net.refreshMirrorsAndProbeAsync(fullProbe = true, forceRefresh = true) }
     }
     MenuGroup {

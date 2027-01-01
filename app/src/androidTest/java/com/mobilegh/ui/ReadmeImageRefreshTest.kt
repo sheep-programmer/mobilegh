@@ -512,6 +512,8 @@ class ReadmeImageRefreshTest {
                 if (reread) assertNotSame(initial, ImageFetch.cached(version))
                 if (cancelWaiter) withTimeout(2000) { second.cancelAndJoin() }
                 if (cancelFirst) withTimeout(2000) { first.cancelAndJoin() }
+                // 另一位读者仍在等待。同一份采样的引用应当在取消返回时就已归还。
+                if (cancelWaiter || cancelFirst) assertEquals(1, Images.pendingJpegReaders(version))
                 resume.countDown()
                 if (cancelWaiter) {
                     assertNull(first.await())

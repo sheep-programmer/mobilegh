@@ -6,6 +6,7 @@ import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import okhttp3.OkHttpClient
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,6 +22,7 @@ class TranslationEngineTest {
     private val oldModel = TranslationEngine.aiModel
     private val oldStreaming = TranslationEngine.aiStreaming
     private val oldReasoning = TranslationEngine.aiReasoning
+    private val oldHedgeDelay = TranslationEngine.autoHedgeDelayMs
     private lateinit var server: MockWebServer
 
     @Before
@@ -28,7 +30,6 @@ class TranslationEngineTest {
         server = MockWebServer()
         server.start()
         TranslationEngine.httpOverride = OkHttpClient.Builder().build()
-        TranslationEngine.autoHedgeDelayMs = 750L
         TranslationEngine.coalesceWindowMs = 12L
         TranslationEngine.invalidateCaches()
     }
@@ -39,7 +40,7 @@ class TranslationEngineTest {
         TranslationEngine.httpOverride = null
         TranslationEngine.googleEndpointOverride = null
         TranslationEngine.bingHostOverride = null
-        TranslationEngine.autoHedgeDelayMs = 750L
+        TranslationEngine.autoHedgeDelayMs = oldHedgeDelay
         TranslationEngine.coalesceWindowMs = 12L
         TranslationEngine.invalidateCaches()
         server.close()
@@ -374,6 +375,84 @@ class TranslationEngineTest {
         assertFalse(req.body!!.utf8().contains("\"stream\""))
         assertEquals("此拉取请求修复了缓存缺陷。", out.text)
         assertEquals(TranslationProviderKind.CustomAi, out.provider)
+    }
+
+    @Test fun discoversModelsAcrossPagesAndUsesOnlyReportedEfforts() = runBlocking {
+        server.enqueue(MockResponse.Builder().body("""
+            {"data":[{"id":"basic"},{"id":"fast","reasoning_efforts":["low","high","unknown"]}],
+             "has_more":true,"last_id":"fast"}
+        """.trimIndent()).build())
+        server.enqueue(MockResponse.Builder().body("""
+            {"data":[{"id":"fast"},{"id":"custom","capabilities":{"reasoning":{"efforts":["medium"]}}},
+                     {"id":"fixed","capabilities":{"reasoning":false}}]}
+        """.trimIndent()).build())
+        val list = TranslationEngine.discoverAiModels(server.url("/prefix/v1/chat/completions/").toString(), "fixture")
+        assertEquals(listOf("basic", "fast", "custom", "fixed"), list.map { it.id })
+        assertNull(list.first().efforts)
+        assertEquals(listOf(AiReasoningEffort.Low, AiReasoningEffort.High), list[1].efforts)
+        assertEquals(listOf(AiReasoningEffort.Medium), list[2].efforts)
+        assertEquals(emptyList<AiReasoningEffort>(), list[3].efforts)
+        val first = server.takeRequest()
+        assertEquals("/prefix/v1/models", first.target)
+        assertEquals("GET", first.method)
+        assertEquals("Bearer fixture", first.headers["Authorization"])
+        assertEquals("/prefix/v1/models?after=fast", server.takeRequest().target)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun modelDiscoveryAcceptsLocalListsWithoutKeysAndRejectsRedirects() = runBlocking {
+        server.enqueue(MockResponse.Builder().body("""{"models":[{"name":"m:7b"},"local",{},null]}""").build())
+        val base = server.url("/v1").toString()
+        assertEquals(listOf("m:7b", "local"), TranslationEngine.discoverAiModels(base, "").map { it.id })
+        assertNull(server.takeRequest().headers["Authorization"])
+        server.enqueue(MockResponse.Builder().code(302).addHeader("Location", server.url("/other")).build())
+        server.enqueue(MockResponse.Builder().body("""["redirected"]""").build())
+        val failure = runCatching { TranslationEngine.discoverAiModels(base, "fixture") }.exceptionOrNull()
+        assertEquals("HTTP 302", failure?.message)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun malformedOrCredentialBearingEndpointsAreRejectedBeforeDiscovery() {
+        for (url in listOf("https://user@example.com/v1", "https://example.com/v1?key=test",
+            "https://example.com/v1#models", "http://example.com")) {
+            assertThrows(IllegalArgumentException::class.java) { TranslationEngine.normalizeAiEndpoint(url) }
+        }
+    }
+
+    @Test fun modelListKeepsTextCapabilitiesAndNeverInventsGatewayLevels() {
+        val info = parseAiModelPage("""
+            {"data":[
+              {"id":"embed","output_modalities":["embedding"]},
+              {"id":"deepseek-flash","name":"Flash","context_window":1048576,"output_modalities":["text"],
+               "effort":{"supported_levels":["high","max"],"default_level":"high"}},
+              {"id":"gpt-5.2"},{"id":"gpt-5.4","reasoning_efforts":["low"]}]}
+        """.trimIndent()).models
+        assertEquals(3, info.size)
+        val flash = info.first()
+        assertEquals(1048576L, flash.contextWindow)
+        assertEquals("Flash", flash.displayName)
+        assertEquals(AiReasoningEffort.High, flash.defaultEffort)
+        assertEquals(listOf(AiReasoningEffort.High, AiReasoningEffort.Max), flash.levelsFor("gateway.example"))
+        assertEquals(AiReasoningEffort.None, flash.levelsFor("api.deepseek.com")?.first())
+        assertNull(info[1].levelsFor("gateway.example"))
+        assertEquals(AiReasoningEffort.XHigh, info[1].levelsFor("api.openai.com")?.last())
+        assertEquals(listOf(AiReasoningEffort.Low), info[2].levelsFor("api.openai.com"))
+    }
+
+    @Test fun deepSeekDisablesThinkingWithItsOwnSwitch() = runBlocking {
+        var payload = ""
+        TranslationEngine.httpOverride = OkHttpClient.Builder().addInterceptor { chain ->
+            val buffer = okio.Buffer()
+            chain.request().body!!.writeTo(buffer)
+            payload = buffer.readUtf8()
+            okhttp3.Response.Builder().request(chain.request()).code(200).message("OK")
+                .protocol(okhttp3.Protocol.HTTP_1_1)
+                .body("""{"choices":[{"message":{"content":"ok"}}]}""".toResponseBody())
+                .build()
+        }.build()
+        TranslationEngine.testAiConnection("https://api.deepseek.com/v1", "deepseek-flash", "", false, AiReasoningEffort.None)
+        assertTrue(payload.contains(""""thinking":{"type":"disabled"}"""))
+        assertFalse(payload.contains("reasoning_effort"))
     }
 
     private val ai = TranslationProviderKind.CustomAi

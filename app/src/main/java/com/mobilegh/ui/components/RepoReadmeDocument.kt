@@ -29,10 +29,14 @@ internal class RepoReadmeDocument(val html: String, val ref: String, val baseUrl
     val chunks: List<List<HtmlBlock>> = splitReadme(parsed.blocks)
     val isChunked: Boolean get() = chunks.isNotEmpty()
     val renderedBlocks: List<HtmlBlock> = if (isChunked) chunks.flatten() else parsed.blocks
+    private val titles = HashMap<String, HtmlBlock.Heading>()
     private val anchors = buildMap {
         fun addAnchors(blocks: List<HtmlBlock>, index: Int) {
             for (block in blocks) when (block) {
-                is HtmlBlock.Heading -> block.anchors.forEach { putIfAbsent(it, index) }
+                is HtmlBlock.Heading -> block.anchors.forEach {
+                    titles.putIfAbsent(it, block)
+                    if (isChunked) putIfAbsent(it, index)
+                }
                 is HtmlBlock.ListBlock -> block.items.forEach { addAnchors(it, index) }
                 is HtmlBlock.Aligned -> addAnchors(block.blocks, index)
                 is HtmlBlock.Quote -> addAnchors(block.blocks, index)
@@ -40,9 +44,11 @@ internal class RepoReadmeDocument(val html: String, val ref: String, val baseUrl
                 else -> Unit
             }
         }
-        chunks.forEachIndexed { index, blocks -> addAnchors(blocks, index) }
+        if (isChunked) chunks.forEachIndexed { index, blocks -> addAnchors(blocks, index) }
+        else addAnchors(parsed.blocks, 0)
     }
 
+    fun headingFor(anchor: String): HtmlBlock.Heading? = titles[anchor] ?: findHtmlAnchor(titles, anchor)
     fun chunkFor(anchor: String): Int? = findHtmlAnchor(anchors, anchor)
 }
 
@@ -108,9 +114,14 @@ private val readmeRenderer by lazy {
     org.commonmark.renderer.html.HtmlRenderer.builder().extensions(markdownExtensions).sanitizeUrls(true).build()
 }
 
-internal fun renderReadmePreview(markdown: String): String {
+internal fun readmePreviewBody(markdown: String): org.jsoup.nodes.Element {
     val body = org.jsoup.Jsoup.parseBodyFragment(readmeRenderer.render(readmeParser.parse(markdown))).body()
     body.select("script,style,iframe,object,embed,base,form").remove()
+    return body
+}
+
+internal fun renderReadmePreview(markdown: String): String {
+    val body = readmePreviewBody(markdown)
     val anchors = mutableSetOf<String>()
     body.select("h1,h2,h3,h4,h5,h6").forEach { heading ->
         val slug = headingSlug(heading.text())
@@ -122,56 +133,25 @@ internal fun renderReadmePreview(markdown: String): String {
     return body.html()
 }
 
-private const val READ_ME_EAGER_LIMIT = 12
-private const val CHUNK_SIZE = 4
-
-private fun isHeavyReadmeBlock(block: HtmlBlock): Boolean = when (block) {
-    is HtmlBlock.Code,
-    is HtmlBlock.Table,
-    is HtmlBlock.Image,
-    is HtmlBlock.ImageRow,
-    is HtmlBlock.Web,
-    -> true
-    is HtmlBlock.ListBlock -> block.items.size >= 3
-    is HtmlBlock.Aligned -> block.blocks.size >= CHUNK_SIZE
-    else -> false
-}
-
-/** Keeps short documents intact; slices large containers finely so bilingual LazyColumn items stay light per frame. */
+/**
+ * 每个段落和列表项独立定位。上方的段落增加译文时，LazyColumn 仍能按阅读中的段落和偏移量布局。
+ * 原文与译文使用相同的切分，切换模式不会改变锚点编号。
+ */
 private fun splitReadme(blocks: List<HtmlBlock>): List<List<HtmlBlock>> {
-    fun parts(block: HtmlBlock): List<HtmlBlock> = when (block) {
-        is HtmlBlock.ListBlock -> if (block.items.size <= CHUNK_SIZE) listOf(block) else
-            block.items.chunked(CHUNK_SIZE).mapIndexed { index, items ->
-                val startIdx = index * CHUNK_SIZE
-                val endIdx = (startIdx + items.size).coerceAtMost(block.taskItems.size)
-                val tasks = if (startIdx < endIdx) block.taskItems.subList(startIdx, endIdx) else emptyList()
-                block.copy(start = block.start + startIdx, items = items, taskItems = tasks)
-            }
-        is HtmlBlock.Aligned -> {
-            val children = block.blocks.flatMap(::parts)
-            if (children.size <= CHUNK_SIZE) listOf(block) else
-                children.chunked(CHUNK_SIZE).map { block.copy(blocks = it) }
+    fun parts(block: HtmlBlock): List<HtmlBlock> = when {
+        block is HtmlBlock.ListBlock && block.items.size > 1 -> block.items.mapIndexed { index, item ->
+            block.copy(
+                start = block.start + index,
+                items = listOf(item),
+                taskItems = block.taskItems.getOrNull(index)?.let { listOf(it) }.orEmpty(),
+            )
         }
+        block is HtmlBlock.Aligned && block.blocks.size > 1 ->
+            block.blocks.flatMap(::parts).map { block.copy(blocks = listOf(it)) }
         else -> listOf(block)
     }
-    val parts = blocks.flatMap(::parts)
-    if (parts.size == blocks.size && blocks.size <= READ_ME_EAGER_LIMIT && parts.none(::isHeavyReadmeBlock)) return emptyList()
-    return buildList {
-        var chunk = mutableListOf<HtmlBlock>()
-        for (block in parts) {
-            val heavy = isHeavyReadmeBlock(block)
-            if (chunk.isNotEmpty() && (chunk.size == CHUNK_SIZE || block is HtmlBlock.Heading || heavy)) {
-                add(chunk)
-                chunk = mutableListOf()
-            }
-            chunk.add(block)
-            if (heavy) {
-                add(chunk)
-                chunk = mutableListOf()
-            }
-        }
-        if (chunk.isNotEmpty()) add(chunk)
-    }
+    val sections = blocks.flatMap(::parts)
+    return if (sections.size < 2) emptyList() else sections.map { listOf(it) }
 }
 
 /** Card edges continue across lazy items, with rounding only at the top and bottom. */

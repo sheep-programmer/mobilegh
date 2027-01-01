@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.data.Event
 import com.mobilegh.data.Issue
+import com.mobilegh.data.Label
 import com.mobilegh.data.PullCiState
 import com.mobilegh.data.PullReviewState
 import com.mobilegh.data.PullRequestStatuses
@@ -77,6 +78,7 @@ fun LinkActionsMenu(
     url: String,
     extraActions: List<MenuAction> = emptyList(),
 ) {
+    if (!rememberOpened(expanded)) return
     val ctx = LocalContext.current
     val actions = remember(ctx, url, extraActions) {
         buildList {
@@ -105,7 +107,7 @@ fun RepoItem(
                 onClick = { nav.openRepo(repo) },
                 onLongClick = if (repo.htmlUrl.isBlank() && longPressActions.isEmpty()) null else ({ menu = true }),
             )
-            .padding(Dimens.cardPadding),
+            .padding(horizontal = Dimens.pagePadding, vertical = 14.dp),
     ) {
         LinkActionsMenu(menu, { menu = false }, repo.htmlUrl, longPressActions)
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -115,7 +117,7 @@ fun RepoItem(
             Text(
                 buildAnnotatedString {
                     if (showOwner) withStyle(SpanStyle(color = g.fgMuted)) { append(repo.owner.login + " / ") }
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = g.accent)) { append(repo.name) }
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = g.fg)) { append(repo.name) }
                 },
                 fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
             )
@@ -265,25 +267,56 @@ fun IssueItem(issue: Issue, repoName: String? = null, onClick: () -> Unit) {
         Oc(icon, color, 16.dp, Modifier.padding(top = 2.dp), contentDescription = statusText)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            if (repoName != null) Text("$repoName #${issue.number}", fontSize = 12.sp, color = g.fgMuted)
-            MdText(issue.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 3, linkLongPress = false)
-            if (issue.labels.isNotEmpty()) {
-                Spacer(Modifier.height(4.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    issue.labels.forEach { LabelChip(it.name, it.color) }
-                }
-            }
+            ThreadHeadline(if (repoName != null) "$repoName #${issue.number}" else "#${issue.number}", issue.updatedAt ?: issue.createdAt, issue.comments)
+            MdText(issue.title, fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, maxLines = 3, linkLongPress = false)
+            ThreadLabels(issue.labels)
             Spacer(Modifier.height(4.dp))
-            MetadataRow {
-                if (repoName == null) Text("#${issue.number}")
-                Text(trf("{0} 开启于 {1}", issue.user?.login ?: "", relTime(issue.createdAt)))
-            }
-        }
-        if (issue.comments > 0) {
-            Spacer(Modifier.width(8.dp))
-            IconText(R.drawable.oc_comment, issue.comments.toString())
+            MetadataRow { Text(trf("{0} 开启于 {1}", issue.user?.login ?: "", relTime(issue.createdAt))) }
         }
     }
+}
+
+/** Issue / PR 行的第一行：编号在左，最近更新时间和评论数在右 */
+@Composable
+private fun ThreadHeadline(reference: String, updatedAt: String?, comments: Int) {
+    val g = Gh.c
+    Row(Modifier.fillMaxWidth().padding(bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            reference, Modifier.weight(1f), fontSize = 13.sp, lineHeight = 18.sp, color = g.fgMuted,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        if (comments > 0) {
+            Spacer(Modifier.width(8.dp))
+            Oc(R.drawable.oc_comment, g.fgMuted, 12.dp)
+            Spacer(Modifier.width(4.dp))
+            Text(comments.toString(), fontSize = 12.sp, color = g.fgMuted)
+        }
+        val time = relTime(updatedAt)
+        if (time.isNotEmpty()) {
+            Spacer(Modifier.width(8.dp))
+            Text(time, fontSize = 12.sp, color = g.fgMuted)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ThreadLabels(labels: List<Label>) {
+    if (labels.isEmpty()) return
+    FlowRow(
+        Modifier.padding(top = 6.dp, bottom = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) { labels.forEach { LabelChip(it.name, it.color) } }
+}
+
+/** Primer BranchName：浅蓝底等宽字的分支标签 */
+@Composable
+internal fun BranchName(name: String, modifier: Modifier = Modifier) {
+    val g = Gh.c
+    Text(
+        name, modifier.background(g.accentSubtle, RoundedCornerShape(Dimens.radiusSmall)).padding(horizontal = 6.dp, vertical = 2.dp),
+        fontFamily = Mono, fontSize = 11.5.sp, lineHeight = 16.sp, color = g.accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -310,25 +343,20 @@ fun PullItem(pr: Pull, onClick: () -> Unit) {
         Oc(icon, color, 16.dp, Modifier.padding(top = 2.dp), contentDescription = statusText)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            MdText(pr.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 3, linkLongPress = false)
-            if (pr.labels.isNotEmpty()) {
-                Spacer(Modifier.height(4.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    pr.labels.forEach { LabelChip(it.name, it.color) }
-                }
-            }
+            ThreadHeadline("#${pr.number}", pr.updatedAt ?: pr.createdAt, pr.comments)
+            MdText(pr.title, fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, maxLines = 3, linkLongPress = false)
+            ThreadLabels(pr.labels)
             Spacer(Modifier.height(4.dp))
-            MetadataRow {
-                Text("#${pr.number}")
-                Text(trf("{0} 开启于 {1}", pr.user?.login ?: "", relTime(pr.createdAt)))
+            MetadataRow { Text(trf("{0} 开启于 {1}", pr.user?.login ?: "", relTime(pr.createdAt))) }
+            if (pr.head.label.isNotBlank() && pr.base.ref.isNotBlank()) Row(
+                Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                BranchName(pr.base.ref, Modifier.widthIn(max = 120.dp))
+                Oc(R.drawable.oc_arrow_left, g.fgMuted, 12.dp)
+                BranchName(pr.head.label, Modifier.weight(1f, fill = false))
             }
-            if (pr.head.label.isNotBlank() && pr.base.ref.isNotBlank())
-                Text("${pr.head.label} → ${pr.base.ref}", fontSize = 12.sp, color = g.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
             status?.let { PullStatusPills(it) }
-        }
-        if (pr.comments > 0) {
-            Spacer(Modifier.width(8.dp))
-            IconText(R.drawable.oc_comment, pr.comments.toString())
         }
     }
 }
@@ -426,7 +454,7 @@ fun EventItem(e: Event, modifier: Modifier = Modifier) {
         ) {
             Oc(if (e.public) R.drawable.oc_repo else R.drawable.oc_lock, colors.fgMuted, 16.dp)
             Text(
-                fullName, Modifier.weight(1f), color = colors.accent, fontSize = 16.sp, lineHeight = 21.sp,
+                fullName, Modifier.weight(1f), color = colors.fg, fontSize = 16.sp, lineHeight = 21.sp,
                 fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
             Oc(R.drawable.oc_chevron_right, colors.fgMuted, 14.dp)

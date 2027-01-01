@@ -1,7 +1,6 @@
 package com.mobilegh.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -43,7 +42,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.data.ContributionPoint
-import com.mobilegh.data.activeWeeklyRange
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import com.mobilegh.ui.components.LabeledBars
@@ -51,6 +49,7 @@ import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.theme.Gh
 import java.text.NumberFormat
 import java.time.LocalDate
+import java.time.ZoneOffset
 import androidx.compose.ui.platform.LocalLocale
 
 private fun weekAt(position: Float, width: Int, count: Int): Int =
@@ -61,12 +60,17 @@ internal fun WeeklyContributionGraph(
     points: List<ContributionPoint>,
     height: Dp,
     hasEarlier: Boolean = false,
+    initiallySelected: Boolean = true,
     onLoadEarlier: (() -> Unit)? = null,
 ) {
-    val visible = remember(points) {
-        val range = activeWeeklyRange(points.map { (it.commits ?: 0L).coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt() })
-        val active = if (range.isEmpty()) points else points.subList(range.first, range.last + 1)
-        active.takeLast(52)
+    // 按日期从末尾分段。保留空周和缺失周，不能把不相邻的活跃期接到一起。
+    val end = points.lastOrNull()?.start
+    var page by remember(end) { mutableStateOf(0) }
+    val lastPage = (points.size - 1).coerceAtLeast(0) / 52
+    val currentPage = page.coerceAtMost(lastPage)
+    val visible = remember(points, currentPage) {
+        val until = points.size - currentPage * 52
+        points.subList((until - 52).coerceAtLeast(0), until)
     }
     val locale = LocalLocale.current.platformLocale
     val formatter = remember(locale) { NumberFormat.getIntegerInstance(locale) }
@@ -75,36 +79,63 @@ internal fun WeeklyContributionGraph(
         WeekCaption(tr("暂无每周趋势数据"))
         return
     }
-    if (visible.size == 1) {
+    if (points.size == 1) {
         val point = visible.single()
         WeekCaption(trf("{0} 起的一周（UTC）：{1}", point.start, countText(point)))
         return
     }
     val first = visible.first().start
     val last = visible.last().start
+    val dates = "$first — ${minOf(last.plusDays(6), LocalDate.now(ZoneOffset.UTC))}"
     val peak = visible.mapNotNull { it.commits }.maxOrNull()
     val peakLabel = peak?.let { formatter.format(it) } ?: "—"
     val missing = visible.count { it.commits == null }
     val description = trf("{0} 至 {1} 的每周提交记录，已知单周最高 {2} 次，缺少 {3} 周的数据", first, last, peakLabel, missing)
-    var selectedDate by remember(last) { mutableStateOf<LocalDate?>(last) }
+    var selectedDate by remember(end) { mutableStateOf<LocalDate?>(if (initiallySelected) end else null) }
     val selected = selectedDate?.let { date -> visible.indexOfFirst { it.start >= date }.coerceAtLeast(0) }
     val earlier = if (hasEarlier) onLoadEarlier else null
-    val previousLabel = if (selected == 0 && earlier != null) tr("再往前看 3 周") else tr("上一周")
+    val previousLabel = if (selected == 0 && currentPage == lastPage && earlier != null) tr("再往前看 3 周") else tr("上一周")
     val nextLabel = tr("下一周")
     val previous: (() -> Unit)? = when {
         selected == null -> null
         selected > 0 -> ({ selectedDate = visible[selected - 1].start })
+        currentPage < lastPage -> ({
+            selectedDate = first.minusWeeks(1)
+            page = currentPage + 1
+        })
         earlier != null -> ({
             selectedDate = first.minusWeeks(1)
             earlier()
         })
         else -> null
     }
-    val next: (() -> Unit)? = if (selected != null && selected < visible.lastIndex) {
-        { selectedDate = visible[selected + 1].start }
-    } else null
+    val next: (() -> Unit)? = when {
+        selected == null -> null
+        selected < visible.lastIndex -> ({ selectedDate = visible[selected + 1].start })
+        currentPage > 0 -> ({
+            selectedDate = last.plusWeeks(1)
+            page = currentPage - 1
+        })
+        else -> null
+    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        WeekCaption(trf("图中共 {0} 周，单周最多提交 {1} 次", visible.size, peakLabel))
+        if (lastPage > 0) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(enabled = currentPage < lastPage, onClick = {
+                selectedDate = null
+                page = currentPage + 1
+            }) {
+                Oc(R.drawable.oc_arrow_left, if (currentPage < lastPage) Gh.c.accent else Gh.c.border, 18.dp,
+                    contentDescription = tr("查看更早的周"))
+            }
+            Text(dates, Modifier.weight(1f), color = Gh.c.fgMuted, fontSize = 12.sp, textAlign = TextAlign.Center)
+            IconButton(enabled = currentPage > 0, onClick = {
+                selectedDate = null
+                page = currentPage - 1
+            }) {
+                Oc(R.drawable.oc_arrow_right, if (currentPage > 0) Gh.c.accent else Gh.c.border, 18.dp,
+                    contentDescription = tr("查看更新的周"))
+            }
+        }
         LabeledBars(
             remember(visible) { visible.map { it.commits } }, height, Gh.c.accent, selected,
             Modifier.fillMaxWidth().semantics {
@@ -140,13 +171,13 @@ internal fun WeeklyContributionGraph(
                 previousLabel, previous, nextLabel, next, onClose = { selectedDate = null },
             )
         }
-        val recent = remember(visible) { visible.takeLast(12) }
-        val total = remember(recent, formatter) {
-            val counts = recent.mapNotNull { it.commits }
-            val prefix = if (counts.size < recent.size) "≥" else ""
+        val total = remember(visible, formatter) {
+            val counts = visible.mapNotNull { it.commits }
+            val prefix = if (counts.size < visible.size) "≥" else ""
             if (counts.isEmpty()) "—" else prefix + formatter.format(counts.sumOf { it.toBigInteger() })
         }
-        WeekCaption(trf("{2} 至 {3}，共 {0} 周，提交 {1} 次。点按或拖动图表可查看每周数据。", recent.size, total, recent.first().start, last))
+        val caption = trf("共 {0} 周，提交 {1} 次", visible.size, total)
+        WeekCaption(if (lastPage == 0) "$dates · $caption" else caption)
         if (missing > 0) WeekCaption(tr("灰色竖线表示缺少数据，空白表示当周没有提交。"))
     }
 }
@@ -162,7 +193,7 @@ private fun WeekDetails(
     onClose: () -> Unit,
 ) {
     val palette = Gh.c
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(6.dp)
     val measurer = rememberTextMeasurer()
     val countStyle = TextStyle(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold)
     val dateStyle = TextStyle(fontSize = 12.sp, lineHeight = 16.sp)
@@ -186,13 +217,12 @@ private fun WeekDetails(
             Text(date, color = palette.fgMuted, style = dateStyle, textAlign = TextAlign.Center)
         }
     }
-    BoxWithConstraints(Modifier.fillMaxWidth().background(palette.canvasSubtle, shape).border(1.dp, palette.borderMuted, shape)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().background(palette.canvasSubtle, shape)) {
         if (required + 136.dp <= maxWidth) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 control(R.drawable.oc_arrow_left, previousLabel, previous)
                 Row(
-                    Modifier.weight(1f).padding(vertical = 3.dp).heightIn(min = 48.dp).clip(shape)
-                        .background(palette.canvas).border(1.dp, palette.borderMuted, shape)
+                    Modifier.weight(1f).heightIn(min = 48.dp).clip(shape)
                         .clickable(role = Role.Button, onClickLabel = close, onClick = onClose).padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

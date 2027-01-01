@@ -1,0 +1,23 @@
+# 启动、首页、列表滚动和页面切换会执行的应用代码，安装时提前编译，避免首次打开走解释执行。
+# Compose、Material 等库自带各自的规则，这里只列应用自己的包。
+HSPLcom/mobilegh/MainActivity;->**(**)**
+HSPLcom/mobilegh/App;->**(**)**
+HSPLcom/mobilegh/nav/**->**(**)**
+HSPLcom/mobilegh/i18n/**->**(**)**
+HSPLcom/mobilegh/ui/*;->**(**)**
+HSPLcom/mobilegh/ui/theme/**->**(**)**
+HSPLcom/mobilegh/ui/components/**->**(**)**
+HSPLcom/mobilegh/ui/screens/Home**->**(**)**
+HSPLcom/mobilegh/ui/screens/Repo**->**(**)**
+HSPLcom/mobilegh/ui/screens/Star**->**(**)**
+HSPLcom/mobilegh/ui/screens/Explore**->**(**)**
+HSPLcom/mobilegh/ui/screens/Issue**->**(**)**
+HSPLcom/mobilegh/ui/screens/Notifications**->**(**)**
+HSPLcom/mobilegh/ui/screens/Files**->**(**)**
+HSPLcom/mobilegh/ui/screens/Profile**->**(**)**
+HSPLcom/mobilegh/data/Models**->**(**)**
+HSPLcom/mobilegh/data/BrowseCache**->**(**)**
+Lcom/mobilegh/nav/**;
+Lcom/mobilegh/i18n/**;
+Lcom/mobilegh/ui/**;
+Lcom/mobilegh/data/**;

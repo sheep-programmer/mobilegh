@@ -90,6 +90,7 @@ import com.mobilegh.nav.rememberBrowsePager
 import com.mobilegh.nav.PageMetadata
 import com.mobilegh.nav.PagerPage
 import com.mobilegh.nav.retain
+import com.mobilegh.ui.components.Skeleton
 import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.Chips
 import com.mobilegh.ui.components.Counter
@@ -154,6 +155,7 @@ fun ProjectsScreen(kind: ProjectOwnerKind, login: String, name: String, number: 
                     emptyIcon = R.drawable.oc_table,
                     itemKey = { it.id },
                     itemFilter = { p -> when (filter) { 0 -> !p.closed; 1 -> p.closed; else -> true } },
+                    skeleton = Skeleton.Issue,
                 ) { p -> ProjectRow(p) { nav.push(Screen.ProjectDetail(p.id, p.title)) } }
             }
         }
@@ -715,8 +717,8 @@ private fun BoardColumn(
     val g = Gh.c
     Column(
         Modifier.width(280.dp).fillMaxHeight()
-            .background(g.canvasSubtle, RoundedCornerShape(8.dp))
-            .border(1.dp, g.borderMuted, RoundedCornerShape(8.dp)),
+            .background(g.canvasSubtle, RoundedCornerShape(6.dp))
+            .border(1.dp, g.borderMuted, RoundedCornerShape(6.dp)),
     ) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
             OptionDot(col.option)
@@ -769,7 +771,7 @@ private fun itemSubtitle(item: ProjectItem) = item.reference ?: when (item.type)
 private fun ItemCard(item: ProjectItem, d: ProjectDetail, groupField: ProjectField?, actions: List<MenuAction>, click: Modifier) {
     val g = Gh.c
     val (icon, color) = projectItemIcon(item)
-    Card(Modifier.clip(RoundedCornerShape(8.dp)).then(click)) {
+    Card(Modifier.clip(RoundedCornerShape(6.dp)).then(click)) {
         Column(Modifier.padding(start = 12.dp, bottom = 10.dp, top = if (actions.isEmpty()) 10.dp else 0.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Oc(icon, color, 14.dp)

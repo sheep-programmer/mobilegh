@@ -29,8 +29,10 @@ data class SavedItem(
 
 object SavedItems {
     private var prefs: android.content.SharedPreferences? = null
-    @Volatile private var cachedKey: String? = null
-    @Volatile private var cachedItems: List<SavedItem> = emptyList()
+    private class Snapshot(val login: String?, val revision: Int, val items: List<SavedItem>) {
+        val ids = items.mapTo(HashSet(items.size)) { it.id }
+    }
+    @Volatile private var cached: Snapshot? = null
     var revision by mutableIntStateOf(0)
         private set
     private val _changes = MutableStateFlow(0)
@@ -39,33 +41,32 @@ object SavedItems {
 
     fun init(context: Context) {
         prefs = context.applicationContext.getSharedPreferences("saved_items_v1", Context.MODE_PRIVATE)
-        cachedKey = null
+        cached = null
     }
 
-    private fun key(): String = Session.login?.let { "saved:$it" } ?: "saved:anonymous"
+    private fun key(login: String?) = "saved:${login ?: "anonymous"}"
 
-    fun all(): List<SavedItem> {
+    private fun snapshot(): Snapshot {
         val rev = revision
-        val k = "$rev:${key()}"
-        if (cachedKey == k) return cachedItems
-        val p = prefs ?: return emptyList()
-        val raw = p.getString(key(), null)
+        val login = Session.login
+        cached?.let { if (it.revision == rev && it.login == login) return it }
+        val raw = prefs?.getString(key(login), null)
         val loaded = if (raw == null) emptyList() else runCatching { json.decodeFromString<List<SavedItem>>(raw) }.getOrDefault(emptyList())
-        cachedKey = k
-        cachedItems = loaded
-        return loaded
+        return Snapshot(login, rev, loaded).also { cached = it }
     }
 
-    fun isSaved(id: String): Boolean = all().any { it.id == id }
+    fun all(): List<SavedItem> = snapshot().items
+
+    fun isSaved(id: String): Boolean = id in snapshot().ids
 
     fun count(): Int = all().size
 
     private fun commit(next: List<SavedItem>) {
         val p = prefs ?: return
-        p.edit().putString(key(), json.encodeToString(next)).apply()
+        val login = Session.login
+        p.edit().putString(key(login), json.encodeToString(next)).apply()
         val nextRev = revision + 1
-        cachedKey = "$nextRev:${key()}"
-        cachedItems = next
+        cached = Snapshot(login, nextRev, next)
         revision = nextRev
         _changes.value = nextRev
     }

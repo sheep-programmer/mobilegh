@@ -109,17 +109,6 @@ internal fun WebView.revealHtml() {
     if (alpha < 1f) alpha = 1f
 }
 
-/** 网页还没排版好时显示的骨架条：静态、与正文同宽同高，表示加载中，而不是空白。 */
-@Composable
-private fun HtmlSkeleton() {
-    val bar = Gh.c.border
-    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        listOf(1f, 0.92f, 0.78f, 0.96f, 0.6f).forEach { fraction ->
-            Box(Modifier.fillMaxWidth(fraction).height(10.dp).background(bar, RoundedCornerShape(5.dp)))
-        }
-    }
-}
-
 /**
  * 网页还没排版好时的初始高度（dp）：按纯文字长度与图片数量估算，避免从 24dp 开始、排完再整块长高。
  * 估算只用来占位，排版完成后 JS 回报的真实高度会替换它。
@@ -299,7 +288,7 @@ internal fun WebHtmlView(
                 ),
         ) {
         // 加载占位：静态的骨架条，不做动画。快照或排版完成后直接替换，只发生这一次切换，中间不会出现空白
-        if (snapshot == null && !webReady.value) HtmlSkeleton()
+        if (snapshot == null && !webReady.value) SkeletonLoader(Skeleton.Text, Modifier.fillMaxSize(), announce = false)
         // 快照只在网页排好之前占位。网页背景是透明的，排好后若仍垫着快照，高度一变两者错位就会出现重影
         if (!webReady.value) snapshot?.let { bitmap ->
             Image(bitmap.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
@@ -466,7 +455,7 @@ internal fun CodeZoomDialog(code: String, language: String? = null, onDismiss: (
     val gutterFg = codeLineNumberFg(g)
     val gutterBorder = g.borderMuted.copy(alpha = 0.85f)
     val rowDivider = g.borderMuted.copy(alpha = 0.45f)
-    val blockShape = RoundedCornerShape(10.dp)
+    val blockShape = RoundedCornerShape(6.dp)
     fun setFont(v: Int) {
         fontSp = v.coerceIn(10, 22)
         prefs.edit().putInt("font", fontSp).apply()

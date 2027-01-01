@@ -2,6 +2,7 @@ package com.mobilegh.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import com.mobilegh.ui.components.Skeleton
 import com.mobilegh.ui.components.verticalScrollWithBar
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -346,7 +347,7 @@ private fun RepoResults(query: String, state: LazyListState, sort: Int, onSort: 
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), color = g.attention, fontSize = 12.sp,
             )
         }
-    }) { RepoItem(it) }
+    }, skeleton = Skeleton.Repo) { RepoItem(it) }
 }
 
 /** Issue / PR 搜索的排序名称，与 [IssueSearchSort] 的 key 对应 */
@@ -363,7 +364,7 @@ private fun issueSortLabel(key: String): String = when (key) {
 @Composable
 private fun UserResults(query: String, state: LazyListState) {
     val pager = rememberBrowsePager("search-user:$query", RepoWrite.SOCIAL) { p, force -> GitHub.searchUsers(query, p, force).items }
-    PagedList(pager, state = state, itemKey = { it.id }, empty = tr("没有找到匹配的用户"), emptyIcon = R.drawable.oc_people) { UserItem(it) }
+    PagedList(pager, state = state, itemKey = { it.id }, empty = tr("没有找到匹配的用户"), emptyIcon = R.drawable.oc_people, skeleton = Skeleton.User) { UserItem(it) }
 }
 
 /** Issue / PR 结果：复用现有 IssueItem，点击进入详情 */
@@ -401,6 +402,7 @@ private fun IssueResults(query: String, pulls: Boolean, state: LazyListState, so
                 HDivider()
             }
         },
+        skeleton = Skeleton.Issue,
     ) { issue ->
         val effective = com.mobilegh.data.IssueLocalChanges.apply(issue)
         val repo = effective.repositoryUrl?.substringAfter("/repos/") ?: ""
@@ -461,7 +463,7 @@ internal fun PickerRow(label: String, value: String, options: List<String>, onSe
     var expanded by remember { mutableStateOf(false) }
     ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(6.dp))
                 .background(Gh.c.canvasSubtle).menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
                 .semantics { contentDescription = "$label：$value" }.padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),

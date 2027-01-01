@@ -5,6 +5,19 @@ import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import com.mobilegh.ui.components.ReadmeChunkZoomBox
+import com.mobilegh.ui.components.ReadmeZoomState
+import com.mobilegh.ui.components.markdownPan
+import com.mobilegh.ui.components.readmeZoomViewport
+import com.mobilegh.ui.components.rememberReadmeZoom
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -97,15 +110,30 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
-enum class RichFileFormat { Pdf, Video, Audio, GeoJson, TopoJson, Stl, Mermaid, Html, Json, Diff, Archive, Markdown, Plain }
+enum class RichFileFormat { Pdf, Video, Audio, GeoJson, TopoJson, Stl, Mermaid, Html, Json, Diff, Archive, Document, Binary, Markdown, Plain }
+
+private val libraries = Regex("""[.]so(?:[.][0-9]+)+$""")
+private val binaryExtensions = setOf(
+    "so", "elf", "o", "ko", "a", "dylib", "dll", "exe", "sys", "bin", "class", "dex", "wasm",
+    "sqlite", "sqlite3", "db", "db3", "psd", "woff", "woff2", "ttf", "ttc", "otf", "gz", "xz", "bz2", "zst",
+    "7z", "rar", "keystore", "jks", "doc", "xls", "ppt", "lib", "pyc", "rmeta", "rlib", "pak",
+)
+private val archiveExtensions = setOf("zip", "jar", "apk", "aab", "aar", "apks", "xapk", "war", "ear",
+    "ipa", "whl", "nupkg", "vsix", "epub", "cbz", "kmz", "tar", "tgz")
+private val documentExtensions = setOf("docx", "xlsx", "pptx", "docm", "xlsm", "pptm", "odt", "ods", "odp")
+internal val RichFileFormat.needsBytes get() = when (this) {
+    RichFileFormat.Pdf, RichFileFormat.Video, RichFileFormat.Audio, RichFileFormat.Stl,
+    RichFileFormat.Archive, RichFileFormat.Document, RichFileFormat.Binary -> true
+    else -> false
+}
 
 fun classifyFileFormat(path: String): RichFileFormat {
     val name = path.substringAfterLast('/').lowercase()
     val extension = name.substringAfterLast('.', "")
     return when {
         extension == "pdf" -> RichFileFormat.Pdf
-        extension in setOf("mp4", "webm", "mov", "m4v", "mkv") -> RichFileFormat.Video
-        extension in setOf("mp3", "wav", "m4a", "ogg", "flac", "aac") -> RichFileFormat.Audio
+        extension in setOf("mp4", "webm", "mov", "m4v", "mkv", "3gp") -> RichFileFormat.Video
+        extension in setOf("mp3", "wav", "m4a", "ogg", "flac", "aac", "opus", "oga", "m4b") -> RichFileFormat.Audio
         extension == "geojson" -> RichFileFormat.GeoJson
         extension == "topojson" -> RichFileFormat.TopoJson
         extension == "stl" -> RichFileFormat.Stl
@@ -114,7 +142,9 @@ fun classifyFileFormat(path: String): RichFileFormat {
         extension in setOf("md", "markdown", "mdown", "mkd", "mdx", "mediawiki", "rdoc", "pod", "creole", "rst", "adoc", "asciidoc", "org", "textile") -> RichFileFormat.Markdown
         extension in setOf("json", "jsonc") -> RichFileFormat.Json
         extension in setOf("diff", "patch") -> RichFileFormat.Diff
-        extension in setOf("zip", "jar", "apk", "aab") -> RichFileFormat.Archive
+        extension in archiveExtensions || name.endsWith(".tar.gz") -> RichFileFormat.Archive
+        extension in documentExtensions -> RichFileFormat.Document
+        extension in binaryExtensions || libraries.containsMatchIn(name) -> RichFileFormat.Binary
         else -> RichFileFormat.Plain
     }
 }
@@ -146,11 +176,14 @@ fun RichFilePreview(
     loadBytes: (suspend (Int) -> ByteArray)? = null,
     rawUrl: String? = null,
     isPrivate: Boolean = false,
+    lfs: (@Composable (com.mobilegh.data.LfsPointer, String) -> Unit)? = null,
 ) {
     when (format) {
         RichFileFormat.Json -> JsonTreePreview(source, modifier)
         RichFileFormat.Diff -> DiffPreview(source, modifier)
-        RichFileFormat.Archive -> ArchiveFilePreview(modifier, onDownload, loadBytes)
+        RichFileFormat.Archive, RichFileFormat.Document ->
+            ArchiveFilePreview(modifier, onDownload, loadBytes, format == RichFileFormat.Document)
+        RichFileFormat.Binary -> BinaryFilePreview(modifier, onDownload, loadBytes, lfs)
         RichFileFormat.Html -> SafeHtmlPreview(source, modifier)
         RichFileFormat.Pdf -> PdfFilePreview(source, modifier, onDownload, loadBytes)
         RichFileFormat.Video -> MediaFilePreview(format, source, rawUrl, modifier, onDownload, loadBytes, isPrivate)
@@ -187,7 +220,10 @@ fun PdfFilePreview(
                 file.writeBytes(bytes)
                 val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
                 descriptor = pfd
-                PdfHolder(file, pfd, PdfRenderer(pfd)).also { opened = it }
+                PdfHolder(file, pfd, PdfRenderer(pfd)).also {
+                    opened = it
+                    require(it.pageCount > 0)
+                }
             }
             kotlinx.coroutines.awaitCancellation()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -227,16 +263,26 @@ private class PdfHolder(
     /** PdfRenderer.pageCount is read once, before any lifecycle callback can close it. */
     val pageCount: Int = renderer.pageCount
 
-    fun renderPage(index: Int, widthPx: Int): Pair<Bitmap, Int>? = synchronized(lock) {
+    // A page may still be drawn after eviction. Only release our reference to it.
+    private val cache = object : android.util.LruCache<Pair<Int, Int>, Bitmap>(20 * 1024 * 1024) {
+        override fun sizeOf(key: Pair<Int, Int>, value: Bitmap) = value.allocationByteCount
+    }
+
+    fun renderPage(index: Int, widthPx: Int): Bitmap? = synchronized(lock) {
         if (closed || index !in 0 until pageCount) return@synchronized null
         renderer.openPage(index).use { page ->
             val aspect = page.height.toDouble() / page.width.coerceAtLeast(1)
-            val targetWidth = minOf(widthPx.coerceIn(240, 2400), kotlin.math.sqrt(6_000_000 / aspect).toInt()).coerceAtLeast(1)
-            val targetHeight = (targetWidth * aspect).toInt().coerceIn(1, 8192)
-            val out = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+            require(aspect in 0.01..100.0)
+            val width = minOf(widthPx.coerceIn(1, 3200), kotlin.math.sqrt(4_000_000 / aspect).toInt(),
+                (8192 / aspect).toInt()).coerceAtLeast(1)
+            val key = index to width
+            cache.get(key)?.let { return@synchronized it }
+            val height = (width * aspect).roundToInt().coerceAtLeast(1)
+            val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             out.eraseColor(android.graphics.Color.WHITE)
             page.render(out, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-            out to targetHeight
+            cache.put(key, out)
+            out
         }
     }
 
@@ -244,6 +290,7 @@ private class PdfHolder(
         synchronized(lock) {
             if (closed) return
             closed = true
+            cache.evictAll()
             runCatching { renderer.close() }
             runCatching { descriptor.close() }
             runCatching { file.delete() }
@@ -253,37 +300,75 @@ private class PdfHolder(
 
 @Composable
 private fun PdfPages(holder: PdfHolder, modifier: Modifier, onDownload: (() -> Unit)?) {
-    val widthPx = with(LocalDensity.current) { (LocalConfiguration.current.screenWidthDp.dp - 24.dp).roundToPx() }
+    val list = rememberLazyListState()
+    val zoom = rememberReadmeZoom(list)
     Column(modifier.fillMaxSize().background(Gh.c.canvas)) {
-        PreviewToolbar(R.drawable.oc_file, tr("PDF 预览"), trf("共 {0} 页", holder.pageCount), onDownload)
-        LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp)) {
-            items(holder.pageCount, key = { it }, contentType = { "pdf" }) { index ->
-                PdfPage(holder, index, widthPx)
+        PreviewToolbar(R.drawable.oc_file, tr("PDF 预览"), trf("共 {0} 页", holder.pageCount), onDownload) {
+            val percent = (zoom.scale * 100).roundToInt()
+            Text("$percent%", color = Gh.c.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            val reset = zoom.scale > 1f
+            PreviewAction(if (reset) R.drawable.oc_sync else R.drawable.oc_plus,
+                if (reset) tr("适应宽度") else tr("放大"), iconOnly = true) {
+                if (reset) zoom.reset() else {
+                    val size = zoom.viewport?.size ?: return@PreviewAction
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val anchor = zoom.focus(center) ?: zoom.focus(center.copy(y = size.height * 0.2f))
+                    anchor?.move(anchor.start, 2f)
+                }
+            }
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp)) {
+            val widthPx = constraints.maxWidth
+            LazyColumn(
+                Modifier.fillMaxSize().testTag("pdf-pages").readmeZoomViewport(zoom, panOnDown = false)
+                    .pointerInput(zoom) {
+                        detectTapGestures(onDoubleTap = { point ->
+                            zoom.focus(point)?.move(point, if (zoom.scale > 1f) 1f else 2f)
+                        })
+                    },
+                state = list,
+            ) {
+                items(holder.pageCount, key = { "page-$it" }, contentType = { "pdf" }) { index ->
+                    PdfPage(holder, index, widthPx, zoom)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun PdfPage(holder: PdfHolder, index: Int, widthPx: Int) {
+private fun PdfPage(holder: PdfHolder, index: Int, widthPx: Int, zoom: ReadmeZoomState) {
     var bitmap by remember(holder, index) { mutableStateOf<Bitmap?>(null) }
-    var heightPx by remember(holder, index) { mutableStateOf(240) }
+    var failed by remember(holder, index) { mutableStateOf(false) }
     LaunchedEffect(holder, index, widthPx) {
-        withContext(Dispatchers.IO) {
-            runCatching { holder.renderPage(index, widthPx) }
-                .getOrNull()?.let { (image, height) -> bitmap = image; heightPx = height }
+        // Keep drawing the current bitmap while fingers move. Only rasterize the settled scale.
+        snapshotFlow { (widthPx * zoom.scale).roundToInt().coerceAtMost(3200) }.collectLatest { target ->
+            if (bitmap != null) delay(160)
+            val next = withContext(Dispatchers.IO) {
+                try { holder.renderPage(index, target) } catch (_: Exception) { null }
+            }
+            if (next != null) bitmap = next
+            failed = next == null && bitmap == null
         }
     }
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(trf("第 {0} / {1} 页", index + 1, holder.pageCount), color = Gh.c.fgMuted, fontSize = 11.sp)
-        bitmap?.let {
-            Image(it.asImageBitmap(), null, Modifier.fillMaxWidth().background(Color.White), contentScale = ContentScale.FillWidth)
-        } ?: Box(Modifier.fillMaxWidth().height((heightPx / LocalDensity.current.density).dp).background(Color.White))
+        val label = trf("第 {0} / {1} 页", index + 1, holder.pageCount)
+        Text(label, color = Gh.c.fgMuted, fontSize = 11.sp)
+        ReadmeChunkZoomBox(zoom, "page-$index") {
+            val page = bitmap
+            val content = Modifier.fillMaxWidth().markdownPan(zoom).background(Color.White)
+            when {
+                page != null -> Image(page.asImageBitmap(), null, content.testTag("pdf-page-$index"),
+                    contentScale = ContentScale.FillWidth)
+                failed -> Text(tr("此页无法渲染"), Modifier.padding(24.dp), color = Gh.c.fgMuted)
+                else -> Box(content.aspectRatio(0.707f))
+            }
+        }
     }
 }
 
 @Composable
-private fun PreviewAction(
+internal fun PreviewAction(
     icon: Int, label: String, iconOnly: Boolean = false, selected: Boolean = false,
     onClick: () -> Unit,
 ) {
@@ -306,7 +391,7 @@ private fun PreviewAction(
 }
 
 @Composable
-private fun PreviewToolbar(
+internal fun PreviewToolbar(
     icon: Int, title: String, detail: String? = null, onDownload: (() -> Unit)? = null,
     actions: @Composable (compact: Boolean) -> Unit = {},
 ) {
@@ -329,7 +414,7 @@ private fun PreviewToolbar(
 }
 
 @Composable
-private fun PreviewSearch(query: String, label: String, change: (String) -> Unit) {
+internal fun PreviewSearch(query: String, label: String, change: (String) -> Unit) {
     CompactSearchField(query, change, label, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
         trailing = if (query.isEmpty()) null else ({ FieldAction(R.drawable.oc_x, tr("清空关键词")) { change("") } }))
 }
@@ -570,7 +655,7 @@ fun ArchivePreview(entries: List<ArchiveEntryInfo>, modifier: Modifier = Modifie
 }
 
 @Composable
-private fun ArchiveBrowser(tree: ArchiveTree, modifier: Modifier, onDownload: (() -> Unit)?, archive: File?) {
+private fun ArchiveBrowser(tree: ArchiveTree, modifier: Modifier, onDownload: (() -> Unit)?, archive: File?, text: (() -> Unit)? = null) {
     val g = Gh.c
     val context = rememberCtx()
     var query by remember(tree) { mutableStateOf("") }
@@ -588,7 +673,9 @@ private fun ArchiveBrowser(tree: ArchiveTree, modifier: Modifier, onDownload: ((
     LaunchedEffect(query) { scroll.requestScrollToItem(0) }
     Column(modifier.fillMaxSize().background(g.canvas)) {
         PreviewToolbar(R.drawable.oc_package, trf("{0} 个文件 · {1} 个文件夹", tree.fileCount, tree.folderCount),
-            trf("解压后 {0}", fmtArchiveSize(tree.bytes)), onDownload)
+            trf("解压后 {0}", fmtArchiveSize(tree.bytes)), onDownload) {
+            if (text != null) PreviewAction(R.drawable.oc_book, tr("正文预览"), iconOnly = true, onClick = text)
+        }
         if (tree.fileCount > 8) PreviewSearch(query, tr("搜索文件")) { query = it }
         val visible = rows
         val shape = RoundedCornerShape(12.dp)
@@ -674,16 +761,20 @@ private fun fmtArchiveSize(bytes: Long): String = when {
     else -> "%.1f GiB".format(bytes / (1024.0 * 1024.0 * 1024.0))
 }
 
+private class ArchiveDocument(val file: File?, val tree: ArchiveTree, val text: DocumentText? = null)
+
 @Composable
 private fun ArchiveFilePreview(
     modifier: Modifier,
     onDownload: (() -> Unit)?,
     loadBytes: (suspend (Int) -> ByteArray)?,
+    office: Boolean,
 ) {
     val cacheDir = LocalContext.current.cacheDir
-    var document by remember(loadBytes) { mutableStateOf<Pair<File, ArchiveTree>?>(null) }
+    var document by remember(loadBytes, office) { mutableStateOf<ArchiveDocument?>(null) }
+    var showText by remember(loadBytes, office) { mutableStateOf(true) }
     var failed by remember(loadBytes) { mutableStateOf(false) }
-    LaunchedEffect(loadBytes) {
+    LaunchedEffect(loadBytes, office) {
         if (loadBytes == null) {
             failed = true
             return@LaunchedEffect
@@ -693,10 +784,15 @@ private fun ArchiveFilePreview(
             val bytes = loadBytes(ARCHIVE_SIZE_LIMIT)
             document = withContext(Dispatchers.IO) {
                 require(bytes.size <= ARCHIVE_SIZE_LIMIT)
+                if (bytes.size >= 2 && (bytes[0] != 80.toByte() || bytes[1] != 75.toByte())) {
+                    return@withContext ArchiveDocument(null, buildArchiveTree(readTarDirectory(bytes)))
+                }
                 val file = File.createTempFile("mgh_archive_", ".zip", cacheDir)
                 temp = file
                 file.writeBytes(bytes)
-                file to buildArchiveTree(readZipDirectory(file))
+                val tree = buildArchiveTree(readZipDirectory(file))
+                val text = if (office) try { readOfficeText(file) } catch (_: Exception) { null } else null
+                ArchiveDocument(file, tree, text)
             }
             kotlinx.coroutines.awaitCancellation()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -709,21 +805,23 @@ private fun ArchiveFilePreview(
     }
     val current = document
     when {
-        current != null -> ArchiveBrowser(current.second, modifier, onDownload, current.first)
+        current?.text != null && showText -> DocumentBody(current.text, modifier, onDownload) { showText = false }
+        current != null -> ArchiveBrowser(current.tree, modifier, onDownload, current.file,
+            if (current.text == null) null else ({ showText = true }))
         failed -> ErrorFallback(tr("压缩包无法预览"), modifier, onDownload)
         else -> LoadingFallback(modifier)
     }
 }
 
 @Composable
-private fun LoadingFallback(modifier: Modifier) {
+internal fun LoadingFallback(modifier: Modifier) {
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Text(tr("正在加载预览…"), color = Gh.c.fgMuted)
     }
 }
 
 @Composable
-private fun ErrorFallback(message: String, modifier: Modifier, onDownload: (() -> Unit)?) {
+internal fun ErrorFallback(message: String, modifier: Modifier, onDownload: (() -> Unit)?) {
     Column(modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(message, color = Gh.c.fgMuted)
         onDownload?.let { PreviewAction(R.drawable.oc_download, tr("下载"), onClick = it) }

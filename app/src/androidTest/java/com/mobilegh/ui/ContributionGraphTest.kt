@@ -169,6 +169,25 @@ class ContributionGraphTest {
         compose.onNodeWithText("3 次提交").assertIsDisplayed()
     }
 
+    @Test fun allWeeksRemainReachableAcrossAQuietYearAndTheCaptionCountsEveryVisibleBar() {
+        val start = LocalDate.of(2024, 1, 7)
+        val points = (0L..53L).map { week ->
+            ContributionPoint(start.plusWeeks(week), when (week) {
+                0L -> 17L
+                2L -> 8L
+                53L -> 2L
+                else -> 0L
+            })
+        }
+        compose.setContent { MobileGhTheme { WeeklyContributionGraph(points, 68.dp) } }
+        compose.onNodeWithText("共 52 周，提交 10 次").assertIsDisplayed()
+        compose.onNodeWithContentDescription("查看更早的周").performClick()
+        compose.onNodeWithText("共 2 周，提交 17 次").assertIsDisplayed()
+        compose.onNodeWithContentDescription("查看更早的周").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("查看更新的周").performClick()
+        compose.onNodeWithText("共 52 周，提交 10 次").assertIsDisplayed()
+    }
+
     @Test fun recentTotalsDoNotWrapOrTreatMissingWeeksAsZero() {
         compose.setContent {
             MobileGhTheme {

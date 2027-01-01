@@ -1,8 +1,10 @@
 package com.mobilegh.data
 
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -34,22 +36,33 @@ object VideoRoute {
     suspend fun pick(src: String): String = withContext(Dispatchers.IO) {
         val proxies = Net.imageCandidates(src).filter { it.first != Net.DIRECT.id }.take(PROBE_LIMIT)
         if (proxies.isEmpty()) return@withContext src
-        val ok = coroutineScope {
-            proxies.map { (_, url) -> async(Dispatchers.IO) { canRange(url) } }.map { it.await() }
-        }
-        // 按候选顺序取第一个可用的：顺序已经是「上次成功 → 测速快 → 其它」
-        proxies.indices.firstOrNull { ok[it] }?.let { proxies[it].second } ?: src
+        firstPlayable(proxies.map { it.second }, ::canRange) ?: src
     }
 
+    internal suspend fun firstPlayable(urls: List<String>, probe: suspend (String) -> Boolean): String? =
+        coroutineScope {
+            val results = Channel<String?>(urls.size)
+            val jobs = urls.map { url -> launch { results.send(url.takeIf { probe(it) }) } }
+            try {
+                repeat(urls.size) { results.receive()?.let { return@coroutineScope it } }
+                null
+            } finally {
+                jobs.forEach { it.cancel() }
+                results.cancel()
+            }
+        }
+
     /** 能否按 Range 取到部分内容（206）。只取 1 个字节，失败或超时都视为不可用 */
-    private fun canRange(url: String): Boolean = try {
+    private suspend fun canRange(url: String): Boolean = try {
         probeClient.newCall(
             Request.Builder().url(url)
                 .header("Range", "bytes=0-0")
                 .header("Accept-Encoding", "identity")
                 .header("User-Agent", "MobileGH")
                 .build(),
-        ).execute().use { it.code == 206 }
+        ).await().use { it.code == 206 }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
     } catch (e: Exception) {
         false
     }

@@ -2,13 +2,14 @@
 
 MobileGH 是用 Kotlin 和 Jetpack Compose 开发的 Android GitHub 客户端。在手机或平板上发现项目、沿提交树图追踪改动、审查 Pull Request，还能接着看这次改动的构建结果。
 
-[English](README.md) · [下载 v0.48.1](https://github.com/sheep-programmer/mobilegh/releases/tag/v0.48.1) · [更新说明](docs/RELEASE_v0.48.1.md) · [反馈问题](https://github.com/sheep-programmer/mobilegh/issues)
+[English](README.md) · [下载 v0.49.0](https://github.com/sheep-programmer/mobilegh/releases/tag/v0.49.0) · [更新说明](docs/RELEASE_v0.49.0.md) · [反馈问题](https://github.com/sheep-programmer/mobilegh/issues)
 
-## v0.48.1 新变化
+## v0.49.0 新变化
 
-- **探索**在滑动时就加载封面和头像，沿滑动方向提前准备下一排。首页已经开始下载的封面，切到探索后会接着用。
-- **图片预览**按卡片宽度解码。部分 GIF 和动态 WebP 封面可以先显示第一帧，点开仍能查看原图。
-- **通知、Actions 和最近推送**减少了筛选大量通知、查看长日志和读取多分支提交记录时的等待。
+- **批量上传**按实际变更路径计数。哪些文件没有变化、哪些被跳过，都能在结果里按路径搜索（[#48](https://github.com/sheep-programmer/mobilegh/issues/48)）。
+- **探索**提前准备后续项目并缓存小尺寸封面。README 大纲随正文翻译，短时间内重看公开仓库时可复用译文。
+- **仓库预览**新增 PDF 缩放、办公文档正文搜索，还能查看 SO 动态库等二进制文件的结构。
+- **贡献者**优先读取公开仓库的 GitHub 网页图表，周趋势可以查看一年以前的记录。
 
 ## 界面预览
 
@@ -67,12 +68,12 @@ MobileGH 是用 Kotlin 和 Jetpack Compose 开发的 Android GitHub 客户端。
 
 | 设备 | 下载 |
 | --- | --- |
-| 64 位 ARM 手机和平板 | [`app-arm64-v8a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.48.1/app-arm64-v8a-release.apk) |
-| 32 位 ARM 设备 | [`app-armeabi-v7a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.48.1/app-armeabi-v7a-release.apk) |
-| x86-64 设备和模拟器 | [`app-x86_64-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.48.1/app-x86_64-release.apk) |
-| 通用版 | [`app-universal-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.48.1/app-universal-release.apk) |
+| 64 位 ARM 手机和平板 | [`app-arm64-v8a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.49.0/app-arm64-v8a-release.apk) |
+| 32 位 ARM 设备 | [`app-armeabi-v7a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.49.0/app-armeabi-v7a-release.apk) |
+| x86-64 设备和模拟器 | [`app-x86_64-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.49.0/app-x86_64-release.apk) |
+| 通用版 | [`app-universal-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.49.0/app-universal-release.apk) |
 
-下载后可用 [`SHA256SUMS.txt`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.48.1/SHA256SUMS.txt) 核对安装包的 SHA-256。支持 GitHub 授权和个人访问令牌（PAT）登录。可用操作取决于账号权限、令牌授权范围和组织策略。[认证与权限说明](docs/AUTH_CAPABILITIES.md)
+下载后可用 [`SHA256SUMS.txt`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.49.0/SHA256SUMS.txt) 核对安装包的 SHA-256。支持 GitHub 授权和个人访问令牌（PAT）登录。可用操作取决于账号权限、令牌授权范围和组织策略。[认证与权限说明](docs/AUTH_CAPABILITIES.md)
 
 ## 主要功能
 
@@ -92,7 +93,7 @@ MobileGH 是用 Kotlin 和 Jetpack Compose 开发的 Android GitHub 客户端。
 
 「最近活跃」只统计已加载的提交，包含合并提交。「贡献排名」使用 GitHub 返回的统计数据，其中排除了合并提交和空提交。两处数值可能不同。若 GitHub 只返回部分作者，`500+` 表示已确认至少有 500 人参与贡献。
 
-对超大仓库，应用保留累计贡献数和最近最多 52 周的趋势数据。使用计费网络时，可以手动选择何时加载排名。
+公开仓库优先使用 GitHub 网页图表，必要时改用统计接口。图表数据超出本地缓存预算时，应用保留每位作者最近的周记录和全期累计数。使用计费网络时，可以手动选择何时加载排名。
 
 ### 翻译
 

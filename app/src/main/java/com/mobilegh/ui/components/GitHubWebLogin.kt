@@ -19,8 +19,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -312,7 +310,7 @@ fun GitHubWebLoginHost() {
                     OcButton(R.drawable.oc_x, browser::close, g.fg, description = tr("关闭"))
                 }
                 if (browser.progress < 100) {
-                    LinearProgressIndicator(
+                    GhProgressBar(
                         progress = { browser.progress.coerceIn(8, 100) / 100f },
                         modifier = Modifier.fillMaxWidth().height(2.dp),
                         color = g.accent,
@@ -327,7 +325,7 @@ fun GitHubWebLoginHost() {
                     )
                     if (browser.showLoading) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator(Modifier.size(32.dp), strokeWidth = 3.dp, color = g.accent)
+                            GhSpinner(Modifier.size(32.dp), strokeWidth = 3.dp, color = g.accent)
                             Spacer(Modifier.height(12.dp))
                             Text(tr("正在加载 GitHub 页面…"), color = g.fgMuted, fontSize = 14.sp)
                         }

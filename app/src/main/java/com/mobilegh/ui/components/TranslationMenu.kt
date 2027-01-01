@@ -91,7 +91,7 @@ internal fun PageTranslationButton(translation: PageTranslation) {
                 expanded = true,
                 onDismissRequest = { menuOpen = false },
                 modifier = Modifier.width(292.dp).testTag("translation-topbar-menu"),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 containerColor = if (g.dark) g.canvasSubtle else g.canvas,
                 border = BorderStroke(1.dp, g.border),
                 shadowElevation = 4.dp,
@@ -147,7 +147,7 @@ internal fun TranslationControls(
     val tick = rememberTick()
     val enabled = translation.active
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).testTag("translation-master-switch")
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).testTag("translation-master-switch")
             .toggleable(enabled, role = Role.Switch, onValueChange = { tick(); translation.setEnabled(it) })
             .padding(horizontal = 6.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -197,7 +197,7 @@ internal fun TranslationControls(
             quickLanguages.forEach { (code, label) ->
                 val selected = code == target
                 Box(
-                    Modifier.clip(RoundedCornerShape(8.dp))
+                    Modifier.clip(RoundedCornerShape(6.dp))
                         .background(if (selected) g.accentSubtle else g.canvasSubtle)
                         .selectable(selected, role = Role.RadioButton) {
                             translation.selectTarget(code)
@@ -242,7 +242,7 @@ internal fun TranslationAction(
 ) {
     val g = Gh.c
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
             .clickable(role = Role.Button, onClick = onClick)
             .heightIn(min = 44.dp).padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -9,6 +9,8 @@ import com.mobilegh.data.BrowseCache
 import com.mobilegh.data.ContributionRecord
 import com.mobilegh.data.ContributionSnapshot
 import com.mobilegh.data.ContributionSource
+import com.mobilegh.data.ContributionWeek
+import com.mobilegh.data.rankingSlot
 import com.mobilegh.data.Net
 import com.mobilegh.data.User
 import com.mobilegh.i18n.AppLanguage
@@ -59,6 +61,37 @@ class ContributorLoadingDeviceTest {
         }
     }
 
+    @Test fun freshWebGraphIsVisibleBeforeTheAuthorListAndNeedsNoStatsRequest() {
+        val release = CountDownLatch(1)
+        val received = CountDownLatch(1)
+        LoopbackApi { _, path, _ ->
+            if (path.contains("/contributors?")) {
+                received.countDown()
+                check(release.await(15, TimeUnit.SECONDS))
+                200 to """[{"id":17,"login":"demo","contributions":48}]"""
+            } else 404 to "{}"
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                requireNotNull(rankingSlot(route.owner, route.name)).save(ContributionSnapshot(
+                    records = listOf(ContributionRecord(User(login = "demo", id = 17), 41,
+                        listOf(ContributionWeek(1736035200, 41, 12, 5)))),
+                    fromWebGraph = true,
+                ))
+            }
+            try {
+                mount(server)
+                assertTrue(received.await(5, TimeUnit.SECONDS))
+                compose.waitUntil(4000) { compose.onNodeWithText("累计提交（不含合并）").isDisplayed() }
+                compose.onNodeWithText("贡献者列表").assertDoesNotExist()
+                release.countDown()
+                compose.waitUntil(5000) { compose.onNodeWithText("贡献排名").isDisplayed() }
+                compose.onNodeWithText("贡献排名").assertIsSelected()
+                assertEquals(1, server.requests.size)
+            } finally { release.countDown() }
+        }
+    }
+
     @Test fun largeRepoShowsFirstPageWhileRankingIsBlockedThenReusesBothFromDisk() {
         val release = CountDownLatch(1)
         val recent = (1..100).joinToString(",", "[", "]") {
@@ -103,6 +136,67 @@ class ContributorLoadingDeviceTest {
                 compose.onNodeWithText("recent").assertIsDisplayed()
                 assertEquals(requests, server.requests.size)
             } finally { release.countDown() }
+        }
+    }
+
+    @Test fun anonymousListEntryKeepsTheWholeWeeklyRankingAndTheTwoCommitCountsSeparate() {
+        val first = java.time.LocalDate.now(java.time.ZoneOffset.UTC).with(
+            java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.SUNDAY)
+        ).minusWeeks(6)
+        val weeks = listOf(47, 300, 97, 185, 212, 210, 78).mapIndexed { index, commits ->
+            val start = first.plusWeeks(index.toLong()).atStartOfDay(java.time.ZoneOffset.UTC).toEpochSecond()
+            """{"w":$start,"c":$commits,"a":1,"d":1}"""
+        }.joinToString(",")
+        val stats = """[{"author":{"id":1,"login":"dev"},"total":1129,"weeks":[$weeks]}]"""
+        val number = java.text.NumberFormat.getIntegerInstance()
+        val weekly = number.format(1129)
+        val cumulative = number.format(1180)
+        val fail = java.util.concurrent.atomic.AtomicBoolean()
+        LoopbackApi { _, path, _ ->
+            when {
+                path.contains("/contributors?") -> 200 to """[{"id":1,"login":"dev","contributions":1180},{"type":"Anonymous","name":"Unlinked","contributions":7}]"""
+                path.endsWith("/stats/contributors") -> if (fail.get()) 503 to "{}" else 200 to stats
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            mount(server)
+            compose.waitUntil(12_000) { compose.onNodeWithText("共 7 周，提交 $weekly 次", substring = true).isDisplayed() }
+            compose.onNodeWithText("贡献排名").assertIsSelected()
+            compose.onNodeWithText(cumulative).assertDoesNotExist()
+            compose.onNodeWithContentDescription("查看 dev 的每周趋势").performScrollTo().performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("共 7 周，提交 $weekly 次", substring = true).fetchSemanticsNodes().size == 2 }
+            compose.onNodeWithText("贡献者列表").performClick()
+            compose.waitUntil(5_000) { compose.onNodeWithText(cumulative).isDisplayed() }
+            compose.onNodeWithText("Unlinked").assertIsDisplayed()
+            compose.onNodeWithContentDescription("查看 dev 的每周趋势").performClick()
+            compose.onNodeWithText("共 7 周，提交 $weekly 次", substring = true).performScrollTo().assertIsDisplayed()
+            assertFalse(server.requests.any { "/commits?" in it })
+            compose.onNodeWithText("贡献排名").performClick()
+            fail.set(true)
+            compose.onNodeWithContentDescription("刷新贡献统计").performClick()
+            compose.waitUntil(8_000) { compose.onNodeWithText("暂时显示上次的周榜").isDisplayed() }
+            compose.onNodeWithText("贡献排名").assertIsSelected()
+            compose.onAllNodesWithText("共 7 周，提交 $weekly 次", substring = true).onFirst().assertIsDisplayed()
+        }
+    }
+
+    @Test fun searchCanFindUnlinkedContributorWithoutLosingTheQueryOrRefetching() {
+        LoopbackApi { _, path, _ ->
+            when {
+                path.contains("/contributors?") -> 200 to """[{"type":"Anonymous","name":"Writer","contributions":7}]"""
+                path.endsWith("/stats/contributors") -> 200 to """[{"author":{"id":1,"login":"dev"},"total":5,"weeks":[{"w":1736035200,"c":5}]}]"""
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            mount(server)
+            compose.waitUntil(8_000) { compose.onNode(hasText("贡献排名") and isSelected()).isDisplayed() }
+            compose.onNodeWithText("搜索用户名或姓名").performTextInput("writ")
+            compose.onNodeWithText("在贡献者列表中查找").performScrollTo().performClick()
+            compose.waitUntil(5_000) { compose.onNodeWithText("Writer").isDisplayed() }
+            compose.onNodeWithText("writ").assertIsDisplayed()
+            compose.onNodeWithText("贡献者列表").assertIsSelected()
+            assertEquals(1, server.requests.count { "/contributors?" in it })
+            assertEquals(1, server.requests.count { "/stats/contributors" in it })
         }
     }
 

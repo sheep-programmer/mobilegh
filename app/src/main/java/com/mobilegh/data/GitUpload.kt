@@ -26,7 +26,7 @@ data class UploadItem(
     val lfs: Boolean = false,
 )
 
-/** 仓库基准树里已有的一个文件：blob sha 与权限位 */
+/** 文件和子模块的对象 ID 与模式。160000 是子模块引用，上传不能覆盖它。 */
 data class RepoBlob(val sha: String, val mode: String)
 
 /** 递归读到的仓库现有文件表；[truncated] 为 true 时这份表不完整，不能用来判断「有没有变化」 */
@@ -63,8 +63,14 @@ data class UploadProgress(
     val stage: UploadStage = UploadStage.Reading,
 )
 
-/** 上传结果：新提交 sha、真正写入的文件数、与仓库内容相同而跳过的数量、落在哪个分支 */
-data class UploadResult(val sha: String, val written: Int, val unchanged: Int, val branch: String)
+/** 全部未变时不创建提交，仍把逐项核对结果交给上传页。 */
+data class UploadResult(
+    val sha: String?,
+    val branch: String,
+    val title: String,
+    val writtenPaths: List<String>,
+    val unchangedPaths: List<String>,
+)
 
 /** 本机要推的一个对象：blob 的 sha、大小、怎么打开内容 */
 internal class Pending(val sha: String, val size: Long, val open: () -> InputStream?)
@@ -123,45 +129,54 @@ object GitUpload {
         return if (CodeReading.validPath(path)) path else null
     }
 
-    /**
-     * 整理清单：重复路径、非法路径直接去掉（先加入的胜出）；超过 100 MiB 的文件标记为走 Git LFS，
-     * 超过 LFS 上限的保留在清单里但标出原因。
-     * [Triage.dropped] 是被直接去掉的数量，界面上要说明，否则用户会以为已经传上去了。
-     */
+    /** 每条选择保留一行。只有可上传的项占用路径和名额，移除后重新计算。 */
     fun triage(items: List<UploadItem>): Triage {
         val seen = HashSet<String>()
-        var dropped = 0
-        val kept = items.map { it.copy(path = it.path.trim().trim('/')) }.filter { it.path.isNotEmpty() }
-            .mapNotNull { i ->
-                val name = i.path.substringAfterLast('/')
-                val base = i.copy(name = name)
-                when {
-                    !seen.add(i.path) -> { dropped++; null }
-                    !CodeReading.validPath(i.path) -> { dropped++; null }
-                    i.size > GitLfs.MAX_BYTES -> base.copy(skip = trf("文件超过 Git LFS 的单文件上限（{0} GB），无法上传", GitLfs.MAX_BYTES / 1024 / 1024 / 1024))
-                    // 超过仓库 100 MiB 上限的文件自动走 Git LFS
-                    i.size > MAX_FILE_BYTES -> base.copy(lfs = true)
-                    else -> base
+        val kept = ArrayList<UploadItem>()
+        val rows = items.map { item ->
+            if (item.skip != null) return@map item
+            val path = item.path.trim().trim('/')
+            val base = item.copy(path = path, name = path.substringAfterLast('/'))
+            when {
+                !CodeReading.validPath(path) -> item.copy(skip = tr("目标路径无效"))
+                path.split('/').any { it.equals(".git", ignoreCase = true) } ->
+                    base.copy(skip = tr("不上传 Git 内部目录"))
+                path in seen -> base.copy(skip = tr("目标路径重复，已保留先选的文件"))
+                item.size > GitLfs.MAX_BYTES -> base.copy(
+                    skip = trf("文件超过 Git LFS 的单文件上限（{0} GB），无法上传", GitLfs.MAX_BYTES / 1024 / 1024 / 1024)
+                ).also { kept.add(it) }
+                seen.size >= MAX_FOLDER_FILES -> base.copy(skip = fileLimitReason())
+                else -> {
+                    seen.add(path)
+                    (if (item.size > MAX_FILE_BYTES) base.copy(lfs = true) else base).also { kept.add(it) }
                 }
             }
-        return Triage(kept, dropped)
+        }
+        return Triage(kept, rows)
     }
 
-    /** [items] 保留下来的项（可能带 skip 原因），[dropped] 是被直接去掉的数量 */
-    class Triage(val items: List<UploadItem>, val dropped: Int)
+    internal fun fileLimitReason() = trf("超过每次 {0} 个文件的上限，请分批上传", MAX_FOLDER_FILES)
+
+    class Triage(val items: List<UploadItem>, val rows: List<UploadItem>) {
+        val dropped get() = rows.size - items.size
+        val files = usable(items)
+        val excluded = rows.filter { it.skip != null }
+        val bytes = files.sumOf { it.size }
+        val githubFiles = files.count { it.path.startsWith(".github/") || "/.github/" in it.path }
+    }
 
     /** 会真正进入提交的文件 */
     fun usable(items: List<UploadItem>): List<UploadItem> = items.filter { it.skip == null }
 
-    /** 默认提交信息，与 GitHub 网页写法一致：单文件用文件名，多文件用数量 */
-    fun defaultMessage(items: List<UploadItem>): String {
-        val ok = usable(items)
-        return when (ok.size) {
-            1 -> "Add " + ok[0].path.substringAfterLast('/')
+    /** 单文件用文件名，多文件用数量。提交时使用扫描后的路径。 */
+    fun defaultMessage(items: List<UploadItem>): String = defaultTitle(usable(items).map { it.path })
+
+    private fun defaultTitle(paths: List<String>): String =
+        when (paths.size) {
+            1 -> "Add " + paths.single().substringAfterLast('/')
             0 -> ""
-            else -> "Add ${ok.size} files"
+            else -> "Add ${paths.size} files"
         }
-    }
 
     /** Git 的 blob 对象 sha：`sha1("blob <长度>\0" + 内容)`，与 `git hash-object` 完全一致 */
     fun blobSha(bytes: ByteArray): String {
@@ -310,8 +325,12 @@ object GitUpload {
      * 是最常见的两种真失败，必须分开说；提交已经生成而分支没跟上时要把 sha 说出来。
      * [commit] 为 null 表示提交还没生成（包括对象上传阶段）。
      */
+    private class BranchUnconfirmed(sha: String) : Exception(
+        trf("已创建提交 {0}，但还不能确认分支是否已更新。重试前请先查看分支和提交记录。", sha.take(7))
+    )
+
     fun explain(error: Throwable, commit: String?): String =
-        explain(error.message?.takeIf { it.isNotBlank() } ?: "", commit)
+        if (error is BranchUnconfirmed) error.message.orEmpty() else explain(error.message.orEmpty(), commit)
 
     /** [raw] 是服务端或底层错误的原文片段 */
     fun explain(raw: String, commit: String?): String {
@@ -344,11 +363,12 @@ object GitUpload {
     /**
      * 执行上传。[files] 必须是 [triage] 之后的可用项；[open] 按 SAF 地址打开本地文件（会在后台线程调用，
      * 并且必须可以重复调用——pack 请求体可能被重发）。
+     * [message] 留空时根据最终写入路径生成标题，保留用户单独填写的 [description]。
      * [newBranch] 表示目标分支还不存在，直接让新分支指向这个提交。
      * [onCommit] 在提交已经生成、但分支还没更新时回调：那一步失败时内容不会回滚，界面必须说清楚。
      */
     @Suppress("ComplexMethod")
-    suspend fun run(
+    internal suspend fun run(
         owner: String,
         name: String,
         targetBranch: String,
@@ -359,6 +379,8 @@ object GitUpload {
         open: (UploadItem) -> InputStream?,
         onProgress: (UploadProgress) -> Unit = {},
         onCommit: suspend (String) -> Unit = {},
+        description: String = "",
+        transport: PackTransport = GitPack,
     ): UploadResult {
         if (files.isEmpty()) throw ApiException(400, tr("请先选择要上传的文件"))
         val checkAccount = uploadAccountGuard()
@@ -375,7 +397,7 @@ object GitUpload {
             else if (e.code == 404) throw ApiException(404, trf("找不到 {0}，请重新选择分支后再上传", baseRef))
             else throw e
         }
-        if (base == null) return bootstrap(owner, name, targetBranch, files, message, open, onProgress, checkAccount)
+        if (base == null) return bootstrap(owner, name, targetBranch, files, message, description, open, onProgress, checkAccount, transport)
 
         var bytesDone = 0L
         var done = 0
@@ -391,8 +413,8 @@ object GitUpload {
 
         // 1) 流式算 sha，确定哪些文件真的要写入
         val scanned0 = scan(files, open, snapshot) { d, b, n -> done = d; bytesDone = b; step(n) }
-        if (scanned0.writes.isEmpty())
-            throw ApiException(400, trf("所选文件与 {0} 上的内容相同，没有改动可提交", baseRef))
+        checkAccount()
+        if (scanned0.writes.isEmpty()) return UploadResult(null, baseRef, "", emptyList(), scanned0.unchangedPaths)
         // 有大文件走 LFS：先读到现有的 .gitattributes，读不到就停下，绝不盲写覆盖别人的规则
         val attributesBlob = snapshot[ATTRIBUTES]
         val scanned = if (scanned0.lfs.isEmpty() || attributesBlob == null) withAttributes(scanned0, null, files)
@@ -412,14 +434,14 @@ object GitUpload {
 
         // 2) 用 git 传输把 blob 推进仓库：借一条确实存在的 ref 发空操作指令（实测不会动到分支）
         checkAccount()
-        val ref = GitPack.pickRef(GitPack.advertise(owner, name), baseRef)
+        val ref = GitPack.pickRef(transport.advertise(owner, name), baseRef)
             ?: throw ApiException(409, tr("仓库已变更，找不到可用的分支。请重新打开此页再上传"))
         val groups = packGroups(scanned.pending)
         for ((i, part) in groups.withIndex()) {
             val batchNote = if (groups.size > 1) trf("（第 {0}/{1} 批）", i + 1, groups.size) else ""
             step(trf("打包上传{0}", batchNote), UploadStage.Sending)
             checkAccount()
-            val receipt = GitPack.push(
+            val receipt = transport.push(
                 owner, name, GitPack.noOpCommand(ref),
                 part.map { it.sha to PackObject(GitPack.TYPE_BLOB, it.size, it.open) },
             ) { index, sha ->
@@ -451,21 +473,62 @@ object GitUpload {
             }
         }
 
-        // 4) 一个提交，然后才移动分支
+        // 以最终树为准。分批叠加时，即使末批响应成功也要核对前面各批的路径和权限。
+        step(tr("核对上传文件"), UploadStage.Finalizing)
+        checkAccount()
+        withContext(Dispatchers.IO) {
+            verifyTree(snapshot, scanned.writes, GitHub.treeIndex(owner, name, tree))
+        }
+        val title = scanned.title(message)
         step(tr("生成提交"), UploadStage.Finalizing)
         checkAccount()
         val sha = withContext(Dispatchers.IO) {
-            GitHub.createCommit(owner, name, commitMessage(message), tree, listOf(base))
+            GitHub.createCommit(owner, name, RepoWrite.commitMessage(title, description), tree, listOf(base))
         }
         // 到这里内容已经是一个完整提交，只是分支还没跟上来
         withContext(Dispatchers.Main) { onCommit(sha) }
-        step(if (newBranch) trf("创建分支 {0}", targetBranch) else trf("推送到 {0}", targetBranch))
+        step(if (newBranch) trf("创建分支 {0}", targetBranch) else trf("推送到 {0}", targetBranch), UploadStage.Finalizing)
         checkAccount()
         withContext(Dispatchers.IO) {
-            if (newBranch) GitHub.createRef(owner, name, targetBranch, sha)
-            else GitHub.updateBranch(owner, name, targetBranch, sha)
+            fun matches(ref: GitRef) = ref.ref == "refs/heads/$targetBranch" && ref.target.sha == sha
+            val response = try {
+                if (newBranch) GitHub.createBranch(owner, name, targetBranch, sha)
+                else GitHub.updateBranch(owner, name, targetBranch, sha)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiException) {
+                if (e.code in 400..499) throw e
+                null
+            } catch (_: kotlinx.serialization.SerializationException) {
+                null
+            }
+            checkAccount()
+            // 写请求的响应可能在途中丢失。只回读一次，不能重发创建或更新分支的请求。
+            if (response == null || !matches(response)) {
+                val actual = try {
+                    GitHub.branchRef(owner, name, targetBranch)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    throw BranchUnconfirmed(sha)
+                }
+                checkAccount()
+                if (!matches(actual)) throw BranchUnconfirmed(sha)
+            }
         }
-        return UploadResult(sha, scanned.writes.size, scanned.unchanged, targetBranch)
+        return UploadResult(sha, targetBranch, title, scanned.writtenPaths, scanned.unchangedPaths)
+    }
+
+    internal fun verifyTree(before: Map<String, RepoBlob>, writes: List<TreeWrite>, result: TreeIndex) {
+        val after = completeSnapshot(result)
+        val changes = writes.associate { it.path to RepoBlob(it.sha, it.mode) }
+        val mismatches = sequence {
+            for ((path, value) in changes) if (after[path] != value) yield(path)
+            for ((path, value) in before) if (path !in changes && after[path] != value) yield(path)
+            for (path in after.keys) if (path !in before && path !in changes) yield(path)
+        }.joinToString("\n", limit = 10, truncated = "…")
+        if (mismatches.isNotEmpty())
+            throw ApiException(409, trf("文件树核对失败，未创建提交。以下路径与预期不符。{0}", "\n$mismatches"))
     }
 
     /**
@@ -480,7 +543,7 @@ object GitUpload {
         return Scanned(
             scanned.writes.filter { it.path != ATTRIBUTES } + TreeWrite(ATTRIBUTES, "100644", sha),
             scanned.pending.filter { it.sha != sha } + Pending(sha, bytes.size.toLong()) { bytes.inputStream() },
-            scanned.labelOf + (sha to ATTRIBUTES), scanned.unchanged, scanned.lfs,
+            scanned.labelOf + (sha to ATTRIBUTES), scanned.unchangedPaths, scanned.lfs,
         )
     }
 
@@ -502,32 +565,54 @@ object GitUpload {
         checkAccount()
     }
 
-    /** 一轮扫描的结果：要写入的条目、需要推的对象、sha→文件名、与仓库一致而跳过的数量 */
-    private class Scanned(
+    /** 文件路径与待传对象分开统计。同一个对象可以出现在多个路径。 */
+    internal class Scanned(
         val writes: List<TreeWrite>,
         val pending: List<Pending>,
         val labelOf: Map<String, String>,
-        val unchanged: Int,
+        val unchangedPaths: List<String>,
         /** 需要先上传到 Git LFS 的大文件（仓库里放的是它们的指针） */
         val lfs: List<LfsFile> = emptyList(),
-    )
+    ) {
+        val writtenPaths = writes.map { it.path }
+        fun title(input: String) = commitMessage(input).ifEmpty { defaultTitle(writtenPaths) }
+    }
+
+    private fun checkPaths(files: List<UploadItem>, before: Map<String, RepoBlob>) {
+        val selected = files.mapTo(HashSet()) { it.path }
+        fun conflict(path: String): Nothing = throw ApiException(409, trf("路径冲突：{0} 同时是文件和目录", path))
+        fun checkParents(path: String, checkExisting: Boolean) {
+            var end = path.lastIndexOf('/')
+            while (end > 0) {
+                val parent = path.substring(0, end)
+                if (parent in selected || (checkExisting && parent in before)) conflict(parent)
+                end = path.lastIndexOf('/', end - 1)
+            }
+        }
+        for (path in selected) {
+            if (before[path]?.mode == "160000") throw ApiException(409, trf("上传不能覆盖子模块 {0}", path))
+            checkParents(path, true)
+        }
+        for (path in before.keys) checkParents(path, false)
+    }
 
     /**
      * 流式算完每个文件的 blob sha 与权限位，并滤掉与仓库内容一致的项。
      * 两条上传路（普通上传、空仓库起步）都用它，避免这套要小心处理读取的逻辑出现两份。
      * [onFile] 在每开始一个文件时回调（已处理数、累计字节、文件名），界面用它显示真实进度。
      */
-    private suspend fun scan(
+    internal suspend fun scan(
         files: List<UploadItem>,
         open: (UploadItem) -> InputStream?,
         snapshot: Map<String, RepoBlob>?,
         onFile: (Int, Long, String) -> Unit,
     ): Scanned {
+        withContext(Dispatchers.Default) { checkPaths(files, snapshot.orEmpty()) }
         val writes = ArrayList<TreeWrite>(files.size)
         val pending = LinkedHashMap<String, Pending>()
         val labelOf = HashMap<String, String>()
         val lfsFiles = ArrayList<LfsFile>()
-        var unchanged = 0
+        val unchanged = ArrayList<String>()
         var bytes = 0L
         files.forEachIndexed { i, f ->
             onFile(i, bytes, f.name)
@@ -559,7 +644,7 @@ object GitUpload {
                 val existing = snapshot?.get(f.path)
                 val mode = if (existing?.mode == "100755") "100755" else "100644"
                 // 仓库里已经是同一个指针：对象早就上传过了，不重复传
-                if (!needsWrite(pointerSha, mode, existing)) { unchanged++; return@forEachIndexed }
+                if (!needsWrite(pointerSha, mode, existing)) { unchanged.add(f.path); return@forEachIndexed }
                 lfsFiles.add(LfsFile(f.path, f.name, d.oid, d.size) { open(f) })
                 pending.getOrPut(pointerSha) { Pending(pointerSha, pointer.size.toLong()) { pointer.inputStream() } }
                 labelOf.putIfAbsent(pointerSha, f.name)
@@ -570,13 +655,16 @@ object GitUpload {
             bytes += hashed.size
             val existing = snapshot?.get(f.path)
             val mode = modeOf(f.path, hashed.head, existing)
-            if (!needsWrite(hashed.sha, mode, existing)) { unchanged++; return@forEachIndexed }
+            if (!needsWrite(hashed.sha, mode, existing)) { unchanged.add(f.path); return@forEachIndexed }
             // 内容完全相同的文件只推一个对象，和 git 一致；实测一个 pack 里放重复对象会让
             // 服务端 index-pack 整包失败，所以去重不是优化而是必须
             pending.getOrPut(hashed.sha) { Pending(hashed.sha, hashed.size) { open(f) } }
             labelOf.putIfAbsent(hashed.sha, f.name)
             writes.add(TreeWrite(f.path, mode, hashed.sha))
         }
+        val accounted = writes.mapTo(HashSet()) { it.path }.apply { addAll(unchanged) }
+        if (accounted.size != files.size || files.any { it.path !in accounted })
+            throw ApiException(409, tr("上传清单与所选路径不一致，请重新选择文件"))
         return Scanned(writes, pending.values.toList(), labelOf, unchanged, lfsFiles)
     }
 
@@ -595,34 +683,38 @@ object GitUpload {
         targetBranch: String,
         files: List<UploadItem>,
         message: String,
+        description: String,
         open: (UploadItem) -> InputStream?,
         onProgress: (UploadProgress) -> Unit,
         checkAccount: () -> Unit,
+        transport: PackTransport,
     ): UploadResult {
-        val plan = planBootstrap(files, message, open, onProgress, checkAccount)
+        val plan = planBootstrap(files, message, open, onProgress, checkAccount, description)
         uploadLfs(owner, name, targetBranch, plan.lfs, onProgress, checkAccount)
         onProgress(UploadProgress(files.size, files.size, plan.total, plan.total,
             trf("创建分支 {0}", targetBranch), UploadStage.Sending))
         checkAccount()
-        val receipt = GitPack.push(owner, name, GitPack.createCommand(targetBranch, plan.commitSha), plan.objects)
+        val receipt = transport.push(owner, name, GitPack.createCommand(targetBranch, plan.commitSha), plan.objects)
         // 这一条指令是真的要把分支建出来的：没建出来就是失败，不能只当对象落库就算成功
         // 只抛服务端原文，由界面统一 explain()：这里套一层、界面再套一层会变成
         // 「上传未完成。上传未完成。」
         receipt.failure?.let { throw ApiException(-1, it) }
-        if (!receipt.refUpdated)
+        if (!receipt.updatedBranch(targetBranch))
             throw ApiException(-1, receipt.detail ?: trf("未能创建分支 {0}", targetBranch))
-        return UploadResult(plan.commitSha, plan.written, plan.unchanged, targetBranch)
+        return UploadResult(plan.commitSha, targetBranch, plan.title, plan.writtenPaths, emptyList())
     }
 
     /** 空仓库起步要推的东西：根提交 sha、随 pack 一起送的对象、写入/跳过的数量、合计字节 */
     internal class BootPlan(
         val commitSha: String,
         val objects: List<Pair<String, PackObject>>,
-        val written: Int,
-        val unchanged: Int,
+        val title: String,
+        val writtenPaths: List<String>,
         val total: Long,
         val lfs: List<LfsFile> = emptyList(),
-    )
+    ) {
+        val written get() = writtenPaths.size
+    }
 
     /**
      * 为空仓库起步准备 pack 内容：tree 与 commit 在本地算出来，和 blob 一起带上。
@@ -637,6 +729,7 @@ object GitUpload {
         open: (UploadItem) -> InputStream?,
         onProgress: (UploadProgress) -> Unit = {},
         checkAccount: () -> Unit = {},
+        description: String = "",
     ): BootPlan {
         val total = files.sumOf { it.size }.coerceAtLeast(0)
         val scanned = withAttributes(scan(files, open, null) { d, b, n ->
@@ -653,8 +746,9 @@ object GitUpload {
             identOf(me?.login?.takeIf { it.isNotBlank() } ?: Session.login ?: "MobileGH", me?.id ?: 0L,
                 java.time.ZonedDateTime.now().toEpochSecond())
         }
+        val title = scanned.title(message)
         val commit = withContext(Dispatchers.Default) {
-            GitTree.commitBytes(built.sha, commitMessage(message), emptyList(), ident)
+            GitTree.commitBytes(built.sha, RepoWrite.commitMessage(title, description), emptyList(), ident)
         }
         val commitSha = GitTree.commitSha(commit)
 
@@ -665,6 +759,6 @@ object GitUpload {
         } + listOf(
             commitSha to PackObject(GitPack.TYPE_COMMIT, commit.size.toLong()) { commit.inputStream() },
         )
-        return BootPlan(commitSha, objects, scanned.writes.size, scanned.unchanged, total, scanned.lfs)
+        return BootPlan(commitSha, objects.distinctBy { it.first }, title, scanned.writtenPaths, total, scanned.lfs)
     }
 }

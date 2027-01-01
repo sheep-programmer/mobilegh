@@ -5,7 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -135,7 +134,7 @@ internal fun UpdatePanel(
                             .joinToString("  ·  "), Modifier.padding(top = 4.dp), color = g.fgMuted, fontSize = 13.sp)
                         val sha = trustedSha256(info.digest)
                         val architecture = if (info.assetName.contains("universal", true)) tr("通用版") else Update.abi
-                        Row(Modifier.padding(top = 16.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(g.canvasSubtle)
+                        Row(Modifier.padding(top = 16.dp).fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(g.canvasSubtle)
                             .padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Oc(R.drawable.oc_package, g.fgMuted, 20.dp)
                             Spacer(Modifier.width(10.dp))
@@ -191,7 +190,7 @@ private fun UpdateNotes(info: Update.Info) {
 private fun UpdateStatus(label: String, checking: Boolean = false, failed: Boolean = false) {
     val g = Gh.c
     Column(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        if (checking) CircularProgressIndicator(Modifier.size(30.dp), color = g.accent, strokeWidth = 3.dp)
+        if (checking) GhSpinner(Modifier.size(30.dp), color = g.accent, strokeWidth = 3.dp)
         else Oc(if (failed) R.drawable.oc_alert else R.drawable.oc_check_circle_fill, if (failed) g.danger else g.success, 32.dp)
         Text(label, Modifier.padding(top = 12.dp), color = g.fg, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
         Text(trf("当前版本 v{0}（{1}）", BuildConfig.VERSION_NAME, Update.abi),

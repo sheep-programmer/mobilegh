@@ -261,6 +261,8 @@ internal object ImageContent {
         limit: Int,
         progress: java.util.concurrent.atomic.AtomicLong? = null,
         contentLength: Long = -1,
+        cover: CoverPrefix? = null,
+        onOverflow: ((ByteArray, Int) -> Unit)? = null,
         onFirstFrame: ((ByteArray) -> Unit)? = null,
     ): ByteArray? {
         if (limit < 0 || contentLength > limit) return null
@@ -268,14 +270,17 @@ internal object ImageContent {
         // 小图直接读到目标数组。大图收到至少四分之一后才按声明长度分配，慢线路只占已读部分。
         var bytes = ByteArray(minOf(expected, 8192))
         var count = 0
-        var probe = onFirstFrame != null
+        var probe = onFirstFrame != null || cover != null
         var gif: AnimatedImageFormats.GifPreview? = null
         while (true) {
             if (count == bytes.size) {
                 // 先确认还有数据，刚好填满时省去扩容，也能拒绝超过上限的流。
                 val next = input.read()
                 if (next < 0) break
-                if (count == expected) return null
+                if (count == expected) {
+                    if (contentLength < 0) onOverflow?.invoke(bytes, next)
+                    return null
+                }
                 val growTo = if (contentLength >= 0 && count >= expected / 4) expected
                     else count + minOf(count, expected - count)
                 bytes = bytes.copyOf(growTo)
@@ -289,7 +294,8 @@ internal object ImageContent {
             progress?.set(System.nanoTime())
             if (probe && count >= 30) {
                 val frame = when {
-                    count > 256 * 1024 -> { probe = false; null }
+                    count > (if (cover == null) 256 else 512) * 1024 -> { probe = false; null }
+                    cover != null && bytes[0] == (-1).toByte() -> cover.jpeg(bytes, count)
                     bytes[0] == 'G'.code.toByte() -> {
                         val reader = gif ?: AnimatedImageFormats.GifPreview().also { gif = it }
                         reader.read(bytes, count)
@@ -298,6 +304,9 @@ internal object ImageContent {
                     else -> { probe = false; null }
                 }
                 if (frame != null) {
+                    if (cover != null && (contentLength < 0 || contentLength - count >= 32 * 1024)) {
+                        return cover.finish(frame)
+                    }
                     probe = false
                     onFirstFrame?.invoke(frame)
                 }

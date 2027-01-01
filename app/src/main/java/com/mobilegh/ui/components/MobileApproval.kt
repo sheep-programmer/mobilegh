@@ -190,7 +190,7 @@ internal fun MobileApprovalDialog(
             }
 
             // 请求上下文详情卡片：展示时间、来源设备、IP、地点与请求编号
-            val cardShape = RoundedCornerShape(8.dp)
+            val cardShape = RoundedCornerShape(6.dp)
             Column(
                 Modifier
                     .fillMaxWidth()

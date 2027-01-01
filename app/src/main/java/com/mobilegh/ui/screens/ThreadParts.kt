@@ -1,6 +1,7 @@
 package com.mobilegh.ui.screens
 
 import androidx.compose.foundation.background
+import com.mobilegh.ui.components.GhSpinner
 import com.mobilegh.ui.components.verticalScrollWithBar
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,7 +25,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -210,14 +210,14 @@ fun ReactionBar(initial: Reactions?, modifier: Modifier = Modifier, onToggle: su
         }
         if (picking) {
             Row(
-                Modifier.padding(top = 8.dp).background(g.canvasSubtle, RoundedCornerShape(10.dp)).padding(horizontal = 6.dp, vertical = 4.dp),
+                Modifier.padding(top = 8.dp).background(g.canvasSubtle, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 REACTIONS.forEach { (k, e) ->
                     Box(
                         Modifier.size(36.dp).clickable(enabled = pending[k] != true) { toggle(k) }
                             .semantics { contentDescription = reactionLabel(k) }
-                            .background(if (mine[k] == true) g.accentSubtle else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(8.dp)),
+                            .background(if (mine[k] == true) g.accentSubtle else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(6.dp)),
                         contentAlignment = Alignment.Center,
                     ) { Text(e, fontSize = 20.sp) }
                 }
@@ -247,10 +247,10 @@ internal fun TimelineCard(
 ) {
     val g = Gh.c
     val nav = LocalNav.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(6.dp)
     Column(modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(shape).background(g.canvas).border(1.dp, borderColor, shape)) {
         Row(
-            Modifier.fillMaxWidth().background(g.canvasSubtle, RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)),
+            Modifier.fillMaxWidth().background(g.canvasSubtle, RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // 作者名很长时，徽章换到下一行完整显示，而不是被挤成竖排
@@ -478,7 +478,7 @@ internal fun MetaRows(
 ) {
     val g = Gh.c
     Column(
-        Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp)).border(1.dp, g.border, RoundedCornerShape(8.dp)),
+        Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(6.dp)).border(1.dp, g.border, RoundedCornerShape(6.dp)),
     ) {
         @Composable
         fun row(icon: Int, title: String, kind: String, content: @Composable () -> Unit) {
@@ -548,7 +548,7 @@ internal fun MetaRows(
             row(R.drawable.oc_issue_opened, tr("类型"), "issueType") {
                 when {
                     issueTypeError != null -> InlineError(issueTypeError, retry = onIssueTypeRetry)
-                    issueTypeLoading -> CircularProgressIndicator(Modifier.size(18.dp), color = g.fgMuted, strokeWidth = 2.dp)
+                    issueTypeLoading -> GhSpinner(Modifier.size(18.dp), color = g.fgMuted, strokeWidth = 2.dp)
                     issueType == null -> Text(tr("无"), fontSize = 13.sp, color = g.fgMuted)
                     else -> LabelChip(issueType.label, issueType.color ?: "6e7781")
                 }
@@ -930,7 +930,7 @@ private fun CommentSendButton(enabled: Boolean, sending: Boolean, onSend: () -> 
                 Modifier.size(40.dp).background(if (enabled) g.accent else g.neutralMuted, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                if (sending) CircularProgressIndicator(Modifier.size(19.dp), color = g.fgMuted, strokeWidth = 2.dp)
+                if (sending) GhSpinner(Modifier.size(19.dp), color = g.fgMuted, strokeWidth = 2.dp)
                 else Oc(R.drawable.oc_arrow_up, if (enabled) MaterialTheme.colorScheme.onPrimary else g.fgMuted, 22.dp)
             }
         }

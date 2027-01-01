@@ -63,6 +63,9 @@ object AppNetwork {
     private val clients: MutableSet<OkHttpClient> = Collections.newSetFromMap(WeakHashMap<OkHttpClient, Boolean>())
     private val routeChangeListeners = CopyOnWriteArrayList<() -> Unit>()
     @Volatile private var callbackRegistered = false
+    // 网络切换时先暂停预取，等系统报告新网络是否按流量计费。
+    @Volatile internal var unmeteredForPrefetch: Boolean? = null
+        private set
     private class ReadRoute(val available: Boolean, val changed: CompletableDeferred<Unit> = CompletableDeferred())
     @Volatile private var readRoute = ReadRoute(true)
     internal val routeChange: Deferred<Unit> get() = readRoute.changed
@@ -112,6 +115,7 @@ object AppNetwork {
 
             override fun onAvailable(network: Network) {
                 if (active == network) return
+                unmeteredForPrefetch = false
                 active = network
                 capabilities = null
                 links = null
@@ -120,6 +124,7 @@ object AppNetwork {
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
                 if (active != network) return
                 capabilities = networkCapabilities
+                unmeteredForPrefetch = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                 notifyChange("capabilities")
             }
 
@@ -131,6 +136,7 @@ object AppNetwork {
 
             override fun onLost(network: Network) {
                 if (active != network) return
+                unmeteredForPrefetch = false
                 active = null
                 capabilities = null
                 links = null

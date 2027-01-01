@@ -57,7 +57,7 @@ internal fun TransferDialog(
     ) {
         Column(
             Modifier.padding(horizontal = 16.dp, vertical = 18.dp).widthIn(max = 540.dp).fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp)).background(g.canvas),
+                .clip(RoundedCornerShape(12.dp)).background(g.canvas),
         ) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp).heightIn(min = 62.dp),
@@ -88,7 +88,7 @@ internal fun TransferIcon(icon: Int, label: String, onClick: () -> Unit) {
 internal fun FileHeading(name: String, icon: Int, subtitle: String? = null) {
     val g = Gh.c
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(g.accentSubtle), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)).background(g.accentSubtle), contentAlignment = Alignment.Center) {
             Oc(icon, g.accent, 23.dp)
         }
         Spacer(Modifier.width(12.dp))

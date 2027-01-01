@@ -63,6 +63,8 @@ data class ContributionSnapshot(
     val commitPaged: Boolean = false,
     val commitRef: String? = null,
     val partialRanking: Boolean = false,
+    val historyTrimmed: Boolean = false,
+    val fromWebGraph: Boolean = false,
     val totalAuthors: Int? = null,
     val rankedAuthors: Int? = null,
     val weeklyEligible: Boolean = false,
@@ -523,9 +525,9 @@ object ContributionStats {
             }
             if (preview.status != ContributionStatus.Unavailable) return preview
         }
-        val slot = rankingSlot(owner, name, compact = true)
+        val slot = rankingSlot(owner, name)
         val ranking = slot?.peek() ?: slot?.takeIf { it.mayHaveSnapshot() }?.read()
-        if (!force && ranking != null && slot != null && !slot.stale(ranking)) return ranking.data.previewRows()
+        if (!force && ranking != null && slot != null && !slot.stale(ranking)) return ranking.data.asPartialRanking().previewRows()
         return firstPage(owner, name, force).previewRows()
     }
 

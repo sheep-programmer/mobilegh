@@ -45,6 +45,7 @@ import com.mobilegh.nav.friendly
 import kotlinx.coroutines.CancellationException
 import com.mobilegh.ui.components.*
 import com.mobilegh.ui.theme.Gh
+import com.mobilegh.ui.theme.Motion
 import kotlinx.coroutines.launch
 
 /** 快捷入口块定义 */
@@ -481,10 +482,7 @@ fun HomeCustomizeScreen() {
                 val moving by remember { derivedStateOf { dragDelta != Offset.Zero } }
                 val floatingScale by animateFloatAsState(
                     targetValue = if (moving) 1.06f else 1f,
-                    animationSpec = androidx.compose.animation.core.spring(
-                        dampingRatio = 0.62f,
-                        stiffness = androidx.compose.animation.core.Spring.StiffnessMedium,
-                    ),
+                    animationSpec = androidx.compose.animation.core.tween(Motion.NORMAL, easing = Motion.Out),
                     label = "shortcut_drag_scale",
                 )
                 Box(
@@ -497,10 +495,10 @@ fun HomeCustomizeScreen() {
                             scaleX = floatingScale
                             scaleY = floatingScale
                         }
-                        .shadow(12.dp, RoundedCornerShape(14.dp))
-                        .clip(RoundedCornerShape(14.dp))
+                        .shadow(12.dp, RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(g.canvas)
-                        .border(1.5.dp, item.color, RoundedCornerShape(14.dp))
+                        .border(1.5.dp, item.color, RoundedCornerShape(12.dp))
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -570,13 +568,10 @@ private fun ShortcutBlock(
     val alpha by animateFloatAsState(if (isDragging) 0.22f else 1f, label = "block_alpha")
     val liftScale by animateFloatAsState(
         targetValue = if (isDragging) 1.06f else 1f,
-        animationSpec = androidx.compose.animation.core.spring(
-            dampingRatio = 0.62f,
-            stiffness = androidx.compose.animation.core.Spring.StiffnessMedium,
-        ),
+        animationSpec = androidx.compose.animation.core.tween(Motion.NORMAL, easing = Motion.Out),
         label = "block_lift",
     )
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(6.dp)
 
     Column(
         modifier = Modifier
@@ -613,23 +608,19 @@ private fun ShortcutBlock(
             .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        val tile = g.emphasis(item.color)
         Box(modifier = Modifier.size(54.dp)) {
             // 中心图标方块（与首页完全一致）
             Box(
                 modifier = Modifier
                     .size(46.dp)
                     .align(Alignment.Center)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        item.color.copy(
-                            alpha = if (isActive) (if (g.dark) 0.18f else 0.11f) else (if (g.dark) 0.09f else 0.05f),
-                        ),
-                    ),
+                    .background(if (isActive) tile else g.canvasSubtle, RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 Oc(
                     item.icon,
-                    if (isActive) item.color else g.fgMuted,
+                    if (isActive) g.onEmphasis(tile) else g.fgMuted,
                     22.dp,
                 )
             }
@@ -862,7 +853,7 @@ fun NewShortcutScreen() {
                     Box(
                         modifier = Modifier
                             .size(54.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(previewColor.copy(alpha = if (g.dark) 0.20f else 0.12f)),
                         contentAlignment = Alignment.Center,
                     ) {

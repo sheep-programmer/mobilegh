@@ -1,5 +1,6 @@
 package com.mobilegh.ui.screens
 
+import com.mobilegh.ui.components.Skeleton
 import com.mobilegh.ui.components.ScrollbarLazyColumn
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -219,7 +220,7 @@ fun ActionsScreen(owner: String, name: String, workflow: String? = null) {
                         RunTrendCard(trend) { nav.push(Screen.RunDetail(owner, name, it.id)) }
                     }
                 }
-            }) {
+            }, skeleton = Skeleton.Issue) {
                 RunRow(owner, name, it)
             }
         }
@@ -261,7 +262,7 @@ private fun RunRow(owner: String, name: String, r: Run) {
     val g = Gh.c
     val active = actionActive(r.status)
     Column(Modifier.fillMaxWidth().clickable { nav.push(Screen.RunDetail(owner, name, r.id)) }
-        .padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        .padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ActionStatus(r.status, r.conclusion)
             Text("${r.name.orEmpty()} #${r.runNumber}".trimStart(), Modifier.weight(1f), color = g.fgMuted,
@@ -456,7 +457,7 @@ fun RunDetailScreen(owner: String, name: String, runId: Long) {
     ) { pad ->
         LoadBox(run, Modifier.padding(pad).fillMaxSize(), onRefresh = { reload(true) },
             alsoRefreshing = jobs.refreshing || (attempt == null && arts.refreshing),
-            refreshError = run.error ?: jobs.error ?: arts.error.takeIf { attempt == null }) { rr ->
+            refreshError = run.error ?: jobs.error ?: arts.error.takeIf { attempt == null }, skeleton = Skeleton.Thread) { rr ->
             val expandedJobs = remember { mutableStateMapOf<Long, Boolean>() }
             val failed = remember(jobs.data) { firstFailedJob(jobs.data.orEmpty()) }
             ScrollbarLazyColumn(Modifier.fillMaxSize()) {

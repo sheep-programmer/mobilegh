@@ -2,7 +2,6 @@ package com.mobilegh.ui.screens
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -64,13 +63,13 @@ internal fun RepositoryActivityScreen(owner: String, name: String) {
                     else -> filter.copy(type = 0)
                 }
             }, { filter = ActivityFilter() })
-            PagedList(pager, state = rememberEntryLazyListState(key), itemKey = { it.id }, emptyIcon = R.drawable.oc_pulse) { event ->
+            PagedList(pager, state = rememberEntryLazyListState(key), itemKey = { it.id }, emptyIcon = R.drawable.oc_pulse, skeleton = Skeleton.Issue) { event ->
                 val actor = event.actor
                 val before = event.previous
                 val after = event.current
                 val revision = after ?: before
                 val kind = types.getOrNull(ActivityFilter.types.indexOf(event.activityType)) ?: event.activityType
-                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Avatar(actor?.avatarUrl, 32.dp, if (actor == null) Modifier else Modifier.clickable { nav.push(Screen.Profile(actor.login)) })
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         MetadataRow {
@@ -127,7 +126,7 @@ internal fun CommunityScreen(owner: String, name: String) {
                 data.healthPercentage?.let { value ->
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(trf("社区标准完成度 {0}%", value), color = Gh.c.fg, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                        LinearProgressIndicator(progress = { value.coerceIn(0, 100) / 100f }, Modifier.fillMaxWidth(), color = Gh.c.success, trackColor = Gh.c.neutralMuted)
+                        GhProgressBar(progress = { value.coerceIn(0, 100) / 100f }, Modifier.fillMaxWidth(), color = Gh.c.success, trackColor = Gh.c.neutralMuted)
                         data.updatedAt?.let { Text(fmtDateTime(it), color = Gh.c.fgMuted, fontSize = 12.sp) }
                     }
                 }

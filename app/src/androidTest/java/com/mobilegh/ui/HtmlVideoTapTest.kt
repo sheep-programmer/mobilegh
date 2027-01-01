@@ -9,6 +9,7 @@ import android.webkit.WebView
 import android.widget.TextView
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -36,6 +37,59 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class HtmlVideoTapTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun captionedPosterLoadsOnlyItsImageUntilTappedAndPlaysTheDirectSource() {
+        val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        val mp4 = assets.open("inline-video.mp4.base64").bufferedReader().use {
+            android.util.Base64.decode(it.readText(), android.util.Base64.DEFAULT)
+        }
+        LoopbackApi.media { path ->
+            if (path.startsWith("/demo.mp4")) LoopbackApi.Response(200, "video/mp4", mp4)
+            else LoopbackApi.Response(200, "image/svg+xml", """<svg xmlns="http://www.w3.org/2000/svg" width="80" height="45"><rect width="80" height="45" fill="red"/></svg>""".toByteArray())
+        }.use { server ->
+            val root = server.base
+            showHtml("""
+                <p><a href="$root/#demo"><img src="$root/poster.svg" width="100%" alt="demo"></a></p>
+                <p><a href="$root/#demo"><strong>Watch with captions</strong></a> ·
+                <a href="$root/demo.mp4?t=1">Download MP4</a> · <a href="#tests">Latency</a></p>
+            """)
+            compose.waitUntil(8_000) { server.requests.any { "/poster.svg" in it } }
+            compose.waitForIdle()
+            assertTrue(server.requests.all { "/poster.svg" in it })
+            compose.runOnIdle { assertTrue(findView<PlayerView>(compose.activity.window.decorView) == null) }
+            playInline()
+            val player = compose.runOnIdle { findView<PlayerView>(compose.activity.window.decorView)!!.player!! }
+            compose.waitUntil(10_000) { compose.runOnIdle { player.isPlaying && player.currentPosition > 0 } }
+            assertTrue(server.requests.any { "/demo.mp4?t=1" in it })
+            assertTrue(server.requests.all { "/poster.svg" in it || "/demo.mp4" in it })
+            compose.onNodeWithText(tr("关闭")).assertDoesNotExist()
+        }
+    }
+
+    @Test fun youtubeErrorReleasesTheEmbedAndOffersAnExternalWatchAction() {
+        showHtml("""<a href="https://youtu.be/M7lc1UVf-VE?t=75">Clip</a>""")
+        playInline()
+        compose.runOnIdle {
+            val web = checkNotNull(findView<WebView>(compose.activity.window.decorView))
+            assertFalse(web.settings.allowContentAccess)
+            assertFalse(web.settings.allowFileAccess)
+            web.webChromeClient!!.onReceivedTitle(web, "player-error")
+        }
+        compose.onNodeWithText(tr("前往 YouTube 观看")).assertIsDisplayed()
+        compose.runOnIdle { assertTrue(findView<WebView>(compose.activity.window.decorView) == null) }
+    }
+
+    @Test fun failedNativePlaybackOffersTheOriginalWatchPageAndRetry() {
+        LoopbackApi.media { LoopbackApi.Response(403, "text/plain") }.use { server ->
+            showHtml("""<video poster="${server.base}/poster.jpg" src="${server.base}/clip.mp4"></video>""")
+            playInline()
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText(tr("打开原视频")).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText(tr("打开原视频")).assertIsDisplayed()
+            compose.onNodeWithText(tr("重试")).assertIsDisplayed()
+        }
+    }
 
     @Test fun inlineControlsOpenOnTapAndKeepPausedSeekWhenReturningFromFullscreen() = withVideoFixture { src ->
         showHtml("<p>demo</p><video controls src=\"$src\"></video>")

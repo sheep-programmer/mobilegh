@@ -19,6 +19,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mobilegh.ui.aboveNavigation
 import com.mobilegh.R
 import com.mobilegh.data.BuiltinShortcut
 import com.mobilegh.data.CloudFavoritesSupport
@@ -143,7 +144,7 @@ fun HomeScreen() {
             ScrollbarLazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 state = state,
-                contentPadding = PaddingValues(bottom = 32.dp),
+                contentPadding = PaddingValues(bottom = 32.dp).aboveNavigation(),
             ) {
                 item(key = "invitations", contentType = "invitations") {
                     AnimatedContent(
@@ -229,7 +230,7 @@ fun HomeScreen() {
                     val showcaseData = showcase.data
                     val pins = showcaseData?.items
                     when {
-                        showcaseData == null && showcase.loading -> Loading(Modifier.fillMaxWidth().height(96.dp))
+                        showcaseData == null && showcase.loading -> Loading(Modifier.fillMaxWidth().height(118.dp), Skeleton.Cards)
                         showcaseData == null && showcase.error != null -> InlineError(showcase.error!!, Modifier.padding(horizontal = Dimens.pagePadding)) {
                             showcase.load(true)
                         }
@@ -492,7 +493,7 @@ private fun CreateActionRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        IconBadge(icon, g.accent, g.accentSubtle, 28)
+        IconBadge(icon, g.accent, 28)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
             if (subtitle != null) Text(subtitle, fontSize = 12.sp, lineHeight = 16.sp, color = g.fgMuted)

@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mobilegh.ui.aboveNavigation
 import com.mobilegh.R
 import com.mobilegh.data.Event
 import com.mobilegh.data.GitHub
@@ -44,6 +45,7 @@ import com.mobilegh.nav.Pager
 import com.mobilegh.nav.Tab
 import com.mobilegh.nav.rememberBrowsePager
 import com.mobilegh.nav.retain
+import com.mobilegh.ui.components.Skeleton
 import com.mobilegh.ui.components.Dropdown
 import com.mobilegh.ui.components.EmptyState
 import com.mobilegh.ui.components.ErrorState
@@ -186,7 +188,7 @@ internal fun FeedList(
 
     val busy = feed.loading && !feed.refreshing
     if (rows.isEmpty() && (busy || indexing)) {
-        Loading()
+        Loading(skeleton = Skeleton.Feed)
         return
     }
     val colors = Gh.c
@@ -198,7 +200,7 @@ internal fun FeedList(
     val more = filtered && !feed.end
     ScrollbarLazyColumn(
         Modifier.fillMaxSize(), state,
-        contentPadding = PaddingValues(Dimens.pagePadding),
+        contentPadding = PaddingValues(Dimens.pagePadding).aboveNavigation(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         items(rows, key = { it.key }, contentType = { "event" }) { row ->
@@ -217,7 +219,7 @@ internal fun FeedList(
                     feed.loadedOnce -> Box(fill, contentAlignment = Alignment.Center) {
                         GhButton(tr("加载更多"), enabled = feed.canLoadMore, onClick = feed::loadMore)
                     }
-                    else -> Loading(fill)
+                    else -> Loading(fill, Skeleton.Feed)
                 }
             }
         } else if (error != null || busy || more) {

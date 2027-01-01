@@ -36,6 +36,7 @@ import com.mobilegh.nav.Screen
 import com.mobilegh.nav.rememberBrowsePager
 import com.mobilegh.nav.searchHasNextPage
 import com.mobilegh.nav.searchTotalPages
+import com.mobilegh.ui.components.Skeleton
 import com.mobilegh.ui.components.Dropdown
 import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.PagedList
@@ -73,7 +74,7 @@ internal fun CommitResults(query: String, state: LazyListState) {
         Discovery.commits(query, page, selected.first, force).page(page)
     })
     PagedList(pager, state = state, itemKey = { "${it.repository?.fullName}:${it.sha}" }, emptyIcon = R.drawable.oc_git_commit,
-        header = { if (pager.loadedOnce) searchSummary(pager.metadata) { Dropdown(selected.second, sorts.map { it.second }, { sort = it }, active = sort != 0) } }) { commit ->
+        header = { if (pager.loadedOnce) searchSummary(pager.metadata) { Dropdown(selected.second, sorts.map { it.second }, { sort = it }, active = sort != 0) } }, skeleton = Skeleton.Issue) { commit ->
         val repo = commit.repository ?: return@PagedList
         Column(Modifier.fillMaxWidth().clickable { nav.push(Screen.CommitDetail(repo.owner.login, repo.name, commit.sha)) }
             .padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -93,9 +94,9 @@ internal fun DiscussionResults(query: String, state: LazyListState) {
     })
     OnRepoChanged(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.DISCUSSIONS) { pager.refresh() }
     PagedList(pager, state = state, itemKey = { "${it.owner}/${it.repo}#${it.number}" },
-        emptyIcon = R.drawable.oc_comment_discussion, header = { if (pager.loadedOnce) searchSummary(pager.metadata) }) { hit ->
+        emptyIcon = R.drawable.oc_comment_discussion, header = { if (pager.loadedOnce) searchSummary(pager.metadata) }, skeleton = Skeleton.Issue) { hit ->
         Column(Modifier.fillMaxWidth().clickable { nav.push(Screen.DiscussionDetail(hit.owner, hit.repo, hit.number)) }
-            .padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            .padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("${hit.owner}/${hit.repo} #${hit.number}", color = Gh.c.fgMuted, fontSize = 12.sp)
             Text(hit.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Gh.c.fg)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -113,12 +114,12 @@ internal fun DiscussionResults(query: String, state: LazyListState) {
 internal fun TopicResults(query: String, state: LazyListState) {
     val nav = LocalNav.current
     val pager = rememberBrowsePager("search-topic:$query", "topics", fetchPage = { page, force -> Discovery.topics(query, page, force).page(page) })
-    PagedList(pager, state = state, itemKey = { it.name }, emptyIcon = R.drawable.oc_tag, header = { if (pager.loadedOnce) searchSummary(pager.metadata) }) { hit ->
+    PagedList(pager, state = state, itemKey = { it.name }, emptyIcon = R.drawable.oc_tag, header = { if (pager.loadedOnce) searchSummary(pager.metadata) }, skeleton = Skeleton.Issue) { hit ->
         Column(Modifier.fillMaxWidth().clickable { nav.push(Screen.Search(filters = SearchFilters(topic = hit.name))) }
-            .padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            .padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Oc(R.drawable.oc_tag, Gh.c.accent)
-                Text(hit.displayName ?: hit.name, Modifier.weight(1f), color = Gh.c.accent, fontWeight = FontWeight.SemiBold)
+                Text(hit.displayName ?: hit.name, Modifier.weight(1f), color = Gh.c.fg, fontWeight = FontWeight.SemiBold)
                 if (hit.featured) Pill(tr("精选主题"), Gh.c.success)
             }
             hit.shortDescription?.let { Text(it, color = Gh.c.fgMuted, fontSize = 13.sp) }

@@ -2,6 +2,8 @@ package com.mobilegh.ui.screens
 
 import com.mobilegh.ui.theme.Mono
 import androidx.compose.foundation.background
+import com.mobilegh.ui.components.Skeleton
+import com.mobilegh.ui.components.GhProgressBar
 import com.mobilegh.ui.components.verticalScrollWithBar
 import com.mobilegh.ui.components.CardDropdownMenu
 import com.mobilegh.ui.components.Loading
@@ -29,7 +31,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -244,7 +245,7 @@ private fun ReviewThreadCard(
     val ctx = rememberCtx()
     val base = "https://github.com/$owner/$name/blob/HEAD/"
     val me = Session.login
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(6.dp)
     Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
         if (!expanded) {
             Row(
@@ -903,6 +904,7 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                 files, Modifier.weight(1f).fillMaxWidth(), { refreshChanges(fromPull = true) },
                 alsoRefreshing = comments.refreshing,
                 refreshError = files.error ?: comments.error,
+                skeleton = Skeleton.Thread,
             ) { snapshot ->
                 val list = displayedFiles ?: snapshot.files
                 // 文件内容变了（sha 不同）就不再算已查看
@@ -940,8 +942,8 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                                     Box(Modifier.weight(1f)) {
                                         Row(
                                             Modifier.fillMaxWidth()
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .border(1.dp, g.border, RoundedCornerShape(8.dp))
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .border(1.dp, g.border, RoundedCornerShape(6.dp))
                                                 .clickable { commitMenu = true }
                                                 .padding(horizontal = 10.dp, vertical = 7.dp),
                                             verticalAlignment = Alignment.CenterVertically,
@@ -980,7 +982,7 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(trf("{0}/{1} 个文件已查看", count, list.size), fontSize = 13.sp, color = if (count == list.size && list.isNotEmpty()) g.success else g.fgMuted)
                                 Spacer(Modifier.width(8.dp))
-                                LinearProgressIndicator(
+                                GhProgressBar(
                                     progress = { if (list.isEmpty()) 0f else count.toFloat() / list.size },
                                     modifier = Modifier.weight(1f).height(6.dp).clip(RoundedCornerShape(3.dp)),
                                     color = if (count == list.size && list.isNotEmpty()) g.success else g.accent,
@@ -1223,7 +1225,7 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
             } else if (batchRunning) {
                 Text(trf("已解决 {0} 个，失败 {1} 个，待处理 {2} 个。", completed, failed, batchTargets.size - batchOutcomes.size), fontSize = 13.sp, color = g.fg)
                 Spacer(Modifier.height(8.dp))
-                LinearProgressIndicator(
+                GhProgressBar(
                     progress = { batchOutcomes.size.toFloat() / batchTargets.size.coerceAtLeast(1) },
                     Modifier.fillMaxWidth(),
                 )
@@ -1525,8 +1527,8 @@ private fun CheckRunRow(owner: String, name: String, sha: String, r: CheckRun, o
         if (expanded) {
             Column(
                 Modifier.padding(start = 26.dp, top = 8.dp).fillMaxWidth()
-                    .background(g.canvasSubtle, RoundedCornerShape(8.dp))
-                    .border(1.dp, g.borderMuted, RoundedCornerShape(8.dp))
+                    .background(g.canvasSubtle, RoundedCornerShape(6.dp))
+                    .border(1.dp, g.borderMuted, RoundedCornerShape(6.dp))
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {

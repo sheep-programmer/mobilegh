@@ -42,6 +42,216 @@ class ParityApiIntegrationTest {
         enqueue(MockResponse.Builder().code(code).body(body).build())
     }
 
+    private class UploadFixture(val paths: List<String> = listOf("src/A.kt", "src/B.kt", "module.prop")) : PackTransport {
+        val base = "a".repeat(40)
+        val oldTree = "b".repeat(40)
+        val newTree = "c".repeat(40)
+        val commit = "d".repeat(40)
+        val blob = GitUpload.blobSha("same".toByteArray())
+        var created: String? = null
+        var packs = 0
+
+        override suspend fun advertise(owner: String, name: String) = listOf(GitPack.Ref(base, "refs/heads/main"))
+
+        override suspend fun push(
+            owner: String, name: String, command: String, objects: List<Pair<String, PackObject>>,
+            onObject: suspend (Int, String) -> Unit,
+        ): GitPack.Receipt {
+            assertEquals(listOf(blob), objects.map { it.first })
+            val sink = okio.Buffer()
+            GitPack.ReceiveBody(command, objects, onObject).writeTo(sink)
+            assertTrue(sink.size > 0)
+            packs++
+            return GitPack.Receipt(200, listOf("unpack ok", "ok refs/heads/main"))
+        }
+
+        fun tree(id: String, files: List<String>): String {
+            val entries = files.joinToString { """{"path":"$it","type":"blob","mode":"100644","sha":"$blob"}""" }
+            return """{"tree":[$entries],"sha":"$id","truncated":false}"""
+        }
+
+        fun prepare(server: MockWebServer, existing: List<String>, actual: List<String> = paths, batches: Int = 1) = with(server) {
+            fun enqueueBody(text: String) = enqueue(MockResponse.Builder().body(text).build())
+            enqueueBody(base)
+            enqueueBody("""{"sha":"$base","commit":{"tree":{"sha":"$oldTree"}}}""")
+            enqueueBody(tree(oldTree, existing))
+            repeat(batches - 1) { index -> enqueueBody("""{"sha":"${intermediateTree(index)}"}""") }
+            enqueueBody("""{"sha":"$newTree"}""")
+            enqueueBody(tree(newTree, actual))
+        }
+
+        fun intermediateTree(index: Int) = index.toString(16).padStart(40, '1')
+
+        fun commitResponse(tree: String = newTree) =
+            """{"sha":"$commit","tree":{"sha":"$tree"},"parents":[{"sha":"$base"}]}"""
+
+        fun ref(branch: String, sha: String = commit) =
+            """{"ref":"refs/heads/$branch","object":{"type":"commit","sha":"$sha"}}"""
+
+        suspend fun upload(newBranch: Boolean = false) = GitUpload.run(
+            "o", "n", if (newBranch) "work/fix" else "main", "main", paths.map { UploadItem(it, it, it) },
+            "", newBranch, { "same".byteInputStream() }, onCommit = { created = it }, transport = this,
+        )
+    }
+
+    @Test fun threeSelectedWithTwoUnchangedSendOneTreeEntryAndOneCommit() = withServer {
+        val f = UploadFixture()
+        f.prepare(this, f.paths.take(2))
+        respond(f.commitResponse())
+        respond(f.ref("main"))
+        val result = f.upload()
+        assertEquals(1, f.packs)
+        assertEquals(f.paths.take(2), result.unchangedPaths)
+        assertEquals(listOf("module.prop"), result.writtenPaths)
+        assertEquals(f.commit, result.sha)
+        assertEquals(7, requestCount)
+        repeat(3) { assertEquals("GET", request().method) }
+        val entries = Api.plain.parseToJsonElement(request().body!!.utf8()).jsonObject["tree"]!!.jsonArray
+        assertEquals("module.prop", entries.single().jsonObject["path"]!!.jsonPrimitive.content)
+        assertEquals("/repos/o/n/git/trees/${f.newTree}?recursive=1", request().target)
+        assertEquals("Add module.prop", Api.plain.parseToJsonElement(request().body!!.utf8()).jsonObject["message"]!!.jsonPrimitive.content)
+        assertEquals("PATCH", request().method)
+    }
+
+    @Test fun largeFolderKeepsEveryPathIncludingTheWorkflowAcrossFiveBatches() = withServer {
+        val files = List(2400) { if (it == 500) ".github/workflows/ci.yml" else "src/$it.kt" }
+        val f = UploadFixture(files)
+        f.prepare(this, emptyList(), batches = 5)
+        respond(f.commitResponse())
+        respond(f.ref("main"))
+        val result = f.upload()
+        assertEquals("Add 2400 files", result.title)
+        assertEquals(files, result.writtenPaths)
+        assertEquals(1, f.packs)
+        repeat(3) { request() }
+        val sent = mutableListOf<String>()
+        repeat(5) { index ->
+            val write = request()
+            assertEquals("/repos/o/n/git/trees", write.target)
+            val body = Api.plain.parseToJsonElement(write.body!!.utf8()).jsonObject
+            assertEquals(if (index == 0) f.oldTree else f.intermediateTree(index - 1), body["base_tree"]!!.jsonPrimitive.content)
+            sent += body["tree"]!!.jsonArray.map { it.jsonObject["path"]!!.jsonPrimitive.content }
+        }
+        assertEquals(files, sent)
+        assertEquals("/repos/o/n/git/trees/${f.newTree}?recursive=1", request().target)
+        assertEquals("/repos/o/n/git/commits", request().target)
+        assertEquals("/repos/o/n/git/refs/heads/main", request().target)
+        assertEquals(11, requestCount)
+    }
+
+    @Test fun explicitWorkflowDenialExplainsThePermissionAndNeverRetriesTheWrite() = withServer {
+        val f = UploadFixture(listOf(".github/workflows/ci.yml"))
+        f.prepare(this, emptyList())
+        respond(f.commitResponse())
+        respond("""{"message":"refusing to allow a Personal Access Token to create or update workflow without workflow scope"}""", 403)
+        val failure = runCatching { f.upload() }.exceptionOrNull()
+        val reason = GitUpload.explain(requireNotNull(failure), f.created)
+        assertTrue(reason.contains("工作流写入权限"))
+        assertTrue(reason.contains(f.commit.take(7)))
+        assertEquals(7, requestCount)
+    }
+
+    @Test fun missingFileOrDifferentCommitTreeStopsBeforeRefUpdate() = withServer {
+        val lost = UploadFixture()
+        lost.prepare(this, emptyList(), listOf("module.prop"))
+        val error = runCatching { lost.upload() }.exceptionOrNull()
+        assertTrue(error is ApiException && error.message.contains("src/A.kt"))
+        assertNull(lost.created)
+        assertEquals(5, requestCount)
+        val wrong = UploadFixture()
+        wrong.prepare(this, emptyList())
+        respond(wrong.commitResponse(wrong.oldTree))
+        assertTrue(runCatching { wrong.upload() }.exceptionOrNull() is ApiException)
+        assertNull(wrong.created)
+        assertEquals(11, requestCount)
+    }
+
+    @Test fun wrongRefResponseRequiresReadbackOfExactBranchWithoutReplayingWrite() = withServer {
+        for (matches in listOf(true, false)) {
+            val f = UploadFixture()
+            f.prepare(this, emptyList())
+            respond(f.commitResponse())
+            respond(f.ref("main"))
+            respond(f.ref("work/fix", if (matches) f.commit else f.base))
+            val result = runCatching { f.upload(newBranch = true) }
+            assertEquals(f.commit, f.created)
+            if (matches) {
+                assertEquals(f.paths, result.getOrThrow().writtenPaths)
+                assertEquals("Add 3 files", result.getOrThrow().title)
+            } else {
+                val message = GitUpload.explain(requireNotNull(result.exceptionOrNull()), f.created)
+                assertTrue(message.contains("不能确认分支"))
+                assertTrue(message.contains(f.commit.take(7)))
+            }
+            repeat(3) { request() }
+            val entries = Api.plain.parseToJsonElement(request().body!!.utf8()).jsonObject["tree"]!!.jsonArray
+            assertEquals(f.paths, entries.map { it.jsonObject["path"]!!.jsonPrimitive.content })
+            repeat(2) { request() }
+            assertEquals("POST", request().method)
+            val read = request()
+            assertEquals("GET", read.method)
+            assertEquals("/repos/o/n/git/ref/heads/work/fix", read.target)
+        }
+        assertEquals(16, requestCount)
+    }
+
+    @Test fun unchangedUploadReturnsAllPathsWithoutCreatingACommit() = withServer {
+        val sha = "b".repeat(40)
+        val tree = "a".repeat(40)
+        val blob = GitUpload.blobSha("same".toByteArray())
+        val paths = listOf("src/A.kt", ".github/workflows/ci.yml")
+        val entries = paths.joinToString { """{"path":"$it","type":"blob","mode":"100644","sha":"$blob"}""" }
+        respond(sha)
+        respond("""{"sha":"$sha","commit":{"tree":{"sha":"$tree"}}}""")
+        respond("""{"sha":"$tree","tree":[$entries],"truncated":false}""")
+        val result = GitUpload.run("o", "n", "dev", "main", paths.map { UploadItem(it, it, it) },
+            "", true, { "same".byteInputStream() })
+        assertNull(result.sha)
+        assertEquals(paths, result.unchangedPaths)
+        assertTrue(result.writtenPaths.isEmpty())
+        assertEquals("main", result.branch)
+        assertEquals(3, requestCount)
+        repeat(3) { assertEquals("GET", request().method) }
+    }
+
+    @Test fun uploadRequiresTheRequestedTreeAndPreservesGitlinks() = withServer {
+        val tree = "c".repeat(40)
+        val sub = "b".repeat(40)
+        val entry = """{"path":"vendor/lib","mode":"160000","type":"commit","sha":"$sub"}"""
+        respond("""{"sha":"$tree","tree":[$entry],"truncated":false}""")
+        assertEquals(RepoBlob(sub, "160000"), GitHub.treeIndex("o", "n", tree).blobs["vendor/lib"])
+        for (bad in listOf(
+            """{}""",
+            """{"sha":"$tree","truncated":false}""",
+            """{"sha":"$sub","tree":[],"truncated":false}""",
+            """{"sha":"$tree","tree":[$entry,$entry],"truncated":false}""",
+        )) {
+            respond(bad)
+            assertTrue(runCatching { GitHub.treeIndex("o", "n", tree) }.exceptionOrNull() is ApiException)
+        }
+    }
+
+    @Test fun commitDiffReadsRemainingFilesByImmutableSha() = withServer {
+        val entries = (1..300).joinToString { """{"filename":"src/$it.kt"}""" }
+        enqueue(MockResponse.Builder().setHeader("Link", "<https://api.github.com/repos/o/n/commits/main?page=2>; rel=\"next\"")
+            .body("""{"sha":"abc1234","files":[$entries]}""").build())
+        respond("""{"sha":"abc1234","files":[{"filename":".github/workflows/ci.yml"}]}""")
+        val result = GitHub.commit("o", "n", "main", true)
+        assertEquals("/repos/o/n/commits/main", request().target)
+        assertEquals("/repos/o/n/commits/abc1234?page=2", request().target)
+        assertEquals(301, result.files!!.size)
+        assertEquals(".github/workflows/ci.yml", result.files.last().filename)
+    }
+
+    @Test fun aRepeatedCommitPageCannotInflateTheChangedFileCount() = withServer {
+        val page = """{"sha":"abc1234","files":[{"filename":"x"}]}"""
+        enqueue(MockResponse.Builder().setHeader("Link", "<https://example.org/?page=2>; rel=\"next\"").body(page).build())
+        respond(page)
+        val error = runCatching { GitHub.commit("o", "n", "abc1234", true) }.exceptionOrNull()
+        assertTrue(error is ApiException && error.code == 409)
+        assertEquals(2, requestCount)
+    }
+
     @Test fun releaseRevalidationUsesTheServerValidatorAndHandlesMissingReleases() = withServer {
         val etag = "W/\"release-1\""
         enqueue(MockResponse.Builder().body("""{"tag_name":"v0.42.1"}""").setHeader("ETag", etag).build())

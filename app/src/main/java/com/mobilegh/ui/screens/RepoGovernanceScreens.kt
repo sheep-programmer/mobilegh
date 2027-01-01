@@ -1,6 +1,7 @@
 package com.mobilegh.ui.screens
 
 import androidx.compose.foundation.clickable
+import com.mobilegh.ui.components.GhPullToRefreshBox
 import com.mobilegh.ui.components.verticalScrollWithBar
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -97,7 +97,7 @@ fun SecurityAlertsScreen(owner: String, name: String) {
     val all = listOf<Loader<*>>(dependabot, code, secret)
     val colors = Gh.c
     Page(tr("安全告警"), subtitle = "$owner/$name") { pad ->
-        PullToRefreshBox(all.any { it.refreshing }, { all.forEach { it.refresh(fromPull = true) } }, Modifier.padding(pad)) {
+        GhPullToRefreshBox(all.any { it.refreshing }, { all.forEach { it.refresh(fromPull = true) } }, Modifier.padding(pad)) {
             ScrollbarLazyColumn(Modifier.fillMaxSize(), state = rememberEntryLazyListState("security-alerts")) {
                 item(key = "security-filters") {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -176,7 +176,7 @@ fun BranchRulesScreen(owner: String, name: String, ruleId: Long? = null) {
     val rulesets = rememberLoader("rulesets") { RepoGovernance.rulesets(owner, name, it) }
     val all = listOf<Loader<*>>(protection, rulesets)
     Page(tr("分支规则"), subtitle = "$owner/$name") { pad ->
-        PullToRefreshBox(all.any { it.refreshing }, { all.forEach { it.refresh(fromPull = true) } }, Modifier.padding(pad)) {
+        GhPullToRefreshBox(all.any { it.refreshing }, { all.forEach { it.refresh(fromPull = true) } }, Modifier.padding(pad)) {
             ScrollbarLazyColumn(Modifier.fillMaxSize(), state = rememberEntryLazyListState("branch-rules")) {
                 val showProtection = !protection.panelHidden() && (protection.panelData() != null || protection.panelFailure() != null)
                 if (showProtection) item {

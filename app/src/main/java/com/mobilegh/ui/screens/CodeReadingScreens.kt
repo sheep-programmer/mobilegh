@@ -174,7 +174,7 @@ private fun SearchResults(
             else nav.push(Screen.FileView(repository.owner, repository.name, hit.path, null))
         }
         if (filesOnly) FileRow(hit.path, false, highlight, onClick = open)
-        else Column(Modifier.fillMaxWidth().clickable(onClick = open).padding(14.dp)) {
+        else Column(Modifier.fillMaxWidth().clickable(onClick = open).padding(horizontal = 16.dp, vertical = 12.dp)) {
             if (repository == null) {
                 val repo = hit.repository
                 IconText(R.drawable.oc_repo, repo.fullName.ifBlank { "${repo.owner.login}/${repo.name}" }, Gh.c.accent,

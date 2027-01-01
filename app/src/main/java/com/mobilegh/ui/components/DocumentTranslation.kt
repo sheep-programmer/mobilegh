@@ -11,14 +11,18 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +46,7 @@ import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.data.AppLog
 import com.mobilegh.data.Net
+import com.mobilegh.data.ReadmeTranslations
 import com.mobilegh.data.Session
 import com.mobilegh.data.TranslationDisplayMode
 import com.mobilegh.data.TranslationEngine
@@ -619,6 +624,7 @@ internal class DocumentTranslation(
     private val cache: TranslationParagraphCache,
     private val scope: String,
     private val renderedBlocks: List<HtmlBlock> = parsed.blocks,
+    private val snapshot: ReadmeTranslations? = null,
 ) {
     private val languageLock = Mutex()
     @Volatile private var detected = false
@@ -680,7 +686,10 @@ internal class DocumentTranslation(
 
     private suspend fun documentLanguage(): String? {
         if (detected) return source
-        return languageLock.withLock { computeDocumentLanguageSync() }
+        return languageLock.withLock {
+            if (!detected) snapshot?.restore()
+            computeDocumentLanguageSync()
+        }
     }
 
     private fun resolveLanguageForParts(parts: List<Inline>, docLang: String?): String? {
@@ -699,10 +708,20 @@ internal class DocumentTranslation(
     private fun readCachedPolished(language: String?, text: String): String? {
         val key = TranslationParagraphCache.Key(scope, language ?: "auto", target, text)
         cache.read(key)?.let { return it }
+        snapshot?.read(key.source, text)?.let { cached ->
+            cache.write(key, cached)
+            return cached
+        }
         val mem = TranslationEngine.peekCache(text, target = target, source = hintSource(language)) ?: return null
         lastProvider = mem.provider
         val src = mem.detectedSource ?: language ?: "en"
         return polishTranslation(text, mem.text, src, target).also { cache.write(key, it) }
+    }
+
+    private fun saveTranslation(language: String?, text: String, value: String) {
+        val key = TranslationParagraphCache.Key(scope, language ?: "auto", target, text)
+        cache.write(key, value)
+        snapshot?.put(key.source, text, value)
     }
 
     private fun storeTranslatedBlock(block: HtmlBlock, translated: HtmlBlock): HtmlBlock {
@@ -722,10 +741,7 @@ internal class DocumentTranslation(
         return storeTranslatedBlock(block, assembled)
     }
 
-    /**
-     * O(1) 同步读取已拼装好的块级译文（仅做内存指针哈希查找，约几十纳秒）：
-     * 主线程组合阶段绝不执行正则、语种检测、译后润色或 runBlocking，彻底消除滑动卡顿。
-     */
+    /** 组合时只查已排好的块，语种检测、拼装和磁盘读取留在后台。 */
     fun tryTranslateCached(block: HtmlBlock): HtmlBlock? {
         if (!isTranslatableHtmlBlock(block)) return block
         val key = IdentityBlockKey(block)
@@ -773,7 +789,7 @@ internal class DocumentTranslation(
                         lastProvider = out.provider
                         val src = out.detectedSource ?: lang ?: "en"
                         val polished = polishTranslation(req, out.text, src, target)
-                        cache.write(TranslationParagraphCache.Key(scope, lang ?: "auto", target, req), polished)
+                        saveTranslation(lang, req, polished)
                     }
                 }
             }.awaitAll()
@@ -799,7 +815,7 @@ internal class DocumentTranslation(
                     }
                     if (batch.isEmpty()) return@withPermit
                     try {
-                        prefetchBlocks(batch)
+                        prefetchBlocks(batch, coalesce = true)
                         val docLang = documentLanguage()
                         for (block in batch) {
                             if (tryTranslateCached(block) == null) assembleFromCache(block, docLang)
@@ -819,6 +835,32 @@ internal class DocumentTranslation(
         if (renderedBlocks.size <= 1) return
         val index = blockIndices[anchorBlock] ?: return
         windows.trySend(Window(index, ahead, behind))
+    }
+
+    fun blockIndex(block: HtmlBlock): Int? = blockIndices[block]
+
+    /** 大纲与正文直接使用同一个标题块，避免再次翻译已处理的行内代码和链接。 */
+    suspend fun translatedHeadings(
+        document: RepoReadmeDocument,
+        headings: List<ReadmeHeading>,
+    ): List<ReadmeHeading> = withContext(Dispatchers.Default) {
+        val blocks = headings.map { document.headingFor(it.anchor) }
+        prefetchBlocks(blocks.filterNotNull(), coalesce = true)
+        headings.mapIndexed { index, heading ->
+            val original = blocks[index] ?: return@mapIndexed heading
+            val result = translate(original) as HtmlBlock.Heading
+            if (result == original) return@mapIndexed heading
+            val title = buildString {
+                result.inlines.forEach {
+                    when (it) {
+                        is Inline.Text -> append(it.text)
+                        is Inline.Break -> append(' ')
+                        else -> Unit
+                    }
+                }
+            }.trim()
+            if (title.isEmpty()) heading else heading.copy(text = title)
+        }
     }
 
     suspend fun translate(block: HtmlBlock): HtmlBlock {
@@ -843,7 +885,7 @@ internal class DocumentTranslation(
                             lastProvider = output.provider
                             val src = output.detectedSource ?: language ?: "en"
                             polishTranslation(text, output.text, src, target).also {
-                                cache.write(TranslationParagraphCache.Key(scope, language ?: "auto", target, text), it)
+                                saveTranslation(language, text, it)
                             }
                         }
                     }.asTranslationOf(parts)
@@ -853,16 +895,21 @@ internal class DocumentTranslation(
     }
 }
 
-/** No document text or translation is persisted. The UI session owns this cache. */
+/** 会话级内存缓存。重新解析时复用相同的段落和标题，包括链接、样式和锚点。 */
 internal class TranslationParagraphCache {
     data class Key(val scope: String, val source: String, val target: String, val text: String)
 
     private class BlockKey(val scope: String, val target: String, val block: HtmlBlock) {
+        // 不在 UI 线程遍历长列表或整张表格。
+        private val byValue = block is HtmlBlock.Paragraph && block.inlines.size <= 64 ||
+            block is HtmlBlock.Heading && block.inlines.size <= 64
+
         override fun equals(other: Any?): Boolean =
-            other is BlockKey && block === other.block && target == other.target && scope == other.scope
+            other is BlockKey && target == other.target && scope == other.scope &&
+                (block === other.block || byValue && block == other.block)
 
         override fun hashCode(): Int {
-            var h = System.identityHashCode(block)
+            var h = if (byValue) block.hashCode() else System.identityHashCode(block)
             h = 31 * h + target.hashCode()
             h = 31 * h + scope.hashCode()
             return h
@@ -897,6 +944,51 @@ internal class TranslationParagraphCache {
 }
 
 internal val LocalTranslationCache = staticCompositionLocalOf<TranslationParagraphCache?> { null }
+private val LocalDocumentTranslation = staticCompositionLocalOf<DocumentTranslation?> { null }
+
+@Composable
+internal fun rememberTranslationScope(provider: TranslationProviderKind): String {
+    val revision = TranslationEngine.configRevision
+    return remember(Net.apiBase, Session.login, Session.generation, provider, revision) {
+        "${Net.apiBase}:${Session.login.orEmpty()}:${Session.generation}:${provider.name}:$revision"
+    }
+}
+
+private const val TITLE_BATCH = 12
+
+internal fun readmeTitleBatches(size: Int, focus: Int): List<Int> {
+    if (size == 0) return emptyList()
+    val current = focus.coerceIn(0, size - 1) / TITLE_BATCH * TITLE_BATCH
+    return listOf(current, current + TITLE_BATCH, current - TITLE_BATCH).filter { it in 0 until size }
+}
+
+@Composable
+internal fun rememberReadmeTitles(
+    document: RepoReadmeDocument,
+    headings: List<ReadmeHeading>,
+    focus: () -> Int = { 0 },
+): List<ReadmeHeading> {
+    val engine = LocalDocumentTranslation.current ?: return headings
+    if (headings.isEmpty()) return headings
+    var result by remember(engine, headings) { mutableStateOf(headings) }
+    val batches by remember(headings, focus) { derivedStateOf { readmeTitleBatches(headings.size, focus()) } }
+    // 只准备当前目录附近的标题，滑到其他章节时保留重叠批次。
+    for (start in batches) key(start) {
+        LaunchedEffect(engine, headings, engine.attempt) {
+            val end = minOf(start + TITLE_BATCH, headings.size)
+            val batch = try {
+                engine.translatedHeadings(document, headings.subList(start, end))
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                // 大纲失败仍保留原文及导航，正文可独立完成。
+                return@LaunchedEffect
+            }
+            result = result.toMutableList().apply { batch.forEachIndexed { i, title -> set(start + i, title) } }
+        }
+    }
+    return result
+}
 
 /**
  * 页面翻译控制器：默认（[syncedToGlobal] = true）直接绑定全局翻译状态
@@ -1070,12 +1162,38 @@ private fun TranslationDocumentHeader(
     }
 }
 
+/** 在测量新高度之前固定阅读段落。同一帧内上方多段译文同时到达也只需要一个锚点。 */
+private class ReadingAnchor(private val list: LazyListState, private val firstBlock: Int) {
+    private var pendingLayout: androidx.compose.foundation.lazy.LazyListLayoutInfo? = null
+    private var displayed: TranslationDisplayMode? = null
+
+    fun displayMode(mode: TranslationDisplayMode) {
+        val previous = displayed
+        displayed = mode
+        if (previous != null && previous != mode) beforeResize(null)
+    }
+
+    fun beforeResize(blockIndex: Int?) {
+        val layout = list.layoutInfo
+        if (pendingLayout === layout || list.isScrollInProgress || !list.canScrollBackward) return
+        val visible = layout.visibleItemsInfo
+        val changed = if (blockIndex == null) maxOf(firstBlock, list.firstVisibleItemIndex) else firstBlock + blockIndex
+        if (visible.none { it.index == changed }) return
+        val focus = layout.viewportStartOffset + (layout.viewportEndOffset - layout.viewportStartOffset) / 3
+        val anchor = visible.lastOrNull { it.offset <= focus } ?: return
+        if (anchor.index <= changed) return
+        pendingLayout = layout
+        list.requestScrollToItem(anchor.index, -anchor.offset)
+    }
+}
+
 @Composable
 private fun TranslatedDocumentBlock(
     engine: DocumentTranslation,
     block: HtmlBlock,
     mode: TranslationDisplayMode,
     chunked: Boolean,
+    anchor: ReadingAnchor?,
     render: @Composable (HtmlBlock) -> Unit,
 ) {
     if (!isTranslatableHtmlBlock(block)) {
@@ -1088,13 +1206,20 @@ private fun TranslatedDocumentBlock(
     var visible by remember(chunked) { mutableStateOf(chunked) }
     val failed = engine.failed
     val attempt = engine.attempt
-    LaunchedEffect(engine, block, visible, failed, attempt) {
+    LaunchedEffect(engine, block, visible, failed, attempt, mode, anchor) {
         if (!visible) return@LaunchedEffect
+        if (chunked && !failed && result != null) engine.launchPrefetchAhead(block)
         if (result == null && !failed) {
             try {
-                if (isScrolling()) delay(80L)
+                if (isScrolling()) delay(32L)
+                if (chunked) engine.launchPrefetchAhead(block)
                 val updated = engine.tryTranslateCached(block) ?: engine.translate(block)
-                awaitScrollSettle(isScrolling)
+                if (updated != block) {
+                    if (anchor != null) {
+                        if (isScrolling()) snapshotFlow { isScrolling() }.first { !it }
+                        engine.blockIndex(block)?.let(anchor::beforeResize)
+                    } else awaitScrollSettle(isScrolling)
+                }
                 result = updated
             } catch (error: CancellationException) {
                 throw error
@@ -1105,7 +1230,7 @@ private fun TranslatedDocumentBlock(
             }
         }
         if (result != null && result != block) engine.markTranslated()
-        if (!failed && result != null) engine.launchPrefetchAhead(block)
+        if (!failed && result != null && !chunked) engine.launchPrefetchAhead(block)
     }
 
     if (chunked) {
@@ -1183,40 +1308,41 @@ internal fun DocumentTranslationContent(
     allowed: Boolean,
     renderedBlocks: List<HtmlBlock> = parsed.blocks,
     chunked: Boolean = false,
+    publicReadmeKey: String? = null,
+    readmeList: LazyListState? = null,
+    firstBlockIndex: Int = 0,
     content: @Composable ((@Composable () -> Unit)?, @Composable (HtmlBlock, @Composable (HtmlBlock) -> Unit) -> Unit) -> Unit,
 ) {
     val page = LocalPageTranslation.current
     val mode = page?.mode ?: TranslationEngine.activeDisplayMode
-    if (!allowed || mode == TranslationDisplayMode.Off) {
-        val passthrough = remember {
-            @Composable { block: HtmlBlock, render: @Composable (HtmlBlock) -> Unit -> render(block) }
-        }
-        content(null, passthrough)
-        return
-    }
+    val enabled = allowed && mode != TranslationDisplayMode.Off
     val target = page?.effectiveTarget() ?: TranslationEngine.effectiveTargetLanguage()
     val provider = TranslationEngine.provider
-    val revision = TranslationEngine.configRevision
-    val accountScope = remember(Net.apiBase, Session.login, provider, revision) {
-        "${Net.apiHost}:${Session.login.orEmpty()}:${provider.name}:$revision"
-    }
-    val cache = LocalTranslationCache.current ?: remember { TranslationParagraphCache() }
-    val engine = remember(parsed, renderedBlocks, target, accountScope, cache) {
-        DocumentTranslation(parsed, target, cache, accountScope, renderedBlocks)
+    val accountScope = rememberTranslationScope(provider)
+    val cache = LocalTranslationCache.current ?: remember(accountScope) { TranslationParagraphCache() }
+    val engine = remember(parsed, renderedBlocks, target, accountScope, cache, publicReadmeKey, enabled) {
+        if (!enabled) null else DocumentTranslation(
+            parsed, target, cache, accountScope, renderedBlocks,
+            publicReadmeKey?.let { ReadmeTranslations(it, target) },
+        )
     }
     DisposableEffect(engine) {
-        onDispose { engine.close() }
+        onDispose { engine?.close() }
     }
     val showInlineControls = page == null
-    val header = remember(engine, mode, provider, showInlineControls) {
+    val header = if (engine == null) null else remember(engine, mode, provider, showInlineControls) {
         @Composable { TranslationDocumentHeader(engine, mode, provider, showInlineControls) }
     }
-    val translate = remember(engine, mode, chunked) {
+    val anchor = remember(readmeList, firstBlockIndex, chunked) {
+        if (chunked && readmeList != null) ReadingAnchor(readmeList, firstBlockIndex) else null
+    }
+    if (anchor != null) SideEffect { anchor.displayMode(mode) }
+    val translate = remember(engine, mode, chunked, anchor) {
         @Composable { block: HtmlBlock, render: @Composable (HtmlBlock) -> Unit ->
-            TranslatedDocumentBlock(engine, block, mode, chunked, render)
+            if (engine == null) render(block) else TranslatedDocumentBlock(engine, block, mode, chunked, anchor, render)
         }
     }
-    content(header, translate)
+    CompositionLocalProvider(LocalDocumentTranslation provides engine) { content(header, translate) }
 }
 
 internal fun friendlyTranslationError(error: Throwable): String {
@@ -1242,9 +1368,8 @@ internal fun rememberInlineTranslation(text: String, enabled: Boolean = true): P
     }
     val target = page?.effectiveTarget() ?: TranslationEngine.effectiveTargetLanguage()
     val provider = TranslationEngine.provider
-    val revision = TranslationEngine.configRevision
     val cache = LocalTranslationCache.current ?: remember { TranslationParagraphCache() }
-    val scope = remember(Net.apiBase, Session.login, provider, revision) { "${Net.apiHost}:${Session.login.orEmpty()}:${provider.name}:$revision" }
+    val scope = rememberTranslationScope(provider)
     val trimmed = remember(text) { text.trim() }
 
     val cacheKey = remember(scope, target, trimmed) {

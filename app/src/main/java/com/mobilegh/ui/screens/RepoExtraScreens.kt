@@ -1,5 +1,8 @@
 package com.mobilegh.ui.screens
 
+import com.mobilegh.ui.components.Skeleton
+import com.mobilegh.ui.components.GhSpinner
+import com.mobilegh.ui.components.GhPullToRefreshBox
 import com.mobilegh.ui.components.ReleaseNotes
 
 import com.mobilegh.data.ReleasePlatform
@@ -37,7 +40,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -147,7 +149,6 @@ import com.mobilegh.data.User
 import com.mobilegh.data.canDeleteRepo
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
@@ -224,6 +225,7 @@ fun ReleasesScreen(owner: String, name: String, tag: String? = null, releaseId: 
                     }
                 }
             },
+            skeleton = Skeleton.Feed,
         ) { r ->
             val isLatest = latest.data?.let { it == r.id } ?: (pager.items.firstOrNull() == r)
             ReleaseCard(
@@ -679,7 +681,7 @@ fun InsightsScreen(owner: String, name: String) {
             MenuAction(tr("社区健康度"), icon = R.drawable.oc_people) { nav.push(Screen.Community(owner, name)) },
         ))
     }) { pad ->
-        PullToRefreshBox(all.any { it.refreshing }, {
+        GhPullToRefreshBox(all.any { it.refreshing }, {
             all.filter { it.started }.forEach { it.refresh(fromPull = true) }
         }, Modifier.padding(pad)) {
             ScrollbarLazyColumn(
@@ -914,7 +916,7 @@ private fun InsightRankingRow(index: Int, title: String, description: String, op
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(Modifier.size(28.dp).background(colors.canvasSubtle, RoundedCornerShape(8.dp)), Alignment.Center) {
+        Box(Modifier.size(28.dp).background(colors.canvasSubtle, RoundedCornerShape(6.dp)), Alignment.Center) {
             Text((index + 1).toString(), fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = colors.fgMuted)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -929,7 +931,7 @@ private fun InsightRankingRow(index: Int, title: String, description: String, op
 @Composable
 private fun InsightMetric(value: String, label: String, color: Color, modifier: Modifier) {
     Column(
-        modifier.background(color.copy(alpha = 0.08f), RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
+        modifier.background(color.copy(alpha = 0.08f), RoundedCornerShape(6.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         Text(value, color = color, fontSize = 21.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold)
@@ -1024,9 +1026,9 @@ fun TopicsEditor(
             FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(6.dp))
                     .background(g.canvasSubtle)
-                    .border(1.dp, g.border, RoundedCornerShape(10.dp))
+                    .border(1.dp, g.border, RoundedCornerShape(6.dp))
                     .padding(8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1067,7 +1069,7 @@ fun TopicsEditor(
 
         // 紧凑一体式标签输入栏（内置右侧小型 + 按钮，不再并排放置笨重的大输入框与大加号方块）
         val canAdd = input.isNotBlank() && enabled
-        val inputShape = RoundedCornerShape(10.dp)
+        val inputShape = RoundedCornerShape(6.dp)
         Row(
             Modifier
                 .fillMaxWidth()
@@ -1117,12 +1119,12 @@ fun TopicsEditor(
             Box(
                 Modifier
                     .size(28.dp)
-                    .clip(RoundedCornerShape(7.dp))
+                    .clip(RoundedCornerShape(6.dp))
                     .background(if (canAdd) g.accent else g.canvasSubtle)
                     .border(
                         1.dp,
                         if (canAdd) g.accent else g.borderMuted,
-                        RoundedCornerShape(7.dp),
+                        RoundedCornerShape(6.dp),
                     )
                     .clickable(enabled = canAdd) {
                         addTag(input)
@@ -1533,9 +1535,9 @@ fun InviteCollaboratorDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(6.dp))
                         .background(g.accent.copy(alpha = 0.08f))
-                        .border(1.dp, g.accent.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                        .border(1.dp, g.accent.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1565,8 +1567,8 @@ fun InviteCollaboratorDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(g.canvasSubtle, RoundedCornerShape(8.dp))
-                        .border(1.dp, g.borderMuted, RoundedCornerShape(8.dp))
+                        .background(g.canvasSubtle, RoundedCornerShape(6.dp))
+                        .border(1.dp, g.borderMuted, RoundedCornerShape(6.dp))
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1586,7 +1588,7 @@ fun InviteCollaboratorDialog(
                         },
                     )
                     if (searching) {
-                        CircularProgressIndicator(Modifier.size(16.dp), color = g.accent, strokeWidth = 2.dp)
+                        GhSpinner(Modifier.size(16.dp), color = g.accent, strokeWidth = 2.dp)
                     } else if (query.isNotEmpty()) {
                         Box(
                             modifier = Modifier
@@ -1633,9 +1635,9 @@ fun InviteCollaboratorDialog(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
+                                            .clip(RoundedCornerShape(6.dp))
                                             .background(g.canvasSubtle.copy(alpha = 0.5f))
-                                            .border(1.dp, g.borderMuted.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                            .border(1.dp, g.borderMuted.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
                                             .clickable {
                                                 selectedUser = u
                                                 query = ""
@@ -1699,7 +1701,7 @@ fun CollaboratorsScreen(owner: String, name: String) {
     var cancelingInvite by remember { mutableStateOf<Invitation?>(null) }
     fun reload() { collabs.load(true); pending.load(true) }
     Page(tr("协作者"), subtitle = "$owner/$name", actions = { OcButton(R.drawable.oc_plus, { adding = true }) }) { pad ->
-        LoadBox(collabs, Modifier.padding(pad).fillMaxSize()) { list ->
+        LoadBox(collabs, Modifier.padding(pad).fillMaxSize(), skeleton = Skeleton.User) { list ->
             ScrollbarLazyColumn(Modifier.fillMaxSize()) {
                 val inv = pending.data.orEmpty()
                 if (inv.isNotEmpty()) {

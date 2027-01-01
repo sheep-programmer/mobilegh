@@ -114,6 +114,7 @@ object Images {
 
     fun clearCache() {
         synchronized(mem) { mem.evictAll() }
+        com.mobilegh.data.ExploreThumbnails.dropMemory()
         avatarMem.evictAll()
         synchronized(jpegSources) { jpegSources.clear() }
     }
@@ -126,13 +127,15 @@ object Images {
     internal fun previewWidth(pixels: Int) = ladder.firstOrNull { it >= pixels } ?: ladder.last()
 
     private data class DecodeKey(val version: ImageFetch.Version, val maxDim: Int, val fitWidth: Boolean)
-    internal class Decoded(val bitmap: ImageBitmap?, val revision: Long? = null)
+    internal class Decoded(val bitmap: ImageBitmap?, val revision: Long? = null, val coverOnly: Boolean = false)
 
     /** Different refreshes must never wait for an older decode at the same URL and size. */
     private class PendingDecode(val speculative: Boolean, val preview: Boolean) {
         val result = CompletableDeferred<Decoded?>()
         var readers = 0
         var worker: Job? = null
+        // 由 pendingSamples 的锁保护。不同尺寸的解码任务可能在等待同一份 JPEG。
+        var sample: PendingSample? = null
     }
     private val decoding = HashMap<DecodeKey, PendingDecode>()
 
@@ -140,7 +143,7 @@ object Images {
     internal enum class ImageRequest(val permits: Semaphore, val speculative: Boolean = false) {
         Cover(Semaphore(3)),
         FirstRow(Cover.permits, true),
-        NextRow(Semaphore(1), true),
+        NextRow(Semaphore(3), true),
         Avatar(Semaphore(2)),
         ReadmeHeader(Semaphore(3), true),
         Gallery(Semaphore(2), true),
@@ -161,7 +164,10 @@ object Images {
                             pending.worker
                         } else null
                     }
-                    cancel?.cancel()
+                    if (cancel != null) {
+                        cancel.cancel()
+                        releaseSample(pending)
+                    }
                 }
                 if (pending.speculative) sharedLoadScope.launch { delay(180); cancelUnused() }
                 else cancelUnused()
@@ -170,6 +176,8 @@ object Images {
     }
 
     /** 按目标源主机限流（每主机最多 6 并发，防止打爆 shields.io/单一源站），同时不让大图阻塞其他主机的徽章加载。 */
+    // 总共四个名额，预取最多占三个，当前视口始终可以启动新任务。
+    private val exploreLoads = Semaphore(4)
     private val globalLoads = Semaphore(32)
     private val avatarLoads = Semaphore(8)
     private val hostLoads = java.util.concurrent.ConcurrentHashMap<String, Semaphore>()
@@ -235,14 +243,14 @@ object Images {
         pendingSamples.entries.sumOf { (key, pending) -> if (key.version === version) pending.readers else 0 }
     }
 
-    private fun releaseSample(key: JpegKey, pending: PendingSample) {
+    private fun releaseSample(decode: PendingDecode) {
         val last = synchronized(pendingSamples) {
-            if (--pending.readers == 0) {
-                pendingSamples.remove(key)
-                true
-            } else false
+            // 最后一个观察者取消和后台任务退出都可能到达这里，只归还一次。
+            val sample = decode.sample ?: return
+            decode.sample = null
+            if (--sample.readers == 0) pendingSamples.remove(sample.key) else null
         }
-        if (last) pending.result.cancel()
+        last?.result?.cancel()
     }
 
     private class JpegSource(val bounds: BitmapFactory.Options) {
@@ -336,6 +344,7 @@ object Images {
         val effectiveDim = if (isAvatar) 256 else maxDim
         val decodeKey = if (isAvatar) DecodeKey(version, 0, false) else DecodeKey(version, maxDim, fitWidth)
         val speculative = request?.speculative == true
+        val cover = request == ImageRequest.Cover || request == ImageRequest.FirstRow || request == ImageRequest.NextRow
         while (true) {
             var ownsDecode = force
             var sharedKey = decodeKey
@@ -363,7 +372,7 @@ object Images {
             }
             if (!ownsDecode) {
                 val shared = awaitDecode(sharedKey, running) ?: continue
-                if (sharedKey != decodeKey || current(shared) == null) continue
+                if (sharedKey != decodeKey || current(shared) == null || (shared.coverOnly && !cover)) continue
                 // 低优先级只试一轮。正在看的卡片可以立即接手，不沿用预取失败。
                 if (shared.bitmap == null && running.speculative && !speculative) continue
                 return shared
@@ -393,6 +402,11 @@ object Images {
                 onSource?.invoke(source)
                 val revision = source.revision
                 val bytes = source.result.bytes
+                if (source.result.coverOnly) {
+                    // 只交给封面自己的缩略图缓存。不能共享到原图的 JPEG 采样表或同尺寸查看器。
+                    val bitmap = runInterruptible(previewDecoder) { decoder(bytes, effectiveDim, false) }
+                    return bitmap?.let { Decoded(it, revision, coverOnly = true) }
+                }
                 val jpeg = if (!isAvatar && !fitWidth && effectiveDim > 0 && source.result.mime == "image/jpeg") {
                     jpegSource(bytes)
                 } else null
@@ -407,25 +421,35 @@ object Images {
                         Decoded(bitmap, revision)
                     } ?: Decoded(null, revision)
 
-                if (jpeg == null) return publish(runInterruptible { decoder(bytes, effectiveDim, fitWidth) }, null)
+                if (jpeg == null) return publish(runInterruptible {
+                    when (request) {
+                        ImageRequest.Cover, ImageRequest.FirstRow, ImageRequest.NextRow ->
+                            SvgFileResolver.withoutNetwork { decoder(bytes, effectiveDim, fitWidth) }
+                        else -> decoder(bytes, effectiveDim, fitWidth)
+                    }
+                }, null)
                 val pending = version.ifCurrent {
                     context.ensureActive()
                     if (version.byteRevision != revision) return Decoded(null, revision)
                     val owner = JpegKey(version, version.contentRevision, sampleSize(jpeg.edge, effectiveDim))
                     shareSample(owner, maxDim)?.let { return Decoded(it, revision) }
                     synchronized(pendingSamples) {
+                        context.ensureActive()
                         pendingSamples.getOrPut(owner) {
                             val dispatcher = if (request == null) Dispatchers.Default else previewDecoder
                             PendingSample(owner, sharedLoadScope.async(dispatcher, start = CoroutineStart.LAZY) {
                                 runInterruptible { decoder(bytes, effectiveDim, false) }
                             })
-                        }.also { it.readers++ }
+                        }.also {
+                            it.readers++
+                            mine.sample = it
+                        }
                     }
                 } ?: return Decoded(null, revision)
                 return try {
                     publish(pending.result.await(), pending.key)
                 } finally {
-                    releaseSample(pending.key, pending)
+                    releaseSample(mine)
                 }
             }
             suspend fun executeFetchAndDecode(): Decoded? {
@@ -457,9 +481,14 @@ object Images {
                             val first = runInterruptible {
                                 ImageFetch.fetchResilient(
                                     version, force, readme, diskChecked = checkCache,
-                                    background = mine.speculative, limitedRace = request != null,
+                                    background = mine.speculative, limitedRace = request != null, cover = cover,
                                 )
-                            } ?: return@withContext null
+                            } ?: run {
+                                if (ImageFetch.animationFile(version.entry.target) != null) {
+                                    version.ifCurrent { clearSizes(version.key) }
+                                }
+                                return@withContext null
+                            }
                             if (first.result !== cached?.result) {
                                 decodeSource(first)?.let { return@withContext it }
                             }
@@ -478,7 +507,9 @@ object Images {
                     }
                 }
                 return if (request == null || request.permits === budget) download()
-                else request.permits.withPermit { download() }
+                else request.permits.withPermit {
+                    if (cover) exploreLoads.withPermit { download() } else download()
+                }
             }
             // 同一尺寸的首位读者也只负责等待，最后一位离开时才取消共享工作。
             if (!force) {
@@ -546,7 +577,7 @@ object Images {
         val initial = loadCurrent(version, maxDim, force, fitWidth = fitWidth, request = request, decoder = decoder) ?: return null
         initial.bitmap?.let { return it }
         for (backoff in listOf(900L, 3_200L)) {
-            if (ImageFetch.isMissing(url)) return null
+            if (ImageFetch.isMissing(url) || ImageFetch.animationFile(url) != null) return null
             val revision = version.ifCurrent { version.byteRevision } ?: return null
             delay(backoff + url.hashCode().mod(250))
             val forceRetry = version.ifCurrent {
@@ -599,6 +630,13 @@ object Images {
     /** 处理 SVG 内部 <image> 元素（如 Shields.io 徽章内嵌的 base64 矢量 logo） */
     private object SvgFileResolver : com.caverock.androidsvg.SVGExternalFileResolver() {
         private val depth = ThreadLocal.withInitial { 0 }
+        private val localOnly = ThreadLocal<Boolean>()
+
+        // AndroidSVG 在绘制线程同步解析嵌入图。瀑布流封面不能借此访问 README 指向的第三方网址。
+        fun <T> withoutNetwork(draw: () -> T): T {
+            localOnly.set(true)
+            return try { draw() } finally { localOnly.remove() }
+        }
 
         override fun resolveImage(filename: String?): Bitmap? {
             if (filename.isNullOrBlank()) return null
@@ -625,6 +663,7 @@ object Images {
                 }
             }
             // 2. 外部 HTTP/HTTPS 图片引用
+            if (localOnly.get() == true) return null
             if (filename.startsWith("http://", ignoreCase = true) || filename.startsWith("https://", ignoreCase = true)) {
                 cached(filename, 512)?.let { return it.asAndroidBitmap() }
                 val bytes = cachedOrFetch(ImageFetch.version(filename))?.bytes ?: return null
@@ -715,7 +754,6 @@ object Images {
         maxDim: Int = 1024,
         fitWidth: Boolean = false,
     ): Drawable? {
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) return null
         val version = ImageFetch.version(url)
         val bytes = animationBytes(version) ?: return null
         return kotlinx.coroutines.withContext(Dispatchers.Default) {
@@ -725,9 +763,22 @@ object Images {
         }
     }
 
+    internal fun decodeAnimatedDrawable(bytes: ByteArray, maxDim: Int, fitWidth: Boolean = false): Drawable? =
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            decodeMotion(android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes)), maxDim, fitWidth)
+        } else LegacyGif.decode(bytes)
+
+    internal suspend fun decodeAnimationFile(
+        file: com.mobilegh.data.AnimationFile, maxDim: Int, fitWidth: Boolean = false,
+    ): Drawable? = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        if (!file.file.isFile) return@withContext null
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            decodeMotion(android.graphics.ImageDecoder.createSource(file.file), maxDim, fitWidth)
+        } else LegacyGif.decode(file.file)
+    }
+
     @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.P)
-    internal fun decodeAnimatedDrawable(bytes: ByteArray, maxDim: Int, fitWidth: Boolean = false): Drawable? = try {
-        val source = android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))
+    private fun decodeMotion(source: android.graphics.ImageDecoder.Source, maxDim: Int, fitWidth: Boolean): Drawable? = try {
         val drawable = android.graphics.ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
             val w = info.size.width
             val h = info.size.height
@@ -920,9 +971,14 @@ private fun rewriteAvatarSize(url: String, bucket: Int): String {
 fun sizedAvatar(url: String, px: Int): String = rewriteAvatarSize(url, avatarBucket(px))
 
 private fun avatarCacheVariantKeys(raw: String): List<String> {
-    val start = listOf("https://avatars.githubusercontent.com", "http://avatars.githubusercontent.com")
-        .mapNotNull { raw.indexOf(it).takeIf { index -> index >= 0 } }
-        .minOrNull() ?: return emptyList()
+    val https = raw.indexOf("https://avatars.githubusercontent.com")
+    val http = raw.indexOf("http://avatars.githubusercontent.com")
+    val start = when {
+        http < 0 && https < 0 -> return emptyList()
+        http < 0 -> https
+        https < 0 -> http
+        else -> minOf(http, https)
+    }
     val prefix = raw.substring(0, start)
     val source = raw.substring(start)
     val current = com.mobilegh.data.ImageContent.parseUrl(source) ?: return emptyList()
@@ -1018,15 +1074,21 @@ fun Avatar(
 fun ZoomImage(url: String, modifier: Modifier = Modifier) {
     val source = remember(url, Session.generation, Session.login) { ImageFetch.cacheKey(url) }
     key(source) {
-        val bitmap by produceState(remember { Images.cachedByKey(source, 2048) }, source) {
-            if (value == null) value = Images.loadWithRecovery(url, 2048)?.takeIf { source == ImageFetch.cacheKey(url) }
-        }
-        val animation by produceState<Drawable?>(null, bitmap) {
-            if (bitmap?.let(Images::animationKind) == Images.AnimationKind.Raster) {
-                value = Images.loadAnimatedDrawable(url, 2048)
+        val cached = remember { Images.cachedByKey(source, 2048) }
+        val content by produceState<Pair<ImageBitmap?, Drawable?>>(cached to null, source) {
+            val still = cached ?: Images.loadWithRecovery(url, 2048)
+            if (source != ImageFetch.cacheKey(url)) return@produceState
+            value = still to null
+            val motion = when {
+                still == null -> ImageFetch.animationFile(url)?.let { Images.decodeAnimationFile(it, 2048) }
+                Images.animationKind(still) == Images.AnimationKind.Raster -> Images.loadAnimatedDrawable(url, 2048)
+                else -> null
             }
+            if (motion != null && source == ImageFetch.cacheKey(url)) value = still to motion
         }
+        val (bitmap, animation) = content
         val ratio = bitmap?.let { it.width.toFloat() / it.height }
+            ?: animation?.let { it.intrinsicWidth.toFloat() / it.intrinsicHeight.coerceAtLeast(1) }
         ImageZoomFrame(source, ratio, modifier, onTap = { ImageViewer.open(url) }) {
             val drawable = animation
             if (drawable != null) {

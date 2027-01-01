@@ -22,9 +22,9 @@ internal sealed interface HtmlBlock {
     data class Image(val src: String, val alt: String, val width: Int?, val height: Int?, val link: String? = null, val viewSrc: String? = null, val darkSrc: String? = null) : HtmlBlock
     /** 一排并排的图片：徽章行、并排的截图。按图片自身大小流式排列，放不下自动换行 */
     data class ImageRow(val images: List<Inline.Image>) : HtmlBlock
-    data class Video(val src: String) : HtmlBlock
+    data class Video(val src: String, val poster: String? = null, val watchUrl: String = src) : HtmlBlock
     /** YouTube 视频（链接封面或 iframe）：显示封面，点播放键后在应用内播放。thumb 为封面地址，没有时用 YouTube 标准封面 */
-    data class YouTube(val id: String, val thumb: String?, val title: String) : HtmlBlock
+    data class YouTube(val id: String, val thumb: String?, val title: String, val startSeconds: Int = 0) : HtmlBlock
     data class Details(val open: Boolean, val summary: List<Inline>, val blocks: List<HtmlBlock>) : HtmlBlock
     data class Alert(val kind: String, val title: String, val children: List<HtmlBlock>) : HtmlBlock
     /** 必须在浏览器里运行脚本才能显示的片段（Mermaid 等图表、数学公式）：只有这一块交给 WebView */
@@ -155,6 +155,8 @@ internal object HtmlParser {
                 if (urls.size >= limit) return
                 when (b) {
                     is HtmlBlock.Image -> add(b.src, b.darkSrc)
+                    is HtmlBlock.Video -> b.poster?.let { add(it, null) }
+                    is HtmlBlock.YouTube -> b.thumb?.let { add(it, null) }
                     is HtmlBlock.ImageRow -> scanInlines(b.images)
                     is HtmlBlock.Paragraph -> scanInlines(b.inlines)
                     is HtmlBlock.Heading -> scanInlines(b.inlines)
@@ -309,6 +311,10 @@ internal object HtmlParser {
                     }
                     when {
                         tag in SKIP || tag in skip || skipByClass -> Unit
+                        tag == "a" && child.selectFirst("video, iframe") != null -> {
+                            flush()
+                            out += blocks(child, ctx, emptySet())
+                        }
                         tag in INLINE && child.selectFirst(ctx.webOnly) == null -> inlineElement(child, InlineStyle(), ctx, run)
                         webWhole(child, ctx) -> {
                             flush()
@@ -323,6 +329,7 @@ internal object HtmlParser {
             }
         }
         flush()
+        pairVideoPosters(out)
         return out
     }
 
@@ -418,12 +425,21 @@ internal object HtmlParser {
             }
             tag == "hr" -> out += HtmlBlock.Rule
             tag == "video" -> {
-                val src = el.attr("src").ifBlank { el.selectFirst("source")?.attr("src").orEmpty() }
-                    .ifBlank { el.attr("data-canonical-src") }
-                if (src.isNotBlank()) out += HtmlBlock.Video(ctx.url(src))
+                val poster = el.attr("poster").takeIf { it.isNotBlank() }?.let(ctx::imageUrl)
+                val sources = sequenceOf(el.attr("src")) + el.select("source[src]").asSequence().map { it.attr("src") } +
+                    sequenceOf(el.attr("data-canonical-src"))
+                sources.filter { it.isNotBlank() }.map(ctx::url).firstNotNullOfOrNull {
+                    readmeVideo(it, poster, el.attr("title"), explicit = true)
+                }?.let { out += it }
             }
-            // 内嵌的 YouTube 播放器（iframe）：同样显示封面，点按在应用内播放
-            tag == "iframe" -> youtubeId(el.attr("src"))?.let { out += HtmlBlock.YouTube(it, null, el.attr("title")) }
+            tag == "iframe" -> {
+                val src = ctx.url(el.attr("src"))
+                val video = readmeVideo(src, null, el.attr("title"))
+                if (video != null) out += video
+                else if (isVideoPage(src)) out += HtmlBlock.Paragraph(
+                    listOf(Inline.Text(el.attr("title").ifBlank { src }, InlineStyle(link = src))),
+                )
+            }
             else -> out += blocks(el, ctx, emptySet())
         }
     }
@@ -439,7 +455,13 @@ internal object HtmlParser {
 
     private fun flow(inl: List<Inline>): List<HtmlBlock> {
         val images = inl.filterIsInstance<Inline.Image>()
-        if (images.isEmpty()) return listOf(HtmlBlock.Paragraph(inl))
+        if (images.isEmpty()) return listOf(standaloneVideo(inl) ?: HtmlBlock.Paragraph(inl))
+        if (images.size == 1 && !isInlineImage(images.single())) {
+            val image = images.single()
+            if (inl.all { it === image || it is Inline.Break || (it is Inline.Text && it.text.isBlank()) }) {
+                imageVideo(image)?.let { return listOf(it) }
+            }
+        }
         // 整段只有图片（徽章行、赞助商 logo、并排截图）：一排图片并排流式显示。
         // 这一步必须先于「行内图片」判断：带 height=36 的 logo 若塞进文字行，行高固定，会上下重叠
         val onlyImages = inl.all { it is Inline.Image || it is Inline.Break || (it is Inline.Text && it.text.isBlank()) }
@@ -460,9 +482,7 @@ internal object HtmlParser {
             if (item is Inline.Image && !isInlineImage(item)) {
                 emit()
                 // 链接到 YouTube 的封面（或封面本身来自 YouTube）是视频，不当成普通图片：显示封面并可在应用内播放
-                val yt = youtubeId(item.link) ?: youtubeId(item.src)
-                out += if (yt != null) HtmlBlock.YouTube(yt, item.src, item.alt)
-                else HtmlBlock.Image(item.src, item.alt, item.width, item.height, item.link, item.viewSrc, item.darkSrc)
+                out += imageVideo(item) ?: HtmlBlock.Image(item.src, item.alt, item.width, item.height, item.link, item.viewSrc, item.darkSrc)
             } else {
                 seg += item
             }

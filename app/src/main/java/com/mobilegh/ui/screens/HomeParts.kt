@@ -63,6 +63,7 @@ import com.mobilegh.nav.Screen
 import com.mobilegh.nav.Tab
 import com.mobilegh.nav.UserKind
 import com.mobilegh.nav.friendly
+import com.mobilegh.ui.components.IconTile
 import com.mobilegh.ui.components.Avatar
 import com.mobilegh.ui.components.ButtonRowAdaptive
 import com.mobilegh.ui.components.CardDropdownMenu
@@ -460,12 +461,11 @@ private fun ShortcutCell(shortcut: HomeShortcut, badgeInset: Dp, labelLines: Int
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(Modifier.widthIn(max = 68.dp).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-            Box(
-                Modifier.padding(top = badgeInset).size(36.dp).background(colors.canvasSubtle, homeCardShape),
+            if (enabled) IconTile(shortcut.icon, shortcut.color, 36.dp, 20.dp, Modifier.padding(top = badgeInset))
+            else Box(
+                Modifier.padding(top = badgeInset).size(36.dp).background(colors.canvasSubtle, RoundedCornerShape(8.dp)),
                 contentAlignment = Alignment.Center,
-            ) {
-                Oc(shortcut.icon, if (enabled) shortcut.color else muted, 20.dp)
-            }
+            ) { Oc(shortcut.icon, muted, 20.dp) }
             badge?.takeIf { enabled }?.let { count ->
                 Text(
                     count,
@@ -728,7 +728,7 @@ fun HomePinnedCard(
                 }
                 Text(
                     text = fullName,
-                    color = g.accent,
+                    color = g.fg,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 14.sp,
                     maxLines = 1,

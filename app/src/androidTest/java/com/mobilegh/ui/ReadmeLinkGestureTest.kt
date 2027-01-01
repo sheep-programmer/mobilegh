@@ -11,6 +11,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
@@ -167,6 +169,18 @@ class ReadmeLinkGestureTest {
         }
     }
 
+    private fun onLoadedLink(label: String, gesture: TouchInjectionScope.(Offset) -> Unit) {
+        val node = composeTestRule.onNodeWithText(label, substring = true)
+        composeTestRule.waitUntil(8_000) { node.isDisplayed() }
+        val results = mutableListOf<TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+        val layout = results.single()
+        val index = layout.layoutInput.text.text.indexOf(label)
+        check(index >= 0)
+        val point = layout.getBoundingBox(index + label.length / 2).center
+        node.performTouchInput { gesture(point) }
+    }
+
     @Test
     fun testSwipeAcrossLinkDoesNotTriggerPopup() {
         val sampleHtml = """
@@ -187,12 +201,10 @@ class ReadmeLinkGestureTest {
         composeTestRule.waitForIdle()
         assertNull("LinkMenu should initially be closed", LinkMenu.url)
 
-        // Perform a swipe/drag gesture across the link
-        composeTestRule.onNodeWithTag("html_view").performTouchInput {
-            // Drag across the text horizontally
+        onLoadedLink("Documentation Link") { point ->
             swipe(
-                start = Offset(centerX, centerY),
-                end = Offset(centerX + 200f, centerY + 300f),
+                start = point,
+                end = point + Offset(200f, 300f),
                 durationMillis = 150,
             )
         }
@@ -223,10 +235,7 @@ class ReadmeLinkGestureTest {
         composeTestRule.waitForIdle()
         assertNull("LinkMenu should initially be closed", LinkMenu.url)
 
-        // Perform genuine long press on the link (positioned at the start of the first paragraph)
-        composeTestRule.onNodeWithTag("html_view").performTouchInput {
-            longClick(Offset(24.dp.toPx(), 16.dp.toPx()))
-        }
+        onLoadedLink("Clickable Link") { point -> longClick(point) }
 
         composeTestRule.waitForIdle()
 

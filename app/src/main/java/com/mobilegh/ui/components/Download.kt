@@ -34,7 +34,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -132,7 +131,7 @@ fun DownloadHost() {
             AlertDialog(
                 onDismissRequest = { clearDialog = false },
                 containerColor = g.canvas,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(12.dp),
                 tonalElevation = 0.dp,
                 modifier = Modifier.dialogFrame(),
                 title = { Text(tr("清空下载记录"), color = g.fg, fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
@@ -335,7 +334,7 @@ private fun DownloadRow(task: DownloadTask, onDelete: (DownloadTask) -> Unit) {
     val color = taskColor(task, missing)
     Row(Modifier.fillMaxWidth().clickable(onClickLabel = tr("下载详情")) { Downloads.openTask(task.key) }
         .padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp)) {
-        Box(Modifier.size(36.dp).clip(RoundedCornerShape(9.dp)).background(color.copy(alpha = 0.10f)),
+        Box(Modifier.size(36.dp).clip(RoundedCornerShape(6.dp)).background(color.copy(alpha = 0.10f)),
             contentAlignment = Alignment.Center) {
             Oc(when {
                 missing || task.state == DownloadState.Failed -> R.drawable.oc_alert
@@ -541,10 +540,9 @@ internal fun DownloadProgress(task: DownloadTask, compact: Boolean = false, miss
     if (task.active) {
         val track = Modifier.padding(top = 8.dp).fillMaxWidth().height(if (compact) 4.dp else 7.dp).clip(CircleShape)
         if (progress == null && !task.paused && !task.waitingForSlot && task.state != DownloadState.Waiting) {
-            LinearProgressIndicator(track, color = color, trackColor = g.neutralMuted)
+            GhProgressBar(track, color = color, trackColor = g.neutralMuted)
         } else {
-            LinearProgressIndicator(progress = { progress ?: 0f }, modifier = track, color = color, trackColor = g.neutralMuted,
-                gapSize = 0.dp, drawStopIndicator = {})
+            GhProgressBar(progress = { progress ?: 0f }, modifier = track, color = color, trackColor = g.neutralMuted)
         }
     }
     if (speed != null) {

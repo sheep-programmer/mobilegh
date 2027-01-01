@@ -33,6 +33,7 @@ import com.mobilegh.nav.PagerPage
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.rememberBrowseLoader
 import com.mobilegh.nav.rememberBrowsePager
+import com.mobilegh.ui.components.Skeleton
 import com.mobilegh.ui.components.Avatar
 import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.CompactSearchField
@@ -86,7 +87,7 @@ internal fun MarketplaceScreen(actions: Boolean, query: String, slug: String?) {
                             Text(trf("{0} 条结果", pager.metadata.totalCount), Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                                 fontSize = 13.sp, color = Gh.c.fgMuted)
                         }
-                    }) { item ->
+                    }, skeleton = Skeleton.User) { item ->
                     MarketHeader(item, isAction, Modifier.clickable { nav.push(Screen.Marketplace(isAction, slug = item.slug)) })
                 }
             }
@@ -96,7 +97,7 @@ internal fun MarketplaceScreen(actions: Boolean, query: String, slug: String?) {
 
 @Composable
 private fun MarketHeader(item: MarketItem, actions: Boolean, modifier: Modifier = Modifier) {
-    Row(modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically,
+    Row(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         if (item.logo != null) Avatar(item.logo, 38.dp, square = true)
         else Oc(if (actions) R.drawable.oc_workflow else R.drawable.oc_apps, Gh.c.accent, 24.dp)

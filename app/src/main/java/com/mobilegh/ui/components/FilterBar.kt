@@ -141,7 +141,7 @@ fun FilterSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Gh.c.canvas,
         tonalElevation = 0.dp,
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
         dragHandle = { BottomSheetDefaults.DragHandle(color = Gh.c.borderMuted) },
     ) {
         Column(Modifier.fillMaxWidth()) {

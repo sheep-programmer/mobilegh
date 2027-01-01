@@ -264,7 +264,7 @@ internal fun StarListsPickerDialog(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = g.canvas,
         tonalElevation = 0.dp,
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
         dragHandle = {
             Box(Modifier.padding(top = 8.dp, bottom = 4.dp).width(34.dp).height(4.dp).background(g.borderMuted, RoundedCornerShape(2.dp)))
         },

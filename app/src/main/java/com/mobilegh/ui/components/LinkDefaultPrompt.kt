@@ -48,7 +48,7 @@ fun LinkDefaultPrompt() {
             LinkDefault.set(LinkDefault.Status.Skipped)
         },
         containerColor = g.canvas,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(12.dp),
         tonalElevation = 0.dp,
         // 需要明确选择的提示：点框外不会关闭（以前点一下框外就被当成「跳过」，看起来像弹窗自己消失）
         properties = ModalDialogProperties,

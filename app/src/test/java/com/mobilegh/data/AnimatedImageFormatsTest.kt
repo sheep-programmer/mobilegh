@@ -10,6 +10,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AnimatedImageFormatsTest {
+    @Test fun onlyCoverReadsCanStopAtTheFirstCompleteFrame() {
+        val frames = List(32) { i ->
+            GifFrameData(IntArray(320 * 180) { (it * 31 + i) or 0xff000000.toInt() }, 90)
+        }
+        val gif = AnimatedImageFormats.encodeGif89a(320, 180, frames)
+        val webp = buildSyntheticAnimatedWebp(160, 96, 4)
+        for ((full, expected) in listOf(
+            gif to AnimatedImageFormats.GifPreview().read(gif, gif.size),
+            webp to AnimatedImageFormats.firstWebpFrame(webp),
+        )) {
+            val input = full.inputStream()
+            val probe = CoverPrefix()
+            val preview = ImageContent.readLimited(input, full.size, cover = probe)
+            assertTrue(probe.partial)
+            assertTrue(checkNotNull(expected).contentEquals(preview))
+            if (full === gif) {
+                println("Animated GIF: read=${full.size - input.available()} full=${full.size}")
+                assertTrue(input.available() > full.size * 9 / 10)
+            }
+            assertTrue(full.contentEquals(ImageContent.readLimited(full.inputStream(), full.size)))
+        }
+    }
+
     @Test fun gifPreviewSkipsTheGlobalPaletteAndRejectsEmptyImageData() {
         val gif = "47494638396101000100800000000000ffffff2c00000000010001000002024401003b"
             .chunked(2).map { it.toInt(16).toByte() }.toByteArray()

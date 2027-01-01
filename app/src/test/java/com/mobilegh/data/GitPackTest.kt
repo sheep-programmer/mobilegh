@@ -204,8 +204,9 @@ class GitPackTest {
 
     /** 分支到底建出来没有：必须看解析后的行。这一条就是用户看到的「unpack ok 却报失败」 */
     @Test fun refUpdatedReadsTheParsedOkLine() {
-        assertTrue(receiptOf("unpack ok", "ok refs/heads/main").refUpdated)
-        assertFalse(receiptOf("unpack ok", "ng refs/heads/main cannot lock ref").refUpdated)
+        assertTrue(receiptOf("unpack ok", "ok refs/heads/main").updatedBranch("main"))
+        assertFalse(receiptOf("unpack ok", "ok refs/heads/main-old").updatedBranch("main"))
+        assertFalse(receiptOf("unpack ok", "ng refs/heads/main cannot lock ref").updatedBranch("main"))
     }
 
     /**

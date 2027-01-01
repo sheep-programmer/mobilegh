@@ -26,6 +26,7 @@ import com.mobilegh.data.ApiException
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import com.mobilegh.nav.Loader
+import com.mobilegh.ui.components.MenuIcon
 import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.InlineError
 import com.mobilegh.ui.components.Loading
@@ -85,9 +86,7 @@ internal fun RepoPanelTitle(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(30.dp).background(tint.copy(alpha = 0.12f), RoundedCornerShape(9.dp)), Alignment.Center) {
-            Oc(icon, tint, 17.dp)
-        }
+        MenuIcon(icon, tint)
         Text(title, Modifier.weight(1f).semantics { heading() }, fontSize = 16.sp, lineHeight = 21.sp,
             fontWeight = FontWeight.SemiBold, color = Gh.c.fg)
         if (count != null) Pill(if (limit != null && count >= limit) trf("至少 {0} 条", count) else count.toString())

@@ -17,8 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,6 +39,7 @@ import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.friendly
+import com.mobilegh.ui.components.GhProgressBar
 import com.mobilegh.ui.components.GhDialog
 import com.mobilegh.ui.components.GhField
 import com.mobilegh.ui.components.HDivider
@@ -102,7 +101,7 @@ fun IssueHierarchyCard(
 ) {
     val g = Gh.c
     val nav = LocalNav.current
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(6.dp)
     var expanded by rememberSaveable(owner, name, currentNumber, currentNodeId, init = ::newIssueCardExpansion)
     val summaryHint = buildList {
         if (hierarchy.parent != null) add(trf("父 Issue #{0}", hierarchy.parent.number))
@@ -165,12 +164,11 @@ fun IssueHierarchyCard(
                 if (hierarchy.parent != null || canEdit) HDivider(Modifier.padding(horizontal = 12.dp))
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                     Text(trf("已完成 {0} / {1}（{2}%）", summary.completed, summary.total, summary.percentCompleted), fontSize = 12.sp, color = g.fgMuted)
-                    LinearProgressIndicator(
+                    GhProgressBar(
                         progress = { (summary.percentCompleted / 100f).coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                         color = g.success,
                         trackColor = g.borderMuted,
-                        drawStopIndicator = {},
                     )
                 }
             }
@@ -205,7 +203,7 @@ fun ClosingIssuesCard(issues: List<IssueRef>) {
     val nav = LocalNav.current
     Column(
         Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
-            .border(1.dp, g.border, RoundedCornerShape(8.dp)),
+            .border(1.dp, g.border, RoundedCornerShape(6.dp)),
     ) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Oc(R.drawable.oc_issue_closed, g.done, 16.dp)

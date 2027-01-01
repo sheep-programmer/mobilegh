@@ -11,6 +11,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.ExperimentalFoundationApi
+import com.mobilegh.ui.components.bottomLine
+import com.mobilegh.ui.components.Skeleton
 import com.mobilegh.ui.components.verticalScrollWithBar
 import com.mobilegh.ui.components.ScrollbarLazyColumn
 import androidx.compose.foundation.background
@@ -141,13 +143,6 @@ import com.mobilegh.i18n.trf
 internal val IMAGE_EXT = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif")
 private val MARKDOWN_EXT = setOf("md", "markdown", "mdown", "mkd")
 private val MD_EXT = MARKDOWN_EXT + setOf("rst", "adoc", "asciidoc", "org", "textile", "mdx", "mediawiki", "rdoc", "pod", "creole")
-private val PDF_EXT = setOf("pdf")
-private val VIDEO_EXT = setOf("mp4", "webm", "mov", "m4v", "mkv")
-private val AUDIO_EXT = setOf("mp3", "wav", "m4a", "ogg", "flac", "aac")
-private val ARCHIVE_EXT = setOf("zip", "jar", "apk", "aab")
-private val RICH_EXT = PDF_EXT + VIDEO_EXT + AUDIO_EXT + ARCHIVE_EXT + setOf("geojson", "topojson", "stl", "mmd", "mermaid", "html", "htm", "json", "jsonc", "diff", "patch")
-private val BINARY_EXT = setOf("so", "dll", "exe", "bin", "gz", "tgz", "xz", "7z", "rar", "woff", "woff2", "ttf", "otf", "class", "dex", "keystore", "jks", "psd", "o", "a", "dylib")
-
 internal fun ext(path: String) = path.substringAfterLast('/').substringAfterLast('.', "").lowercase()
 
 private fun isReadmeFile(path: String) =
@@ -378,7 +373,7 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
         val snapshot = directory.snapshot
         if (snapshot == null || items.data == null) {
             val error = items.error
-            if (error == null) Loading(body) else ErrorState(error, body) { refreshDirectory() }
+            if (error == null) Loading(body, Skeleton.File) else ErrorState(error, body) { refreshDirectory() }
             return@Page
         }
         if (showSizes) DirectorySizeSheet(snapshot.allRows, onDismiss = { showSizes = false }) { file ->
@@ -391,10 +386,9 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
             val last = snapshot.commits[path]
             val hasLast = last != null || snapshot.pending
             val hasUp = path.isNotEmpty()
-            val total = (if (hasLast) 1 else 0) + (if (hasUp) 1 else 0) + list.size
             val upIdx = if (hasLast) 1 else 0
             val base = upIdx + if (hasUp) 1 else 0
-            fun box(i: Int) = Modifier.groupItem(i == 0, i == total - 1, g.border, if (i == 0 && hasLast) g.canvasSubtle else g.canvas)
+            fun box(i: Int) = (if (i == 0 && hasLast) Modifier.background(g.canvasSubtle) else Modifier).bottomLine(g.borderMuted)
             val listState = rememberEntryLazyListState(readingPositionKey("DIRECTORY", owner, name, "${readingPositionRef(ref)}:$path"))
             LaunchedEffect(directory, snapshot.revision, base) {
                 if (Session.token == null || list.none { it.type == "dir" }) return@LaunchedEffect
@@ -418,9 +412,9 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                     .first { it >= base + list.lastIndex - ahead }
                 directory.loadMore()
             }
-            ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)) {
+            ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp)) {
                 if (snapshot.pending) item {
-                    Row(box(0).fillMaxWidth().height(40.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(box(0).fillMaxWidth().height(40.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Oc(R.drawable.oc_history, g.fgMuted, 16.dp)
                         Spacer(Modifier.width(8.dp))
                         Text(tr("正在加载提交记录…"), color = g.fgMuted, fontSize = 13.sp)
@@ -429,7 +423,7 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                 last?.let { c ->
                     item {
                         Row(
-                            box(0).fillMaxWidth().clickable { nav.push(Screen.CommitDetail(owner, name, c.sha)) }.padding(horizontal = 12.dp, vertical = 10.dp),
+                            box(0).fillMaxWidth().clickable { nav.push(Screen.CommitDetail(owner, name, c.sha)) }.padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Avatar(c.author?.avatarUrl, 20.dp)
@@ -443,7 +437,7 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                     }
                 }
                 if (hasUp) item {
-                    Row(box(upIdx).fillMaxWidth().clickable { nav.parentFiles(owner, name, path, ref) }.padding(horizontal = 12.dp, vertical = 12.dp)) {
+                    Row(box(upIdx).fillMaxWidth().clickable { nav.parentFiles(owner, name, path, ref) }.padding(horizontal = 16.dp, vertical = 12.dp)) {
                         Oc(R.drawable.oc_file_directory_fill, g.folder)
                         Spacer(Modifier.width(12.dp))
                         Text("..", color = g.fg, fontSize = 14.sp)
@@ -465,7 +459,7 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                             }
                             },
                             onLongClick = { details = c },
-                        ).padding(horizontal = 12.dp, vertical = 12.dp),
+                        ).padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         when (c.type) {
@@ -530,8 +524,7 @@ private sealed interface FileBody {
     data class Table(val text: String, val rows: List<List<String>>, val delimiter: Char) : FileBody
     data class Notebook(val text: String, val cells: List<NotebookCell>) : FileBody
     data class Svg(val text: String) : FileBody
-    data class Rich(val text: String, val format: RichFileFormat) : FileBody
-    data object Binary : FileBody
+    data class Rich(val text: String, val format: RichFileFormat, val force: Boolean = false) : FileBody
 }
 
 /** 跳到行的输入校验：只接受 1 到 [total] 之间的整数，其余返回 null（对话框的确认按钮据此禁用）。 */
@@ -568,6 +561,7 @@ private fun FileViewContent(owner: String, name: String, path: String, ref: Stri
     val g = Gh.c
     val sc = syntaxColors(g)
     val e = ext(path)
+    val format = remember(path) { classifyFileFormat(path) }
     val repo = rememberRepoInfo(owner, name)
     val rawUrl = "https://raw.githubusercontent.com/$owner/$name/${ref ?: "HEAD"}/${com.mobilegh.data.Api.encodePath(path)}"
     // 私有仓库的 raw 地址需要令牌，浏览器里打不开；改用 github.com 的 /raw/ 入口，靠网页登录态访问
@@ -580,8 +574,8 @@ private fun FileViewContent(owner: String, name: String, path: String, ref: Stri
             e == "ipynb" -> FileBody.Notebook(text, parseNotebook(text))
             e == "svg" -> FileBody.Svg(text)
             e in MD_EXT -> FileBody.Html(text, "")
-            e in RICH_EXT -> FileBody.Rich(text, classifyFileFormat(path))
-            text.take(8000).contains('\u0000') -> FileBody.Binary
+            format != RichFileFormat.Plain -> FileBody.Rich(text, format)
+            text.take(8000).contains('\u0000') -> FileBody.Rich("", RichFileFormat.Binary)
             else -> FileBody.Code(text, highlightLines(text, path, sc))
         }
         val codec = BrowseCodec<FileBody>({ file ->
@@ -589,23 +583,22 @@ private fun FileViewContent(owner: String, name: String, path: String, ref: Stri
                 is FileBody.Code -> file.text
                 is FileBody.Html -> file.html
                 is FileBody.Lfs -> file.source
-                is FileBody.Rich -> file.text
+                is FileBody.Rich -> if (file.format == RichFileFormat.Binary) "\u0000" else file.text
                 else -> "\u0000"
             }
             Api.plain.encodeToString(text)
         }, { render(Api.plain.decodeFromString<String>(it)) })
-        val slot = if (e in IMAGE_EXT || e in BINARY_EXT || e in RICH_EXT || e in setOf("csv", "tsv", "ipynb", "svg")) null
+        val slot = if (e in IMAGE_EXT || (format != RichFileFormat.Plain && e !in MD_EXT) || e in setOf("csv", "tsv", "ipynb", "svg")) null
             else BrowseCache.slot(group, browseKey("file", ref, path, g.dark), codec)
         Loader(entry.scope) { force ->
             when {
                 e in IMAGE_EXT -> FileBody.Image(GitLfs.parsePointer(GitHub.fileRawPrefix(owner, name, path, ref, force)))
-                e in (PDF_EXT + VIDEO_EXT + AUDIO_EXT + ARCHIVE_EXT + setOf("stl")) ->
-                    FileBody.Rich("", classifyFileFormat(path))
+                format.needsBytes -> FileBody.Rich("", format, force)
                 else -> {
                     val text = if (e in MD_EXT) GitHub.fileHtml(owner, name, path, ref, force)
                     else GitHub.fileRaw(owner, name, path, ref, force)
                     val pointer = GitLfs.parsePointer(text)
-                    if (pointer != null) FileBody.Lfs(pointer, text, image = false) else if (e in BINARY_EXT) FileBody.Binary else render(text)
+                    if (pointer != null) FileBody.Lfs(pointer, text, image = false) else render(text)
                 }
             }
         }.cached(slot).also { it.load() }
@@ -781,6 +774,7 @@ private fun FileViewContent(owner: String, name: String, path: String, ref: Stri
         LoadBox(
             body, Modifier.padding(pad).fillMaxSize(), { refreshFile(fromPull = true) },
             alsoRefreshing = mdSource && source.refreshing,
+            skeleton = Skeleton.Text,
         ) { b ->
             val searchable = when {
                 b is FileBody.Code -> b.lines
@@ -916,17 +910,14 @@ private fun FileViewContent(owner: String, name: String, path: String, ref: Stri
                     onDownload = {
                         ctx.downloadFile(repoFileDownloadUrl(owner, name, downloadRef, path, downloadPrivate), fileName, downloadPrivate)
                     },
-                    loadBytes = { maxBytes -> GitHub.fileRawBytes(owner, name, path, downloadRef, maxBytes) },
+                    loadBytes = remember(owner, name, path, ref, body.successVersion) {
+                        { maxBytes -> GitHub.fileRawBytes(owner, name, path, ref, maxBytes,
+                            allowPrefix = b.format == RichFileFormat.Binary, force = b.force) }
+                    },
+                    lfs = { pointer, text ->
+                        LfsPointerCard(owner, name, fileName, pointer, text, downloadReady, Modifier.fillMaxSize())
+                    },
                 )
-                FileBody.Binary -> Column(Modifier.fillMaxSize().verticalScrollWithBar()) {
-                    EmptyState(tr("二进制文件，无法预览"), R.drawable.oc_file)
-                    GhButton(
-                        tr("下载到本机"), Modifier.padding(horizontal = 32.dp).fillMaxWidth(),
-                        icon = R.drawable.oc_download, enabled = downloadReady,
-                    ) {
-                        ctx.downloadFile(repoFileDownloadUrl(owner, name, downloadRef, path, downloadPrivate), fileName, downloadPrivate)
-                    }
-                }
             }
         }
     }

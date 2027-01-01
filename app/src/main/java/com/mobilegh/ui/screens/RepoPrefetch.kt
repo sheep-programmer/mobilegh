@@ -21,6 +21,7 @@ import com.mobilegh.nav.Pager
 import com.mobilegh.nav.retain
 import androidx.compose.ui.platform.LocalContext
 import com.mobilegh.data.Api
+import com.mobilegh.data.AppNetwork
 import com.mobilegh.data.Session
 import com.mobilegh.ui.components.HtmlParser
 import kotlinx.coroutines.CancellationException
@@ -38,7 +39,9 @@ internal object RepoPrefetch {
     private var endpoint = Api.BASE
 
     fun canPrefetch(context: Context): Boolean {
-        if (Session.token == null || Api.prefetchLimited()) return false
+        if (Session.token == null || Api.prefetchLimited() || !AppNetwork.routeAvailable) return false
+        AppNetwork.unmeteredForPrefetch?.let { return it }
+        // 首次回调到达前或系统不支持监听时再主动查询。
         val connectivity = context.getSystemService(ConnectivityManager::class.java) ?: return false
         return connectivity.activeNetwork != null && !connectivity.isActiveNetworkMetered
     }

@@ -71,6 +71,7 @@ import com.mobilegh.nav.Screen
 import com.mobilegh.nav.friendly
 import com.mobilegh.nav.rememberBrowseLoader
 import kotlinx.coroutines.CancellationException
+import com.mobilegh.ui.components.Skeleton
 import com.mobilegh.ui.components.Avatar
 import com.mobilegh.ui.components.CompactSearchField
 import com.mobilegh.ui.components.GhButton
@@ -187,7 +188,7 @@ fun AddFavoritesScreen() {
                     item { SectionTitle(tr("搜索结果")) }
                     val list = search.data
                     when {
-                        list == null && search.loading -> loadingItem(listState)
+                        list == null && search.loading -> loadingItem(listState, Skeleton.Repo)
                         search.error != null -> item { Text(search.error!!, Modifier.padding(16.dp), color = g.danger, fontSize = 13.sp) }
                         list.isNullOrEmpty() -> item { Text(tr("没有找到匹配的仓库"), Modifier.padding(16.dp), color = g.fgMuted, fontSize = 13.sp) }
                         else -> items(list, key = { "s:" + it.fullName }) { repo ->
@@ -380,8 +381,8 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
                             Column(
                                 Modifier
                                     .padding(horizontal = 16.dp)
-                                    .background(g.canvas, RoundedCornerShape(10.dp))
-                                    .border(1.dp, g.border, RoundedCornerShape(10.dp)),
+                                    .background(g.canvas, RoundedCornerShape(6.dp))
+                                    .border(1.dp, g.border, RoundedCornerShape(6.dp)),
                             ) {
                                 layout.favorites.forEachIndexed { i, f ->
                                     if (i > 0) HDivider()
@@ -501,7 +502,7 @@ internal fun FreeDraggableFavoritesList(
         }
     }
 
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(6.dp)
     Column(
         modifier
             .fillMaxWidth()
@@ -529,7 +530,7 @@ internal fun FreeDraggableFavoritesList(
             }
             val liftScale by animateFloatAsState(
                 targetValue = if (isDragging) 1.02f else 1f,
-                animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium),
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
                 label = "fav_lift_$i",
             )
             Column(

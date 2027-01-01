@@ -3,6 +3,9 @@ package com.mobilegh.ui.components
 import android.net.Uri
 import android.view.LayoutInflater
 import android.view.ViewGroup
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -17,7 +20,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -58,8 +60,10 @@ import androidx.media3.ui.PlayerView
 import com.mobilegh.R
 import com.mobilegh.data.VideoRoute
 import com.mobilegh.i18n.tr
+import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 object VideoViewer {
@@ -68,6 +72,7 @@ object VideoViewer {
 
     fun open(src: String) {
         if (src.isBlank() || src.startsWith("data:")) return
+        InlinePlayback.stopAll()
         url = src
     }
 
@@ -106,10 +111,22 @@ private fun rememberVideoPlayer(src: String): ExoPlayer {
     val player = remember(src, context) {
         ExoPlayer.Builder(context).setAudioAttributes(AudioAttributes.DEFAULT, true).build()
     }
-    DisposableEffect(player) { onDispose { player.release() } }
+    var direct by remember(player) { mutableStateOf(false) }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                if (player.currentMediaItem?.localConfiguration?.uri?.toString()?.let { it != src } == true) direct = true
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { player.pause() }
-    LaunchedEffect(player) {
-        val playable = try {
+    LaunchedEffect(player, direct) {
+        val playable = if (direct) src else try {
             VideoRoute.pick(src)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -117,7 +134,8 @@ private fun rememberVideoPlayer(src: String): ExoPlayer {
             src
         }
         withContext(Dispatchers.Main.immediate) {
-            player.setMediaItem(MediaItem.fromUri(Uri.parse(playable)))
+            val position = if (direct) player.currentPosition else 0L
+            player.setMediaItem(MediaItem.fromUri(Uri.parse(playable)), position)
             player.prepare()
             player.playWhenReady = true
         }
@@ -130,8 +148,10 @@ private fun rememberVideoPlayer(src: String): ExoPlayer {
 private fun VideoSurface(
     player: ExoPlayer,
     modifier: Modifier = Modifier,
+    watchUrl: String,
     onExpand: (() -> Unit)? = null,
 ) {
+    val context = LocalContext.current
     var failed by remember(player) { mutableStateOf(player.playerError != null) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
@@ -167,15 +187,24 @@ private fun VideoSurface(
             },
             modifier = Modifier.matchParentSize(),
         )
-        if (failed) GhButton(tr("重试"), icon = R.drawable.oc_sync) {
-            player.prepare()
-            player.play()
+        if (failed) Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (externalLinkKind(watchUrl) == ExternalLinkKind.Web) {
+                GhButton(tr("打开原视频"), primary = true, icon = R.drawable.oc_link_external) {
+                    context.openBrowser(watchUrl)
+                }
+            }
+            GhButton(tr("重试"), icon = R.drawable.oc_sync) {
+                player.prepare()
+                player.play()
+            }
         }
     }
 }
 
 @Composable
-private fun FullVideo(src: String, player: ExoPlayer, onClose: () -> Unit) {
+private fun FullVideo(src: String, player: ExoPlayer, onClose: () -> Unit, watchUrl: String = src) {
     val ctx = LocalContext.current
     val fileName = remember(src) { src.substringBefore('?').substringAfterLast('/').ifBlank { "video.mp4" } }
     Column(Modifier.fillMaxSize().background(Color.Black).navigationBarsPadding()) {
@@ -192,120 +221,197 @@ private fun FullVideo(src: String, player: ExoPlayer, onClose: () -> Unit) {
             )
             OcButton(R.drawable.oc_download, { ctx.downloadFile(src, fileName, isPrivate = false, mimeType = "video/mp4") }, Color.White, description = tr("保存到本机"))
         }
-        VideoSurface(player, Modifier.fillMaxWidth().weight(1f))
+        VideoSurface(player, Modifier.fillMaxWidth().weight(1f), watchUrl)
     }
 }
 
 @Composable
-internal fun InlineVideo(src: String, modifier: Modifier, preview: @Composable () -> Unit) = key(src) {
-    var started by remember { mutableStateOf(false) }
+internal fun InlineVideo(src: String, modifier: Modifier, watchUrl: String = src, preview: @Composable () -> Unit) = key(src) {
+    val session = rememberInlinePlayback()
+    val started = session.active
     var expanded by remember { mutableStateOf(false) }
     val player = if (started) rememberVideoPlayer(src) else null
-    InlineMediaFrame(modifier, started, expanded, { started = true }, preview) {
-        if (player != null) VideoSurface(player, Modifier.fillMaxSize(), onExpand = { expanded = true })
+    InlineMediaFrame(modifier, session, expanded, preview) {
+        if (player != null) VideoSurface(player, Modifier.fillMaxSize(), watchUrl, onExpand = { expanded = true })
     }
     if (expanded && player != null) VideoDialog({ expanded = false }) {
-        FullVideo(src, player) { expanded = false }
+        FullVideo(src, player, { expanded = false }, watchUrl)
     }
+}
+
+private class InlinePlayback {
+    companion object {
+        private var current by mutableStateOf<InlinePlayback?>(null)
+        fun stopAll() { current = null }
+    }
+    val active get() = current === this
+    fun start() { current = this }
+    fun stop() { if (active) current = null }
+}
+
+@Composable
+private fun rememberInlinePlayback(): InlinePlayback {
+    val session = remember { InlinePlayback() }
+    DisposableEffect(session) { onDispose { session.stop() } }
+    return session
 }
 
 @Composable
 private fun InlineMediaFrame(
     modifier: Modifier,
-    started: Boolean,
+    session: InlinePlayback,
     expanded: Boolean,
-    onPlay: () -> Unit,
     preview: @Composable () -> Unit,
-    onExpand: (() -> Unit)? = null,
     surface: @Composable () -> Unit,
 ) {
-    Box(modifier, contentAlignment = Alignment.Center) {
+    Box(modifier.onImageVisibilityChanged { if (!it && !expanded) session.stop() }, contentAlignment = Alignment.Center) {
         if (expanded) return@Box
-        if (started) {
+        if (session.active) {
             surface()
         } else {
-            Box(Modifier.matchParentSize()) { preview() }
             Box(
-                Modifier.size(56.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.6f))
-                    .clickable(onClickLabel = tr("播放"), role = Role.Button, onClick = onPlay),
+                Modifier.matchParentSize().clickable(onClickLabel = tr("播放"), role = Role.Button, onClick = session::start),
                 contentAlignment = Alignment.Center,
             ) {
-                Oc(R.drawable.oc_play, Color.White, 24.dp, contentDescription = tr("播放"))
-            }
-        }
-        if (onExpand != null) {
-            Row(
-                Modifier.align(if (started) Alignment.TopEnd else Alignment.BottomEnd).padding(6.dp)
-                    .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.64f))
-                    .clickable(role = Role.Button, onClick = onExpand)
-                    .heightIn(min = 36.dp).padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Oc(R.drawable.oc_screen_full, Color.White, 14.dp)
-                Spacer(Modifier.width(4.dp))
-                Text(tr("放大播放"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Box(Modifier.matchParentSize()) { preview() }
+                Box(
+                    Modifier.size(56.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.6f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Oc(R.drawable.oc_play, Color.White, 24.dp, contentDescription = tr("播放"))
+                }
             }
         }
     }
 }
 
-/**
- * 用 YouTube 的 IFrame API 播放：播放器报错（如视频所有者禁止嵌入，错误 101 / 150 / 152）时回调原生层，
- * 显示说明并提供「在浏览器打开」。嵌入页的基地址设为 youtube.com，播放器据此判断来源，避免来源被拒绝。
- */
-private fun youTubeEmbedHtml(id: String): String =
-    "<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
-        "<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}" +
-        "#p{position:absolute;left:0;top:0;width:100%;height:100%}</style></head><body>" +
-        "<div id=\"p\"></div>" +
-        "<script>var player;function onYouTubeIframeAPIReady(){player=new YT.Player('p',{width:'100%',height:'100%',videoId:'$id'," +
-        "playerVars:{playsinline:1,fs:0,autoplay:1,rel:0},events:{onError:function(e){Bridge.failed(e.data)}}});}</script>" +
-        "<script src=\"https://www.youtube.com/iframe_api\" onerror=\"Bridge.failed(0)\"></script>" +
-        "</body></html>"
 
-/** 播放器报错的回调：JavaScript 线程调用，由调用方切回主线程 */
-private class YouTubeBridge(private val onFailed: (Int) -> Unit) {
-    @android.webkit.JavascriptInterface
-    fun failed(code: Int) = onFailed(code)
+/** Only the validated ID, start time and application ID enter the local player document. */
+internal fun youTubeEmbedHtml(id: String, origin: String, startSeconds: Int): String {
+    require(Regex("[A-Za-z0-9_-]{11}").matches(id))
+    require(Regex("https://[A-Za-z0-9_.-]+").matches(origin))
+    return """
+        <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+        <meta name="referrer" content="strict-origin-when-cross-origin">
+        <style>html,body,#p{margin:0;width:100%;height:100%;background:#000;overflow:hidden}</style></head>
+        <body><div id="p"></div><script>
+        var player;
+        function failed(){document.title='player-error'}
+        function onYouTubeIframeAPIReady(){
+            player=new YT.Player('p',{width:'100%',height:'100%',videoId:'$id',
+                playerVars:{origin:'$origin',playsinline:1,fs:0,autoplay:1,rel:0,start:${startSeconds.coerceAtLeast(0)}},
+                events:{onReady:function(){document.title='player-ready'},onError:failed}});
+        }
+        </script><script src="https://www.youtube.com/iframe_api" onerror="failed()"></script></body></html>
+    """.trimIndent()
 }
 
+private enum class EmbedState { Loading, Ready, OpenExternally }
+
 @Composable
-internal fun InlineYouTube(id: String, title: String, modifier: Modifier, preview: @Composable () -> Unit) = key(id) {
-    var started by remember { mutableStateOf(false) }
+internal fun InlineYouTube(
+    id: String,
+    title: String,
+    modifier: Modifier,
+    startSeconds: Int = 0,
+    preview: @Composable () -> Unit,
+) = key(id, startSeconds) {
+    val session = rememberInlinePlayback()
     var expanded by remember { mutableStateOf(false) }
-    val failed = remember { mutableStateOf(false) }
+    var state by remember { mutableStateOf(EmbedState.Loading) }
     val context = LocalContext.current
-    val web = if (started) remember(context) {
+    val watchUrl = "https://youtu.be/$id" + if (startSeconds > 0) "?t=$startSeconds" else ""
+    val web = if (session.active && state != EmbedState.OpenExternally) remember(context) {
+        val origin = "https://${context.packageName}"
         WebView(context).apply {
             setBackgroundColor(android.graphics.Color.BLACK)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             settings.mediaPlaybackRequiresUserGesture = false
-            webViewClient = WebViewClient()
-            addJavascriptInterface(YouTubeBridge { post { failed.value = true } }, "Bridge")
-            loadDataWithBaseURL("https://www.youtube.com/", youTubeEmbedHtml(id), "text/html", "utf-8", null)
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    if (!request.isForMainFrame) return request.url.scheme != "https"
+                    if (request.hasGesture() && request.url.scheme == "https") {
+                        ExternalLinkDialog.show(request.url.toString(), title)
+                    }
+                    return true
+                }
+            }
+            // No JavaScript bridge is exposed to the embedded frames.
+            webChromeClient = object : WebChromeClient() {
+                override fun onReceivedTitle(view: WebView, value: String?) {
+                    when (value) {
+                        "player-ready" -> state = EmbedState.Ready
+                        "player-error" -> state = EmbedState.OpenExternally
+                    }
+                }
+            }
+            loadDataWithBaseURL("$origin/", youTubeEmbedHtml(id, origin, startSeconds), "text/html", "utf-8", null)
         }
     } else null
     if (web != null) {
         DisposableEffect(web) {
             onDispose {
+                web.webChromeClient = null
                 (web.parent as? ViewGroup)?.removeView(web)
                 web.stopLoading()
                 web.destroy()
             }
         }
+        LaunchedEffect(web) {
+            delay(15_000)
+            if (state == EmbedState.Loading) state = EmbedState.OpenExternally
+        }
         LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
             web.evaluateJavascript("if(window.player && player.pauseVideo)player.pauseVideo()", null)
         }
     }
+    if (!session.active && state == EmbedState.Ready) LaunchedEffect(Unit) { state = EmbedState.Loading }
     val surface: @Composable () -> Unit = {
-        if (web != null) YouTubeSurface(web, id, title, failed.value)
+        if (web != null) {
+            AndroidView(
+                factory = { FrameLayout(it) },
+                update = { frame ->
+                    if (web.parent !== frame) {
+                        (web.parent as? ViewGroup)?.removeView(web)
+                        frame.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                    }
+                },
+                onRelease = { it.removeAllViews() },
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+                GhButton(tr("前往 YouTube 观看"), primary = true, icon = R.drawable.oc_link_external) {
+                    context.openBrowser(watchUrl)
+                }
+            }
+        }
     }
-    InlineMediaFrame(modifier, started, expanded, { started = true }, preview, onExpand = {
-        started = true
-        expanded = true
-    }, surface = surface)
-    if (expanded && web != null) VideoDialog({ expanded = false }) {
+    Column(Modifier.fillMaxWidth()) {
+        InlineMediaFrame(modifier, session, expanded, preview, surface)
+        if (state != EmbedState.OpenExternally) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button) {
+                        session.start()
+                        expanded = true
+                    }.heightIn(min = 44.dp).padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Oc(R.drawable.oc_screen_full, Gh.c.accent, 16.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text(tr("放大播放"), color = Gh.c.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                }
+                Spacer(Modifier.weight(1f))
+                OcButton(R.drawable.oc_link_external, { context.openBrowser(watchUrl) }, Gh.c.fgMuted, description = tr("前往 YouTube 观看"))
+            }
+        }
+    }
+    if (expanded && session.active) VideoDialog({ expanded = false }) {
         Column(Modifier.fillMaxSize().background(Color.Black).navigationBarsPadding()) {
             Row(
                 Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
@@ -317,45 +423,9 @@ internal fun InlineYouTube(id: String, title: String, modifier: Modifier, previe
                     color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-                OcButton(R.drawable.oc_link_external, { ExternalLinkDialog.show("https://youtu.be/$id", title) }, Color.White, description = tr("在浏览器打开"))
+                OcButton(R.drawable.oc_link_external, { context.openBrowser(watchUrl) }, Color.White, description = tr("前往 YouTube 观看"))
             }
             Box(Modifier.fillMaxWidth().weight(1f)) { surface() }
-        }
-    }
-}
-
-@Composable
-private fun YouTubeSurface(web: WebView, id: String, title: String, failed: Boolean) {
-    Box(Modifier.fillMaxSize()) {
-        AndroidView(
-            factory = { FrameLayout(it) },
-            update = { frame ->
-                if (web.parent !== frame) {
-                    (web.parent as? ViewGroup)?.removeView(web)
-                    frame.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-                }
-            },
-            onRelease = { it.removeAllViews() },
-            modifier = Modifier.fillMaxSize(),
-        )
-        if (failed) YouTubeUnavailable(id, title)
-    }
-}
-
-/** 视频所有者禁止了网页嵌入（或播放器报错）：说明原因，并提供在浏览器打开的入口 */
-@Composable
-private fun YouTubeUnavailable(id: String, title: String) {
-    Column(
-        Modifier.fillMaxSize().background(Color.Black).padding(horizontal = 24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(tr("这个视频无法在应用内播放"), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(8.dp))
-        Text(tr("视频可能不允许嵌入播放。请在 YouTube 打开。"), color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
-        Spacer(Modifier.height(16.dp))
-        GhButton(tr("在浏览器打开"), primary = true, icon = R.drawable.oc_link_external) {
-            ExternalLinkDialog.show("https://youtu.be/$id", title)
         }
     }
 }

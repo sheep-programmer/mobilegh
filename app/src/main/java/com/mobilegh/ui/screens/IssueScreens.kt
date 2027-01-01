@@ -1,6 +1,7 @@
 package com.mobilegh.ui.screens
 
 import androidx.activity.compose.BackHandler
+import com.mobilegh.ui.components.Skeleton
 import com.mobilegh.ui.components.InlineError
 import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.verticalScrollWithBar
@@ -30,7 +31,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import com.mobilegh.ui.components.HtmlParser
 import androidx.compose.foundation.layout.Box
-import androidx.compose.material3.CircularProgressIndicator
 import com.mobilegh.ui.components.SelectionContainer
 import androidx.compose.ui.draw.clipToBounds
 import com.mobilegh.data.commentWarmupWindow
@@ -818,6 +818,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
             issueLoader, Modifier.padding(pad).fillMaxSize(), { reload(fromPull = true) },
             alsoRefreshing = pullLoader.refreshing || commentsLoader.refreshing,
             refreshError = issueLoader.error ?: pullLoader.error ?: commentsLoader.error,
+            skeleton = Skeleton.Thread,
         ) {
             val th = t ?: return@LoadBox
             val ids = remember(commentsLoader.contentVersion, comments.size) { comments.mapNotNull { it.nodeId } }
@@ -1246,7 +1247,7 @@ private fun LinkedBranchesCard(
     val g = Gh.c
     val nav = LocalNav.current
     var expanded by rememberSaveable(owner, name, number) { mutableStateOf(branches.isNotEmpty()) }
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(6.dp)
     Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().clip(shape).border(1.dp, g.border, shape)) {
         Row(Modifier.fillMaxWidth().background(g.canvasSubtle).clickable { expanded = !expanded }.padding(12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1283,7 +1284,7 @@ private fun RelatedCard(
 ) {
     val g = Gh.c
     val nav = LocalNav.current
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(6.dp)
     var expanded by rememberSaveable(owner, name, number, init = ::newIssueCardExpansion)
     Column(
         Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
@@ -1459,7 +1460,7 @@ private fun ThreadHeader(
         if (pr != null) {
             Spacer(Modifier.height(12.dp))
             Column(
-                Modifier.fillMaxWidth().background(g.canvasSubtle, RoundedCornerShape(8.dp)).padding(12.dp),
+                Modifier.fillMaxWidth().background(g.canvasSubtle, RoundedCornerShape(6.dp)).padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
@@ -1789,7 +1790,7 @@ private fun IssueDependenciesCard(
 ) {
     val g = Gh.c
     val nav = LocalNav.current
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(6.dp)
     var expanded by rememberSaveable(owner, name, number, init = ::newIssueCardExpansion)
     val depTotal = blockedBy.size + blocking.size
     Column(

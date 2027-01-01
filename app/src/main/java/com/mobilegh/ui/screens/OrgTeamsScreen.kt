@@ -147,7 +147,7 @@ fun OrgTeamsScreen(org: String, slug: String?) {
                             }
                         }
                     }
-                }) { row ->
+                }, skeleton = Skeleton.User) { row ->
                 when (row) {
                     is OrgTeam -> TeamRow(org, row) {
                         if (active() && !busy) nav.push(Screen.OrgTeams(org, row.slug))
@@ -174,7 +174,7 @@ fun OrgTeamsScreen(org: String, slug: String?) {
 
 @Composable
 private fun TeamRow(org: String, team: OrgTeam, open: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = open).padding(horizontal = 14.dp, vertical = 12.dp),
+    Row(Modifier.fillMaxWidth().clickable(onClick = open).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Oc(if (team.secret) R.drawable.oc_lock else R.drawable.oc_people, Gh.c.fgMuted, 20.dp)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {

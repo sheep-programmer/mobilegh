@@ -95,7 +95,7 @@ fun SavedRepliesPicker(onDismiss: () -> Unit, onPick: (SavedReply) -> Unit) {
             Column(Modifier.weight(1f, fill = false).verticalScrollWithBar()) {
                 visible.forEach { reply ->
                     Column(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(7.dp)).clickable { onPick(reply) }
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { onPick(reply) }
                             .padding(horizontal = 10.dp, vertical = 9.dp),
                     ) {
                         Text(reply.title.ifBlank { tr("无标题回复") }, color = g.fg, fontWeight = FontWeight.Medium, fontSize = 14.sp)

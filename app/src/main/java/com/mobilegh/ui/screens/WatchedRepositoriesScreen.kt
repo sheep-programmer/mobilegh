@@ -105,7 +105,7 @@ fun WatchedRepositoriesScreen() {
     Page(title, subtitle = loader.data?.let { trf("已订阅 {0} 个仓库", it.size) }, actions = {
         OcButton(R.drawable.oc_sync, ::refresh, enabled = busy == null && !loading(), description = tr("刷新"))
     }) { pad ->
-        LoadBox(loader, Modifier.padding(pad).fillMaxSize(), onRefresh = ::refresh, refreshError = error) { repos ->
+        LoadBox(loader, Modifier.padding(pad).fillMaxSize(), onRefresh = ::refresh, refreshError = error, skeleton = Skeleton.Repo) { repos ->
             val ids = remember(repos) { repos.mapTo(hashSetOf()) { it.id } }
             val all = remember(repos, cancelled) {
                 (repos + cancelled.filterNot { it.id in ids }).sortedBy { it.fullName.lowercase() }

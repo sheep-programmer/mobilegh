@@ -1,6 +1,7 @@
 package com.mobilegh.ui.screens
 
 import androidx.compose.foundation.border
+import com.mobilegh.ui.components.Skeleton
 import com.mobilegh.ui.components.verticalScrollWithBar
 import com.mobilegh.ui.components.ScrollbarLazyColumn
 import androidx.compose.foundation.background
@@ -328,6 +329,7 @@ fun DiscussionsScreen(
             repository, Modifier.padding(padding).fillMaxSize(), { refreshAll(fromPull = true) },
             alsoRefreshing = categories.refreshing || discussions.refreshing,
             refreshError = repository.error ?: discussions.error ?: categories.error,
+            skeleton = Skeleton.Issue,
         ) { repo ->
             if (!repo.enabled) {
                 EmptyState(tr("此仓库未启用 Discussions"), R.drawable.oc_comment_discussion)
@@ -553,6 +555,7 @@ fun DiscussionDetailScreen(
             thread, Modifier.padding(padding).fillMaxSize(), { reload(fromPull = true) },
             alsoRefreshing = replies.refreshing,
             refreshError = thread.error ?: replies.error?.takeIf { expanded != null },
+            skeleton = Skeleton.Thread,
         ) { data ->
             val discussion = data.discussion
             val allowed = discussion.canReply(data.repository, canWrite && Session.token != null && !Session.authExpired)

@@ -46,7 +46,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -82,6 +81,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.mobilegh.R
+import com.mobilegh.data.AnimationFile
 import com.mobilegh.data.AppLog
 import com.mobilegh.data.ImageContent
 import com.mobilegh.data.ImageFetch
@@ -134,13 +134,14 @@ fun ImageViewerHost() {
 }
 
 private data class ViewerImage(
-    val data: ImageFetch.Result,
+    val data: ImageFetch.Result?,
     val mime: String?,
     val bitmap: ImageBitmap? = null,
     val html: String? = null,
     val animatedSvg: Images.AnimatedSvgData? = null,
     val drawable: Drawable? = null,
     val webAspect: Float? = null,
+    val file: AnimationFile? = null,
 )
 
 private fun decodeViewerImage(data: ImageFetch.Result, url: String): ViewerImage {
@@ -150,9 +151,7 @@ private fun decodeViewerImage(data: ImageFetch.Result, url: String): ViewerImage
         Images.animatedSvg(bytes, url)?.let { return ViewerImage(data, mime, animatedSvg = it) }
     }
     if (ImageContent.isAnimatedImage(bytes)) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            Images.decodeAnimatedDrawable(bytes, 2048)?.let { return ViewerImage(data, mime, drawable = it) }
-        }
+        Images.decodeAnimatedDrawable(bytes, 2048)?.let { return ViewerImage(data, mime, drawable = it) }
     } else if (mime != "image/avif") {
         Images.decode(bytes, 4096)?.let { return ViewerImage(data, mime, bitmap = it) }
     }
@@ -164,23 +163,7 @@ private fun decodeViewerImage(data: ImageFetch.Result, url: String): ViewerImage
 
 private data class ImageLoadState(val image: ViewerImage? = null, val complete: Boolean = false)
 
-private data class ImageSaveRequest(val bytes: ByteArray, val mime: String?, val name: String)
-
-private val REMOTE_ANIM_URL = Regex("\\.(gif|webp)([?#]|$)", RegexOption.IGNORE_CASE)
-
-/**
- * 超过图片链路上限（24 MB）的动图：不再读进内存，改由 WebView 直接加载原地址（动画保留）。
- * 字节为空表示「远程加载」，保存交给下载器按文件流式写盘，分享不可用。
- */
-private fun remoteGif(url: String): ViewerImage? {
-    val ext = REMOTE_ANIM_URL.find(url)?.groupValues?.getOrNull(1)?.lowercase() ?: return null
-    val mime = if (ext == "webp") "image/webp" else "image/gif"
-    return ViewerImage(ImageFetch.Result(ByteArray(0), mime), mime, null, remoteImgHtml(url))
-}
-
-private fun remoteImgHtml(url: String): String = """<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5"></head>""" +
-    "<body style=\"margin:0;background:transparent;height:100vh;display:flex;align-items:center;justify-content:center\">" +
-    "<img src=\"${escapeHtml(url)}\" style=\"max-width:100%;max-height:100%\"></body></html>"
+private data class ImageSaveRequest(val bytes: ByteArray?, val file: AnimationFile?, val mime: String?, val name: String)
 
 @Composable
 private fun ImageViewerContent(url: String, title: String) {
@@ -196,7 +179,10 @@ private fun ImageViewerContent(url: String, title: String) {
         produceState(ImageLoadState(), url) {
             val image = try {
                 val data = withContext(Dispatchers.IO) { ImageFetch.fetchResilient(url, force = reload > 0) }
-                if (data != null) withContext(Dispatchers.Default) { decodeViewerImage(data, url) } else remoteGif(url)
+                if (data != null) withContext(Dispatchers.Default) { decodeViewerImage(data, url) }
+                else ImageFetch.animationFile(url)?.let { file ->
+                    Images.decodeAnimationFile(file, 2048)?.let { ViewerImage(null, file.mime, drawable = it, file = file) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -225,15 +211,15 @@ private fun ImageViewerContent(url: String, title: String) {
         busy = true
         scope.launch {
             try {
-                val exported = withContext(Dispatchers.Default) {
-                    AnimatedGifExporter.prepareForGallery(request.bytes, request.mime)
+                val exported = request.bytes?.let { bytes ->
+                    withContext(Dispatchers.Default) { AnimatedGifExporter.prepareForGallery(bytes, request.mime) }
                 }
-                val finalName = if (exported.convertedToGif) saveName(url, title, exported.mime) else request.name
-                val where = withContext(Dispatchers.IO) { saveImage(ctx, exported.bytes, exported.mime, finalName) }
+                val finalName = if (exported?.convertedToGif == true) saveName(url, title, exported.mime) else request.name
+                val where = withContext(Dispatchers.IO) { saveImage(ctx, exported, request.file, finalName) }
                 ctx.toast(
                     when {
                         where == null -> tr("保存失败")
-                        exported.convertedToGif -> trf("已转换为 GIF，保存到 {0}", where)
+                        exported?.convertedToGif == true -> trf("已转换为 GIF，保存到 {0}", where)
                         else -> trf("已保存到 {0}", where)
                     },
                 )
@@ -267,7 +253,7 @@ private fun ImageViewerContent(url: String, title: String) {
                         GhButton(tr("重试"), icon = R.drawable.oc_sync) { reload++ }
                     }
                 } else {
-                    CircularProgressIndicator(Modifier.size(36.dp), color = Color.White)
+                    GhSpinner(Modifier.size(36.dp), color = Color.White)
                 }
             }
         } else {
@@ -323,19 +309,14 @@ private fun ImageViewerContent(url: String, title: String) {
                     tint = Color.White,
                 )
             }
-            if (data != null) {
+            if (data != null || image?.file != null) {
                 ButtonRowAdaptive(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { bottomHeight = it.height }.background(Color(0x99000000)).navigationBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     spacing = 12.dp,
                 ) {
                     GhButton(tr("保存到相册"), primary = true, icon = R.drawable.oc_download, enabled = !busy) {
-                        if (data.bytes.isEmpty()) {
-                            // 超大 GIF 没有读进内存：交给下载器流式写到「下载」文件夹
-                            ctx.downloadFile(url, saveName(url, title, mime), isPrivate = false, mimeType = mime)
-                            return@GhButton
-                        }
-                        val request = ImageSaveRequest(data.bytes, mime, saveName(url, title, mime))
+                        val request = ImageSaveRequest(data?.bytes, image.file, mime, saveName(url, title, mime))
                         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
                             ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
                         ) {
@@ -351,7 +332,7 @@ private fun ImageViewerContent(url: String, title: String) {
                             }
                         } else save(request)
                     }
-                    if (data.bytes.isNotEmpty()) GhButton(tr("分享"), icon = R.drawable.oc_share_android, enabled = !busy) {
+                    if (data != null) GhButton(tr("分享"), icon = R.drawable.oc_share_android, enabled = !busy) {
                         busy = true
                         scope.launch {
                             try {
@@ -604,8 +585,12 @@ private fun saveName(url: String, title: String, mime: String?): String {
 }
 
 /** 保存到系统相册（Pictures/MobileGH）；返回给用户看的保存位置，失败返回 null */
-private fun saveImage(ctx: Context, bytes: ByteArray, mime: String?, name: String): String? = try {
-    val type = ImageContent.mimeOf("", bytes) ?: mime ?: "image/png"
+private fun saveImage(ctx: Context, exported: ExportedImage?, file: AnimationFile?, name: String): String? = try {
+    val type = exported?.mime ?: checkNotNull(file).mime
+    fun writeOriginal(output: java.io.OutputStream) {
+        if (file != null) file.file.inputStream().use { check(it.copyTo(output) == file.size.toLong()) }
+        else output.write(checkNotNull(exported).bytes)
+    }
     val expectedExt = ImageFetch.extOf(type)
     val finalName = if (name.endsWith(".$expectedExt", ignoreCase = true)) name else "${name.substringBeforeLast('.')}.$expectedExt"
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -628,7 +613,7 @@ private fun saveImage(ctx: Context, bytes: ByteArray, mime: String?, name: Strin
         var published = false
         try {
             resolver.openOutputStream(uri)?.use {
-                it.write(bytes)
+                writeOriginal(it)
                 it.flush()
             } ?: error(tr("无法写入文件"))
             values.clear()
@@ -654,7 +639,7 @@ private fun saveImage(ctx: Context, bytes: ByteArray, mime: String?, name: Strin
         check(f.createNewFile()) { tr("文件已存在") }
         var saved = false
         try {
-            f.outputStream().use { it.write(bytes) }
+            f.outputStream().use { writeOriginal(it) }
             MediaScannerConnection.scanFile(ctx, arrayOf(f.absolutePath), arrayOf(type), null)
             saved = true
             dir.absolutePath

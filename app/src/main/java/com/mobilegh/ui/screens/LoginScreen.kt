@@ -12,7 +12,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -257,14 +256,14 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(6.dp))
                                     .background(g.canvasSubtle)
-                                    .border(1.dp, g.border, RoundedCornerShape(8.dp))
+                                    .border(1.dp, g.border, RoundedCornerShape(6.dp))
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = g.accent)
+                                GhSpinner(Modifier.size(16.dp), strokeWidth = 2.dp, color = g.accent)
                                 Text(
                                     approvalSetup.notice ?: if (approvalSetup.waitingForBrowser) tr("正在等待 GitHub 授权…") else tr("正在确认账号"),
                                     modifier = Modifier.weight(1f),
@@ -304,7 +303,7 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(6.dp))
                             .background(g.canvasSubtle)
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -332,14 +331,14 @@ fun LoginScreen(adding: Boolean = false, reauthorizing: Boolean = false) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(6.dp))
                             .background(g.canvasSubtle)
-                            .border(1.dp, g.border, RoundedCornerShape(8.dp))
+                            .border(1.dp, g.border, RoundedCornerShape(6.dp))
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = g.accent)
+                        GhSpinner(Modifier.size(16.dp), strokeWidth = 2.dp, color = g.accent)
                         Column(Modifier.weight(1f)) {
                             Text(
                                 if (flow.confirming) tr("已授权，正在登录 GitHub…") else tr("等待 GitHub 授权…"),

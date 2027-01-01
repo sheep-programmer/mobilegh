@@ -37,7 +37,10 @@ import java.time.temporal.TemporalAdjusters
 import kotlin.random.Random
 
 private const val EXPLORE_PAGE_SIZE = 20
-private data class RecommendationSearch(val query: String, val seed: Int, val perPage: Int = EXPLORE_PAGE_SIZE)
+private data class RecommendationSearch(
+    val monday: LocalDate, val seed: Int, val perPage: Int = EXPLORE_PAGE_SIZE,
+    val window: Int = 0, val page: Int = 1,
+)
 
 internal fun recommendationKey(channel: ExploreChannel) =
     "explore-activity-stream:${Net.apiBase}:${channel.name}:${Session.generation}"
@@ -49,6 +52,7 @@ internal class ExploreRecommendations(entry: Entry, private val channel: Explore
     private val refreshClaim = recommendationKey(channel)
     private var seed = Random.nextInt()
     private var committed: RecommendationSearch? = null
+    private val seen = HashSet<Long>()
     private val firstRow = CompletableDeferred<List<Repo>>()
     var refreshCached by mutableStateOf(false)
     val pager = Pager<Repo>(entry.scope, EXPLORE_PAGE_SIZE, fetchPage = ::fetch).also { it.loadMore() }
@@ -93,33 +97,50 @@ internal class ExploreRecommendations(entry: Entry, private val channel: Explore
     private suspend fun fetch(page: Int, force: Boolean): PagerPage<Repo> {
         val monday = if (page == 1) LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)) else null
         val search = if (monday != null) {
-            RecommendationSearch(channel.query(monday), seed)
+            RecommendationSearch(monday, seed)
         } else checkNotNull(committed)
+        val query = channel.query(search.monday, search.window)
         val cache = if (page == 1 && apiBase == "https://api.github.com") {
             ExplorePageCache(File(Api.cacheDir, channel.cacheFile))
         } else null
         // 周一的查询日期会变化。先显示同频道最近一周的缓存，再静默刷新。
         val cached = if (force || cache == null || monday == null) null else withContext(Dispatchers.IO) {
-            cache.read(search.query, previousQuery = channel.query(monday.minusWeeks(1)))
+            cache.read(query, previousQuery = channel.query(monday.minusWeeks(1)))
         }
         if (!current()) throw CancellationException("Explore source changed")
         val order = cached?.seed ?: search.seed
         val perPage = cached?.perPage ?: search.perPage
-        val result = cached?.result ?: GitHub.searchRepos(search.query, "stars", page, force, perPage)
+        val result = cached?.result ?: GitHub.searchRepos(query, "stars", search.page, force, perPage)
         if (!current()) throw CancellationException("Explore source changed")
-        val items = result.items.shuffled(Random(order + page * 41L))
+        // 只检查刚到的一页。排名在翻页期间可能变化，首个位置保留不动。
+        val unique = result.items.distinctBy { it.id }
+        val items = (if (page == 1) unique else synchronized(seen) { unique.filterNot { it.id in seen } })
+            .shuffled(Random(order + page * 41L))
+        val effective = search.copy(
+            monday = if (cached != null && cached.query != query) search.monday.minusWeeks(1) else search.monday,
+            seed = order, perPage = perPage,
+        )
+        val more = searchHasNextPage(search.page, perPage, result.totalCount)
+        // 一段日期的搜索结果读完后接上更早的一段。空页、重复页或不完整结果不自动探测更远的日期。
+        val older = !more && !result.incompleteResults && items.isNotEmpty() && result.totalCount >= perPage &&
+            items.any { if (channel == ExploreChannel.Recommended) it.createdAt != null else it.pushedAt != null }
+        val next = if (older) effective.copy(window = search.window + 1, page = 1)
+            else effective.copy(page = search.page + 1)
         return PagerPage(
             items,
-            hasMore = result.items.isNotEmpty() && searchHasNextPage(page, perPage, result.totalCount),
+            hasMore = result.items.isNotEmpty() && (more || older),
             onCommit = {
+                synchronized(seen) {
+                    if (page == 1) seen.clear()
+                    for (repo in items) seen.add(repo.id)
+                }
+                committed = next
                 if (page == 1) {
                     seed = order
-                    // 刷新失败时，翻页仍须沿用屏幕上这批项目的查询。
-                    committed = RecommendationSearch(cached?.query ?: search.query, order, perPage)
                     // 直接通知首排，不等下一帧观察到列表变化。
-                    if (!firstRow.isCompleted) firstRow.complete(items.take(2))
-                    refreshCached = cached?.stale == true && ProcessRefreshClaims.claim("$refreshClaim:${search.query}")
-                    if (cached == null) cache?.writeAfterCommit(search.query, result, order, perPage, ::current)
+                    if (!firstRow.isCompleted) firstRow.complete(items.take(EXPLORE_COVER_BATCH))
+                    refreshCached = cached?.stale == true && ProcessRefreshClaims.claim("$refreshClaim:$query")
+                    if (cached == null) cache?.writeAfterCommit(query, result, order, perPage, ::current)
                 }
             },
         )

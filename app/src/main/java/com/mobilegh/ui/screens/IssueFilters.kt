@@ -74,6 +74,7 @@ import com.mobilegh.data.matchesContentLanguage
 import com.mobilegh.data.SEARCH_LANGUAGES
 import com.mobilegh.nav.PagerPage
 import com.mobilegh.nav.searchHasNextPage
+import com.mobilegh.ui.components.Skeleton
 import com.mobilegh.ui.components.InlineError
 import com.mobilegh.data.SAVED_SEARCH_ICONS
 import com.mobilegh.data.Session
@@ -361,7 +362,7 @@ private fun FilterMenuChip(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(6.dp))
                                 .background(if (isSelected) g.accent.copy(alpha = 0.12f) else Color.Transparent)
                                 .clickable { open = false; onSelect(i) }
                                 .padding(horizontal = 12.dp, vertical = 9.dp),
@@ -506,6 +507,7 @@ internal fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, own
                         })
                     }
                 },
+                skeleton = Skeleton.Issue,
             ) { issue ->
                 val effective = IssueLocalChanges.apply(issue, owner, name)
                 if (batch != null) {
@@ -541,6 +543,7 @@ internal fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, own
                         })
                     }
                 },
+                skeleton = Skeleton.Issue,
             ) { pr ->
                 val effective = IssueLocalChanges.apply(pr, owner, name)
                 if (batch != null) {
@@ -579,6 +582,7 @@ internal fun IssueResults(query: IssueQuery, onChange: (IssueQuery) -> Unit, own
                     }
                     if (batch == null && pins.isNotEmpty()) item(key = "pinned") { PinnedIssues(pins) { n -> nav.push(Screen.IssueDetail(owner, name, n, false)) } }
                 },
+                skeleton = Skeleton.Issue,
             ) { i ->
                 val effective = IssueLocalChanges.apply(i, owner, name)
                 if (batch != null) {
@@ -628,12 +632,12 @@ private fun PinnedIssues(pins: List<GitHub.PinnedIssue>, onOpen: (Int) -> Unit) 
             Text(tr("置顶的 Issue"), color = g.fgMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
         Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             pins.forEach { p ->
                 Column(
-                    Modifier.width(220.dp).clip(RoundedCornerShape(8.dp)).border(1.dp, g.border, RoundedCornerShape(8.dp))
+                    Modifier.width(220.dp).clip(RoundedCornerShape(6.dp)).border(1.dp, g.border, RoundedCornerShape(6.dp))
                         .clickable { onOpen(p.number) }.padding(12.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -790,9 +794,9 @@ fun SavedSearchIconPicker(icon: String, onPick: (String) -> Unit) {
             SAVED_SEARCH_ICONS.forEach { k ->
                 val sel = k == icon
                 Box(
-                    Modifier.size(40.dp).clip(RoundedCornerShape(10.dp))
+                    Modifier.size(40.dp).clip(RoundedCornerShape(6.dp))
                         .background(if (sel) g.accentSubtle else g.canvasSubtle)
-                        .border(1.dp, if (sel) g.accent else g.borderMuted, RoundedCornerShape(10.dp))
+                        .border(1.dp, if (sel) g.accent else g.borderMuted, RoundedCornerShape(6.dp))
                         .clickable(role = Role.RadioButton) { onPick(k) },
                     contentAlignment = Alignment.Center,
                 ) { Oc(savedSearchIcon(k), if (sel) g.accent else g.fgMuted, 18.dp) }

@@ -190,7 +190,7 @@ internal fun SelectionPopup(bounds: Rect, actions: List<SelectionAction>) {
                 actions.forEach { action ->
                     val color = if (action.accented) g.accent else g.fg
                     Row(
-                        Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClick = action.click)
+                        Modifier.clip(RoundedCornerShape(6.dp)).clickable(role = Role.Button, onClick = action.click)
                             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),

@@ -46,7 +46,6 @@ import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.animation.core.tween
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -305,7 +304,7 @@ private fun RenderBlock(block: HtmlBlock, muted: Boolean) {
         is HtmlBlock.Table -> TableBlock(block)
         is HtmlBlock.Image -> BoxWithConstraints { BlockImage(block, maxWidth) }
         is HtmlBlock.ImageRow -> ImageRowBlock(block)
-        is HtmlBlock.Video -> VideoTile(block.src)
+        is HtmlBlock.Video -> VideoTile(block)
         is HtmlBlock.YouTube -> YouTubeTile(block)
         is HtmlBlock.Details -> DetailsBlock(block)
         is HtmlBlock.Alert -> AlertBlock(block)
@@ -339,7 +338,7 @@ private fun AlertBlock(block: HtmlBlock.Alert) {
         "caution" -> R.drawable.oc_stop
         else -> R.drawable.oc_info
     }
-    Row(Modifier.fillMaxWidth().background(color.copy(alpha = if (g.dark) 0.16f else 0.08f), RoundedCornerShape(8.dp)).padding(10.dp), verticalAlignment = Alignment.Top) {
+    Row(Modifier.fillMaxWidth().background(color.copy(alpha = if (g.dark) 0.16f else 0.08f), RoundedCornerShape(6.dp)).padding(10.dp), verticalAlignment = Alignment.Top) {
         Box(Modifier.width(3.dp).heightIn(min = 26.dp).background(color, RoundedCornerShape(2.dp)))
         Column(Modifier.padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -467,7 +466,7 @@ private fun CodeBlock(code: String, language: String?) {
     val g = Gh.c
     val ctx = rememberCtx()
     var zoom by remember { mutableStateOf<String?>(null) }
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(6.dp)
     val codeScroll = rememberScrollState()
     val blockBg = codeBlockSurface(g)
     val headerBg = codeBlockHeaderSurface(g)
@@ -708,7 +707,7 @@ private fun DetailsBlock(block: HtmlBlock.Details) {
 }
 
 // Use the clipped bounds so a long document inside a scroll container only loads visible images.
-private fun Modifier.onImageVisibilityChanged(onChanged: (Boolean) -> Unit): Modifier =
+internal fun Modifier.onImageVisibilityChanged(onChanged: (Boolean) -> Unit): Modifier =
     onGloballyPositioned { coordinates ->
         val bounds = coordinates.boundsInWindow()
         onChanged(bounds.width > 0f && bounds.height > 0f)
@@ -720,11 +719,10 @@ private data class ReadmeImage(
     val svg: Images.AnimatedSvgData? = null,
     val failed: Boolean = false,
     val missing: Boolean = false,
+    val provisional: Boolean = false,
 ) {
     fun openPreview(src: String, viewSrc: String?, alt: String, link: String?) {
-        val srcIsAnimated = drawable != null || svg?.animated == true
-        val viewIsGif = viewSrc != null && ImageFetch.mimeOf(viewSrc) == "image/gif"
-        if (viewSrc != null && srcIsAnimated && !viewIsGif) {
+        if (viewSrc != null && (drawable != null || provisional || svg?.animated == true)) {
             ImageViewer.open(src, alt, viewSrc)
         } else {
             ImageViewer.open(viewSrc ?: src, alt, link)
@@ -754,24 +752,34 @@ private fun rememberReadmeImage(src: String, requestKey: String, visible: Boolea
             val frame = version.preview.filterNotNull().first()
             val still = withContext(Dispatchers.Default) { Images.decode(frame, pixels, fitWidth = true) }
             if (still != null && version.ifCurrent { true } == true && image.bitmap == null) {
-                image = ReadmeImage(still)
+                image = ReadmeImage(still, provisional = true)
             }
         } else null
         val bitmap = try {
             when {
                 revalidate -> Images.refreshReadme(src, pixels, refresh, fitWidth = true)
-                image.bitmap != null -> image.bitmap
+                image.bitmap != null && !image.provisional -> image.bitmap
                 else -> Images.loadWithRecovery(src, pixels, force = attempt > 0, fitWidth = true)
             }
         } finally {
             preview?.cancel()
         }
         if (bitmap == null) {
+            val file = ImageFetch.animationFile(src)
+            if (file != null) {
+                val motion = Images.decodeAnimationFile(file, pixels, fitWidth = true)
+                if (motion != null) {
+                    image = ReadmeImage(drawable = motion)
+                    return@LaunchedEffect
+                }
+            }
             val missing = ImageFetch.isMissing(src)
             val svg = if (missing || ImageFetch.mimeOf(src)?.let { it != "image/svg+xml" } == true) null
                 else Images.loadAnimatedSvg(src)
             if (svg != null) image = ReadmeImage(svg = svg)
-            else if (image.bitmap == null && image.svg == null) image = ReadmeImage(failed = true, missing = missing)
+            else if (image.provisional || (image.bitmap == null && image.drawable == null && image.svg == null)) {
+                image = ReadmeImage(failed = true, missing = missing)
+            }
             return@LaunchedEffect
         }
         image = when (Images.animationKind(bitmap)) {
@@ -803,6 +811,7 @@ private fun BlockImage(block: HtmlBlock.Image, maxWidth: Dp) {
     val link = block.link
     val openLink = htmlLinkOpener()
     val openOnTap = imageLinkOnTap(link, LocalLinkedImagesOpenLink.current, badge = false)
+        ?.takeUnless { animDrawable != null || image.provisional }
     val preview = { image.openPreview(src, block.viewSrc, alt, link) }
     // 按 HTML 的 width 属性显示（如 logo 写了 width="104"），没写才铺满；超过可用宽度时自动收窄
     val viewport = (if (w != null && w > 0) Modifier.width(w.dp) else Modifier.fillMaxWidth())
@@ -819,7 +828,7 @@ private fun BlockImage(block: HtmlBlock.Image, maxWidth: Dp) {
         animationSpec = if (initiallyCached) androidx.compose.animation.core.snap() else tween(160),
         label = "block-image-alpha",
     )
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(6.dp)
     Box(viewport) {
         if (svgData != null) {
             AnimatedSvgBox(
@@ -828,7 +837,7 @@ private fun BlockImage(block: HtmlBlock.Image, maxWidth: Dp) {
                 contentDescription = alt.ifBlank { null },
                 modifier = base.aspectRatio(ratio ?: svgData.aspectRatio).graphicsLayer { alpha = imageAlpha },
             )
-        } else if (animDrawable != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+        } else if (animDrawable != null) {
             val animAspect = animDrawable.intrinsicWidth.toFloat() / animDrawable.intrinsicHeight.coerceAtLeast(1)
             AnimatedImageBox(
                 drawable = animDrawable,
@@ -898,7 +907,7 @@ private fun BlockImage(block: HtmlBlock.Image, maxWidth: Dp) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    CircularProgressIndicator(
+                    GhSpinner(
                         modifier = Modifier.size(18.dp),
                         strokeWidth = 2.dp,
                         color = if (retrying) g.accent else g.fgMuted,
@@ -961,13 +970,14 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp) {
     val isBadge = HtmlParser.isInlineImage(img)
     val openLink = htmlLinkOpener()
     val openOnTap = imageLinkOnTap(link, LocalLinkedImagesOpenLink.current, isBadge)
+        ?.takeUnless { animDrawable != null || image.provisional }
     val preview = { image.openPreview(effectiveSrc, img.viewSrc, img.alt, link) }
     val click = (if (relativeWidth == null) Modifier.clip(RoundedCornerShape(3.dp)) else Modifier)
         .combinedClickable(
             onClick = { if (openOnTap != null) openLink(openOnTap, img.alt) else preview() },
             onLongClick = if (link == null) null else if (openOnTap != null) preview else ({ openLink(link, img.alt) }),
         )
-    val hasVisual = loaded != null || svgData != null
+    val hasVisual = loaded != null || animDrawable != null || svgData != null
     val rowInitiallyCached = remember(requestKey) { hasVisual }
     val rowAlpha by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (hasVisual) 1f else 0f,
@@ -989,6 +999,14 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp) {
                 playing = visible,
                 contentDescription = img.alt.ifBlank { null },
                 modifier = targetMod.graphicsLayer { alpha = rowAlpha },
+            )
+        } else if (animDrawable != null) {
+            val ratio = animDrawable.intrinsicWidth.toFloat() / animDrawable.intrinsicHeight.coerceAtLeast(1)
+            AnimatedImageBox(
+                drawable = animDrawable,
+                playing = visible && ImageViewer.url == null,
+                contentDescription = img.alt.ifBlank { null },
+                modifier = click.width(width).aspectRatio(ratio.coerceAtLeast(0.1f)).graphicsLayer { alpha = rowAlpha },
             )
         } else if (loaded == null) {
             val placeholderH = when {
@@ -1043,7 +1061,7 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            CircularProgressIndicator(
+                            GhSpinner(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
                                 color = if (retrying) g.accent else g.fgMuted,
@@ -1053,7 +1071,7 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp) {
                             }
                         }
                     } else {
-                        CircularProgressIndicator(
+                        GhSpinner(
                             modifier = Modifier.size(12.dp),
                             strokeWidth = 1.6.dp,
                             color = if (retrying) g.accent else g.fgMuted,
@@ -1071,21 +1089,11 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp) {
                 img.height != null -> img.height * aspect
                 else -> naturalW
             }
-            if (animDrawable != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-                AnimatedImageBox(
-                    drawable = animDrawable,
-                    playing = visible && ImageViewer.url == null,
-                    contentDescription = img.alt.ifBlank { null },
-                    modifier = click.width(w.dp).aspectRatio(aspect.coerceAtLeast(0.1f)).graphicsLayer { alpha = rowAlpha },
-                )
-            } else {
-                // width 会被限制在可用宽度内，再按宽高比定高度，超宽的图不会变形
-                Image(
-                    loaded, img.alt.ifBlank { null },
-                    click.width(w.dp).aspectRatio(aspect).graphicsLayer { alpha = rowAlpha },
-                    contentScale = ContentScale.FillWidth,
-                )
-            }
+            Image(
+                loaded, img.alt.ifBlank { null },
+                click.width(w.dp).aspectRatio(aspect).graphicsLayer { alpha = rowAlpha },
+                contentScale = ContentScale.FillWidth,
+            )
         }
     }
 }
@@ -1099,12 +1107,17 @@ private object VideoFrameCache {
 
 /** 抽取视频约第 1 秒的一帧作为封面；失败返回 null，页面只显示占位，不影响之后的播放。 */
 private suspend fun extractVideoFrame(src: String): ImageBitmap? = withContext(Dispatchers.IO) {
-    val playable = runCatching { VideoRoute.pick(src) }.getOrDefault(src)
     val retriever = android.media.MediaMetadataRetriever()
     try {
+        val playable = VideoRoute.pick(src)
         retriever.setDataSource(playable, HashMap())
         val option = android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-        (retriever.getFrameAtTime(1_000_000L, option) ?: retriever.getFrameAtTime(0L, option))?.asImageBitmap()
+        fun frame(at: Long) = if (android.os.Build.VERSION.SDK_INT >= 27) {
+            retriever.getScaledFrameAtTime(at, option, 960, 540)
+        } else retriever.getFrameAtTime(at, option)
+        (frame(1_000_000L) ?: frame(0L))?.asImageBitmap()
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
     } catch (_: Exception) {
         null
     } finally {
@@ -1113,24 +1126,30 @@ private suspend fun extractVideoFrame(src: String): ImageBitmap? = withContext(D
 }
 
 @Composable
-private fun VideoTile(src: String) {
+private fun VideoTile(block: HtmlBlock.Video) {
     val g = Gh.c
-    var frame by remember(src) { mutableStateOf(VideoFrameCache.get(src)) }
-    LaunchedEffect(src) {
-        if (frame == null) {
-            extractVideoFrame(src)?.let {
-                VideoFrameCache.put(src, it)
-                frame = it
-            }
-        }
-    }
+    val src = block.src
+    val frameKey = remember(src, Session.generation) { ImageFetch.cacheKey(src) }
     val shape = RoundedCornerShape(6.dp)
     InlineVideo(src,
-        Modifier.fillMaxWidth().height(180.dp).clip(shape).background(Color.Black).border(1.dp, g.borderMuted, shape),
+        Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(shape).background(Color.Black).border(1.dp, g.borderMuted, shape),
+        watchUrl = block.watchUrl,
     ) {
-        frame?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-        if (frame == null) {
-            Text(tr("视频"), Modifier.padding(10.dp), color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
+        if (block.poster != null) {
+            NetImage(block.poster, Modifier.fillMaxSize(), contentScale = ContentScale.Fit, placeholder = false, targetDim = 1024)
+        } else {
+            var visible by remember(src) { mutableStateOf(false) }
+            var frame by remember(frameKey) { mutableStateOf(VideoFrameCache.get(frameKey)) }
+            LaunchedEffect(frameKey, visible) {
+                if (visible && frame == null) extractVideoFrame(src)?.let {
+                    VideoFrameCache.put(frameKey, it)
+                    frame = it
+                }
+            }
+            Box(Modifier.fillMaxSize().onImageVisibilityChanged { visible = it }) {
+                frame?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+                    ?: Text(tr("视频"), Modifier.padding(10.dp), color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
+            }
         }
     }
 }
@@ -1138,12 +1157,13 @@ private fun VideoTile(src: String) {
 @Composable
 private fun YouTubeTile(block: HtmlBlock.YouTube) {
     val g = Gh.c
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(6.dp)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         InlineYouTube(
             block.id, block.title,
             Modifier.fillMaxWidth().heightIn(min = 200.dp).aspectRatio(16f / 9f)
                 .clip(shape).background(Color.Black).border(1.dp, g.borderMuted, shape),
+            startSeconds = block.startSeconds,
         ) {
             NetImage(
                 block.thumb ?: HtmlParser.youtubeThumb(block.id),
@@ -1462,6 +1482,11 @@ private fun htmlLinkOpener(): (String, String?) -> Unit {
 
 internal fun openHtmlLink(ctx: Context, nav: Navigator, url: String, label: String? = null) {
     val clean = url.trim()
+    val video = readmeVideo(clean, null, label.orEmpty())
+    if (video is HtmlBlock.Video && label?.contains("download", true) != true && label?.contains("下载") != true) {
+        VideoViewer.open(video.src)
+        return
+    }
     val ext = runCatching { java.net.URI(clean).path.trimEnd('/').substringAfterLast('.').lowercase() }.getOrNull()
     if (ext in setOf("png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico")) {
         ImageViewer.open(HtmlParser.rawImageUrl(clean), label.orEmpty())

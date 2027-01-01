@@ -757,7 +757,7 @@ fun ScrollbarOutlineOverlay(
                 this.alpha = alpha
                 translationX = (1f - alpha) * 14.dp.toPx()
             },
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         color = g.canvas,
         border = BorderStroke(1.dp, g.border),
         shadowElevation = 6.dp,
@@ -808,7 +808,7 @@ fun ScrollbarOutlineOverlay(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 6.dp, vertical = 1.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(6.dp))
                         .background(if (isCurrent) g.accent.copy(alpha = 0.14f) else Color.Transparent)
                         .padding(start = 8.dp + indent, end = 8.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,

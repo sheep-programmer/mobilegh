@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.widget.Toast
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -46,7 +47,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -70,6 +70,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -84,21 +86,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -111,12 +115,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
+import com.mobilegh.ui.aboveNavigation
+import com.mobilegh.ui.LocalFloatingNavigationHeight
 import com.mobilegh.R
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Loader
 import com.mobilegh.nav.Pager
 import com.mobilegh.ui.theme.Gh
 import com.mobilegh.ui.theme.Dimens
+import com.mobilegh.ui.theme.Motion
 import com.mobilegh.ui.theme.TextSizes
 import com.mobilegh.ui.theme.parseHex
 import java.time.Duration
@@ -313,11 +320,11 @@ fun Page(
             },
             bottomBar = bottomBar,
             snackbarHost = {
-                if (snackbar != null) SnackbarHost(snackbar, Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) { data ->
+                if (snackbar != null) SnackbarHost(snackbar, Modifier.padding(bottom = LocalFloatingNavigationHeight.current).padding(horizontal = 8.dp, vertical = 4.dp)) { data ->
                     val colors = Gh.c
                     Snackbar(
                         data,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(6.dp),
                         containerColor = colors.canvasSubtle,
                         contentColor = colors.fg,
                         actionColor = colors.accent,
@@ -326,7 +333,7 @@ fun Page(
                 }
             },
             floatingActionButton = {
-                Column(horizontalAlignment = Alignment.End) {
+                Column(Modifier.padding(bottom = LocalFloatingNavigationHeight.current), horizontalAlignment = Alignment.End) {
                     floating()
                     ScrollToTopButton(scrollTop)
                 }
@@ -342,9 +349,10 @@ fun Page(
 @Composable
 fun HDivider(modifier: Modifier = Modifier) = HorizontalDivider(modifier, thickness = 1.dp, color = Gh.c.borderMuted)
 
+/** 首次加载的占位。知道内容长什么样时传 [skeleton] 显示骨架屏，否则居中显示 Spinner。 */
 @Composable
-fun Loading(modifier: Modifier = Modifier.fillMaxSize()) {
-    LoadingDots(modifier)
+fun Loading(modifier: Modifier = Modifier.fillMaxSize(), skeleton: Skeleton? = null) {
+    if (skeleton == null) CenteredSpinner(modifier) else SkeletonLoader(skeleton, modifier)
 }
 
 @Composable
@@ -363,10 +371,10 @@ fun ErrorState(
     onAction: (() -> Unit)?,
 ) {
     Column(modifier.padding(horizontal = 24.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Oc(R.drawable.oc_alert, Gh.c.attention, 26.dp)
-        Spacer(Modifier.height(8.dp))
-        Text(msg, Modifier.widthIn(max = 440.dp), color = Gh.c.fg, style = MaterialTheme.typography.bodyMedium,
-            lineHeight = 21.sp, textAlign = TextAlign.Center)
+        Oc(R.drawable.oc_alert, Gh.c.fgMuted, 32.dp)
+        Spacer(Modifier.height(16.dp))
+        Text(msg, Modifier.widthIn(max = 440.dp), color = Gh.c.fg, fontSize = 15.sp,
+            lineHeight = 22.sp, textAlign = TextAlign.Center)
         if (action != null && onAction != null) {
             Spacer(Modifier.height(16.dp))
             GhButton(action, primary = true, onClick = onAction)
@@ -401,8 +409,8 @@ fun EmptyState(
     onAction: (() -> Unit)? = null,
 ) {
     Column(modifier.padding(horizontal = 24.dp, vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Oc(icon, Gh.c.fgMuted, 28.dp)
-        Spacer(Modifier.height(12.dp))
+        Oc(icon, Gh.c.fgMuted, 32.dp)
+        Spacer(Modifier.height(16.dp))
         Text(msg, Modifier.widthIn(max = 400.dp), color = Gh.c.fg, fontSize = 15.sp, lineHeight = 22.sp, textAlign = TextAlign.Center)
         if (action != null && onAction != null) {
             Spacer(Modifier.height(16.dp))
@@ -415,8 +423,8 @@ private const val EMPTY_KEY = "__empty__"
 private const val FOOTER_KEY = "__footer__"
 private const val GROUP_KEY = "__group__"
 
-internal fun LazyListScope.loadingItem(state: LazyListState) {
-    item(key = EMPTY_KEY) { Loading(Modifier.fillMaxWidth().heightIn(min = remainingHeight(state, EMPTY_KEY))) }
+internal fun LazyListScope.loadingItem(state: LazyListState, skeleton: Skeleton? = null) {
+    item(key = EMPTY_KEY) { Loading(Modifier.fillMaxWidth().heightIn(min = remainingHeight(state, EMPTY_KEY)), skeleton) }
 }
 
 /** Compose uses this value as a reusable slot type for rows in heterogeneous lazy lists. */
@@ -464,12 +472,44 @@ internal fun RefreshBox(
             if (error != null) context.toast(trf("刷新失败：{0}", error))
         }
     }
-    PullToRefreshBox(isRefreshing, {
+    GhPullToRefreshBox(isRefreshing, {
         if (!isRefreshing) {
             pulled = true
             onRefresh()
         }
     }, modifier, content = content)
+}
+
+/** 下拉刷新：下拉时圆弧随手势补全，松手后换成同一位置的 [GhSpinner]。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun GhPullToRefreshBox(
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val state = rememberPullToRefreshState()
+    PullToRefreshBox(isRefreshing, onRefresh, modifier, state, indicator = {
+        val g = Gh.c
+        PullToRefreshDefaults.IndicatorBox(
+            state = state,
+            isRefreshing = isRefreshing,
+            modifier = Modifier.align(Alignment.TopCenter),
+            containerColor = if (g.dark) g.canvasSubtle else g.canvas,
+        ) {
+            if (isRefreshing) GhSpinner(Modifier.size(18.dp), g.fg)
+            else Canvas(Modifier.size(18.dp)) {
+                val width = 2.dp.toPx()
+                val reach = state.distanceFraction.coerceIn(0f, 1f)
+                val ring = Stroke(width, cap = StrokeCap.Round)
+                val area = androidx.compose.ui.geometry.Size(size.width - width, size.height - width)
+                val corner = androidx.compose.ui.geometry.Offset(width / 2f, width / 2f)
+                drawArc(g.fgMuted.copy(alpha = 0.25f), 0f, 360f, false, corner, area, style = ring)
+                drawArc(g.fg.copy(alpha = 0.4f + 0.6f * reach), -90f, 300f * reach, false, corner, area, style = ring)
+            }
+        }
+    }, content = content)
 }
 
 /** 加载容器：加载中/错误/内容 + 下拉刷新，切换时平滑淡入过渡 */
@@ -480,6 +520,7 @@ fun <T> LoadBox(
     onRefresh: () -> Unit = { loader.refresh(fromPull = true) },
     alsoRefreshing: Boolean = false,
     refreshError: String? = loader.error,
+    skeleton: Skeleton? = null,
     content: @Composable (T) -> Unit,
 ) {
     val state = when {
@@ -490,7 +531,7 @@ fun <T> LoadBox(
     androidx.compose.animation.Crossfade(
         targetState = state,
         modifier = modifier,
-        animationSpec = androidx.compose.animation.core.tween(170),
+        animationSpec = tween(Motion.NORMAL, easing = Motion.Out),
         label = "load-box",
     ) { s ->
         when (s) {
@@ -498,7 +539,7 @@ fun <T> LoadBox(
                 RefreshBox(loader.refreshing || alsoRefreshing, onRefresh, Modifier.fillMaxSize(), refreshError) { content(d) }
             }
             1 -> ErrorState(loader.error ?: tr("加载失败"), Modifier.fillMaxSize()) { loader.load(true) }
-            else -> Loading(Modifier.fillMaxSize())
+            else -> Loading(Modifier.fillMaxSize(), skeleton)
         }
     }
 }
@@ -514,6 +555,7 @@ fun <T> PagedList(
     emptyAction: String = tr("刷新"),
     onEmptyAction: (() -> Unit)? = null,
     divider: Boolean = true,
+    /** 通栏行，行底一条细线（GitHub Mobile 的列表样式）；自带卡片外观的条目传 false */
     boxed: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(top = 8.dp, bottom = 16.dp),
     onRefresh: () -> Unit = {},
@@ -531,9 +573,11 @@ fun <T> PagedList(
     extraItems: List<T> = emptyList(),
     hasHeaderResults: Boolean = false,
     leadingItems: List<T> = emptyList(),
-    /** 非空时按该键分组（保持首次出现的顺序），每组前插入 [groupHeader]，组内单独成框 */
+    /** 非空时按该键分组（保持首次出现的顺序），每组前插入 [groupHeader]，每组有自己的标题 */
     groupKey: ((T) -> Any)? = null,
     groupHeader: @Composable LazyItemScope.(List<T>) -> Unit = {},
+    /** 首页加载时显示的骨架样式；为空则显示 Spinner */
+    skeleton: Skeleton? = null,
     item: @Composable LazyItemScope.(T) -> Unit,
 ) {
     RegisterScrollTop(state)
@@ -564,7 +608,7 @@ fun <T> PagedList(
         }
     }
     RefreshBox(pager.refreshing, refresh, modifier.clipToBounds(), pager.error.takeIf { pager.items.isNotEmpty() }) {
-        ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = contentPadding) {
+        ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = contentPadding.aboveNavigation()) {
             header()
             val visibleRows = visibleItems.value
             fun rows(list: List<T>) = itemsIndexed(
@@ -573,7 +617,8 @@ fun <T> PagedList(
                 contentType = { _, value -> lazyContentType(value) },
             ) { i, it ->
                 if (boxed) {
-                    Column(Modifier.groupItem(i == 0, i == list.lastIndex, Gh.c.border, Gh.c.canvas)) { item(it) }
+                    val line = Gh.c.borderMuted
+                    Column(Modifier.bottomLine(line)) { item(it) }
                 } else {
                     item(it)
                     if (divider) HDivider()
@@ -595,7 +640,8 @@ fun <T> PagedList(
                     pager.error != null -> Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                         SectionActionChip(tr("加载失败，点击重试")) { pager.retry() }
                     }
-                    pager.loading && !pager.refreshing -> Loading(fill.padding(24.dp))
+                    pager.loading && !pager.refreshing ->
+                        if (visibleRows.isEmpty() && skeleton != null) Loading(fill, skeleton) else Loading(fill.padding(24.dp))
                     !autoLoad && !pager.loading && !pager.end && visibleRows.isEmpty() -> EmptyState(
                         filteredEmpty, emptyIcon, fill, tr("加载更多"), { pager.loadMore() },
                     )
@@ -618,7 +664,7 @@ fun <T> PagedList(
 @Composable
 internal fun SilentRefreshBanner(modifier: Modifier = Modifier) {
     val desc = tr("正在后台刷新…")
-    LinearProgressIndicator(
+    GhProgressBar(
         modifier = modifier
             .fillMaxWidth()
             .height(2.dp)
@@ -631,15 +677,12 @@ internal fun SilentRefreshBanner(modifier: Modifier = Modifier) {
 
 // ---------------- 小部件 ----------------
 
-/** Lightweight spring feedback for compact clickable surfaces without changing their semantics. */
-fun Modifier.pressScale(enabled: Boolean = true, pressedScale: Float = 0.96f): Modifier = composed {
+/** 紧凑可点区域的按压反馈：轻微缩小、不回弹，不改变语义。 */
+fun Modifier.pressScale(enabled: Boolean = true, pressedScale: Float = 0.97f): Modifier = composed {
     var pressed by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (enabled && pressed) pressedScale else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium,
-        ),
+        animationSpec = tween(Motion.FAST, easing = Motion.Out),
         label = "press-scale",
     )
     this
@@ -677,7 +720,7 @@ fun GhButton(
 ) {
     val g = Gh.c
     val colors = if (primary) {
-        ButtonDefaults.buttonColors(containerColor = if (danger) g.danger else g.btnPrimary, contentColor = Color.White)
+        ButtonDefaults.buttonColors(containerColor = if (danger) g.emphasis(g.danger) else g.btnPrimary, contentColor = Color.White)
     } else {
         ButtonDefaults.outlinedButtonColors(containerColor = g.btnBg, contentColor = if (danger) g.danger else g.fg)
     }
@@ -876,9 +919,10 @@ fun stateVisual(s: IssueState): Triple<Int, Color, String> {
 @Composable
 fun StateBadge(s: IssueState) {
     val (icon, color, text) = stateVisual(s)
-    val foreground = if (Gh.c.dark) Gh.c.canvas else Color.White
+    val background = Gh.c.emphasis(color)
+    val foreground = Gh.c.onEmphasis(background)
     Row(
-        Modifier.background(color, RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 4.dp),
+        Modifier.background(background, RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Oc(icon, foreground, 14.dp)
@@ -971,11 +1015,16 @@ fun SectionActionCircle(
     }
 }
 
-/** 菜单图标：与首页快捷入口一致的浅色底 + 彩色图标，深色模式同样清晰 */
+/** 菜单图标：GitHub Mobile 的实心色块 + 白色图标 */
 @Composable
-fun MenuIcon(@DrawableRes icon: Int, tint: Color = Gh.c.fgMuted) {
-    Box(Modifier.size(30.dp).background(tint.copy(alpha = if (Gh.c.dark) 0.18f else 0.11f), RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
-        Oc(icon, tint, 16.dp)
+fun MenuIcon(@DrawableRes icon: Int, tint: Color = Gh.c.fgMuted) = IconTile(icon, tint, 30.dp, 16.dp)
+
+/** 实心色块图标，[tint] 传前景语义色，底色自动换成对应的 emphasis 色。 */
+@Composable
+internal fun IconTile(@DrawableRes icon: Int, tint: Color, size: Dp, iconSize: Dp, modifier: Modifier = Modifier) {
+    val background = Gh.c.emphasis(tint)
+    Box(modifier.size(size).background(background, RoundedCornerShape(size * 0.22f)), contentAlignment = Alignment.Center) {
+        Oc(icon, Gh.c.onEmphasis(background), iconSize)
     }
 }
 
@@ -1047,6 +1096,12 @@ fun IconText(
             fontWeight = if (bold) FontWeight.SemiBold else null,
         )
     }
+}
+
+/** 通栏列表行的底部细线，直接画在行上，不多占一个布局节点 */
+internal fun Modifier.bottomLine(color: Color): Modifier = drawBehind {
+    val stroke = 1.dp.toPx()
+    drawRect(color, androidx.compose.ui.geometry.Offset(0f, size.height - stroke), androidx.compose.ui.geometry.Size(size.width, stroke))
 }
 
 /** 列表分组框中的一行：首行圆角上边，末行圆角下边，行间只画一条分隔线 */

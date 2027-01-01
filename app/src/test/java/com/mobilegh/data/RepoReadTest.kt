@@ -15,6 +15,30 @@ import org.junit.Test
 class RepoReadTest {
     private fun response(code: Int, body: String = "") = Resp(code, body, Headers.Builder().build())
 
+    @Test fun wikiShortcutRequiresAnActualHomeAndDoesNotCacheNetworkErrorsAsMissing() {
+        assertTrue(wikiHomeExists(response(206, "# Guide")))
+        assertTrue(wikiHomeExists(response(200, "Welcome")))
+        assertFalse(wikiHomeExists(response(200, " \n")))
+        assertFalse(wikiHomeExists(response(404)))
+        assertFalse(wikiHomeExists(Resp(416, "", Headers.Builder().add("Content-Range", "bytes */0").build())))
+        for (code in listOf(401, 403, 429, 500)) {
+            val error = runCatching { wikiHomeExists(response(code)) }.exceptionOrNull()
+            assertEquals(code, (error as ApiException).code)
+        }
+    }
+
+    @Test fun emptyAdminWikiDoesNotSuggestTheOwnerLacksAccess() = runTest {
+        val failure = runCatching {
+            loadWikiContent(
+                { throw ApiException(404, "missing") },
+                { Api.json.parseToJsonElement("""{"has_wiki":true,"permissions":{"admin":true}}""").jsonObject },
+                { error("Unexpected render") },
+                home = true,
+            )
+        }.exceptionOrNull()
+        assertEquals(tr("此仓库暂无 Wiki 首页"), failure?.message)
+    }
+
     @Test fun wikiReadsAndRendersWithoutDependingOnRepositoryMetadata() = runTest {
         val html = loadWikiContent({ "Guide" }, { error("Unexpected metadata lookup") }, { "<p>$it</p>" })
         assertEquals("<p>Guide</p>", html)
@@ -23,7 +47,7 @@ class RepoReadTest {
     }
 
     @Test fun wikiOnlyReportsDisabledForAnExplicitBooleanAfterPageNotFound() = runTest {
-        val uncertain = tr("找不到这个 Wiki 页面。页面可能不存在，或你没有查看权限")
+        val uncertain = tr("找不到这个 Wiki 页面")
         suspend fun missing(metadata: String): ApiException {
             val result = runCatching {
                 loadWikiContent(
@@ -48,7 +72,7 @@ class RepoReadTest {
         }.exceptionOrNull()
         val failure = lookupFailure(ApiException(403, "Denied on repository")) as ApiException
         assertEquals(404, failure.code)
-        assertEquals(tr("找不到这个 Wiki 页面。页面可能不存在，或你没有查看权限"), failure.message)
+        assertEquals(tr("找不到这个 Wiki 页面"), failure.message)
         val cancelled = CancellationException("Cancelled")
         assertSame(cancelled, lookupFailure(cancelled))
     }

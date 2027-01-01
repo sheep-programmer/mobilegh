@@ -5,7 +5,7 @@ import java.io.BufferedReader
 import java.io.IOException
 
 enum class AiReasoningEffort(val wire: String?) {
-    Default(null), None("none"), Low("low"),
+    Default(null), None("none"), Minimal("minimal"), Low("low"), Medium("medium"), High("high"), XHigh("xhigh"), Max("max"),
 }
 
 /** 只把首选答案的正文发给 UI。推理、角色、用量以及批量分隔符均不作为进度显示。 */

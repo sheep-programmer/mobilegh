@@ -25,7 +25,7 @@ object MediaProxy {
      * 缓存的旧 HTML 会让视频请求 404；此时应当重新取一次 README。
      */
     internal fun hasExpiredToken(html: String, nowSeconds: Long = System.currentTimeMillis() / 1000): Boolean =
-        JWT_IN_URL.findAll(html).any { m -> tokenExpiry(m.groupValues[1])?.let { it <= nowSeconds } ?: false }
+        "jwt=" in html && JWT_IN_URL.findAll(html).any { m -> tokenExpiry(m.groupValues[1])?.let { it <= nowSeconds } ?: false }
 
     /** 解析 JWT 里的 exp（秒）；格式不对时返回 null */
     internal fun tokenExpiry(jwt: String): Long? {

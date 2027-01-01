@@ -67,7 +67,7 @@ fun LinkMenuHost() {
         onDismissRequest = { LinkMenu.close() },
         containerColor = g.canvas,
         tonalElevation = 0.dp,
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
         dragHandle = { BottomSheetDefaults.DragHandle(color = g.borderMuted) },
     ) {
         Column(Modifier.navigationBarsPadding().padding(bottom = 16.dp)) {
@@ -174,9 +174,9 @@ fun ExternalLinkDialogHost() {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(6.dp))
                     .background(g.canvasSubtle)
-                    .border(1.dp, g.borderMuted, RoundedCornerShape(8.dp))
+                    .border(1.dp, g.borderMuted, RoundedCornerShape(6.dp))
                     .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

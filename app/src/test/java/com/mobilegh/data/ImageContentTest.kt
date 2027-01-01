@@ -8,6 +8,29 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ImageContentTest {
+    @Test fun progressiveCoverStopsAtACompleteScanAndOrdinaryJpegStaysIntact() {
+        // APP 段内含伪标记，扫描间包含转义 FF 和重启标记，都不能作为截断位置。
+        val header = byteArrayOf(-1, -40, -1, -31, 0, 6, -1, -38, -1, -39,
+            -1, -62, 0, 11, 8, 3, 32, 5, 0, 1, 1, 17, 0)
+        val scan = byteArrayOf(-1, -38, 0, 8, 1, 1, 0, 0, 0, 1, 10, -1, 0, 5, -1, -48, 7)
+        val prefix = header + scan + scan + scan + scan
+        val progressive = prefix + scan + ByteArray(160_000) + byteArrayOf(-1, -39)
+        val input = progressive.inputStream()
+        val probe = CoverPrefix()
+        val bytes = checkNotNull(ImageContent.readLimited(input, progressive.size,
+            contentLength = progressive.size.toLong(), cover = probe))
+        assertTrue(probe.partial && input.available() > progressive.size / 2)
+        assertArrayEquals(prefix + byteArrayOf(-1, -39), bytes)
+        val split = CoverPrefix()
+        val incremental = (2..bytes.size + 100).firstNotNullOf { split.jpeg(progressive, it) }
+        assertArrayEquals(bytes, incremental)
+        val original = progressive.copyOf().apply { this[11] = -64 }
+        val full = CoverPrefix()
+        assertArrayEquals(original, ImageContent.readLimited(original.inputStream(), original.size, cover = full))
+        assertFalse(full.partial)
+        assertArrayEquals(progressive, ImageContent.readLimited(progressive.inputStream(), progressive.size))
+    }
+
     @Test fun mirrorErrorPagesAreRejectedEvenWithAnImageExtension() {
         listOf(
             "<!doctype html><html>upstream failed</html>",

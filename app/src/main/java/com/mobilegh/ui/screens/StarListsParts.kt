@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import com.mobilegh.R
+import com.mobilegh.ui.components.IconTile
 import com.mobilegh.ui.components.Card
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,11 +48,8 @@ import com.mobilegh.ui.theme.Gh
 
 /** 圆角方块里放一个图标：列表行、概览卡片共用的“头像” */
 @Composable
-internal fun IconBadge(@DrawableRes icon: Int, tint: Color, background: Color, size: Int = 36) {
-    Box(Modifier.size(size.dp).background(background, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
-        Oc(icon, tint, (size * 0.5f).dp)
-    }
-}
+internal fun IconBadge(@DrawableRes icon: Int, tint: Color, size: Int = 36) =
+    IconTile(icon, tint, size.dp, (size * 0.5f).dp)
 
 /**
  * 列表目录顶部的概览：左侧图标 + 数量与公开 / 私有统计，右侧一个圆形「+」按钮（新建），下方一行说明。
@@ -81,7 +79,7 @@ internal fun ListsSummaryCard(
             Modifier.fillMaxWidth().padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconBadge(icon, g.accent, g.accentSubtle, 44)
+            IconBadge(icon, g.accent, 40)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = g.fg)
@@ -139,8 +137,7 @@ internal fun ListDetailHeader(
                 IconBadge(
                     if (isPrivate) R.drawable.oc_lock else R.drawable.oc_checklist,
                     if (isPrivate) g.fgMuted else g.accent,
-                    if (isPrivate) g.canvasSubtle else g.accentSubtle,
-                    44,
+                    40,
                 )
                 Spacer(Modifier.width(12.dp))
                 Text(name, Modifier.weight(1f), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = g.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)

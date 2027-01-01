@@ -122,8 +122,8 @@ internal fun DirectionButton(descending: Boolean, enabled: Boolean = true, onCli
     val g = Gh.c
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .border(1.dp, g.borderMuted, RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(6.dp))
+            .border(1.dp, g.borderMuted, RoundedCornerShape(6.dp))
             .background(Color.Transparent)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp)

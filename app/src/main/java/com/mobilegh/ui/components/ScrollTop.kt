@@ -4,9 +4,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
@@ -31,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.unit.dp
 import com.mobilegh.R
 import com.mobilegh.ui.theme.Gh
+import com.mobilegh.ui.theme.Motion
 import com.mobilegh.i18n.tr
 import kotlinx.coroutines.launch
 
@@ -99,20 +97,8 @@ fun ScrollToTopButton(target: ScrollTopTarget) {
     }
     AnimatedVisibility(
         visible = away,
-        enter = fadeIn(tween(120)) + scaleIn(
-            initialScale = 0.78f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
-                stiffness = Spring.StiffnessMedium,
-            ),
-        ),
-        exit = fadeOut(tween(100)) + scaleOut(
-            targetScale = 0.84f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMedium,
-            ),
-        ),
+        enter = fadeIn(tween(Motion.NORMAL, easing = Motion.Out)) + scaleIn(tween(Motion.NORMAL, easing = Motion.Out), initialScale = 0.92f),
+        exit = fadeOut(tween(Motion.FAST)),
     ) {
         SmallFloatingActionButton(
             onClick = {

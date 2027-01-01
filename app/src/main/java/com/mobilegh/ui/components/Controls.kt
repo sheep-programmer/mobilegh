@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.sp
 import com.mobilegh.R
 import com.mobilegh.ui.theme.Gh
 import com.mobilegh.ui.theme.Dimens
+import com.mobilegh.ui.theme.Motion
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.unit.LayoutDirection
@@ -152,7 +153,7 @@ internal fun FilterOption(
         selected = selected,
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(Dimens.radiusSmall),
+        shape = CircleShape,
         colors = FilterChipDefaults.filterChipColors(
             containerColor = palette.canvas,
             labelColor = palette.fgMuted,
@@ -190,13 +191,14 @@ fun Dropdown(
     LaunchedEffect(enabled) { if (!enabled) open = false }
     val g = Gh.c
     val scrollState = rememberScrollState()
+    val opened = rememberOpened(open)
     DropdownButton(label, modifier, active, enabled = enabled, labelAliases = labelAliases, menu = {
-        DropdownMenu(
+        if (opened) DropdownMenu(
             expanded = open,
             onDismissRequest = { open = false },
             scrollState = scrollState,
             modifier = Modifier.widthIn(min = 180.dp, max = 280.dp).menuScrollbar(open, scrollState),
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(Dimens.radiusOverlay),
             containerColor = if (g.dark) g.canvasSubtle else g.canvas,
             border = BorderStroke(1.dp, g.border),
             shadowElevation = 0.dp,
@@ -311,7 +313,7 @@ fun MultiSelectDropdown(
             onDismissRequest = { open = false },
             scrollState = scrollState,
             modifier = Modifier.widthIn(min = 210.dp, max = 310.dp).menuScrollbar(open, scrollState),
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(Dimens.radiusOverlay),
             containerColor = if (g.dark) g.canvasSubtle else g.canvas,
             border = BorderStroke(1.dp, g.border),
             shadowElevation = 0.dp,
@@ -332,9 +334,9 @@ fun MultiSelectDropdown(
                         // 全选按钮胶囊框
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(6.dp))
                                 .background(g.canvasSubtle)
-                                .border(1.dp, g.borderMuted, RoundedCornerShape(8.dp))
+                                .border(1.dp, g.borderMuted, RoundedCornerShape(6.dp))
                                 .clickable {
                                     tempSelected.clear()
                                     tempSelected.addAll(options.map { it.id })
@@ -354,9 +356,9 @@ fun MultiSelectDropdown(
                         if (tempSelected.isNotEmpty()) {
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(6.dp))
                                     .background(g.danger.copy(alpha = 0.08f))
-                                    .border(1.dp, g.danger.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                                    .border(1.dp, g.danger.copy(alpha = 0.25f), RoundedCornerShape(6.dp))
                                     .clickable {
                                         tempSelected.clear()
                                     }
@@ -376,7 +378,7 @@ fun MultiSelectDropdown(
                     // 完成按钮胶囊框（实心强调色背景，清晰高亮表示最终确认提交）
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(6.dp))
                             .background(g.accent)
                             .clickable {
                                 open = false
@@ -485,7 +487,7 @@ fun MultiSelectDialog(
         containerColor = if (g.dark) g.canvasSubtle else g.canvas,
         titleContentColor = g.fg,
         textContentColor = g.fg,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(Dimens.radiusOverlay),
         tonalElevation = 0.dp,
         modifier = Modifier.dialogFrame().widthIn(min = 280.dp, max = 400.dp),
         title = {
@@ -515,8 +517,8 @@ fun MultiSelectDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(g.canvasSubtle, RoundedCornerShape(8.dp))
-                        .border(1.dp, g.borderMuted, RoundedCornerShape(8.dp))
+                        .background(g.canvasSubtle, RoundedCornerShape(6.dp))
+                        .border(1.dp, g.borderMuted, RoundedCornerShape(6.dp))
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -611,12 +613,12 @@ fun MultiSelectDialog(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(RoundedCornerShape(6.dp))
                                         .background(if (selected) g.accent.copy(alpha = 0.08f) else g.canvasSubtle.copy(alpha = 0.5f))
                                         .border(
                                             1.dp,
                                             if (selected) g.accent.copy(alpha = 0.5f) else g.borderMuted.copy(alpha = 0.5f),
-                                            RoundedCornerShape(8.dp),
+                                            RoundedCornerShape(6.dp),
                                         )
                                         .clickable {
                                             if (selected) tempSelected.remove(item.id) else tempSelected.add(item.id)
@@ -691,8 +693,8 @@ fun DropdownButton(
     onClick: () -> Unit,
 ) {
     val g = Gh.c
-    val borderColor = if (active) g.accent.copy(alpha = 0.5f) else g.border
-    val containerColor = if (active) g.accentSubtle else g.btnBg
+    val borderColor = if (active) g.accent.copy(alpha = 0.38f) else g.border
+    val containerColor = if (active) g.accentSubtle else g.canvas
     val textColor = when {
         !enabled -> g.fgMuted.copy(alpha = 0.55f)
         active -> g.accent
@@ -702,15 +704,15 @@ fun DropdownButton(
     Box(modifier) {
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
+                .clip(CircleShape)
                 .border(
                     width = 1.dp,
                     color = borderColor,
-                    shape = RoundedCornerShape(8.dp),
+                    shape = CircleShape,
                 )
                 .background(containerColor)
                 .clickable(enabled = enabled, onClick = onClick)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
             Row(
@@ -722,7 +724,7 @@ fun DropdownButton(
                 Text(
                     text = label,
                     fontSize = 13.sp,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
                     color = textColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -858,6 +860,14 @@ internal fun Modifier.menuScrollbar(expanded: Boolean, state: ScrollState): Modi
     return columnScrollbar(state, compact = true)
 }
 
+/** [expanded] 是否曾经为 true；用来推迟组合平时看不见的菜单 */
+@Composable
+internal fun rememberOpened(expanded: Boolean): Boolean {
+    var opened by remember { mutableStateOf(false) }
+    if (expanded && !opened) opened = true
+    return opened
+}
+
 @Composable
 fun CardDropdownMenu(
     expanded: Boolean,
@@ -865,6 +875,8 @@ fun CardDropdownMenu(
     actions: List<MenuAction>,
     modifier: Modifier = Modifier,
 ) {
+    // 列表每一行都带一个长按菜单：没打开过就什么都不组合，打开过之后保留，收起动画才完整
+    if (!rememberOpened(expanded)) return
     val g = Gh.c
     val scrollState = rememberScrollState()
     if (expanded) LaunchedEffect(scrollState) { if (scrollState.value != 0) scrollState.scrollTo(0) }
@@ -873,7 +885,7 @@ fun CardDropdownMenu(
         onDismissRequest = onDismissRequest,
         scrollState = scrollState,
         modifier = modifier.widthIn(min = 200.dp, max = 280.dp),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(Dimens.radiusOverlay),
         containerColor = if (g.dark) g.canvasSubtle else g.canvas,
         border = BorderStroke(1.dp, g.border),
         shadowElevation = 0.dp,
@@ -932,7 +944,7 @@ fun GhField(
     labelAbove: Boolean = false,
     /** labelAbove 时显示在标签下方的说明文字 */
     description: String? = null,
-    shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(10.dp),
+    shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(6.dp),
     allowEmoji: Boolean = false,
 ) {
     val g = Gh.c
@@ -1031,15 +1043,15 @@ fun Segmented(
     val targetIndex = if (hasSelection) selected.toFloat() else 0f
     val indicatorIndex by animateFloatAsState(
         targetValue = targetIndex,
-        animationSpec = if (animateSelection) tween(160) else snap(),
+        animationSpec = if (animateSelection) tween(Motion.NORMAL, easing = Motion.InOut) else snap(),
         label = "segment-indicator",
     )
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(6.dp))
             .selectableGroup()
             .background(trackBg)
-            .border(1.dp, g.borderMuted, RoundedCornerShape(8.dp))
+            .border(1.dp, g.borderMuted, RoundedCornerShape(6.dp))
             .padding(2.dp)
             .drawBehind {
                 if (!hasSelection || options.isEmpty()) return@drawBehind
@@ -1048,7 +1060,7 @@ fun Segmented(
                 val segWidth = ((size.width - gapPx * (count - 1)) / count).coerceAtLeast(0f)
                 val position = if (layoutDirection == LayoutDirection.Rtl) count - 1 - indicatorIndex else indicatorIndex
                 val left = (segWidth + gapPx) * position.coerceIn(0f, count - 1f)
-                val corner = CornerRadius(6.dp.toPx())
+                val corner = CornerRadius(4.dp.toPx())
                 val strokeWidth = 1.dp.toPx()
                 for (i in 1 until count) {
                     val x = (segWidth + gapPx) * i - gapPx / 2f
@@ -1086,7 +1098,7 @@ fun Segmented(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(4.dp))
                     .selectable(
                         selected = isSelected,
                         enabled = enabled,
@@ -1202,9 +1214,9 @@ fun InFileSearchBar(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(6.dp))
             .background(g.canvasSubtle)
-            .border(1.dp, g.borderMuted, RoundedCornerShape(10.dp))
+            .border(1.dp, g.borderMuted, RoundedCornerShape(6.dp))
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1269,7 +1281,7 @@ fun InFileSearchBar(
 @Composable
 fun Modifier.dialogFrame(): Modifier {
     val g = Gh.c
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(Dimens.radiusOverlay)
     return shadow(
         elevation = 14.dp,
         shape = shape,
@@ -1303,7 +1315,7 @@ fun GhDialog(
         containerColor = if (g.dark) g.canvasSubtle else g.canvas,
         titleContentColor = g.fg,
         textContentColor = g.fg,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(Dimens.radiusOverlay),
         tonalElevation = 0.dp,
         // 弹窗与浅色页面底色接近时容易看不出边界，明确描边
         modifier = Modifier.dialogFrame(),

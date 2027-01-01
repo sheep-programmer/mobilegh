@@ -3,6 +3,8 @@ package com.mobilegh.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import com.mobilegh.ui.aboveNavigation
+import com.mobilegh.ui.components.Skeleton
 import com.mobilegh.ui.components.openBrowser
 import com.mobilegh.ui.components.MenuRow
 import com.mobilegh.ui.components.MenuGroup
@@ -291,7 +293,7 @@ fun ReposTab() {
                     itemKey = { it.id }, itemFilter = {
                     (visibility == 0 || (visibility == 2) == it.isPrivate) && (!hideForks || !it.fork) &&
                         (keyword.isEmpty() || it.fullName.contains(keyword, true) || it.description?.contains(keyword, true) == true)
-                }) { RepoItem(it) }
+                }, skeleton = Skeleton.Repo) { RepoItem(it) }
             }
         }
     }
@@ -406,7 +408,7 @@ private fun OrganizationReposPanel(
         modifier.fillMaxWidth(),
         visible.error,
     ) {
-        ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
+        ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp).aboveNavigation()) {
             if (tab == 0) {
                 item {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -414,7 +416,7 @@ private fun OrganizationReposPanel(
                     }
                 }
                 // 第一次加载时才显示整块加载状态
-                if (repos.loading && repos.data == null) loadingItem(listState)
+                if (repos.loading && repos.data == null) loadingItem(listState, Skeleton.Repo)
                 repos.error?.let { msg -> item { ErrorState(msg, Modifier.fillMaxWidth()) { repos.refresh() } } }
                 if (filtered.isEmpty() && !repos.loading && repos.error == null) item {
                     EmptyState(if (orgs.isEmpty()) tr("当前授权下看不到组织。请查看「权限诊断」或待处理的邀请。") else tr("没有匹配的仓库。查看私有仓库需要访问权限和 SSO 授权。"), R.drawable.oc_organization)
@@ -437,7 +439,7 @@ private fun OrganizationReposPanel(
                     })
                 }
                 boxedItems(activity, key = { it.key }) { EventItem(it.event) }
-                if (awaitingEvents) loadingItem(listState)
+                if (awaitingEvents) loadingItem(listState, Skeleton.Issue)
                 events.error?.let { msg -> item { ErrorState(msg, Modifier.fillMaxWidth()) { events.refresh() } } }
                 if (activity.isEmpty() && !awaitingEvents && events.error == null) item { EmptyState(tr("该分类暂时没有动态"), R.drawable.oc_pulse) }
                 item { Text(tr("GitHub 的动态可能有延迟，下拉即可刷新。"), Modifier.padding(16.dp), color = g.fgMuted, fontSize = 12.sp) }
@@ -588,7 +590,7 @@ fun CreateOrgScreen() {
 
     Page(tr("新建组织")) { pad ->
         Column(Modifier.padding(pad).verticalScrollWithBar().padding(vertical = 12.dp)) {
-            val infoShape = RoundedCornerShape(10.dp)
+            val infoShape = RoundedCornerShape(6.dp)
             Column(
                 Modifier.fillMaxWidth()
                     .padding(horizontal = 16.dp)

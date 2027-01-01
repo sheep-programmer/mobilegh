@@ -623,6 +623,10 @@ object Api {
         code == 401 -> tr("Token 无效或已过期，请重新登录")
         code == 429 || (code == 403 && rateLimited(msg)) -> rateLimitMessage(code, retryAfterSeconds)
         code == 403 && msg?.contains("SAML", true) == true -> tr("这个组织启用了 SAML SSO。请在 GitHub 网页上为当前 Token 授权 SSO")
+        (code == 403 || code == 422) && msg?.contains("workflow", true) == true &&
+            (msg.contains("workflow scope", true) || (msg.contains("refusing to allow", true) && msg.contains("create or update workflow", true)) ||
+                msg.contains("workflows permission", true)) ->
+            tr("当前授权无法写入 .github/workflows/，请检查工作流写入权限后重试")
         code == 403 && msg?.contains("personal access token", true) == true -> tr("当前个人访问令牌（PAT）缺少该操作所需权限")
         code == 403 && msg?.contains("admin rights", true) == true -> tr("需要仓库管理员权限才能执行此操作")
         // 安全功能未开启（如 Dependabot 告警被关闭）时 GitHub 返回英文原文，这里给出可理解的中文原因

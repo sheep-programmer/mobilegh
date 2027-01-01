@@ -14,6 +14,67 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DocumentTranslationTest {
+    @Test fun outlineReadsABoundedWindowAroundTheSectionBeingViewed() {
+        assertEquals(emptyList<Int>(), readmeTitleBatches(0, 0))
+        assertEquals(listOf(0, 12), readmeTitleBatches(700, -1))
+        assertEquals(listOf(12, 24, 0), readmeTitleBatches(31, 15))
+        assertEquals(listOf(696, 684), readmeTitleBatches(700, 699))
+    }
+
+    @Test fun outlineAndBodyUseOneBatchAndReparsedBlocksRenderFromMemory() = runBlocking {
+        val html = """<h2 id="user-content-misc">Misc commands</h2><h3 id="keys">Key Management</h3><h2 id="misc-1">Misc commands</h2>"""
+        val document = RepoReadmeDocument(html, "main", "", HtmlParser.parseCached(html, ""))
+        val headings = readmeHeadings(html)
+        val cache = TranslationParagraphCache()
+        val engine = DocumentTranslation(document.parsed, "zh", cache, "user")
+        val old = TranslationEngine.provider
+        val server = MockWebServer()
+        server.start()
+        try {
+            TranslationEngine.invalidateCaches()
+            TranslationEngine.selectProvider(TranslationProviderKind.Google)
+            TranslationEngine.googleEndpointOverride = server.url("/translate_a/t").toString()
+            TranslationEngine.httpOverride = OkHttpClient()
+            server.enqueue(MockResponse.Builder().body("""["杂项命令","密钥管理"]""").build())
+            val titles = engine.translatedHeadings(document, headings)
+            assertEquals(listOf("杂项命令", "密钥管理", "杂项命令"), titles.map { it.text })
+            assertEquals(headings.map { it.anchor }, titles.map { it.anchor })
+            val nodes = buildReadmeScrollbarNodes(titles, 4, 10, document::chunkFor)
+            assertEquals(listOf(5, 6, 7), nodes.map { it.itemIndex })
+            assertEquals(listOf("misc", "keys", "misc-1"), nodes.map { it.id })
+            val original = requireNotNull(document.headingFor("misc"))
+            val translated = engine.translate(original)
+            assertEquals(1, server.requestCount)
+            val rebuilt = original.copy(inlines = listOf(Inline.Text("Misc commands")))
+            assertEquals(translated, cache.readBlock("user", "zh", rebuilt))
+            assertEquals(null, cache.readBlock("other", "zh", rebuilt))
+            assertEquals(null, cache.readBlock("user", "fr", rebuilt))
+            assertEquals(null, cache.readBlock("user", "zh", rebuilt.copy(anchors = listOf("other"))))
+            assertEquals(null, cache.readBlock("user", "zh", rebuilt.copy(inlines = listOf(Inline.Text("Edited")))))
+        } finally {
+            engine.close()
+            TranslationEngine.selectProvider(old)
+            TranslationEngine.httpOverride = null
+            TranslationEngine.googleEndpointOverride = null
+            TranslationEngine.invalidateCaches()
+            server.close()
+        }
+    }
+
+    @Test fun readmeParagraphsAndNumberedListRowsHaveIndependentStablePositions() {
+        val list = HtmlBlock.ListBlock(true, 8, listOf(
+            listOf(HtmlBlock.Paragraph(listOf(Inline.Text("First")))),
+            listOf(HtmlBlock.Paragraph(listOf(Inline.Text("Second")))),
+        ), listOf(false, true))
+        val paragraph = HtmlBlock.Paragraph(listOf(Inline.Text("Paragraph")))
+        val document = RepoReadmeDocument("", "main", "", ParsedHtml(listOf(paragraph, paragraph.copy(), list)))
+        assertEquals(4, document.chunks.size)
+        assertTrue(document.chunks.all { it.size == 1 })
+        val rows = document.renderedBlocks.filterIsInstance<HtmlBlock.ListBlock>()
+        assertEquals(listOf(8, 9), rows.map { it.start })
+        assertEquals(listOf(false, true), rows.flatMap { it.taskItems })
+    }
+
     @Test fun bilingualCaptionKeepsLinksWithoutRepeatingTheIllustrations() {
         val link = Inline.Text("打开编辑器", InlineStyle(link = "https://example.org"))
         val badge = Inline.Image("https://example.org/mit", "MIT", 80, 20, null)

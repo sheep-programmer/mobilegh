@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -117,9 +116,9 @@ internal fun IssueCatalogScreen(owner: String, name: String, milestones: Boolean
             CompactSearchField(keyword, { keyword = it }, tr("筛选"), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             if (labels != null) PagedList(labels, itemKey = { it.name }, itemFilter = {
                 it.name.contains(query, true) || it.description.orEmpty().contains(query, true)
-            }, autoLoad = query.isEmpty(), emptyIcon = R.drawable.oc_tag) { label ->
+            }, autoLoad = query.isEmpty(), emptyIcon = R.drawable.oc_tag, skeleton = Skeleton.Issue) { label ->
                 val item = CatalogItem(label = label)
-                Row(Modifier.fillMaxWidth().clickable { open(item) }.padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().clickable { open(item) }.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         LabelChip(label.name, label.color)
                         label.description?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = 13.sp, color = Gh.c.fgMuted) }
@@ -129,16 +128,16 @@ internal fun IssueCatalogScreen(owner: String, name: String, milestones: Boolean
             }
             if (dates != null) PagedList(dates, state = rememberEntryLazyListState("milestones:$closed"),
                 itemKey = { it.number }, itemFilter = { it.title.contains(query, true) || it.description.orEmpty().contains(query, true) },
-                autoLoad = query.isEmpty(), emptyIcon = R.drawable.oc_milestone) { milestone ->
+                autoLoad = query.isEmpty(), emptyIcon = R.drawable.oc_milestone, skeleton = Skeleton.Issue) { milestone ->
                 val item = CatalogItem(milestone = milestone)
                 val total = milestone.closedIssues + milestone.openIssues
                 val progress = milestone.closedIssues.toFloat() / total.coerceAtLeast(1)
-                Row(Modifier.fillMaxWidth().clickable { open(item) }.padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().clickable { open(item) }.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).padding(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                        Text(milestone.title, fontWeight = FontWeight.SemiBold, color = Gh.c.accent)
+                        Text(milestone.title, fontWeight = FontWeight.SemiBold, color = Gh.c.fg)
                         milestone.dueOn?.let { Text(trf("截止日期：{0}", it.take(10)), color = Gh.c.fgMuted, fontSize = 12.sp) }
                         milestone.description?.takeIf { it.isNotBlank() }?.let { MdText(it, fontSize = 13.sp, maxLines = 3) }
-                        LinearProgressIndicator(progress = { progress }, Modifier.fillMaxWidth(), color = Gh.c.success, trackColor = Gh.c.neutralMuted)
+                        GhProgressBar(progress = { progress }, Modifier.fillMaxWidth(), color = Gh.c.success, trackColor = Gh.c.neutralMuted)
                         Text(trf("已完成 {0}%，{1} 个仍开放，{2} 个已关闭", (progress * 100).toInt(), milestone.openIssues, milestone.closedIssues),
                             fontSize = 12.sp, color = Gh.c.fgMuted)
                     }

@@ -200,8 +200,9 @@ private fun ExploreList(
 ) {
     val nav = LocalNav.current
     val g = Gh.c
+    val ids = remember(activityState) { ExploreVisibleIds() }
     val visible = rememberExploreViewport(hotPager, activityState) {
-        activityState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Long }
+        ids.update(activityState.layoutInfo.visibleItemsInfo) { it.key }
     }
     PagedList(
         pager = hotPager,
@@ -251,6 +252,7 @@ private fun ExploreList(
             }
         },
         itemKey = { it.id },
+        skeleton = Skeleton.Feed,
     ) { repo ->
         Box(Modifier.padding(horizontal = Dimens.pagePadding).padding(bottom = 12.dp)) {
             val onScreen by remember(visible, repo.id) { derivedStateOf { repo.id in visible.value } }
@@ -284,22 +286,32 @@ internal object ExplorePreviewGate {
 }
 
 @Composable
-internal fun rememberRepoPreview(repo: Repo, visible: Boolean, showCover: Boolean = false): ExplorePreview? {
-    if (repo.isPrivate || repo.owner.login.isBlank() || repo.name.isBlank() || Net.isPrivate(repo.owner.login, repo.name)) return null
-    val slot = remember(repo.id, repo.owner.login, repo.name, repo.defaultBranch, Session.generation, Net.apiBase) {
+internal fun rememberExploreSlot(repo: Repo) =
+    remember(repo.id, repo.owner.login, repo.name, repo.defaultBranch, Session.generation, Net.apiBase) {
         explorePreviewSlot(repo)
-    } ?: return null
-    val initial = remember(slot, repo.pushedAt, visible) { slot.peek() }
+    }
+
+@Composable
+internal fun rememberRepoPreview(
+    repo: Repo, visible: Boolean, showCover: Boolean = false,
+): ExplorePreview? = rememberRepoPreview(repo, rememberExploreSlot(repo), showCover) { visible }
+
+@Composable
+internal fun rememberRepoPreview(
+    repo: Repo, slot: BrowseSlot<ExplorePreview>?, showCover: Boolean, visible: () -> Boolean,
+): ExplorePreview? {
+    if (repo.isPrivate || repo.visibility == "internal" || repo.owner.login.isBlank() || repo.name.isBlank() ||
+        Net.isPrivate(repo.owner.login, repo.name)) return ExplorePreview()
+    if (slot == null) return null
+    // 已经预热的卡片不订阅可见性，进出屏幕时无须重组整张卡片。
+    val initial = remember(slot, repo.pushedAt) { slot.peek() }
+    if (initial != null && initial.data.pushedAt == repo.pushedAt && !slot.stale(initial) &&
+        !MediaProxy.hasExpiredToken(initial.data.cover.orEmpty())) return initial.data
     var preview by remember(slot) { mutableStateOf(initial?.data) }
-    if (!visible) return preview
+    if (!visible()) return preview
     val reads = rememberExploreReads()
     val scrolling = LocalListScrolling.current
     LaunchedEffect(reads, slot, repo.pushedAt, showCover) {
-        if (initial != null && initial.data.pushedAt == repo.pushedAt && !slot.stale(initial) &&
-            !MediaProxy.hasExpiredToken(initial.data.cover.orEmpty())) {
-            preview = initial.data
-            return@LaunchedEffect
-        }
         // 高速滑过的卡片经常只存在一两帧。只对没有本地预览的新请求做短暂合并。
         if (initial == null && scrolling() && !slot.mayHaveSnapshot()) delay(48)
         reads.observe(repo, slot) { next ->
@@ -393,7 +405,7 @@ private fun RecommendedRepoCard(repo: Repo, visible: Boolean) {
                 Text(
                     buildAnnotatedString {
                         withStyle(SpanStyle(color = g.fgMuted)) { append("$owner / ") }
-                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = g.accent)) { append(name) }
+                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = g.fg)) { append(name) }
                     },
                     fontSize = 15.sp,
                     maxLines = 1,
@@ -452,9 +464,9 @@ private fun RecommendedRepoCard(repo: Repo, visible: Boolean) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(6.dp))
                     .background(g.canvasSubtle)
-                    .border(0.5.dp, g.borderMuted, RoundedCornerShape(8.dp))
+                    .border(0.5.dp, g.borderMuted, RoundedCornerShape(6.dp))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 Column(Modifier.fillMaxWidth()) {
@@ -811,7 +823,7 @@ fun TrendingScreen() {
                         }
                         HDivider()
                     }
-                }) { RepoItem(it, extra = it.createdAt?.take(10)?.let { d -> trf("创建于 {0}", d) }) }
+                }, skeleton = Skeleton.Repo) { RepoItem(it, extra = it.createdAt?.take(10)?.let { d -> trf("创建于 {0}", d) }) }
             } else {
                 val trendingUsers = rememberExploreSearchPager(
                     "trend-user:$langIndex",
@@ -836,7 +848,7 @@ fun TrendingScreen() {
                         }
                         HDivider()
                     }
-                }) { UserItem(it) }
+                }, skeleton = Skeleton.User) { UserItem(it) }
             }
         }
     }
@@ -879,6 +891,7 @@ fun CuratedListsScreen() {
                 pager,
                 state = state,
                 itemKey = { it.id },
+                skeleton = Skeleton.Repo,
             ) { repo ->
                 RepoItem(repo)
             }

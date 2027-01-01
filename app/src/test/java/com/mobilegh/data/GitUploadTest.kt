@@ -15,6 +15,112 @@ import org.junit.Test
  * sha 的期望值是用 `git hash-object` 实测出来的，不是按公式反推的。
  */
 class GitUploadTest {
+    @Test fun conflictingFoldersAndSubmodulesAreRejectedBeforeReadingFiles() = runBlocking {
+        val snapshot = mapOf("vendor/lib" to RepoBlob("submodule", "160000"))
+        for (paths in listOf(listOf("vendor"), listOf("vendor/lib"), listOf("vendor/lib/Main.kt"),
+            listOf("src/Main.kt", "src"), listOf("src", "src/Main.kt"))) {
+            var reads = 0
+            val e = capture {
+                GitUpload.scan(paths.map { UploadItem(it, it, it) }, { reads++; "file".byteInputStream() }, snapshot) { _, _, _ -> }
+            }
+            assertTrue(e is ApiException && e.code == 409)
+            assertEquals(0, reads)
+        }
+    }
+
+    @Test fun defaultTitleCountsChangesAndKeepsManualText() = runBlocking {
+        val bytes = "unchanged".toByteArray()
+        val snapshot = listOf("src/A.kt", "src/B.kt").associateWith { RepoBlob(GitUpload.blobSha(bytes), "100644") }
+        val files = (snapshot.keys + "module.prop").map { UploadItem(it, it, it) }
+        val result = GitUpload.scan(files, { bytes.inputStream() }, snapshot) { _, _, _ -> }
+        assertEquals(listOf("module.prop"), result.writtenPaths)
+        assertEquals(snapshot.keys.toList(), result.unchangedPaths)
+        assertEquals("Add module.prop", result.title(""))
+        assertEquals("Add 3 files", result.title("Add 3 files"))
+        assertEquals("My title", result.title("  My title  "))
+    }
+
+    @Test fun identicalBytesArePackedOnceButAllNewPathsReachTheTree() = runBlocking {
+        val paths = listOf(".github/workflows/ci.yml", "src/A.kt", "src/B.kt")
+        val files = paths.map { UploadItem(it, it, it) }
+        val bytes = "same".toByteArray()
+        val existing = RepoBlob(GitUpload.blobSha(bytes), "100644")
+        val snapshot = (0 until 2400).associate { "old/$it" to existing }
+        val result = GitUpload.scan(files, { bytes.inputStream() }, snapshot) { _, _, _ -> }
+        assertEquals(1, result.pending.size)
+        assertEquals(paths, result.writtenPaths)
+        assertEquals("Add 3 files", result.title(""))
+        assertTrue(result.unchangedPaths.isEmpty())
+        val tree = snapshot + paths.associateWith { existing }
+        GitUpload.verifyTree(snapshot, result.writes, TreeIndex(tree, false))
+        for (path in listOf(paths.first(), "old/13")) {
+            val error = capture { GitUpload.verifyTree(snapshot, result.writes, TreeIndex(tree - path, false)) }
+            assertTrue(error is ApiException && error.message.contains(path))
+        }
+    }
+
+    @Test fun finalTreeMustMatchBothModeAndBlobAcrossBatches() {
+        val writes = List(GitUpload.TREE_BATCH + 1) { TreeWrite("file-$it", "100755", "sha-$it") }
+        val tree = writes.associate { it.path to RepoBlob(it.sha, it.mode) }
+        val path = writes.first().path
+        for (bad in listOf(
+            TreeIndex(tree, true),
+            TreeIndex(tree + (path to RepoBlob("wrong", "100755")), false),
+            TreeIndex(tree + (path to RepoBlob("sha-0", "100644")), false),
+            TreeIndex(tree + ("extra" to RepoBlob("sha-0", "100644")), false),
+        )) {
+            val e = capture { GitUpload.verifyTree(emptyMap(), writes, bad) }
+            assertTrue(e is ApiException && e.code == 409)
+        }
+    }
+
+    @Test fun duplicatePathsCannotBypassTheScanGuard() = runBlocking {
+        val files = List(2) { UploadItem("u$it", "A.kt", "A.kt") }
+        val error = capture { GitUpload.scan(files, { byteArrayOf().inputStream() }, emptyMap()) { _, _, _ -> } }
+        assertTrue(error is ApiException && error.code == 409)
+    }
+
+    @Test fun identicalSubtreesInFirstCommitReuseTheTreeObjectAndKeepBothFiles() = runBlocking {
+        val paths = listOf("a/x", "b/x")
+        val plan = GitUpload.planBootstrap(
+            paths.map { UploadItem(it, "x", it) }, "", { "same".byteInputStream() }, description = "details",
+        )
+        assertEquals(paths, plan.writtenPaths)
+        assertEquals(2, plan.objects.count { it.second.type == GitPack.TYPE_TREE })
+        assertEquals(1, plan.objects.count { it.second.type == GitPack.TYPE_BLOB })
+        val commit = plan.objects.single { it.second.type == GitPack.TYPE_COMMIT }.second.open()!!.bufferedReader().use { it.readText() }
+        assertTrue(commit, commit.contains("\n\nAdd 2 files\n\ndetails"))
+    }
+
+    @Test fun reportsEveryExclusionAndAllowsTheNextDuplicateAfterRemoval() {
+        val first = UploadItem("first", "a", "a")
+        val duplicate = first.copy(uri = "next")
+        val rows = listOf(first, duplicate, UploadItem("git", "config", ".git/config"),
+            UploadItem("big", "large", "large", GitLfs.MAX_BYTES + 1))
+        val selection = GitUpload.triage(rows)
+        assertEquals(listOf(first), selection.files)
+        assertEquals(rows.drop(1).map { it.uri }, selection.excluded.map { it.uri })
+        assertTrue(selection.excluded[0].skip!!.contains("重复"))
+        assertTrue(selection.excluded[1].skip!!.contains("Git"))
+        assertTrue(selection.excluded[2].skip!!.contains("LFS"))
+        assertEquals(duplicate, GitUpload.triage(rows.drop(1)).files.single())
+    }
+
+    @Test fun blankAndInvalidTargetsRemainAccountedFor() {
+        val input = listOf("", "///", "a/../b", ".github/workflows/ci.yml", ".github/workflows/ci.yml")
+            .mapIndexed { i, path -> UploadItem("u$i", "x", path) }
+        val selection = GitUpload.triage(input)
+        assertEquals(input.size, selection.items.size + selection.dropped)
+        assertEquals(listOf(".github/workflows/ci.yml"), selection.items.map { it.path })
+    }
+
+    @Test fun repeatedPickerVisitsShareOneFileLimit() {
+        val input = List(GitUpload.MAX_FOLDER_FILES + 2) { UploadItem("u$it", "$it", "dir/$it") }
+        val selection = GitUpload.triage(input)
+        assertEquals(GitUpload.MAX_FOLDER_FILES, GitUpload.usable(selection.items).size)
+        assertEquals(input.size, selection.items.size + selection.dropped)
+    }
+
     @Test fun blobShaMatchesGitHashObject() {
         assertEquals("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", GitUpload.blobSha(ByteArray(0)))
         assertEquals("3b18e512dba79e4c8300dd08aeb37f8e728b8dad", GitUpload.blobSha("hello world\n".toByteArray()))

@@ -78,7 +78,7 @@ fun DeploymentReviewCard(
 
     Column(
         Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth()
-            .border(1.dp, g.border, RoundedCornerShape(8.dp)),
+            .border(1.dp, g.border, RoundedCornerShape(6.dp)),
     ) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Oc(R.drawable.oc_clock, g.attention, 16.dp)

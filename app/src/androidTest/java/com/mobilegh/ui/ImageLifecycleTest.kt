@@ -174,6 +174,75 @@ class ImageLifecycleTest {
 
     @Test fun extensionlessGifKeepsPlayingWhenZoomedAndReopened() = checkReadmeAnimation("", animatedGif)
 
+    @Test fun linkedExtensionlessGifSavesTheOriginalAnimationToPictures() = checkGalleryGif(large = false)
+
+    @Test fun oversizedGifStreamsOnceAndSavesEveryByteToPictures() = checkGalleryGif(large = true)
+
+    private fun checkGalleryGif(large: Boolean) {
+        assumeTrue(android.os.Build.VERSION.SDK_INT >= 29)
+        val original = Base64.decode(animatedGif, Base64.DEFAULT)
+        // Extend the two-frame GIF with a legal comment containing 255-byte sub-blocks.
+        val bytes = if (!large) original else {
+            val start = original.size - 1
+            val body = 24 * 1024 * 1024
+            ByteArray(start + body + 4).also { out ->
+                original.copyInto(out, endIndex = start)
+                out[start] = 0x21
+                out[start + 1] = 0xfe.toByte()
+                for (i in 0 until body step 256) out[start + 2 + i] = 0xff.toByte()
+                out[out.lastIndex] = 0x3b
+            }
+        }
+        val name = "motion-" + UUID.randomUUID()
+        val resolver = compose.activity.contentResolver
+        val collection = android.provider.MediaStore.Images.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        fun findSaved(): android.net.Uri? = resolver.query(
+            collection, arrayOf("_id"), "_display_name LIKE ? AND is_pending=0", arrayOf("$name%.gif"), null,
+        )?.use { if (it.moveToFirst()) android.content.ContentUris.withAppendedId(collection, it.getLong(0)) else null }
+        LoopbackApi.media { LoopbackApi.Response(200, "application/octet-stream", bytes) }.use { server ->
+            val source = "${server.base}/$name"
+            val nav = Navigator()
+            compose.setContent {
+                CompositionLocalProvider(LocalNav provides nav) {
+                    MobileGhTheme {
+                        HtmlView("""<a href="${server.base}/watch"><img src="$source" alt="motion" width="100%"></a>""",
+                            Modifier.testTag("motion"), linkedImagesOpenLink = true, allowTranslation = false)
+                        ImageViewerHost()
+                    }
+                }
+            }
+            try {
+                compose.waitUntil(20_000) {
+                    compose.runOnIdle { findView<android.widget.ImageView>(compose.activity.window.decorView)
+                        ?.drawable is android.graphics.drawable.AnimatedImageDrawable }
+                }
+                val thumbnail = compose.onNodeWithTag("motion")
+                assertFramesChange(thumbnail)
+                openThumbnail(thumbnail)
+                assertEquals(source, ImageViewer.url)
+                compose.onNodeWithText(tr("保存到相册")).performClick()
+                compose.waitUntil(15_000) { findSaved() != null }
+                val uri = checkNotNull(findSaved())
+                assertEquals("image/gif", resolver.getType(uri))
+                resolver.openInputStream(uri)!!.use { stream ->
+                    val buf = ByteArray(65536)
+                    var offset = 0
+                    while (true) {
+                        val size = stream.read(buf)
+                        if (size < 0) break
+                        assertTrue(java.util.Arrays.equals(bytes, offset, offset + size, buf, 0, size))
+                        offset += size
+                    }
+                    assertEquals(bytes.size, offset)
+                }
+                assertEquals(listOf("GET /$name"), server.requests)
+            } finally {
+                findSaved()?.let { resolver.delete(it, null, null) }
+                compose.runOnUiThread { ImageViewer.close(); nav.dispose() }
+            }
+        }
+    }
+
     @Test fun linkedPosterDoesNotReplacePlayingGif() {
         assumeTrue(android.os.Build.VERSION.SDK_INT >= 28)
         checkReadmeAnimation(".gif", animatedGif, linkedPoster = true)

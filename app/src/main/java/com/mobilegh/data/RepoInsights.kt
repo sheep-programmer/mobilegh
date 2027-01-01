@@ -27,7 +27,7 @@ internal object RepoInsights {
     }
 
     suspend fun contributors(owner: String, name: String, force: Boolean): ContributionSnapshot {
-        val ranking = rankingSlot(owner, name, compact = true)
+        val ranking = rankingSlot(owner, name)
         val saved = ranking?.peek() ?: ranking?.takeIf { it.mayHaveSnapshot() }?.read()
         if (saved != null && ranking != null && !ranking.stale(saved)) {
             return saved.data.copy(records = saved.data.records.take(10).map { it.copy(weeks = emptyList()) })

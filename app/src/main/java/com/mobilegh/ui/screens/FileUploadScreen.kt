@@ -1,6 +1,7 @@
 package com.mobilegh.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import com.mobilegh.ui.components.GhProgressBar
 import com.mobilegh.ui.components.ScrollbarLazyColumn
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -17,15 +18,14 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,6 +43,7 @@ import com.mobilegh.data.Session
 import com.mobilegh.data.UploadItem
 import com.mobilegh.data.UploadStage
 import com.mobilegh.data.UploadProgress
+import com.mobilegh.data.UploadResult
 import com.mobilegh.data.UploadSource
 import com.mobilegh.data.WriteTarget
 import com.mobilegh.nav.LocalEntry
@@ -52,6 +53,7 @@ import com.mobilegh.nav.guarded
 import com.mobilegh.nav.rememberLoader
 import com.mobilegh.nav.retain
 import com.mobilegh.ui.components.Card
+import com.mobilegh.ui.components.CompactSearchField
 import com.mobilegh.ui.components.EmptyState
 import com.mobilegh.ui.components.ErrorState
 import com.mobilegh.ui.components.GhButton
@@ -82,11 +84,16 @@ import com.mobilegh.i18n.trf
  * 移除一项后原本被判定「重复」的那一项会重新可用。
  */
 private class UploadState {
-    val raw = mutableStateListOf<UploadItem>()
-    var version by mutableIntStateOf(0)
-    val items = mutableStateListOf<UploadItem>()
-    var dropped by mutableStateOf(0)
-    var note by mutableStateOf<String?>(null)
+    private val raw = mutableListOf<UploadItem>()
+    var selection by mutableStateOf(GitUpload.triage(emptyList()))
+        private set
+    val items get() = selection.rows
+    var pendingFolder by mutableStateOf<UploadSource.Group?>(null)
+    var query by mutableStateOf("")
+    var reviewSkipped by mutableStateOf(false)
+    var nextPr by mutableStateOf<Screen.NewPull?>(null)
+    var completed by mutableStateOf<UploadResult?>(null)
+    var excluded by mutableStateOf(emptyList<UploadItem>())
     var progress by mutableStateOf<UploadProgress?>(null)
     var error by mutableStateOf<String?>(null)
     var busy by mutableStateOf(false)
@@ -94,47 +101,32 @@ private class UploadState {
     var job: Job? = null
     /** 已经生成的提交：分支没跟上时用它告诉用户内容在哪，绝不假装「失败 = 什么都没发生」 */
     var commit by mutableStateOf<String?>(null)
-    var doneMsg by mutableStateOf<String?>(null)
     var confirmClear by mutableStateOf(false)
     var confirmLeave by mutableStateOf(false)
     /** null = 跟随 ref：分支可以直接提交，标签/提交只能新建分支 */
     var useNewBranch by mutableStateOf<Boolean?>(null)
 
-    val usable get() = GitUpload.usable(items)
-    val skipped get() = items.size - usable.size
-    val bytes get() = usable.sumOf { it.size }
-
     fun add(list: List<UploadItem>) {
-        if (list.isEmpty()) return
+        query = ""
         raw.addAll(list)
         sync()
     }
 
-    fun remove(item: UploadItem) {
-        val idx = raw.indexOfFirst { it.uri == item.uri && it.path == item.path }
-        if (idx >= 0) raw.removeAt(idx)
+    fun remove(index: Int) {
+        if (index !in raw.indices) return
+        raw.removeAt(index)
         sync()
     }
 
     fun clearAll() {
+        query = ""
         raw.clear()
         sync()
     }
 
-    fun sync() {
-        val r = GitUpload.triage(raw.toList())
-        items.clear()
-        items.addAll(r.items)
-        dropped = r.dropped
-        version++
-    }
-
-    /** 用户输入过提交信息就别覆盖它 */
-    fun suggestedMessage(current: String) = if (current.isNotBlank()) current else GitUpload.defaultMessage(items)
-
-    /** 底部一行：文件数 + 合计大小 + 被排除的数量 */
-    fun lineSummary(): String {
-        return GitUpload.summary(usable.size, bytes, skipped)
+    private fun sync() {
+        error = null
+        selection = GitUpload.triage(raw)
     }
 }
 
@@ -142,7 +134,7 @@ private class UploadState {
  * 上传文件（夹）：文件对象用 git 自己的传输（packfile）推进仓库，再用 Data API 在基准树上
  * 生成新树与**一个**提交，最后快进分支，等同于电脑上的 `git add` + `commit` + `push`。
  *
- * 选择文件夹时保留目录层级。选择数量由 UploadSource 限制，
+ * 选择文件夹时保留目录层级。多次选择共用同一份清单，
  * 超过普通 Git 文件大小限制的条目由 GitUpload.triage 标为 LFS 或跳过。
  */
 @Composable
@@ -156,6 +148,9 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
     val branches = rememberLoader("upload-branches") { GitHub.branches(owner, name, 1, it).map { b -> b.name } }
     val st = retain("upload") { UploadState() }
     val t = target.data
+    val selection = st.selection
+    val skipped = selection.excluded.size
+    val visible = remember(selection, st.query) { matchingUploadRows(selection.rows, st.query) }
 
     var summary by rememberSaveable { mutableStateOf("") }
     var description by rememberSaveable { mutableStateOf("") }
@@ -170,20 +165,14 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
     val suggestedBranch = RepoWrite.patchBranch(Session.login, branches.data ?: emptyList())
     val branch = if (newBranch) branchInput.trim().ifBlank { suggestedBranch } else t?.baseRef.orEmpty()
     val branchTaken = newBranch && branches.data?.any { it.equals(branch, ignoreCase = true) } == true
-    val canSubmit = t?.canPush == true && st.usable.isNotEmpty() && summary.isNotBlank() && !st.busy && !st.reading &&
+    val canSubmit = t?.canPush == true && selection.files.isNotEmpty() && !st.busy && !st.reading &&
         (!newBranch || (RepoWrite.validBranch(branch) && !branchTaken && branch.isNotEmpty()))
-    LaunchedEffect(st.version) { summary = st.suggestedMessage(summary) }
     // 系统返回键不经过 Page 的 onBack，必须自己拦下：选好的清单和进行中的上传不能一划就没
-    androidx.activity.compose.BackHandler(enabled = st.busy || st.raw.isNotEmpty()) { st.confirmLeave = true }
+    androidx.activity.compose.BackHandler(enabled = st.busy || st.items.isNotEmpty()) { st.confirmLeave = true }
 
-    /** 选择文件与选择文件夹共用一套：相对路径拼到当前目录下面，非法路径由 triage 去掉 */
-    fun accept(group: UploadSource.Group) {
-        st.add(group.entries.mapNotNull { e ->
-            val segs = e.relative.split('/')
-            GitUpload.pathOf(path, segs.dropLast(1), segs.last())?.let { UploadItem(e.uri, segs.last(), it, e.size) }
-        })
-        st.note = group.note
-        if (group.entries.isEmpty()) ctx.toast(group.note ?: tr("没有找到可上传的文件"))
+    fun accept(group: UploadSource.Group, contentsOnly: Boolean = false) {
+        if (group.entries.isEmpty()) ctx.toast(tr("没有找到可上传的文件"))
+        else st.add(group.entries.map { it.target(path, contentsOnly) })
     }
 
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -204,21 +193,25 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
             val read = runCatching { UploadSource.readFolder(ctx, tree) }
             st.reading = false
             if (read.isFailure) st.error = tr("读取文件夹失败：") + read.exceptionOrNull()?.friendlyText()
-            else accept(read.getOrThrow())
+            else {
+                val group = read.getOrThrow()
+                if (group.entries.any { it.skip == null }) st.pendingFolder = group else accept(group)
+            }
         }
     }
 
     fun upload() {
-        val files = st.usable.toList()
+        val files = selection.files
         val base = t?.baseRef ?: return
-        if (files.isEmpty() || branch.isEmpty()) return
+        if (!canSubmit || st.busy || st.reading) return
         st.busy = true
         st.error = null
         st.commit = null
-        st.note = null
         st.progress = UploadProgress(0, files.size, 0, files.sumOf { it.size }, "")
-        val message = RepoWrite.commitMessage(summary, description)
+        val message = summary
+        val details = description
         val asNew = newBranch
+        val startPull = asNew && openPr
         st.job = entry.scope.launch {
             try {
                 val r = entry.guarded {
@@ -227,16 +220,26 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
                         open = { UploadSource.open(ctx, it.uri) },
                         onProgress = { st.progress = it },
                         onCommit = { st.commit = it },
+                        description = details,
                     )
                 }
-                RepoWrite.changed(owner, name)
                 st.busy = false
                 st.progress = null
-                st.doneMsg = trf("{0} 个文件已提交到 {1}（{2}）", r.written, r.branch, r.sha.take(7)) +
-                    (if (r.unchanged > 0) trf("。另有 {0} 个文件与仓库中的内容相同，已跳过", r.unchanged) else "") +
-                    tr("。未选中的文件不受影响。")
-                st.clearAll()
-                if (asNew && openPr) nav.replace(Screen.NewPull(owner, name, r.branch, t.prBase, summary.trim(), description.trim()))
+                if (r.sha != null) {
+                    RepoWrite.changed(owner, name)
+                    st.clearAll()
+                    summary = ""
+                    description = ""
+                }
+                val next = if (startPull && r.sha != null)
+                    Screen.NewPull(owner, name, r.branch, t.prBase, r.title, details.trim()) else null
+                if (next != null && selection.excluded.isEmpty() && r.unchangedPaths.isEmpty()) {
+                    nav.replace(next)
+                } else {
+                    st.nextPr = next
+                    st.excluded = selection.excluded
+                    st.completed = r
+                }
             } catch (e: CancellationException) {
                 st.busy = false
                 st.progress = null
@@ -255,24 +258,25 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
     Page(
         tr("上传文件"),
         subtitle = "${t?.baseRef ?: ref ?: tr("默认分支")}  $owner/$name" + if (path.isEmpty()) "" else "/$path/",
-        onBack = { if (st.busy || st.raw.isNotEmpty()) st.confirmLeave = true else nav.pop() },
+        onBack = { if (st.busy || st.items.isNotEmpty()) st.confirmLeave = true else nav.pop() },
         actions = {
-            if (st.raw.isNotEmpty() && !st.busy) OcButton(R.drawable.oc_trash, { st.confirmClear = true }, g.fgMuted, description = tr("清空已选"))
+            if (st.items.isNotEmpty() && !st.busy && !st.reading) OcButton(R.drawable.oc_trash, { st.confirmClear = true }, g.fgMuted, description = tr("清空已选"))
         },
         bottomBar = {
             Column(Modifier.background(g.header).navigationBarsPadding().imePadding()) {
                 HDivider()
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(st.lineSummary(), fontSize = 12.sp, color = g.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (st.skipped > 0 || st.dropped > 0) Text(
-                            (if (st.skipped > 0) tr("未上传的原因见文件列表") else "") +
-                                if (st.dropped > 0) (if (st.skipped > 0) "；" else "") + trf("已移除 {0} 个路径重复或无效的项目", st.dropped) else "",
+                        Text(GitUpload.summary(selection.files.size, selection.bytes, skipped), fontSize = 12.sp, color = g.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (skipped > 0) Text(
+                            tr("未上传的原因见文件列表"),
                             fontSize = 11.sp, color = g.attention, maxLines = 2, overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    GhButton(if (st.busy) tr("上传中…") else tr("上传并提交"), primary = true, enabled = canSubmit, onClick = ::upload)
+                    GhButton(if (st.busy) tr("上传中…") else tr("上传并提交"), primary = true, enabled = canSubmit) {
+                        if (skipped > 0) st.reviewSkipped = true else upload()
+                    }
                 }
             }
         },
@@ -304,19 +308,18 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
                             Spacer(Modifier.width(8.dp))
                             Text(tr("正在统计选中的文件…"), fontSize = 13.sp, color = g.fgMuted)
                         }
-                        st.note?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), fontSize = 12.sp, lineHeight = 17.sp, color = g.attention) }
                         Text(
                             trf(
-                                "每次最多选择 {0} 个文件，文件夹会保留原有目录结构。超过 {1} MiB 的文件会尝试通过 Git LFS 上传。\n本次上传只生成一个提交，未选中的文件不受影响。",
+                                "每次最多选择 {0} 个文件。单独选的文件放在当前目录，要保留 .github/workflows/ 等路径，请选择文件夹。超过 {1} MiB 的文件会尝试通过 Git LFS 上传。\n本次上传只生成一个提交，未选中的文件不受影响。",
                                 GitUpload.MAX_FOLDER_FILES, GitUpload.MAX_FILE_BYTES / 1024 / 1024,
                             ),
                             Modifier.padding(horizontal = 16.dp, vertical = 4.dp), fontSize = 12.sp, lineHeight = 17.sp, color = g.fgMuted,
                         )
 
                         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                            GhField(summary, { summary = it }, tr("提交信息"), labelAbove = true, placeholder = tr("例如 Add logo.png"), allowEmoji = true)
+                            GhField(summary, { summary = it }, tr("提交信息"), labelAbove = true, placeholder = tr("留空时按实际变更自动生成"), enabled = !st.busy, allowEmoji = true)
                             Spacer(Modifier.height(8.dp))
-                            GhField(description, { description = it }, tr("补充说明（可选）"), singleLine = false, minLines = 2, labelAbove = true, allowEmoji = true)
+                            GhField(description, { description = it }, tr("补充说明（可选）"), singleLine = false, minLines = 2, labelAbove = true, enabled = !st.busy, allowEmoji = true)
                             Spacer(Modifier.height(10.dp))
                             RadioRow(!newBranch, trf("直接提交到 {0}", t.baseRef),
                                 when {
@@ -330,7 +333,7 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
                             RadioRow(newBranch, tr("新建分支并推送"), trf("从 {0} 新建分支", t.baseRef), enabled = !st.busy && !emptyRepo) { st.useNewBranch = true }
                             if (newBranch) {
                                 Spacer(Modifier.height(4.dp))
-                                GhField(branchInput, { branchInput = it }, tr("新分支名称"), placeholder = suggestedBranch)
+                                GhField(branchInput, { branchInput = it }, tr("新分支名称"), placeholder = suggestedBranch, enabled = !st.busy)
                                 when {
                                     branchInput.isNotBlank() && !RepoWrite.validBranch(branchInput.trim()) -> Text(tr("分支名称无效"), fontSize = 12.sp, color = g.danger)
                                     branchTaken -> Text(tr("已存在同名分支"), fontSize = 12.sp, color = g.danger)
@@ -349,11 +352,15 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
                         } else {
                             HDivider()
                             Text(
-                                trf("已选 {0} 项", st.items.size) + if (st.skipped > 0) trf("（{0} 项不上传）", st.skipped) else "",
+                                trf("已选 {0} 项", st.items.size) + if (skipped > 0) trf("（{0} 项不上传）", skipped) else "",
                                 Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
                                 fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = g.fg,
                             )
-                            val lfsCount = st.items.count { it.lfs && it.skip == null }
+                            if (selection.githubFiles > 0) Text(
+                                trf("包含 .github/ 下的 {0} 个文件", selection.githubFiles),
+                                Modifier.padding(horizontal = 16.dp, vertical = 4.dp), fontSize = 12.sp, color = g.fgMuted,
+                            )
+                            val lfsCount = remember(selection) { selection.files.count { it.lfs } }
                             if (lfsCount > 0) {
                                 Text(
                                     trf("{0} 个文件超过 100 MiB，将上传到 Git LFS。提交会包含指针文件，并更新 .gitattributes。", lfsCount),
@@ -375,9 +382,19 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
                         }
                     }
                 }
+                if (st.items.isNotEmpty() && (st.items.size > 8 || st.query.isNotEmpty())) item {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        CompactSearchField(st.query, { st.query = it }, tr("搜索路径或跳过原因"))
+                        if (visible != null) Text(
+                            trf("匹配 {0} 项，搜索不改变上传范围", visible.size),
+                            fontSize = 12.sp, color = g.fgMuted,
+                        )
+                    }
+                }
                 // 清单可能几千项，必须懒加载，不能在一次组合里展开
-                itemsIndexed(st.items, key = { _, row -> row.uri + "@" + row.path }) { _, row ->
-                    UploadRow(row, st.busy) { st.remove(row) }
+                items(visible?.size ?: selection.rows.size) { position ->
+                    val index = visible?.get(position) ?: position
+                    UploadRow(selection.rows[index], st.busy || st.reading) { st.remove(index) }
                 }
                 if (st.items.isNotEmpty()) item { HDivider() }
                 item { Spacer(Modifier.height(24.dp)) }
@@ -385,10 +402,16 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
         }
     }
 
+    st.pendingFolder?.let { group ->
+        UploadFolderDialog(group, path, onDismiss = { st.pendingFolder = null }) { contentsOnly ->
+            st.pendingFolder = null
+            accept(group, contentsOnly)
+        }
+    }
+
     if (st.confirmClear) GhDialog(tr("清空已选文件？"), onDismiss = { st.confirmClear = false }, confirm = tr("清空"), danger = true, onConfirm = {
         st.confirmClear = false
         st.clearAll()
-        st.note = null
     }) { Text(tr("只会清空本机的已选列表，不会删除 GitHub 上的文件。"), fontSize = 14.sp, color = g.fg) }
 
     if (st.confirmLeave) GhDialog(
@@ -410,12 +433,158 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
         )
     }
 
-    st.doneMsg?.let { msg ->
-        val sha = st.commit
-        GhDialog(tr("上传完成"), onDismiss = { st.doneMsg = null }, confirm = if (sha != null) tr("查看提交") else tr("关闭"), onConfirm = {
-            st.doneMsg = null
-            if (sha != null) nav.push(Screen.CommitDetail(owner, name, sha))
-        }) { Text(msg, fontSize = 14.sp, color = g.fg) }
+    if (st.reviewSkipped) GhDialog(
+        trf("有 {0} 项不会上传", skipped),
+        onDismiss = { st.reviewSkipped = false },
+        confirm = tr("仅上传可用文件"),
+        dismissText = tr("返回检查"),
+        onConfirm = {
+            st.reviewSkipped = false
+            upload()
+        },
+    ) {
+        LazyColumn { items(selection.excluded) { UploadRow(it, true) {} } }
+    }
+
+    st.completed?.let { result ->
+        val next = st.nextPr
+        fun close() {
+            st.completed = null
+            st.excluded = emptyList()
+            st.nextPr = null
+        }
+        UploadResultDialog(
+            result, st.excluded,
+            onDismiss = ::close,
+            viewCommit = { sha ->
+                if (next == null) close()
+                nav.push(Screen.CommitDetail(owner, name, sha))
+            },
+            createPull = next?.let { targetPr ->
+                {
+                    close()
+                    nav.replace(targetPr)
+                }
+            },
+        )
+    }
+}
+
+private fun UploadItem.matchesQuery(query: String) =
+    path.contains(query, ignoreCase = true) || skip?.contains(query, ignoreCase = true) == true
+
+/** 保留原清单的下标，搜索后移除的仍是用户点中的那一项。 */
+internal fun matchingUploadRows(rows: List<UploadItem>, query: String): List<Int>? {
+    val term = query.trim()
+    return if (term.isEmpty()) null else rows.indices.filter { rows[it].matchesQuery(term) }
+}
+
+@Composable
+internal fun UploadFolderDialog(
+    group: UploadSource.Group,
+    dir: String,
+    onDismiss: () -> Unit,
+    onAdd: (Boolean) -> Unit,
+) {
+    val files = remember(group) { group.entries.filter { it.skip == null } }
+    val github = remember(files) { files.filter { it.relative.startsWith(".github/") || "/.github/" in it.relative } }
+    val workflow = remember(github) {
+        github.firstOrNull { it.relative.startsWith(".github/workflows/") || "/.github/workflows/" in it.relative }
+    }
+    val example = workflow ?: files.first()
+    var contentsOnly by rememberSaveable(group) { mutableStateOf(false) }
+    GhDialog(
+        tr("选择上传路径"), onDismiss, confirm = tr("添加到清单"),
+        onConfirm = { onAdd(contentsOnly) },
+    ) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                Text(trf("扫描到 {0} 个文件，其中 .github/ 下有 {1} 个", files.size, github.size),
+                    fontSize = 13.sp, color = Gh.c.fgMuted)
+            }
+            item {
+                RadioRow(!contentsOnly, tr("保留所选文件夹"), example.target(dir).path) { contentsOnly = false }
+            }
+            item {
+                RadioRow(contentsOnly, tr("只上传文件夹内的内容"), example.target(dir, true).path) { contentsOnly = true }
+            }
+            if (workflow != null) item {
+                Text(
+                    tr("要让 GitHub 识别工作流，文件应放在仓库根目录的 .github/workflows/ 下。"),
+                    fontSize = 13.sp, lineHeight = 18.sp, color = Gh.c.fgMuted,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun UploadResultDialog(
+    result: UploadResult,
+    excluded: List<UploadItem>,
+    onDismiss: () -> Unit,
+    viewCommit: (String) -> Unit,
+    createPull: (() -> Unit)? = null,
+) {
+    val g = Gh.c
+    val sha = result.sha
+    var query by rememberSaveable(result) { mutableStateOf("") }
+    val term = query.trim()
+    val skipped = remember(excluded, term) {
+        if (term.isEmpty()) excluded else excluded.filter { it.matchesQuery(term) }
+    }
+    val unchanged = remember(result, term) {
+        if (term.isEmpty()) result.unchangedPaths else result.unchangedPaths.filter { it.contains(term, true) }
+    }
+    val written = remember(result, term) {
+        if (term.isEmpty()) result.writtenPaths else result.writtenPaths.filter { it.contains(term, true) }
+    }
+    val state = rememberLazyListState()
+    LaunchedEffect(term) { if (state.firstVisibleItemIndex != 0 || state.firstVisibleItemScrollOffset != 0) state.scrollToItem(0) }
+    GhDialog(
+        title = if (sha == null) tr("没有改动可提交") else tr("上传完成"),
+        onDismiss = onDismiss,
+        dismissText = tr("关闭"),
+        confirm = if (createPull == null) tr("查看提交") else tr("创建拉取请求"),
+        onConfirm = createPull ?: sha?.let { { viewCommit(it) } },
+    ) {
+        Column {
+            if (excluded.size + result.unchangedPaths.size + result.writtenPaths.size > 8) {
+                CompactSearchField(query, { query = it }, tr("搜索路径或跳过原因"), Modifier.padding(bottom = 8.dp))
+            }
+            LazyColumn(Modifier.fillMaxWidth().testTag("upload-report"), state, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    Text(
+                        if (sha == null) trf("所选文件与 {0} 上的内容相同，没有改动可提交", result.branch)
+                        else trf("{0} 个文件已提交到 {1}（{2}）", result.writtenPaths.size, result.branch, sha.take(7)),
+                        fontSize = 14.sp, color = g.fg,
+                    )
+                }
+                if (createPull != null && sha != null) item {
+                    GhButton(tr("查看提交")) { viewCommit(sha) }
+                }
+                if (skipped.isEmpty() && unchanged.isEmpty() && written.isEmpty()) {
+                    item { Text(tr("没有匹配的项目"), color = g.fgMuted) }
+                }
+                if (skipped.isNotEmpty()) {
+                    item { Text(trf("未上传（{0}）", skipped.size), color = g.attention, fontWeight = FontWeight.SemiBold) }
+                    items(skipped) { entry ->
+                        Column {
+                            Text(entry.path.ifBlank { entry.name }, color = g.fg, fontSize = 13.sp)
+                            Text(entry.skip.orEmpty(), color = g.attention, fontSize = 12.sp)
+                        }
+                    }
+                }
+                if (unchanged.isNotEmpty()) {
+                    item { Text(trf("内容和权限未变（{0}）", unchanged.size), color = g.fgMuted, fontWeight = FontWeight.SemiBold) }
+                    items(unchanged) { Text(it, color = g.fg, fontSize = 13.sp) }
+                }
+                if (written.isNotEmpty()) {
+                    item { Text(trf("已提交（{0}）", written.size), color = g.success, fontWeight = FontWeight.SemiBold) }
+                    items(written) { Text(it, color = g.fg, fontSize = 13.sp) }
+                }
+            }
+        }
     }
 }
 
@@ -425,13 +594,13 @@ internal fun UploadProgressCard(p: UploadProgress?) {
     Card(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
         Column(Modifier.padding(12.dp)) {
             if (determinateProgress(p)) {
-                LinearProgressIndicator(
+                GhProgressBar(
                     progress = { (p!!.bytesDone.toFloat() / p.totalBytes).coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth().height(6.dp).testTag("upload-progress"),
                     color = g.accent, trackColor = g.neutralMuted,
                 )
             } else {
-                LinearProgressIndicator(
+                GhProgressBar(
                     modifier = Modifier.fillMaxWidth().height(6.dp).testTag("upload-progress"),
                     color = g.accent, trackColor = g.neutralMuted,
                 )

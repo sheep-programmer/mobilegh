@@ -47,10 +47,14 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.mobilegh.data.AiReasoningEffort
+import com.mobilegh.data.AiChannel
 import com.mobilegh.data.Session
 import com.mobilegh.ui.components.LocalQuickTranslate
 import com.mobilegh.ui.components.LocalPageTranslationRegistry
@@ -191,11 +195,8 @@ class DocumentTranslationDeviceTest {
     }
 
     @Test fun quickTranslationShowsFirstDeltaBeforeTheServerFinishes() {
-        val oldBase = TranslationEngine.aiBaseUrl
-        val oldModel = TranslationEngine.aiModel
-        val oldStream = TranslationEngine.aiStreaming
-        val oldEffort = TranslationEngine.aiReasoning
-        val oldKey = TranslationEngine.currentAiApiKeyForEdit()
+        val ids = TranslationEngine.aiChannels.map { it.id }.toSet()
+        val active = TranslationEngine.activeChannel?.id
         val release = CountDownLatch(1)
         MockWebServer().use { server ->
             val first = ("data: {\"choices\":[{\"delta\":{\"content\":\"正在读取\"}}]}\n\n").toByteArray()
@@ -215,7 +216,9 @@ class DocumentTranslationDeviceTest {
             try {
                 compose.runOnUiThread {
                     TranslationEngine.httpOverride = OkHttpClient()
-                    TranslationEngine.saveAiConfig("http://127.0.0.1:" + server.port + "/v1", "demo", apiKey = "", streaming = true, reasoning = AiReasoningEffort.Low)
+                    val demo = AiChannel(java.util.UUID.randomUUID().toString(), "Fixture",
+                        "http://127.0.0.1:" + server.port + "/v1", "demo", true, AiReasoningEffort.Low)
+                    TranslationEngine.saveAiChannel(demo, "")
                     TranslationEngine.selectProvider(TranslationProviderKind.CustomAi)
                     TranslationEngine.selectTargetLanguage("zh")
                 }
@@ -240,39 +243,157 @@ class DocumentTranslationDeviceTest {
                 compose.onNodeWithText("关闭").performClick()
             } finally {
                 release.countDown()
+                restoreChannels(ids, active)
                 compose.runOnUiThread {
                     TranslationEngine.httpOverride = oldHttp
                     TranslationEngine.selectProvider(oldProvider)
-                    TranslationEngine.saveAiConfig(oldBase, oldModel, apiKey = oldKey, streaming = oldStream, reasoning = oldEffort)
                 }
             }
         }
     }
 
-    @Test fun streamAndReasoningControlsSaveTheirSelections() {
-        val oldStream = TranslationEngine.aiStreaming
-        val oldEffort = TranslationEngine.aiReasoning
-        try {
-            compose.setContent {
-                CompositionLocalProvider(LocalNav provides nav, LocalEntry provides repo) {
-                    MobileGhTheme { TranslationSettingsScreen() }
-                }
+    private fun newService() {
+        val hasChannels = TranslationEngine.aiChannels.isNotEmpty()
+        compose.setContent {
+            CompositionLocalProvider(LocalNav provides nav, LocalEntry provides repo) {
+                MobileGhTheme { TranslationSettingsScreen() }
             }
-            compose.onNodeWithText("配置自定义 AI 模型").performScrollTo().performClick()
+        }
+        compose.onNodeWithText("配置自定义 AI 模型").performScrollTo().performClick()
+        if (hasChannels) compose.onNodeWithContentDescription("添加渠道").performClick()
+    }
+
+    private fun restoreChannels(ids: Set<String>, selected: String?) {
+        compose.runOnUiThread {
+            TranslationEngine.aiChannels.filter { it.id !in ids }.forEach { TranslationEngine.deleteAiChannel(it.id) }
+            if (selected != null) TranslationEngine.chooseAiChannel(selected)
+        }
+    }
+
+    @Test fun streamAndReasoningControlsSaveTheirSelections() {
+        val ids = TranslationEngine.aiChannels.map { it.id }.toSet()
+        val active = TranslationEngine.activeChannel?.id
+        try {
+            newService()
+            compose.onNode(hasText("DeepSeek") and hasAnyAncestor(isDialog())).performClick()
+            compose.onNodeWithContentDescription("模型名称").performScrollTo().performTextReplacement("manual-model")
             compose.onNodeWithText("流式输出").performScrollTo().performClick()
             compose.onNodeWithText("低").performScrollTo().performClick()
-            compose.onNodeWithText("如果模型不支持推理强度，选「默认」。").performScrollTo()
-            if (!TranslationEngine.aiHasKey) captureDialog("settings-ai")
-            compose.onNodeWithText("保存").performClick()
+            compose.onNodeWithText("渠道未提供档位，手动选择前请确认模型支持。").performScrollTo()
+            captureDialog("settings-ai")
+            compose.onNodeWithText("保存并使用").performClick()
             compose.runOnIdle {
-                assertEquals(!oldStream, TranslationEngine.aiStreaming)
+                assertTrue(TranslationEngine.aiStreaming)
                 assertEquals(AiReasoningEffort.Low, TranslationEngine.aiReasoning)
+                assertEquals("manual-model", TranslationEngine.aiModel)
             }
         } finally {
-            compose.runOnUiThread {
-                TranslationEngine.saveAiConfig(TranslationEngine.aiBaseUrl, TranslationEngine.aiModel,
-                    streaming = oldStream, reasoning = oldEffort)
+            restoreChannels(ids, active)
+        }
+    }
+
+    @Test fun autoDiscoverySearchSwitchEditAndDeleteKeepKeysSeparate() {
+        val ids = TranslationEngine.aiChannels.map { it.id }.toSet()
+        val active = TranslationEngine.activeChannel?.id
+        val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
+        TranslationEngine.httpOverride = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            calls.add(request.method + " " + request.url.host + request.url.encodedPath)
+            val body = if (request.url.host == "blue.example") {
+                check(request.header("Authorization") == "Bearer blue-fixture")
+                """{"data":[{"id":"alpha"},{"id":"beta","reasoning_efforts":["medium","high"]}]}"""
+            } else {
+                check(request.url.host == "green.example" && request.header("Authorization") == "Bearer green-fixture")
+                """{"data":[{"id":"gamma"}]}"""
             }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body(body.toResponseBody()).build()
+        }.build()
+        fun fill(url: String, key: String) {
+            compose.onNodeWithContentDescription("API 地址").performScrollTo().performTextReplacement(url)
+            compose.onNodeWithContentDescription("API Key").performScrollTo().performTextReplacement(key)
+        }
+        try {
+            newService()
+            fill("https://blue.example", "blue-fixture")
+            awaitText("选择模型（2）")
+            compose.onNodeWithContentDescription("模型名称").assertTextEquals("alpha")
+            compose.onNodeWithText("选择模型（2）").performScrollTo().performClick()
+            compose.onNodeWithText("搜索模型").performTextInput("bet")
+            compose.onNodeWithText("beta").performClick()
+            compose.onNodeWithText("低").assertDoesNotExist()
+            compose.onNodeWithText("高").performScrollTo().performClick()
+            captureDialog("channel-limits")
+            compose.onNodeWithText("保存并使用").performClick()
+            compose.onNodeWithContentDescription("添加渠道").performClick()
+            fill("https://green.example/v1/chat/completions", "green-fixture")
+            awaitText("选择模型（1）")
+            compose.onNodeWithText("保存并使用").performClick()
+            compose.runOnIdle {
+                assertEquals(listOf("GET blue.example/v1/models", "GET green.example/v1/models"), calls.toList())
+                assertEquals("gamma", TranslationEngine.aiModel)
+                assertEquals("green-fixture", TranslationEngine.currentAiApiKeyForEdit())
+            }
+            captureDialog("channels")
+            compose.onNodeWithText("beta").performClick()
+            compose.runOnIdle {
+                assertEquals("beta", TranslationEngine.aiModel)
+                assertEquals("blue-fixture", TranslationEngine.currentAiApiKeyForEdit())
+                assertEquals(AiReasoningEffort.High, TranslationEngine.aiReasoning)
+            }
+            compose.onNodeWithContentDescription("编辑渠道 green.example").performClick()
+            compose.onNodeWithContentDescription("API 地址").performTextReplacement("https://another.example/v1")
+            compose.onNodeWithContentDescription("清空 Key").assertDoesNotExist()
+            compose.onNodeWithText("地址已更改，请填写新渠道的密钥。").assertExists()
+            compose.onNodeWithContentDescription("删除渠道").performClick()
+            compose.onNodeWithText("删除").performClick()
+            compose.runOnIdle {
+                assertEquals(ids.size + 1, TranslationEngine.aiChannels.size)
+                assertEquals("beta", TranslationEngine.aiModel)
+            }
+        } finally {
+            restoreChannels(ids, active)
+        }
+    }
+
+    @Test fun lateDiscoveryCannotOverwriteDifferentAddressOrManualModel() {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val finished = CountDownLatch(1)
+        TranslationEngine.httpOverride = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val slow = request.url.host == "slow.example"
+            if (slow) {
+                started.countDown()
+                release.await(10, TimeUnit.SECONDS)
+                finished.countDown()
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(if (slow) 200 else 401).message("fixture")
+                .body("""{"data":[{"id":"obsolete"}]}""".toResponseBody()).build()
+        }.build()
+        try {
+            newService()
+            val address = compose.onNodeWithContentDescription("API 地址")
+            val apiKey = compose.onNodeWithContentDescription("API Key")
+            address.performTextReplacement("https://slow.example/v1")
+            apiKey.performTextReplacement("slow-fixture")
+            compose.waitUntil(5_000) { started.count == 0L }
+            address.performTextReplacement("https://other.example/v1")
+            compose.onNodeWithContentDescription("清空 Key").assertDoesNotExist()
+            apiKey.performTextReplacement("other-fixture")
+            val model = compose.onNodeWithContentDescription("模型名称")
+            model.performScrollTo().performTextReplacement("manual")
+            val warning = "认证失败，请检查 API Key 和渠道权限。"
+            compose.waitUntil(5_000) { compose.onAllNodesWithText(warning).fetchSemanticsNodes().isNotEmpty() }
+            release.countDown()
+            assertTrue(finished.await(5, TimeUnit.SECONDS))
+            compose.waitForIdle()
+            compose.onNodeWithText(warning).assertExists()
+            compose.onNodeWithText("选择模型（1）").assertDoesNotExist()
+            model.assertTextEquals("manual")
+        } finally {
+            release.countDown()
         }
     }
 
@@ -586,6 +707,21 @@ class DocumentTranslationDeviceTest {
         compose.onNodeWithText("重试").performClick()
         awaitText("打开项目设置。")
         button.assertIsSelected()
+    }
+
+    @Test fun bilingualReadmeKeepsOnePlayableVideoBetweenOriginalAndTranslatedText() = withVideoFixture { src ->
+        compose.runOnUiThread { TranslationEngine.setGlobalDisplayMode(TranslationDisplayMode.Bilingual) }
+        showPage { HtmlView("""<p>Open the project settings.</p><video src="$src"></video>""", linkedImagesOpenLink = true) }
+        awaitText("打开项目设置。")
+        compose.onNodeWithText("Open the project settings.").assertIsDisplayed()
+        compose.onNodeWithContentDescription("播放", useUnmergedTree = true).assertIsDisplayed().performClick()
+        compose.waitUntil(12_000) {
+            compose.runOnIdle {
+                findView<androidx.media3.ui.PlayerView>(compose.activity.window.decorView)?.player?.isPlaying == true
+            }
+        }
+        compose.onNodeWithContentDescription("播放", useUnmergedTree = true).assertDoesNotExist()
+        assertEquals(1, requests.get())
     }
 
     @Test fun replacingTheDocumentRetainsTheSwitchAndReusesTheTranslation() {

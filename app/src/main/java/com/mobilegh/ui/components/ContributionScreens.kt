@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -159,7 +158,7 @@ fun ContributionDayScreen(screen: Screen.ContributionDay) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(6.dp))
                         .background(g.canvasSubtle)
                         .padding(horizontal = 8.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -218,7 +217,7 @@ fun ContributionDayScreen(screen: Screen.ContributionDay) {
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = g.fgMuted)
+                        GhSpinner(Modifier.size(20.dp), strokeWidth = 2.dp, color = g.fgMuted)
                         Spacer(Modifier.width(10.dp))
                         Text(tr("正在读取贡献明细…"), fontSize = 13.sp, color = g.fgMuted)
                     }
@@ -532,12 +531,12 @@ fun ContributionPieScreen(screen: Screen.ContributionPie) {
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(6.dp))
                             .background(if (isSelected) g.canvasSubtle else g.canvasSubtle.copy(alpha = 0.5f))
                             .border(
                                 width = if (isSelected) 1.5.dp else 1.dp,
                                 color = if (isSelected) s.color else g.border,
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(6.dp),
                             )
                             .selectable(selected = isSelected, enabled = s.value > 0) { toggle(idx) }
                             .padding(horizontal = 12.dp, vertical = 10.dp),

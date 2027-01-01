@@ -3,6 +3,9 @@ package com.mobilegh.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import com.mobilegh.ui.aboveNavigation
+import com.mobilegh.ui.components.Skeleton
+import com.mobilegh.ui.components.GhSpinner
 import com.mobilegh.ui.components.ScrollbarLazyColumn
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
@@ -365,6 +368,7 @@ private fun ColumnScope.StarFeedTab(
                 (!hideForks || !it.fork) &&
                 (safeLang == null || it.language.equals(safeLang, ignoreCase = true))
         },
+        skeleton = Skeleton.Repo,
     ) { repo ->
         val actions = if (canManageStarLists) {
             listOf(MenuAction(tr("加入 Star 列表…"), icon = R.drawable.oc_checklist) { listsRepo = repo })
@@ -725,7 +729,7 @@ private fun StarListDirectory(
                 contentAlignment = Alignment.Center,
             ) {
                 if (lists.loading) {
-                    androidx.compose.material3.CircularProgressIndicator(
+                    GhSpinner(
                         Modifier.size(16.dp),
                         strokeWidth = 2.dp,
                         color = g.accent,
@@ -801,7 +805,7 @@ private fun StarListRows(
             if (isRootTab) {
                 com.mobilegh.nav.OnTabReselect(com.mobilegh.nav.Tab.Star) { state.fastScrollToTop() }
             }
-            ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(vertical = 6.dp)) {
+            ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(vertical = 6.dp).aboveNavigation()) {
                 item(contentType = "controls") { header() }
                 items(shown, key = { it.id }) { list -> StarListRow(list) { onOpen(list.id) } }
             }
@@ -945,6 +949,7 @@ private fun ColumnScope.StarListDetail(
         emptyIcon = R.drawable.oc_checklist,
         filteredEmpty = tr("已加载的仓库里没有匹配的结果"),
         itemFilter = { starMatches(it, query) },
+        skeleton = Skeleton.Repo,
     ) { repo ->
         RemovableRepoItem(
             repo = repo,

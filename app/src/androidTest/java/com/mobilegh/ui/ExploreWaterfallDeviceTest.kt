@@ -25,6 +25,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.data.BrowseCache
+import com.mobilegh.data.ExploreThumbnails
 import com.mobilegh.data.AnimatedImageFormats
 import com.mobilegh.data.GifFrameData
 import com.mobilegh.data.ImageFetch
@@ -43,16 +44,29 @@ import com.mobilegh.nav.Pager
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.Tab
 import com.mobilegh.ui.components.LocalListScrolling
+import com.mobilegh.ui.components.Images
+import com.mobilegh.ui.components.ImageViewer
+import com.mobilegh.ui.components.ImageViewerHost
 import com.mobilegh.ui.screens.ExploreScreen
 import com.mobilegh.ui.screens.ExploreWaterfall
 import com.mobilegh.ui.screens.ExploreReads
 import com.mobilegh.ui.screens.ExploreRecommendations
+import com.mobilegh.ui.screens.ExploreChannel
+import com.mobilegh.ui.screens.PrepareExploreCovers
 import com.mobilegh.ui.screens.ExplorePreview
 import com.mobilegh.ui.screens.explorePreviewSlot
+import com.mobilegh.ui.screens.exploreCoverPixels
+import com.mobilegh.ui.screens.rememberExploreViewport
 import com.mobilegh.ui.screens.loadExplorePreview
 import com.mobilegh.ui.screens.readmeSlot
 import com.mobilegh.ui.screens.rememberRepoPreview
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CompletableDeferred
@@ -186,6 +200,86 @@ class ExploreWaterfallDeviceTest {
                     if (prior != null) SavedItems.save(prior) else if (SavedItems.isSaved(id)) SavedItems.remove(id)
                 }
             }
+        }
+    }
+
+    @Test fun scrollingRequestsThreeSlowPagesWithRoomToSpare() {
+        val entry = nav.tabEntries.getValue(Tab.Explore)
+        val state = LazyStaggeredGridState()
+        val requests = ConcurrentLinkedQueue<Int>()
+        val remaining = ConcurrentLinkedQueue<Int>()
+        fun page(n: Int) = (1..20).map { i ->
+            val id = (n - 1) * 20L + i
+            Repo(id = id, owner = User(login = "fixture"), name = "row-$id", isPrivate = true)
+        }
+        val pager = Pager<Repo>(entry.scope, 20, hasMore = { it < 4 }) { n, _ ->
+            requests.add(n)
+            remaining.add((n - 1) * 20 - state.layoutInfo.visibleItemsInfo.last().index - 1)
+            kotlinx.coroutines.delay(450)
+            page(n)
+        }
+        compose.runOnUiThread { pager.restoreFrom(page(1), 1, false) }
+        compose.setContent {
+            CompositionLocalProvider(LocalNav provides nav, LocalEntry provides entry) {
+                MobileGhTheme { ExploreWaterfall(pager, state) {} }
+            }
+        }
+        grid.assertIsDisplayed()
+        compose.waitForIdle()
+        assertTrue(requests.isEmpty())
+        // 从第一次小幅下滑开始，每次只前进一排，避免跳过上一页的提前请求区间。
+        compose.runOnUiThread { entry.scope.launch { state.scroll { scrollBy(48f) } } }
+        compose.waitUntil(5_000) { requests.isNotEmpty() }
+        for (i in 2..62 step 2) {
+            grid.performScrollToIndex(i)
+            compose.waitForIdle()
+            if (pager.loading) compose.waitUntil(5_000) { !pager.loading }
+            assertTrue("No more room at $i", state.canScrollForward)
+            if (pager.end) break
+        }
+        grid.performScrollToIndex(79)
+        compose.waitForIdle()
+        android.util.Log.i("ExploreTiming", "remaining at request=$remaining pages=$requests")
+        assertEquals(listOf(2, 3, 4), requests.toList())
+        assertTrue("Next page should start more than ten cards before the end: $remaining", remaining.all { it > 10 })
+        assertTrue("Later pages need multiple rows in reserve: $remaining", remaining.drop(1).all { it >= 14 })
+        assertTrue(pager.end)
+    }
+
+    @Test fun olderProjectsContinueInTheSameChannelWithoutRepeatingCardKeys() {
+        val searches = ConcurrentLinkedQueue<String>()
+        LoopbackApi { _, path, _ ->
+            if (!path.startsWith("/search/repositories?")) 404 to "{}"
+            else {
+                searches.add(java.net.URLDecoder.decode(path, "UTF-8"))
+                val rows = when (searches.size) {
+                    1 -> results(1..20).replace("\"language\"", "\"created_at\":\"2026-12-25T01:01:00Z\",\"language\"")
+                    2 -> results(20..25)
+                    else -> results(71..71)
+                }
+                200 to rows
+            }
+        }.use { server ->
+            val feed = compose.runOnUiThread {
+                Net.apiProxy = server.base
+                ExploreRecommendations(nav.tabEntries.getValue(Tab.Explore), ExploreChannel.Recommended)
+            }
+            val pager = feed.pager
+            compose.waitUntil(5_000) { !pager.loading }
+            assertTrue(pager.canLoadMore)
+            compose.runOnUiThread { pager.loadMore() }
+            compose.waitUntil(5_000) { !pager.loading }
+            assertTrue(pager.end)
+            assertEquals(25, pager.items.size)
+            assertEquals((1L..25L).toSet(), pager.items.map { it.id }.toSet())
+            compose.runOnUiThread { pager.refresh() }
+            compose.waitUntil(5_000) { !pager.loading }
+            assertEquals(71L, pager.items.single().id)
+            val queries = searches.toList()
+            assertEquals(3, queries.size)
+            assertTrue(queries[0].contains("created:>"))
+            assertTrue(queries[1].contains("..") && queries[1].contains("&page=1"))
+            assertEquals(queries[0], queries[2])
         }
     }
 
@@ -329,6 +423,473 @@ class ExploreWaterfallDeviceTest {
         }
     }
 
+    private fun largePhoto(): ByteArray {
+        val photo = android.graphics.Bitmap.createBitmap(1600, 1000, android.graphics.Bitmap.Config.ARGB_8888)
+        val noise = java.util.Random(7)
+        val line = IntArray(photo.width)
+        for (y in 0 until photo.height) {
+            for (x in line.indices) line[x] = noise.nextInt() or 0xff000000.toInt()
+            photo.setPixels(line, 0, line.size, 0, y, line.size, 1)
+        }
+        val bytes = java.io.ByteArrayOutputStream().use {
+            check(photo.compress(android.graphics.Bitmap.CompressFormat.JPEG, 93, it))
+            it.toByteArray()
+        }
+        photo.recycle()
+        return bytes
+    }
+
+    @Test fun onlySlowLargeCoversShowTheHintAndSmallVariantsOpenTheOriginal() {
+        val bytes = largePhoto()
+        assertTrue(bytes.size > 1024 * 1024)
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.target != "/preview.jpg") return MockResponse.Builder().code(404).build()
+                    return MockResponse.Builder().setHeader("Content-Type", "image/jpeg")
+                        .body(okio.Buffer().write(bytes)).bodyDelay(4, TimeUnit.SECONDS).build()
+                }
+            }
+            server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+            val base = "http://127.0.0.1:${server.port}"
+            val repo = Repo(id = 779, owner = User(login = "fixture"), name = "slow", visibility = "public")
+            val entry = nav.tabEntries.getValue(Tab.Explore)
+            val pager = Pager<Repo>(entry.scope)
+            val state = LazyStaggeredGridState()
+            compose.runOnUiThread {
+                Net.apiProxy = base
+                explorePreviewSlot(repo)!!.save(ExplorePreview(cover = "$base/preview.jpg", originalCover = "$base/full.jpg"))
+                pager.restoreFrom(listOf(repo), 1, true)
+            }
+            try {
+                compose.setContent {
+                    CompositionLocalProvider(LocalNav provides nav, LocalEntry provides entry) {
+                        MobileGhTheme { ExploreWaterfall(pager, state) {} }
+                    }
+                }
+                awaitText("加载图片中…")
+                val open = compose.onNodeWithContentDescription("查看大图", useUnmergedTree = true)
+                compose.waitUntil(10_000) { open.isDisplayed() }
+                assertTrue(compose.onAllNodesWithText("加载图片中…").fetchSemanticsNodes().isEmpty())
+                assertEquals(1, server.requestCount)
+                open.performClick()
+                assertEquals("$base/full.jpg", ImageViewer.url)
+            } finally {
+                compose.runOnUiThread { ImageViewer.close() }
+            }
+        }
+    }
+
+    @Test fun reopeningAfterOriginalEvictionStillShowsCoverWithoutAnotherDownload() {
+        val bytes = largePhoto()
+        val downloads = AtomicInteger()
+        LoopbackApi.media { path ->
+            if (path == "/cover.jpg" && downloads.incrementAndGet() == 1) LoopbackApi.Response(200, "image/jpeg", bytes)
+            else LoopbackApi.Response(404, "application/json")
+        }.use { server ->
+            val repo = Repo(id = 773, name = "offline", owner = User(login = "fixture"), visibility = "public", pushedAt = "revision")
+            val url = "${server.base}/cover.jpg"
+            val entry = nav.tabEntries.getValue(Tab.Explore)
+            val pager = Pager<Repo>(entry.scope)
+            val shown = mutableStateOf(true)
+            val state = LazyStaggeredGridState()
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                explorePreviewSlot(repo)!!.save(ExplorePreview(cover = url, pushedAt = repo.pushedAt))
+                pager.restoreFrom(listOf(repo), pages = 1, ended = true)
+            }
+            compose.setContent {
+                CompositionLocalProvider(LocalNav provides nav, LocalEntry provides entry) {
+                    MobileGhTheme { if (shown.value) ExploreWaterfall(pager, state) {} }
+                }
+            }
+            val image = compose.onNodeWithContentDescription("查看大图", useUnmergedTree = true)
+            compose.waitUntil(6_000) { image.isDisplayed() }
+            compose.runOnIdle { shown.value = false }
+            compose.waitForIdle()
+            val original = compose.activity.cacheDir.resolve("image_cache").resolve(ImageFetch.version(url).entry.fileName)
+            val small = compose.activity.cacheDir.resolve("explore-thumbnails").resolve(original.name)
+            compose.waitUntil(5_000) { small.isFile }
+            assertTrue(small.length() in 1L until original.length())
+            assertTrue(original.delete())
+            Images.clearCache()
+            ImageFetch.clearCache()
+            BrowseCache.dropMemory()
+            assertTrue(ImageFetch.cached(url) == null)
+            val start = android.os.SystemClock.elapsedRealtime()
+            compose.runOnUiThread { shown.value = true }
+            compose.waitUntil(5_000) { downloads.get() > 1 || image.isDisplayed() }
+            android.util.Log.i("ExploreTiming", "reopen ms=${android.os.SystemClock.elapsedRealtime() - start} original=${bytes.size} thumb=${small.length()} requests=${downloads.get()}")
+            assertEquals(1, downloads.get())
+            image.assertIsDisplayed()
+            assertTrue(ImageFetch.cached(url) == null)
+        }
+    }
+
+    @Test fun thumbnailRejectsStaleKeysAndEvictsCorruptFilesAndReplacedImages() {
+        org.junit.Assume.assumeTrue(Session.login == null && Session.token == null)
+        val repo = Repo(id = 193, name = "shot", visibility = "public", owner = User(login = "fixture"), pushedAt = "first")
+        val art = """<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400">
+            <rect width="320" height="400" fill="navy"/><circle cx="400" cy="160" r="80" fill="gold"/></svg>"""
+        LoopbackApi.media { LoopbackApi.Response(200, "image/svg+xml", art.toByteArray()) }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base }
+            val url = "${server.base}/image.svg"
+            val version = ImageFetch.version(url)
+            val file = compose.activity.cacheDir.resolve("explore-thumbnails").resolve(version.entry.fileName)
+            fun key(item: Repo) = ExploreThumbnails.key(item, explorePreviewSlot(item)!!, url, version)
+            val current = checkNotNull(key(repo))
+            val source = android.graphics.Bitmap.createBitmap(640, 400, android.graphics.Bitmap.Config.ARGB_8888)
+            android.graphics.Canvas(source).drawColor(android.graphics.Color.argb(90, 0, 180, 200))
+            fun save() {
+                ExploreThumbnails.save(current, source)
+                compose.waitUntil(5_000) { file.isFile }
+            }
+            save()
+            assertTrue(ExploreThumbnails.peek(current) == null)
+            val readers = runBlocking {
+                List(8) { async { checkNotNull(ExploreThumbnails.read(current)) } }.awaitAll()
+            }
+            val decoded = readers.first()
+            assertTrue(readers.all { it === decoded })
+            assertTrue(ExploreThumbnails.peek(current) === decoded)
+            assertTrue(ExploreThumbnails.peek(key(repo.copy(pushedAt = "second"))!!) == null)
+            assertEquals(512, decoded.width)
+            assertEquals(320, decoded.height)
+            assertEquals(90, android.graphics.Color.alpha(decoded.getPixel(160, 160)))
+            assertTrue(key(repo.copy(isPrivate = true)) == null)
+            assertTrue(key(repo.copy(visibility = "internal")) == null)
+            assertTrue(key(repo.copy(visibility = null)) == null)
+            runBlocking {
+                assertTrue(ExploreThumbnails.read(key(repo.copy(pushedAt = "second"))!!) == null)
+                assertTrue(ExploreThumbnails.read(key(repo.copy(defaultBranch = "other"))!!) == null)
+            }
+            compose.runOnUiThread { Net.apiProxy = "${server.base}/other" }
+            assertFalse(current.current())
+            assertTrue(ExploreThumbnails.peek(current) == null)
+            assertTrue(runBlocking { ExploreThumbnails.read(key(repo)!!) } == null)
+            compose.runOnUiThread { Net.apiProxy = server.base }
+            ExploreThumbnails.dropMemory()
+            assertTrue(ExploreThumbnails.peek(current) == null)
+            file.writeBytes(byteArrayOf(1, 2, 3))
+            assertTrue(runBlocking { ExploreThumbnails.read(current) } == null)
+            assertFalse(file.exists())
+            save()
+            assertTrue(runBlocking { ExploreThumbnails.read(current) } != null)
+            assertTrue(runBlocking { Images.load(url, 512, force = true) } != null)
+            assertTrue(ExploreThumbnails.peek(current) == null)
+            assertTrue(runBlocking { ExploreThumbnails.read(current) } == null)
+            save()
+            try {
+                compose.runOnUiThread { Session.signIn("local-thumbnails", User(login = "thumb-fixture")) }
+                assertFalse(current.current())
+                assertTrue(runBlocking { ExploreThumbnails.read(current) } == null)
+                compose.waitUntil(4_000) { !file.exists() }
+            } finally {
+                compose.runOnUiThread { if (Session.login == "thumb-fixture") Session.signOut() }
+            }
+        }
+    }
+
+    @Test fun indexLooksBeyondTheDownloadWindowInOneBatch() {
+        org.junit.Assume.assumeTrue(Session.login == null && Session.token == null)
+        val fixture = "feed-index-fixture"
+        val repos = (1L..12L).map {
+            Repo(id = it, nodeId = "id$it", name = "r$it", owner = User(login = fixture), visibility = "public")
+        }
+        val entry = nav.tabEntries.getValue(Tab.Explore)
+        val pager = Pager<Repo>(entry.scope)
+        val batches = ConcurrentLinkedQueue<List<String>>()
+        LoopbackApi { _, path, body ->
+            if (path == "/graphql") {
+                val ids = Json.parseToJsonElement(body).jsonObject.getValue("variables").jsonObject.getValue("ids")
+                    .jsonArray.map { it.jsonPrimitive.content }
+                batches.add(ids)
+                val nodes = ids.joinToString { id ->
+                    """{"id":"$id","nameWithOwner":"$fixture/r${id.drop(2)}","isPrivate":false,
+                        "readme":{"isTruncated":false,"text":"# Introduction"}}"""
+                }
+                200 to """{"data":{"nodes":[$nodes]}}"""
+            } else 404 to "{}"
+        }.use { server ->
+            try {
+                compose.runOnUiThread {
+                    Net.apiProxy = server.base
+                    Session.signIn("local-index", User(login = fixture))
+                    pager.restoreFrom(repos, pages = 1, ended = true)
+                }
+                val state = LazyStaggeredGridState()
+                compose.setContent {
+                    CompositionLocalProvider(LocalNav provides nav, LocalEntry provides entry) {
+                        rememberExploreViewport(pager, state, columns = 2) { listOf(1L, 2L) }
+                    }
+                }
+                compose.waitUntil(5_000) { explorePreviewSlot(repos[5])!!.peek() != null }
+                android.util.Log.i("ExploreTiming", "ahead ids=$batches")
+                assertEquals((3..8).map { "id$it" }.toSet(), batches.single().toSet())
+                compose.waitUntil(5_000) { repos.subList(2, 8).all { explorePreviewSlot(it)!!.peek() != null } }
+                assertTrue(server.requests.none { it.endsWith("/readme") })
+            } finally {
+                compose.runOnUiThread { if (Session.login == fixture) Session.signOut() }
+            }
+        }
+    }
+
+    @Test fun firstBatchWarmsTheIndexBeforeGridMeasurementAndDefersMissingDistantReadmes() {
+        org.junit.Assume.assumeTrue(Session.login == null && Session.token == null)
+        val fixture = "feed-startup-fixture"
+        val entry = nav.tabEntries.getValue(Tab.Explore)
+        val rows = (1..9).joinToString { id ->
+            """{"id":$id,"name":"r$id","node_id":"id$id","visibility":"public","owner":{"login":"$fixture"}}"""
+        }
+        val requested = CompletableDeferred<List<String>>()
+        LoopbackApi { _, path, body ->
+            when {
+                path.startsWith("/search/repositories?") -> 200 to """{"total_count":9,"items":[$rows]}"""
+                path == "/graphql" -> {
+                    val ids = Json.parseToJsonElement(body).jsonObject.getValue("variables").jsonObject.getValue("ids")
+                        .jsonArray.map { it.jsonPrimitive.content }
+                    requested.complete(ids)
+                    val nodes = ids.joinToString { id ->
+                        """{"id":"$id","nameWithOwner":"$fixture/r${id.drop(2)}","isPrivate":false,"readme":null}"""
+                    }
+                    200 to """{"data":{"nodes":[$nodes]}}"""
+                }
+                path.endsWith("/readme") -> 200 to "<p>First row</p>"
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            try {
+                val feed = compose.runOnUiThread {
+                    Net.apiProxy = server.base
+                    Session.signIn("local-startup", User(login = fixture))
+                    ExploreRecommendations(entry, ExploreChannel.Recommended)
+                }
+                compose.setContent {
+                    CompositionLocalProvider(LocalNav provides nav, LocalEntry provides entry) {
+                        PrepareExploreCovers(feed, onScreen = true) { true }
+                    }
+                }
+                compose.waitUntil(6_000) { requested.isCompleted }
+                val first = compose.runOnIdle { feed.pager.items.take(6) }
+                assertEquals(first.map { it.nodeId }.toSet(), runBlocking { requested.await() }.toSet())
+                compose.waitUntil(6_000) { first.take(2).all { explorePreviewSlot(it)!!.peek()?.data?.text == "First row" } }
+                assertEquals(1, server.requests.count { it == "POST /graphql" })
+                assertEquals(2, server.requests.count { it.endsWith("/readme") })
+                assertTrue(first.drop(2).all { explorePreviewSlot(it)!!.peek() == null })
+            } finally {
+                compose.runOnUiThread { if (Session.login == fixture) Session.signOut() }
+            }
+        }
+    }
+
+    @Test fun projectPosterIsPublishedWhileTheFallbackReadmeIsBlocked() {
+        org.junit.Assume.assumeTrue(Session.login == null && Session.token == null)
+        val fixture = "feed-poster-fixture"
+        val release = CountDownLatch(1)
+        val repos = (1L..2L).map { Repo(id = it, name = "r$it", nodeId = "id$it", owner = User(login = fixture), visibility = "public") }
+        fun poster(id: Long) = "https://repository-images.githubusercontent.com/$id/1234abcd"
+        LoopbackApi { _, path, _ ->
+            when {
+                path == "/graphql" -> {
+                    val nodes = repos.joinToString {
+                        """{"id":"${it.nodeId}","nameWithOwner":"$fixture/${it.name}","isPrivate":false,
+                            "usesCustomOpenGraphImage":true,"openGraphImageUrl":"${poster(it.id)}","readme":null}"""
+                    }
+                    200 to """{"data":{"nodes":[$nodes]}}"""
+                }
+                path.endsWith("/readme") -> {
+                    release.await(10, TimeUnit.SECONDS)
+                    200 to "<p>Full description</p>"
+                }
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            try {
+                compose.runOnUiThread {
+                    Net.apiProxy = server.base
+                    Session.signIn("local-poster", User(login = fixture))
+                }
+                val slots = repos.map { explorePreviewSlot(it)!! }
+                val observed = java.util.concurrent.ConcurrentHashMap<Long, ExplorePreview>()
+                compose.setContent {
+                    CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.tabEntries.getValue(Tab.Explore)) {
+                        for (repo in repos) {
+                            val preview = rememberRepoPreview(repo, visible = true, showCover = true)
+                            SideEffect { if (preview != null) observed[repo.id] = preview }
+                        }
+                    }
+                }
+                compose.waitUntil(5_000) { repos.all { observed[it.id]?.cover == poster(it.id) } }
+                assertTrue(slots.all { it.peek() == null })
+                release.countDown()
+                compose.waitUntil(5_000) { repos.all { observed[it.id]?.text == "Full description" } }
+                assertEquals(repos.map { poster(it.id) }, slots.map { it.peek()?.data?.cover })
+            } finally {
+                release.countDown()
+                compose.runOnUiThread { if (Session.login == fixture) Session.signOut() }
+            }
+        }
+    }
+
+    @Test fun coldPublicRowsShareDiscoveryWithoutWaitingForIndividualReadmes() {
+        org.junit.Assume.assumeTrue(Session.login == null && Session.token == null)
+        val fixture = "feed-discovery-fixture"
+        val repos = (1L..6L).map {
+            Repo(id = it, nodeId = "node-$it", name = "cold-$it", visibility = "public", owner = User(login = fixture))
+        }
+        LoopbackApi { _, path, body ->
+            when {
+                path == "/graphql" -> {
+                    val ids = Json.parseToJsonElement(body).jsonObject.getValue("variables").jsonObject.getValue("ids").jsonArray
+                    val nodes = ids.reversed().joinToString { element ->
+                        val id = element.jsonPrimitive.content.substringAfter('-')
+                        """{"id":"node-$id","nameWithOwner":"$fixture/cold-$id","isPrivate":false,
+                           "readme":{"isTruncated":false,"text":"![demo](shot-$id.png)"}}"""
+                    }
+                    Thread.sleep(240)
+                    200 to """{"data":{"nodes":[$nodes]}}"""
+                }
+                path.endsWith("/readme") -> {
+                    val id = path.substringAfter("cold-").substringBefore('/')
+                    Thread.sleep(240)
+                    200 to """<img src="shot-$id.png" alt="demo">"""
+                }
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("local-feed-fixture", User(login = fixture))
+            }
+            try {
+                runBlocking {
+                    val reads = ExploreReads(this)
+                    val slots = repos.map { checkNotNull(explorePreviewSlot(it)) }
+                    suspend fun load() = repos.mapIndexed { i, repo ->
+                        async { reads.prefetch(repo, slots[i]) { true }?.cover }
+                    }.awaitAll()
+                    val start = android.os.SystemClock.elapsedRealtime()
+                    val urls = withTimeout(8000) { load() }
+                    val duration = android.os.SystemClock.elapsedRealtime() - start
+                    val requests = server.requests.count { it.endsWith("/readme") || it == "POST /graphql" }
+                    android.util.Log.i("ExploreTiming", "cold urls=${urls.size} requests=$requests ms=$duration")
+                    assertEquals(repos.map { "https://raw.githubusercontent.com/$fixture/${it.name}/main/shot-${it.id}.png" }, urls)
+                    assertEquals(1, requests)
+                    assertEquals(urls, load())
+                    assertEquals(1, server.requests.count { it.endsWith("/readme") || it == "POST /graphql" })
+                    BrowseCache.expire(*repos.map { repoGroup(it.owner.login, it.name) }.toTypedArray())
+                    assertEquals(urls, load())
+                    assertEquals(2, server.requests.count { it == "POST /graphql" })
+                    assertTrue(server.requests.none { it.endsWith("/readme") })
+                }
+            } finally {
+                compose.runOnUiThread { if (Session.login == fixture) Session.signOut() }
+            }
+        }
+    }
+
+    @Test fun incompleteBatchFallsBackOnlyForMissingRowsAndRejectedBatchesBackOff() {
+        org.junit.Assume.assumeTrue(Session.login == null && Session.token == null)
+        val fixture = "feed-fallback-fixture"
+        val calls = AtomicInteger()
+        LoopbackApi { _, path, _ ->
+            when {
+                path == "/graphql" && calls.incrementAndGet() == 1 -> 200 to """
+                    {"data":{"nodes":[null,
+                    {"id":"id1","nameWithOwner":"$fixture/r1","isPrivate":false,
+                     "readme":{"isTruncated":false,"text":"# One"}}]}}
+                """
+                path == "/graphql" -> 200 to """{"errors":[{"message":"Unavailable"}]}"""
+                path.endsWith("/readme") -> 200 to "<p>REST</p>"
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                Session.signIn("local-feed-fixture", User(login = fixture))
+            }
+            try {
+                runBlocking {
+                    val reads = ExploreReads(this)
+                    suspend fun pair(start: Long) = (start..start + 1).map { id ->
+                        val repo = Repo(id = id, nodeId = "id$id", name = "r$id", visibility = "public", owner = User(login = fixture))
+                        async { reads.prefetch(repo, checkNotNull(explorePreviewSlot(repo))) { true }?.text }
+                    }.awaitAll()
+                    assertEquals(listOf("One", "REST"), pair(1))
+                    assertEquals(listOf("REST", "REST"), pair(3))
+                    assertEquals(listOf("REST", "REST"), pair(5))
+                }
+                assertEquals(2, calls.get())
+                assertEquals(5, server.requests.count { it.endsWith("/readme") })
+            } finally {
+                compose.runOnUiThread { if (Session.login == fixture) Session.signOut() }
+            }
+        }
+    }
+
+    @Test fun slowDiscoveryKeepsTheCardAndPublishesTheSummaryWithoutLoadingCopy() {
+        val release = CountDownLatch(1)
+        LoopbackApi { _, path, _ ->
+            when {
+                path.startsWith("/search/repositories?") -> 200 to results(632..632)
+                path.endsWith("/readme") -> {
+                    release.await(10, TimeUnit.SECONDS)
+                    200 to "<p>No screenshot</p>"
+                }
+                else -> 404 to "{}"
+            }
+        }.use { server ->
+            try {
+                mount(server.base)
+                compose.waitUntil(6_000) { server.requests.any { it.endsWith("/readme") } }
+                compose.onNodeWithTag("explore-tile-fixture/paper-632").assertIsDisplayed()
+                assertTrue(compose.onAllNodesWithText("查找封面…").fetchSemanticsNodes().isEmpty())
+            } finally {
+                release.countDown()
+            }
+            val repo = Repo(id = 632, owner = User(login = "fixture"), name = "paper-632")
+            compose.waitUntil(6_000) { explorePreviewSlot(repo)?.peek()?.data?.text == "No screenshot" }
+            compose.onNodeWithTag("explore-tile-fixture/paper-632").assertIsDisplayed()
+            assertEquals(1, server.requests.count { it.endsWith("/readme") })
+        }
+    }
+
+    @Test fun unusableImageSwitchesToAnotherCoverWithoutFlashingAHint() {
+        val release = CountDownLatch(1)
+        val art = """<svg xmlns="http://www.w3.org/2000/svg" width="400" height="320">
+            <rect width="400" height="320" fill="navy"/><circle cx="200" cy="160" r="80" fill="gold"/></svg>"""
+        LoopbackApi.media { path ->
+            when {
+                path.startsWith("/search/repositories?") -> LoopbackApi.Response(200, "application/json", results(631..631).toByteArray())
+                path == "/blank.svg" -> LoopbackApi.Response(200, "image/svg+xml", art.substringBefore("<circle").plus("</svg>").toByteArray())
+                path == "/good.svg" -> {
+                    release.await(10, TimeUnit.SECONDS)
+                    LoopbackApi.Response(200, "image/svg+xml", art.toByteArray())
+                }
+                else -> LoopbackApi.Response(404, "application/json")
+            }
+        }.use { server ->
+            compose.runOnUiThread {
+                Net.apiProxy = server.base
+                val repo = Repo(id = 631, owner = User(login = "fixture"), name = "paper-631")
+                explorePreviewSlot(repo)!!.save(ExplorePreview(cover = "${server.base}/blank.svg", alternate = "${server.base}/good.svg"))
+            }
+            try {
+                mount(server.base)
+                compose.waitUntil(6_000) { server.requests.any { it.endsWith("/good.svg") } }
+                assertTrue(compose.onAllNodesWithText("加载图片中…").fetchSemanticsNodes().isEmpty())
+            } finally {
+                release.countDown()
+            }
+            compose.waitUntil(6_000) {
+                compose.onAllNodesWithContentDescription("查看大图", useUnmergedTree = true).fetchSemanticsNodes().size == 1
+            }
+            assertTrue(compose.onAllNodesWithText("加载图片中…").fetchSemanticsNodes().isEmpty())
+            assertEquals(1, server.requests.count { it.endsWith("/good.svg") })
+            assertEquals(1, server.requests.count { it.endsWith("/blank.svg") })
+        }
+    }
+
     @Test fun coldReadmePublishesTheCoverBeforeChangingTileHeight() {
         val repo = Repo(id = 808, name = "cold", defaultBranch = "main", owner = User(login = "fixture"))
         val scrolling = mutableStateOf(true)
@@ -355,6 +916,62 @@ class ExploreWaterfallDeviceTest {
             compose.runOnUiThread { scrolling.value = false }
             compose.waitUntil(5_000) { updates.any { it.text == "New description" } }
             assertEquals(1, server.requests.count { it.endsWith("/readme") })
+        }
+    }
+
+    @Test fun aLargeAnimationReleasesItsDownloadAndTheViewerStillGetsAllFrames() {
+        val frames = List(16) { i ->
+            GifFrameData(IntArray(320 * 180) { (it * 31 + i * 997) or 0xff000000.toInt() }, 90)
+        }
+        val gif = AnimatedImageFormats.encodeGif89a(320, 180, frames)
+        val prefix = checkNotNull(AnimatedImageFormats.GifPreview().read(gif, gif.size)).size + 32
+        assertTrue(gif.size > 128 * 1024 && prefix < gif.size / 4)
+        val reads = AtomicInteger()
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.target != "/demo.gif") return MockResponse.Builder().code(404).build()
+                    val response = MockResponse.Builder().body(okio.Buffer().write(gif)).setHeader("Content-Type", "image/gif")
+                    if (reads.incrementAndGet() == 1) response.throttleBody(prefix.toLong(), 6, TimeUnit.SECONDS)
+                    return response.build()
+                }
+            }
+            server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+            val base = "http://127.0.0.1:${server.port}"
+            val url = "$base/demo.gif"
+            val repo = Repo(id = 874, owner = User(login = "fixture"), name = "demo", visibility = "public")
+            val entry = nav.tabEntries.getValue(Tab.Explore)
+            val pager = Pager<Repo>(entry.scope)
+            val state = LazyStaggeredGridState()
+            compose.runOnUiThread {
+                Net.apiProxy = base
+                explorePreviewSlot(repo)!!.save(ExplorePreview(cover = url))
+                pager.restoreFrom(listOf(repo), 1, true)
+            }
+            val version = ImageFetch.version(url)
+            val key = checkNotNull(ExploreThumbnails.key(repo, explorePreviewSlot(repo)!!, url, version))
+            try {
+                compose.setContent {
+                    CompositionLocalProvider(LocalNav provides nav, LocalEntry provides entry) {
+                        MobileGhTheme {
+                            ExploreWaterfall(pager, state) {}
+                            ImageViewerHost()
+                        }
+                    }
+                }
+                val open = compose.onNodeWithContentDescription("查看大图", useUnmergedTree = true)
+                compose.waitUntil(5_000) { open.isDisplayed() && ExploreThumbnails.peek(key) != null }
+                assertTrue(version.ifCurrent { version.flight == null } == true)
+                assertEquals(1, reads.get())
+                assertTrue(ImageFetch.cached(url) == null && Images.cached(url, 256) == null)
+                android.util.Log.i("ExploreTiming", "GIF first burst=$prefix full=${gif.size} active=false")
+                open.performClick()
+                compose.waitUntil(6_000) { ImageFetch.cached(url) != null }
+                assertTrue(gif.contentEquals(ImageFetch.cached(url)?.bytes))
+                assertEquals(2, reads.get())
+            } finally {
+                compose.runOnUiThread { ImageViewer.close() }
+            }
         }
     }
 
@@ -433,6 +1050,114 @@ class ExploreWaterfallDeviceTest {
                 assertTrue(old.size <= 4)
             } finally {
                 gate.countDown()
+            }
+        }
+    }
+
+    @Test fun oneStalledCoverDoesNotBlockTheOtherCardsAhead() {
+        val network = compose.activity.getSystemService(android.net.ConnectivityManager::class.java)
+        org.junit.Assume.assumeTrue(Session.login == null && Session.token == null &&
+            network.activeNetwork != null && !network.isActiveNetworkMetered)
+        val fixture = "feed-lookahead-fixture"
+        val art = """<svg xmlns="http://www.w3.org/2000/svg" width="420" height="300">
+            <rect width="420" height="300" fill="blue"/><circle cx="80" cy="80" r="50" fill="red"/></svg>"""
+        val first = CompletableDeferred<String>()
+        val release = CountDownLatch(1)
+        val entry = nav.tabEntries.getValue(Tab.Explore)
+        val pager = Pager<Repo>(entry.scope)
+        val repos = (1L..8L).map { Repo(id = it, owner = User(login = fixture), name = "ahead-$it") }
+        val visible = mutableStateOf(listOf(1L, 2L))
+        val pixels = AtomicInteger()
+        LoopbackApi.media { path ->
+            if (path.startsWith("/ahead/")) {
+                if (first.complete(path)) release.await(12, TimeUnit.SECONDS)
+                LoopbackApi.Response(200, "image/svg+xml", art.toByteArray())
+            } else LoopbackApi.Response(404, "application/json")
+        }.use { server ->
+            fun url(id: Long) = "${server.base}/ahead/$id.svg"
+            try {
+                compose.runOnUiThread {
+                    Net.apiProxy = server.base
+                    Session.signIn("local-lookahead", User(login = fixture))
+                    for (repo in repos) explorePreviewSlot(repo)!!.save(ExplorePreview(cover = url(repo.id)))
+                    pager.restoreFrom(repos, pages = 1, ended = true)
+                }
+                val state = LazyStaggeredGridState()
+                compose.setContent {
+                    CompositionLocalProvider(LocalNav provides nav, LocalEntry provides entry) {
+                        pixels.set(exploreCoverPixels())
+                        rememberExploreViewport(pager, state, columns = 2) { visible.value }
+                    }
+                }
+                compose.waitUntil(6_000) { first.isCompleted }
+                val started = android.os.SystemClock.elapsedRealtime()
+                val blocked = server.base + runBlocking { first.await() }
+                val others = (3L..6L).map(::url).filterNot { it == blocked }
+                compose.waitUntil(4_000) { others.all { Images.cached(it, pixels.get()) != null } }
+                android.util.Log.i("ExploreTiming", "three ahead while blocked=${android.os.SystemClock.elapsedRealtime() - started} ms")
+                assertEquals(4, server.requests.count { it.startsWith("GET /ahead/") })
+                release.countDown()
+                compose.waitUntil(4_000) { Images.cached(blocked, pixels.get()) != null }
+            } finally {
+                release.countDown()
+                compose.runOnIdle {
+                    visible.value = emptyList()
+                    if (Session.login == fixture) Session.signOut()
+                }
+            }
+        }
+    }
+
+    @Test fun knownCoverIsReadyBeforeVisibleReadmeRevalidationCompletes() {
+        val network = compose.activity.getSystemService(android.net.ConnectivityManager::class.java)
+        org.junit.Assume.assumeTrue(Session.login == null && Session.token == null &&
+            network.activeNetwork != null && !network.isActiveNetworkMetered)
+        val fixture = "feed-revalidate-fixture"
+        val release = CountDownLatch(1)
+        val repo = Repo(id = 333L, owner = User(login = fixture), name = "known", pushedAt = "unchanged")
+        val art = """<svg xmlns="http://www.w3.org/2000/svg" width="420" height="300">
+            <rect width="420" height="300" fill="navy"/><circle cx="90" cy="80" r="40" fill="gold"/></svg>"""
+        val entry = nav.tabEntries.getValue(Tab.Explore)
+        val pager = Pager<Repo>(entry.scope)
+        val show = mutableStateOf(false)
+        val pixels = AtomicInteger()
+        LoopbackApi.media { path ->
+            when {
+                path == "/known.svg" -> LoopbackApi.Response(200, "image/svg+xml", art.toByteArray())
+                path.endsWith("/readme") -> {
+                    release.await(12, TimeUnit.SECONDS)
+                    LoopbackApi.Response(200, "text/html", "<p>Updated</p>".toByteArray())
+                }
+                else -> LoopbackApi.Response(404, "application/json")
+            }
+        }.use { server ->
+            val url = "${server.base}/known.svg"
+            try {
+                compose.runOnUiThread {
+                    Net.apiProxy = server.base
+                    Session.signIn("local-revalidate", User(login = fixture))
+                    explorePreviewSlot(repo)!!.save(ExplorePreview(cover = url, pushedAt = repo.pushedAt))
+                    BrowseCache.expire(repoGroup(fixture, repo.name))
+                    pager.restoreFrom(listOf(repo.copy(id = 332L, name = "previous"), repo), pages = 1, ended = true)
+                }
+                val state = LazyStaggeredGridState()
+                compose.setContent {
+                    CompositionLocalProvider(LocalNav provides nav, LocalEntry provides entry) {
+                        pixels.set(exploreCoverPixels())
+                        rememberExploreViewport(pager, state, columns = 2) { if (show.value) listOf(repo.id) else listOf(332L) }
+                        if (show.value) rememberRepoPreview(repo, visible = true, showCover = true)
+                    }
+                }
+                compose.waitUntil(4_000) { Images.cached(url, pixels.get()) != null }
+                assertTrue(server.requests.none { it.endsWith("/readme") })
+                compose.runOnIdle { show.value = true }
+                compose.waitUntil(4_000) { server.requests.any { it.endsWith("/readme") } }
+                release.countDown()
+                compose.waitUntil(4_000) { explorePreviewSlot(repo)?.peek()?.data?.text == "Updated" }
+                assertEquals(1, server.requests.count { it == "GET /known.svg" })
+            } finally {
+                release.countDown()
+                compose.runOnIdle { if (Session.login == fixture) Session.signOut() }
             }
         }
     }

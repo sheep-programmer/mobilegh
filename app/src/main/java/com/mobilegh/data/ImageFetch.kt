@@ -35,7 +35,10 @@ import com.mobilegh.i18n.tr
  * - 同一张图同时被多处请求时只下载一次；刚失败过的图片短时间内不再重试
  */
 object ImageFetch {
-    class Result(val bytes: ByteArray, val mime: String?, val fetchedAt: Long = SystemClock.elapsedRealtime())
+    class Result(
+        val bytes: ByteArray, val mime: String?, val fetchedAt: Long = SystemClock.elapsedRealtime(),
+        internal val coverOnly: Boolean = false,
+    )
     /** 放宽到 24 MiB，兼容 GitHub README 里较大的演示 GIF 与高分截图 */
     private const val MAX_BYTES = 24 * 1024 * 1024
     private const val CACHE_TTL_MS = 10 * 60 * 1000L
@@ -64,6 +67,10 @@ object ImageFetch {
 
     fun init(cacheDir: File) {
         explicitDiskDir = File(cacheDir, "image_cache").also { if (!it.exists()) it.mkdirs() }
+        val started = System.currentTimeMillis()
+        scope.launch {
+            File(cacheDir, "motion_cache").listFiles()?.filter { it.lastModified() < started }?.forEach { it.delete() }
+        }
     }
 
     private fun resolveDiskDir(isAvatar: Boolean = false): File? {
@@ -274,6 +281,14 @@ object ImageFetch {
     /** 地址 → 失败时间；只保留最近一小段时间，网络恢复后自动重试 */
     private data class Failure(val at: Long, val missing: Boolean, val route: Deferred<Unit> = AppNetwork.routeChange)
     private val failed = LruCache<String, Failure>(256)
+    private val animations = object : LruCache<String, AnimationFile>(160 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: AnimationFile) = value.size
+        override fun entryRemoved(evicted: Boolean, key: String, oldValue: AnimationFile, newValue: AnimationFile?) {
+            scope.launch { oldValue.file.delete() }
+        }
+    }
+
+    internal fun animationFile(url: String): AnimationFile? = animations.get(cacheKey(url))
 
     /** 这张图上次是从哪个节点拿到的。字节缓存被淘汰后重下时直接命中正确的节点 */
     private val nodeMemo = object : LruCache<String, Pair<Long, String>>(MAX_NODE_MEMO) {}
@@ -282,6 +297,7 @@ object ImageFetch {
         cache.evictAll()
         avatarByteCache.evictAll()
         failed.evictAll()
+        animations.evictAll()
         nodeMemo.evictAll()
         ImageContent.clearAvatarAliases()
     }
@@ -323,6 +339,7 @@ object ImageFetch {
         internal var decodedRevision: Long? = null
         // 临时预览只跟随当前版本，不进入完整图片缓存或保存路径。
         val preview = MutableStateFlow<ByteArray?>(null)
+        val largeCover = MutableStateFlow(false)
 
         inline fun <T> ifCurrent(block: () -> T): T? = synchronized(entry) {
             if (entry.current === this && sessionMatches(entry.generation, entry.account)) block() else null
@@ -409,7 +426,7 @@ object ImageFetch {
     private fun memory(version: Version): Source? {
         if (version.replacingBytes) return null
         val memCache = byteCache(version.entry.isAvatar)
-        val result = version.flight?.result ?: memCache.get(version.key) ?: return null
+        val result = version.flight?.result?.takeUnless { it.coverOnly } ?: memCache.get(version.key) ?: return null
         val ttl = if (version.entry.isAvatar || Net.imageClass(version.entry.target) == "avatar") AVATAR_CACHE_TTL_MS else CACHE_TTL_MS
         if (SystemClock.elapsedRealtime() - result.fetchedAt <= ttl) return Source(result, version.byteRevision)
         memCache.remove(version.key)
@@ -459,7 +476,8 @@ object ImageFetch {
         diskChecked: Boolean = false,
         background: Boolean = false,
         limitedRace: Boolean = false,
-    ): Source? = fetch(version, force, background, readme, diskChecked, limitedRace)
+        cover: Boolean = false,
+    ): Source? = fetch(version, force, background, readme, diskChecked, limitedRace, cover)
 
     private fun fetch(
         version: Version,
@@ -468,6 +486,7 @@ object ImageFetch {
         readme: Boolean = false,
         diskChecked: Boolean = false,
         limitedRace: Boolean = false,
+        cover: Boolean = false,
     ): Source? {
         val target = version.entry.target
         val key = version.key
@@ -487,8 +506,10 @@ object ImageFetch {
         if (running !== own) {
             running.await()
             if (version.ifCurrent { true } != true) return null
-            return if (running.interrupted || (!background && running.background && running.result == null)) {
-                fetch(version, force = false, background = background, readme = readme, limitedRace = limitedRace)
+            val needOriginal = running.result?.coverOnly == true && (!cover || force || readme)
+            return if (needOriginal || running.interrupted || (!background && running.background && running.result == null)) {
+                fetch(version, force = force && needOriginal, background = background, readme = readme,
+                    limitedRace = limitedRace, cover = cover)
             } else running.result?.let { Source(it, running.revision) }
         }
         try {
@@ -497,6 +518,10 @@ object ImageFetch {
                 version.ifCurrent { failed.remove(key) }
                 Net.clearImageTransientFailures(target)
             } else {
+                animations.get(key)?.let {
+                    if (System.nanoTime() - it.receivedNanos < TimeUnit.MILLISECONDS.toNanos(CACHE_TTL_MS) && it.file.isFile) return null
+                    animations.remove(key)
+                }
                 val hit = if (diskChecked) version.ifCurrent { memory(version) } else cachedSource(version)
                 if (hit != null) {
                     return version.ifCurrent {
@@ -511,36 +536,68 @@ object ImageFetch {
             // 大量卡片并排加载时，每张封面不必同时占用四条线路。失败后仍可顺序补位。
             val window = if (limitedRace) 2 else RACE_WINDOW
             var route = AppNetwork.routeChange
-            var network = fetchNetwork(version, force || refresh, background && !refresh, route, window)
-            if (route.isCompleted && network.result == null && !network.missing && (!background || refresh)) {
+            val allowPrefix = cover && !force && !refresh && !readme && !version.entry.isAvatar
+            var network = fetchNetwork(version, force || refresh, background && !refresh, route, window, allowPrefix)
+            if (route.isCompleted && network.result == null && network.animation == null && !network.missing && (!background || refresh)) {
                 runBlocking { AppNetwork.awaitReconnect() }
                 route = AppNetwork.routeChange
-                network = fetchNetwork(version, force || refresh, background && !refresh, route, window)
+                network = fetchNetwork(version, force || refresh, background && !refresh, route, window, allowPrefix)
             }
             val r = network.result
+            val animation = network.animation
             val writer = Any()
             val accepted = version.ifCurrent {
                 if (Thread.currentThread().isInterrupted) return@ifCurrent false
                 if (refresh) {
                     version.refreshPending = false
-                    version.refreshFailed = r == null
-                    if (r == null) version.replaceDecoded = false
+                    version.refreshFailed = r == null && animation == null
+                    if (version.refreshFailed) version.replaceDecoded = false
                 }
                 own.result = r
-                if (r != null) {
+                if (r?.coverOnly == true) {
+                    // 静态帧不改变原图版本，不写原图内存和磁盘，也不能交给保存图片的调用者。
+                    own.revision = version.byteRevision
+                    failed.remove(key)
+                    return@ifCurrent true
+                }
+                if (animation != null || r != null) {
                     version.preview.value = null
                     version.byteRevision++
                     own.revision = version.byteRevision
                     version.contentRevision = own.revision
                     invalidDiskFiles[version.entry.fileName] = writer
+                    if (!version.entry.isAvatar && explicitDiskDir != null) {
+                        ExploreThumbnails.invalidate(version.entry.fileName)
+                    }
                     failed.remove(key)
-                    byteCache(version.entry.isAvatar).put(key, r)
+                    if (animation != null) {
+                        byteCache(version.entry.isAvatar).remove(key)
+                        animations.put(key, animation)
+                    } else {
+                        animations.remove(key)
+                        byteCache(version.entry.isAvatar).put(key, checkNotNull(r))
+                    }
                 } else if (!background || refresh) {
                     failed.put(key, Failure(SystemClock.elapsedRealtime(), network.missing, route))
                 }
                 true
             }
-            if (accepted != true) return null
+            if (accepted != true) {
+                animation?.file?.delete()
+                return null
+            }
+            if (animation != null) {
+                val name = version.entry.fileName
+                withDiskFile(name) {
+                    if (invalidDiskFiles[name] === writer) {
+                        val dir = resolveDiskDir() ?: return@withDiskFile
+                        val file = File(dir, name)
+                        if (file.delete() || (dir.canRead() && !file.exists())) invalidDiskFiles.remove(name, writer)
+                    }
+                }
+                return null
+            }
+            if (r?.coverOnly == true) return Source(r, own.revision)
             if (r != null) {
                 writeDiskCache(version, r, own.revision, writer)
                 // 用户名头像 302 重定向到数字 ID 后，记录别名并双写规范键，让后续按用户名或 ID 都能命中缓存
@@ -574,7 +631,10 @@ object ImageFetch {
             throw e
         } finally {
             if (Thread.currentThread().isInterrupted) own.interrupted = true
-            synchronized(version.entry) { version.flight = null }
+            synchronized(version.entry) {
+                version.largeCover.value = false
+                version.flight = null
+            }
             own.done()
         }
     }
@@ -612,7 +672,9 @@ object ImageFetch {
         return if (extra.isEmpty()) base else base + extra
     }
 
-    private fun fetchNetwork(version: Version, force: Boolean, background: Boolean, route: Deferred<Unit>, window: Int): Outcome {
+    private fun fetchNetwork(
+        version: Version, force: Boolean, background: Boolean, route: Deferred<Unit>, window: Int, cover: Boolean,
+    ): Outcome {
         val target = version.entry.target
         val key = version.key
         val token = Session.token
@@ -631,9 +693,12 @@ object ImageFetch {
         ) { attempt ->
             val remaining = if (attempt == 0) candidates else candidates.filter { outcomes[it.first]?.missing != true }
             race(version, remaining, force || attempt != 0, outcomes, mirrorGeneration, route,
-                if (raw) minOf(window, 2) else window)
+                if (raw) minOf(window, 2) else window, cover)
         }
-        if (token != Session.token || version.ifCurrent { true } != true) return Outcome(null, false)
+        if (token != Session.token || version.ifCurrent { true } != true) {
+            winner?.second?.animation?.file?.delete()
+            return Outcome(null, false)
+        }
         if (winner == null) {
             val detail = (official + candidates.filterNot { isOfficialCandidate(it.first) })
                 .take(6).joinToString(", ") { (node, _) ->
@@ -761,6 +826,7 @@ object ImageFetch {
         val quarantineNode: Boolean = skipNode,
         val failure: String? = null,
         val finalUrl: String? = null,
+        val animation: AnimationFile? = null,
     ) {
         val missing: Boolean get() = code == 404 || code == 410
     }
@@ -780,6 +846,7 @@ object ImageFetch {
         mirrorGeneration: Long,
         route: Deferred<Unit>,
         window: Int,
+        cover: Boolean,
     ): Pair<String, Outcome>? {
         if (candidates.isEmpty()) return null
         val target = version.entry.target
@@ -830,7 +897,10 @@ object ImageFetch {
 
                     override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
                         val outcome = runCatching { response.use {
-                            parse(it, url, if (streaming) lastProgress else null) { frame ->
+                            if (cover && it.body.contentLength() >= 1024 * 1024) synchronized(calls) {
+                                if (!stopped && winner.get() == null) version.largeCover.value = true
+                            }
+                            parse(call, it, url, if (streaming) lastProgress else null, cover) { frame ->
                                 synchronized(calls) {
                                     if (!stopped && !route.isCompleted && winner.get() == null) {
                                         version.ifCurrent { version.preview.compareAndSet(null, frame) }
@@ -846,15 +916,20 @@ object ImageFetch {
         }
 
         settle = settle@{ node, outcome ->
-            synchronized(calls) { if (stopped || route.isCompleted || winner.get() != null) return@settle }
+            synchronized(calls) {
+                if (stopped || route.isCompleted || winner.get() != null) {
+                    outcome.animation?.file?.delete()
+                    return@settle
+                }
+            }
             outcomes[node] = outcome
             if (Net.imageClass(target) == "avatar" && node == Net.DIRECT.id && outcome.result == null) {
                 Net.markAvatarDirectFailed(mirrorGeneration)
             }
-            if (outcome.result != null) {
+            if (outcome.result != null || outcome.animation != null) {
                 if (winner.compareAndSet(null, node to outcome)) {
                     done.countDown()
-                }
+                } else outcome.animation?.file?.delete()
                 return@settle
             }
             if (shouldQuarantineImageNodeForTarget(target, node, outcome.code)) {
@@ -914,7 +989,8 @@ object ImageFetch {
     }
 
     private fun parse(
-        resp: okhttp3.Response, url: String, progress: AtomicLong?, preview: (ByteArray) -> Unit,
+        call: okhttp3.Call, resp: okhttp3.Response, url: String, progress: AtomicLong?,
+        cover: Boolean, preview: (ByteArray) -> Unit,
     ): Outcome {
         if (!resp.isSuccessful) {
             return Outcome(
@@ -929,15 +1005,29 @@ object ImageFetch {
             return Outcome(null, true, failure = "HTML or JSON response")
         }
         val length = resp.body.contentLength()
-        if (length > MAX_BYTES) return Outcome(null, true, quarantineNode = false, failure = "image too large")
+        fun spool(input: java.io.InputStream, head: ByteArray = byteArrayOf(), next: Int = -1): Outcome {
+            val dir = resolveDiskDir()?.parentFile?.let { File(it, "motion_cache") }
+            val file = if (cover || dir == null || !(dir.isDirectory || dir.mkdirs() || dir.isDirectory)) null
+                else AnimationFile.receive(dir, input, length, progress, head, next, preview)
+            return if (file != null) Outcome(null, false, animation = file)
+                else Outcome(null, true, quarantineNode = false, failure = "image too large")
+        }
+        if (length > MAX_BYTES) return spool(resp.body.byteStream())
+        val prefix = if (cover && (length < 0 || length >= 128 * 1024)) CoverPrefix() else null
+        var overflow: Outcome? = null
         val bytes = resp.body.byteStream().use { input ->
-            ImageContent.readLimited(input, MAX_BYTES, progress, length,
-                preview.takeIf { type == "image/webp" || type == "image/gif" ||
+            ImageContent.readLimited(input, MAX_BYTES, progress, length, prefix,
+                onOverflow = { head, next -> overflow = spool(input, head, next) },
+                onFirstFrame = preview.takeIf { type == "image/webp" || type == "image/gif" ||
                     mimeOf(url)?.let { it == "image/webp" || it == "image/gif" } == true })
-        } ?: return Outcome(null, true, quarantineNode = false, failure = "invalid image length")
+                .also {
+                    // 不等关闭响应时再尝试排空剩余数据。预览一旦完整就释放这条流和下载名额。
+                    if (prefix?.partial == true) call.cancel()
+                }
+        } ?: return overflow ?: Outcome(null, true, quarantineNode = false, failure = "invalid image length")
         if (bytes.isEmpty() || looksLikeHtml(bytes)) return Outcome(null, true, failure = "empty or HTML response")
         val mime = mimeOf(url, bytes) ?: return Outcome(null, true, failure = "unrecognized image data")
-        return Outcome(Result(bytes, mime), false, finalUrl = resp.request.url.toString())
+        return Outcome(Result(bytes, mime, coverOnly = prefix?.partial == true), false, finalUrl = resp.request.url.toString())
     }
 
     private fun looksLikeHtml(b: ByteArray): Boolean {

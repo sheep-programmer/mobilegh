@@ -473,7 +473,7 @@ private fun TranslationBallPanel(
 ) {
     val g = Gh.c
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(12.dp),
         color = g.canvas,
         border = BorderStroke(1.dp, g.border),
         shadowElevation = 10.dp,

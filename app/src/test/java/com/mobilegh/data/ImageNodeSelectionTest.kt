@@ -22,16 +22,16 @@ class ImageNodeSelectionTest {
     }
 
     @Test fun avatarFailuresDoNotRemoveTheNodeFromRawCandidates() {
-        Net.markImageFail(avatar, "ghfast")
-        assertFalse(Net.imageCandidates(avatar).any { it.first == "ghfast" })
-        assertTrue(Net.imageCandidates(raw).any { it.first == "ghfast" })
+        Net.markImageFail(avatar, "gh-proxy-org")
+        assertFalse(Net.imageCandidates(avatar).any { it.first == "gh-proxy-org" })
+        assertTrue(Net.imageCandidates(raw).any { it.first == "gh-proxy-org" })
     }
 
     @Test fun transientMirrorFailureIsTemporarilySkippedForTheSameImageClass() {
-        Net.markImageTransientFail(raw, "ghfast")
-        assertFalse(Net.imageCandidates(raw).any { it.first == "ghfast" })
+        Net.markImageTransientFail(raw, "gh-proxy-org")
+        assertFalse(Net.imageCandidates(raw).any { it.first == "gh-proxy-org" })
         val otherRaw = "https://raw.githubusercontent.com/o/other/main/diagram.svg"
-        assertFalse(Net.imageCandidates(otherRaw).any { it.first == "ghfast" })
+        assertFalse(Net.imageCandidates(otherRaw).any { it.first == "gh-proxy-org" })
     }
 
     @Test fun lastGoodNodeIsTriedFirstForTheSameKindOfImage() {

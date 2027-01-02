@@ -6,21 +6,27 @@
 
 jsd-mirror | JsDelivr | jsDelivr · jsdmirror.com | https://cdn.jsdmirror.com
 jsd-mirror-cn | JsDelivr | jsDelivr · jsdmirror.cn | https://cdn.jsdmirror.cn
+jsd-quantil | JsDelivr | jsDelivr · Quantil | https://quantil.jsdelivr.net
+gh-proxy-cdn | Prefix | cdn.gh-proxy.org | https://cdn.gh-proxy.org/
+gh-proxy-org | Prefix | gh-proxy.org | https://gh-proxy.org/
+gh-proxy-v6 | Prefix | v6.gh-proxy.org | https://v6.gh-proxy.org/
+gh-proxy-edge | Prefix | edgeone.gh-proxy.org | https://edgeone.gh-proxy.org/
 gh-proxy | Prefix | gh-proxy.com | https://gh-proxy.com/
+gitproxy-dev | Prefix | api.gitproxy.dev | https://api.gitproxy.dev/
+akaere | Prefix | cdn.akaere.online | https://cdn.akaere.online/
+monlor | Prefix | gh.monlor.com | https://gh.monlor.com/
+yylx | Prefix | git.yylx.win | https://git.yylx.win/
 ghgo | Prefix | ghgo.de5.net | https://ghgo.de5.net/
 acmsz | Prefix | gh.acmsz.top | https://gh.acmsz.top/
-gitproxy-dev | Prefix | api.gitproxy.dev | https://api.gitproxy.dev/
-ghfast | Prefix | ghfast.top | https://ghfast.top/
-gh-proxy-cdn | Prefix | cdn.gh-proxy.org | https://cdn.gh-proxy.org/
-gh-proxy-edge | Prefix | edgeone.gh-proxy.org | https://edgeone.gh-proxy.org/
-gh-proxy-org | Prefix | gh-proxy.org | https://gh-proxy.org/
-monlor | Prefix | gh.monlor.com | https://gh.monlor.com/
+fastgit | Prefix | fastgit.cc | https://fastgit.cc/
+gh-39al | Prefix | gh.39.al | https://gh.39.al/
+githubproxy-cc | Prefix | githubproxy.cc | https://githubproxy.cc/
+ghm | Prefix | ghm.078465.xyz | https://ghm.078465.xyz/
+monkeyray | Prefix | ghproxy.monkeyray.net | https://ghproxy.monkeyray.net/
 sixyin | Prefix | gh.sixyin.com | https://gh.sixyin.com/
 dpik | Prefix | gh.dpik.top | https://gh.dpik.top/
-noki | Prefix | gh.noki.icu | https://gh.noki.icu/
-gh-proxy-hk | Prefix | hk.gh-proxy.org | https://hk.gh-proxy.org/
-ghm | Prefix | ghm.078465.xyz | https://ghm.078465.xyz/
-jsd-cf | JsDelivr | jsDelivr · Cloudflare | https://testingcf.jsdelivr.net
 jsd-fastly | JsDelivr | jsDelivr · Fastly | https://fastly.jsdelivr.net
 jsd-gcore | JsDelivr | jsDelivr · Gcore | https://gcore.jsdelivr.net
+jsd-bcdn | JsDelivr | jsDelivr · Bunny | https://jsdelivr.b-cdn.net
+jsd-cf | JsDelivr | jsDelivr · Cloudflare | https://testingcf.jsdelivr.net
 jsd | JsDelivr | jsDelivr | https://cdn.jsdelivr.net

@@ -91,12 +91,12 @@ class NetworkSettingsUiTest {
         compose.onNodeWithText("自动（推荐）").performClick()
         compose.onAllNodesWithText("手动选择").onLast().performClick()
         compose.onAllNodesWithText("gh-proxy.com").onFirst().performClick()
-        compose.onAllNodesWithText("ghfast.top").onLast().performScrollTo().performClick()
+        compose.onAllNodesWithText("gh-proxy.org").onLast().performScrollTo().performClick()
         compose.runOnIdle {
             assertEquals(1, Net.rawMode)
             assertEquals("jsd-fastly", Net.manualRawId)
             assertEquals(1, Net.downloadMode)
-            assertEquals("ghfast", Net.manualDownloadId)
+            assertEquals("gh-proxy-org", Net.manualDownloadId)
         }
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         val output = File(

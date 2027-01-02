@@ -21,9 +21,9 @@ class NetSelectionTest {
         Net.rawMode = 0
         Net.bestRawId = "jsd-mirror"
         Net.latency.clear()
-        Net.latency.putAll(mapOf("jsd-mirror" to -1L, "ghfast" to 30L, "gh-proxy" to 60L))
+        Net.latency.putAll(mapOf("jsd-mirror" to -1L, "gh-proxy-org" to 30L, "gh-proxy" to 60L))
         val sources = Net.readmeSources(repo, "main", file)
-        assertEquals(listOf("ghfast", "gh-proxy"), sources.take(2).map { it.first })
+        assertEquals(listOf("gh-proxy-org", "gh-proxy"), sources.take(2).map { it.first })
         assertFalse(sources.any { it.first == "jsd-mirror" })
         var cancelled = false
         try {
@@ -60,9 +60,9 @@ class NetSelectionTest {
         val file = Content("README.md", "README.md", GitUpload.blobSha(bytes), bytes.size.toLong())
         Net.onNetworkRouteChanged()
         Net.rawMode = 0
-        Net.bestRawId = "ghfast"
+        Net.bestRawId = "gh-proxy-org"
         Net.latency.clear()
-        Net.latency.putAll(mapOf("ghfast" to 15L, "gh-proxy" to 30L, "direct" to 45L))
+        Net.latency.putAll(mapOf("gh-proxy-org" to 15L, "gh-proxy" to 30L, "direct" to 45L))
         try {
             val starts = mutableListOf<Long>()
             var cancelled = 0
@@ -103,7 +103,7 @@ class NetSelectionTest {
         try {
             val text = Net.readmeMarkdown(repo, "main", file) { _, _ ->
                 requests++
-                Net.latency.putAll(mapOf("direct" to 2L, "ghfast" to 5L, "gh-proxy" to 10L))
+                Net.latency.putAll(mapOf("direct" to 2L, "gh-proxy-org" to 5L, "gh-proxy" to 10L))
                 bytes
             }
             assertEquals("# Ready", text)
@@ -142,8 +142,8 @@ class NetSelectionTest {
         val bytes = "# Readme\n".encodeToByteArray()
         val file = Content("README.md", "README.md", GitUpload.blobSha(bytes), bytes.size.toLong())
         Net.rawMode = 1
-        Net.manualRawId = "ghfast"
-        assertEquals(listOf("ghfast" to "https://ghfast.top/https://raw.githubusercontent.com/public-fixture/docs/topic/demo/README.md"),
+        Net.manualRawId = "gh-proxy-org"
+        assertEquals(listOf("gh-proxy-org" to "https://gh-proxy.org/https://raw.githubusercontent.com/public-fixture/docs/topic/demo/README.md"),
             Net.readmeSources(repo, "topic/demo", file))
         assertEquals("# Readme\n", Net.verifiedReadme(bytes, file))
         assertNull(Net.verifiedReadme("# Bad md\n".encodeToByteArray(), file))
@@ -304,20 +304,20 @@ class NetSelectionTest {
         Net.rawMode = 1
         Net.downloadMode = 1
         Net.manualRawId = "jsd-mirror"
-        Net.manualDownloadId = "ghfast"
+        Net.manualDownloadId = "gh-proxy-org"
 
         assertEquals("jsd-mirror", Net.rawNode().id)
-        assertEquals("ghfast", Net.dlNode().id)
+        assertEquals("gh-proxy-org", Net.dlNode().id)
 
         Net.manualRawId = "jsd-fastly"
         assertEquals("jsd-fastly", Net.rawNode().id)
-        assertEquals("ghfast", Net.dlNode().id)
+        assertEquals("gh-proxy-org", Net.dlNode().id)
     }
 
     @Test fun incompatibleSavedDownloadSelectionNeverFallsBackToAutomaticMirror() {
         Net.downloadMode = 1
         Net.manualDownloadId = "jsd-mirror"
-        Net.bestDlId = "ghfast"
+        Net.bestDlId = "gh-proxy-org"
 
         assertEquals(Net.DIRECT.id, Net.dlNode().id)
     }
@@ -337,7 +337,7 @@ class NetSelectionTest {
         Net.rawMode = 1
         Net.manualRawId = "jsd-mirror"
         Net.downloadMode = 1
-        Net.manualDownloadId = "ghfast"
+        Net.manualDownloadId = "gh-proxy-org"
 
         assertNull(Net.freshRawUrl("public-fixture", "repository", "main", "README.md"))
     }
@@ -345,20 +345,20 @@ class NetSelectionTest {
     @Test fun disablingFilesDoesNotDisableManualDownloads() {
         Net.rawMode = 2
         Net.downloadMode = 1
-        Net.manualDownloadId = "ghfast"
+        Net.manualDownloadId = "gh-proxy-org"
 
         assertEquals(Net.DIRECT.id, Net.rawNode().id)
         val targets = Net.downloadTargets("https://github.com/public-fixture/repository/releases/download/v1/app.apk")
-        assertEquals(listOf("ghfast", Net.DIRECT.id), targets.map { it.nodeId })
+        assertEquals(listOf("gh-proxy-org", Net.DIRECT.id), targets.map { it.nodeId })
     }
 
     @Test fun automaticFreshSourceUsesAHealthyFileProxyNotTheManualDownloadNode() {
         Net.rawMode = 0
         Net.bestRawId = "jsd-mirror"
         Net.downloadMode = 1
-        Net.manualDownloadId = "ghfast"
+        Net.manualDownloadId = "gh-proxy-org"
         Net.latency.clear()
-        Net.latency["ghfast"] = -1
+        Net.latency["gh-proxy-org"] = -1
         Net.latency["gh-proxy"] = 100
 
         val url = Net.freshRawUrl("public-fixture", "repository", "main", "README.md")
@@ -393,10 +393,10 @@ class NetSelectionTest {
 
     @Test fun cloneUrlRequiresAPrefixNodeAndKeepsTheFullUrl() {
         Net.downloadMode = 1
-        Net.manualDownloadId = "ghfast"
+        Net.manualDownloadId = "gh-proxy-org"
         val url = "https://github.com/public-fixture/repository.git"
 
-        assertEquals("ghfast.top" to "https://ghfast.top/$url", Net.cloneUrl(url))
+        assertEquals("gh-proxy.org" to "https://gh-proxy.org/$url", Net.cloneUrl(url))
 
         // jsDelivr 不转发 git 协议，手动选中它时只能直连，不能拼出无效的克隆地址。
         Net.manualDownloadId = "jsd-mirror"
@@ -404,7 +404,7 @@ class NetSelectionTest {
 
         // 关闭加速同样不代理克隆。
         Net.downloadMode = 2
-        Net.manualDownloadId = "ghfast"
+        Net.manualDownloadId = "gh-proxy-org"
         assertNull(Net.cloneUrl(url))
     }
 
@@ -424,16 +424,16 @@ class NetSelectionTest {
         Net.bestDlId = Net.DEFAULT_DL
         val url = "https://github.com/public-fixture/repository/releases/download/v1/app.apk"
         val candidates = Net.downloadTargets(url)
-        val ghfast = candidates.first { it.nodeId == "ghfast" }
+        val proxyOrg = candidates.first { it.nodeId == "gh-proxy-org" }
         try {
-            Net.markDownloadFail(ghfast, url)
+            Net.markDownloadFail(proxyOrg, url)
             val afterFailure = Net.downloadTargets(url).map { it.nodeId }
             // 失败节点排到所有未失败节点之后；候选链只保留前 8 个代理，所以它这次不会被尝试。
-            assertFalse("a marked-failed node must not be tried in this download", "ghfast" in afterFailure)
+            assertFalse("a marked-failed node must not be tried in this download", "gh-proxy-org" in afterFailure)
             assertEquals(Net.DIRECT.id, afterFailure.last())
 
-            Net.markDownloadOk(ghfast, url)
-            assertEquals("ghfast", Net.downloadTargets(url).first().nodeId)
+            Net.markDownloadOk(proxyOrg, url)
+            assertEquals("gh-proxy-org", Net.downloadTargets(url).first().nodeId)
         } finally {
             // 恢复默认偏好，避免成功标记泄漏到其他测试的顺序断言。
             Net.markDownloadOk(candidates.first { it.nodeId == Net.DEFAULT_DL }, url)
@@ -467,12 +467,12 @@ class NetSelectionTest {
         Net.bestRawId = "gh-proxy"
         Net.latency[Net.DIRECT.id] = -1
         Net.latency["gh-proxy"] = 100
-        Net.latency["ghfast"] = 180
+        Net.latency["gh-proxy-org"] = 180
         val first = Net.freshRawUrl("public-fixture", "repository", "main", "README.md")
         assertTrue(first?.startsWith("https://gh-proxy.com/") == true)
         Net.markRawMirrorFailed(first!!)
         val second = Net.freshRawUrl("public-fixture", "repository", "main", "README.md")
-        assertTrue("expected failover away from failed gh-proxy, actual=$second", second?.startsWith("https://ghfast.top/") == true)
+        assertTrue("expected failover away from failed gh-proxy, actual=$second", second?.startsWith("https://gh-proxy.org/") == true)
 
         val beforeGen = Net.mirrorGeneration
         Net.onNetworkRouteChanged()
@@ -485,16 +485,16 @@ class NetSelectionTest {
         val repo = Repo(owner = User(login = "public-fixture"), name = "fast-readme", fullName = "public-fixture/fast-readme", visibility = "public")
         Net.onNetworkRouteChanged()
         Net.rawMode = 0
-        Net.bestRawId = "ghfast"
+        Net.bestRawId = "gh-proxy-org"
         Net.latency.clear()
-        Net.latency.putAll(mapOf("ghfast" to 20L, "gh-proxy" to 40L))
+        Net.latency.putAll(mapOf("gh-proxy-org" to 20L, "gh-proxy" to 40L))
         try {
             assertTrue(Net.fastPublicReadmeSources(repo.copy(visibility = null), "main").isEmpty())
             assertTrue(Net.fastPublicReadmeSources(repo.copy(isPrivate = true), "main").isEmpty())
             assertTrue(Net.fastPublicReadmeSources(repo.copy(visibility = "internal"), "main").isEmpty())
 
             val sources = Net.fastPublicReadmeSources(repo, "main")
-            assertEquals("ghfast", sources.first().first)
+            assertEquals("gh-proxy-org", sources.first().first)
             // 自动模式下前两位同时覆盖 Prefix 与 JsDelivr，避免两个节点卡在同一上游 CDN
             assertTrue("expected diverse CDN families in top 2, actual=$sources",
                 sources.take(2).mapNotNull { id -> Net.nodes.firstOrNull { it.id == id.first }?.type }.toSet().size == 2)
@@ -537,9 +537,9 @@ class NetSelectionTest {
         )
         Net.onNetworkRouteChanged()
         Net.rawMode = 0
-        Net.bestRawId = "ghfast"
+        Net.bestRawId = "gh-proxy-org"
         Net.latency.clear()
-        Net.latency.putAll(mapOf("ghfast" to 20L, "jsd-mirror" to 30L, "gh-proxy" to 40L))
+        Net.latency.putAll(mapOf("gh-proxy-org" to 20L, "jsd-mirror" to 30L, "gh-proxy" to 40L))
         try {
             val requested = mutableListOf<String>()
             val markdown = Net.fastPublicReadmeMarkdownWithOutcome(repo, "main") { url, _ ->
@@ -553,7 +553,7 @@ class NetSelectionTest {
             assertTrue(requested.any { it.endsWith("/readme.md") })
             // 404 不应把健康镜像加入 rawMirrorFailed 冷却列表
             val nextSources = Net.fastPublicReadmeSources(repo, "main")
-            assertEquals("ghfast", nextSources.first().first)
+            assertEquals("gh-proxy-org", nextSources.first().first)
         } finally {
             Net.onNetworkRouteChanged()
         }

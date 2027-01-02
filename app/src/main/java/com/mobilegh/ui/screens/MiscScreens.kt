@@ -371,7 +371,7 @@ fun SettingsScreen() {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(tr("填写 gh-proxy 的地址。访问时会把它加在 GitHub 原始链接前。"), fontSize = 13.sp, color = g.fgMuted)
                 GhField(name, { name = it }, tr("名称（可选）"))
-                GhField(url, { url = it }, tr("前缀地址，如 https://ghfast.top/"))
+                GhField(url, { url = it }, tr("前缀地址，如 https://gh-proxy.org/"))
             }
         }
     }

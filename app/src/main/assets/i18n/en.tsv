@@ -1263,7 +1263,7 @@ GitHub 通知设置	GitHub notification settings
 已添加，正在测速	Added, running a speed test
 地址必须以 https:// 开头	The address must start with https://
 名称（可选）	Name (optional)
-前缀地址，如 https://ghfast.top/	Prefix address, e.g. https://ghfast.top/
+前缀地址，如 https://gh-proxy.org/	Prefix address, e.g. https://gh-proxy.org/
 API 反向代理（高级）	API reverse proxy (advanced)
 已恢复官方 API	Restored the official API
 已启用 API 代理	API proxy enabled

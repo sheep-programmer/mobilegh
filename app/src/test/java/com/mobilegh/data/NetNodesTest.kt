@@ -30,7 +30,7 @@ class NetNodesTest {
     }
 
     @Test fun workingProxiesKeepTheirIdsAndUseDirectEndpoints() {
-        listOf("sixyin", "dpik", "noki").forEach { id ->
+        listOf("sixyin", "dpik", "monlor", "ghm").forEach { id ->
             assertTrue("缺少节点 $id", nodes.any { it.id == id && it.type == NodeType.Prefix })
         }
         val proxies = nodes.filter { it.type == NodeType.Prefix }.associate { it.id to it.base }
@@ -39,11 +39,23 @@ class NetNodesTest {
         assertEquals("https://api.gitproxy.dev/", proxies["gitproxy-dev"])
         assertEquals("https://cdn.gh-proxy.org/", proxies["gh-proxy-cdn"])
         assertEquals("https://edgeone.gh-proxy.org/", proxies["gh-proxy-edge"])
-        assertEquals("https://hk.gh-proxy.org/", proxies["gh-proxy-hk"])
+        assertEquals("https://v6.gh-proxy.org/", proxies["gh-proxy-v6"])
+        assertEquals("https://cdn.akaere.online/", proxies["akaere"])
+        assertEquals("https://git.yylx.win/", proxies["yylx"])
+        assertEquals("https://fastgit.cc/", proxies["fastgit"])
     }
 
     @Test fun unavailableEndpointsAreNotProbedOnStartup() {
-        val retired = setOf("gh.ddlc.top", "gh.chjina.com", "gh.llkk.cc", "ghproxy.net")
+        val retired = setOf(
+            "gh.ddlc.top",
+            "gh.chjina.com",
+            "gh.llkk.cc",
+            "ghproxy.net",
+            "ghfast.top",
+            "gh.noki.icu",
+            "hk.gh-proxy.org",
+            "cdn.crashmc.com",
+        )
         assertTrue(nodes.none { it.base.removePrefix("https://").trimEnd('/') in retired })
     }
 

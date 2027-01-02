@@ -29,6 +29,7 @@ import com.mobilegh.ui.components.GhField
 import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.Page
+import com.mobilegh.ui.components.ScrollbarLazyColumn
 import com.mobilegh.ui.theme.Gh
 
 internal fun showShareRepositoryLoading(repositories: List<Repo>, loadedPage: List<Repo>?, error: String?): Boolean =
@@ -53,7 +54,7 @@ fun ShareIssueScreen(shareId: String) {
             GhField(query, { query = it }, tr("搜索仓库"), Modifier.padding(16.dp))
             val visible = repos.filter { it.hasIssues && !it.archived && it.fullName.contains(query.trim(), true) }
             if (showShareRepositoryLoading(repos, loader.data, loader.error)) Loading(Modifier.fillMaxWidth().weight(1f))
-            else LazyColumn(Modifier.fillMaxWidth().weight(1f), flingBehavior = com.mobilegh.ui.components.rememberDampedFlingBehavior()) {
+            else ScrollbarLazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                 items(visible, key = { it.fullName.lowercase() }) { repo ->
                     Column(Modifier.fillMaxWidth().clickable { nav.replace(Screen.NewIssue(repo.owner.login, repo.name, shareId = shareId)) }.padding(horizontal = 16.dp, vertical = 12.dp)) {
                         Text(repo.fullName, color = Gh.c.fg, fontSize = 15.sp)

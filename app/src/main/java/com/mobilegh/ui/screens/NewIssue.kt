@@ -107,6 +107,12 @@ internal data class NewIssueMeta(
     val issueType: MetaOpt? = null,
 )
 
+internal fun normalizeFormAnswers(answers: Map<Int, List<String>>): Map<Int, List<String>> =
+    answers.mapNotNull { (index, values) ->
+        val cleaned = values.filter { it.isNotBlank() }
+        if (cleaned.isEmpty()) null else index to values
+    }.toMap()
+
 internal fun newIssueDraftOrEmpty(
     title: String,
     body: String,
@@ -125,13 +131,15 @@ internal fun newIssueDraftOrEmpty(
     val fields = template.fields
     val defaultAnswers = if (fields.isNotEmpty()) IssueTemplates.defaultAnswers(fields) else emptyMap()
     val defaultBody = if (fields.isNotEmpty()) IssueTemplates.renderBody(fields, defaultAnswers) else template.body
-    val untouched = title == template.title &&
-        body == defaultBody &&
-        answers == defaultAnswers &&
+    val untouchedTitle = title == template.title || (title.isBlank() && template.title.isBlank())
+    val untouchedBody = body == defaultBody || (body.isBlank() && defaultBody.isBlank())
+    val untouched = untouchedTitle &&
+        untouchedBody &&
+        normalizeFormAnswers(answers) == normalizeFormAnswers(defaultAnswers) &&
         meta.milestone == null &&
         meta.issueType == null &&
-        meta.labels.map { it.key.lowercase() } == template.labels.map { it.lowercase() } &&
-        meta.assignees.map { it.key.lowercase() } == template.assignees.map { it.lowercase() }
+        meta.labels.map { it.key.lowercase() }.toSet() == template.labels.map { it.lowercase() }.toSet() &&
+        meta.assignees.map { it.key.lowercase() }.toSet() == template.assignees.map { it.lowercase() }.toSet()
     return if (untouched) DraftValue() else newIssueDraft(title, body, meta, template.file, answers)
 }
 
@@ -295,7 +303,7 @@ fun NewIssueScreen(owner: String, name: String, parentNodeId: String? = null, pa
     }
     val bodyAttach = rememberCommentAttachments(
         repoId = repo.data?.id,
-        onUploaded = { url, alt -> body = insertAtCursor(body, attachmentMarkdown(url, alt)) },
+        onTransformText = { transform -> body = transform(body) },
         onUploadingChange = ::uploadStateChanged,
     )
     // 已上传的张数（下次从这一张继续）；[sharedUploadAttempt] 由「重试」按钮递增以重新触发上传
@@ -469,7 +477,7 @@ fun NewIssueScreen(owner: String, name: String, parentNodeId: String? = null, pa
             chooser -> TemplateChooser(set, Modifier.padding(pad)) { t ->
                 val key = t?.file ?: BLANK
                 // 标题、正文或任一元数据有内容都算已填写，套用模板前需要确认
-                val dirty = !newIssueDraft(title, formBody, meta).empty
+                val dirty = !newIssueDraftOrEmpty(title, formBody, meta, template, answers).empty
                 when {
                     key == lastPicked -> picked = key
                     dirty -> confirmTemplate = t ?: IssueTemplate(BLANK, "")
@@ -486,7 +494,7 @@ fun NewIssueScreen(owner: String, name: String, parentNodeId: String? = null, pa
                 Spacer(Modifier.height(12.dp))
                 if (isForm) {
                     FormFields(formFields, answers, "$owner/$name", repo.data?.id, Modifier.padding(horizontal = 16.dp), ::uploadStateChanged) { index, values ->
-                        answers = if (values.isEmpty()) answers - index else answers + (index to values)
+                        answers = if (values.all { it.isEmpty() }) answers - index else answers + (index to values)
                     }
                 } else {
                     MarkdownEditor(
@@ -680,11 +688,11 @@ private fun FormFields(
                             val text = answer.joinToString("\n")
                             if (field.text != text) field = TextFieldValue(text, TextRange(text.length))
                         }
-                        // 附件插入到这个字段的光标处（与网页版表单一致）
+                        // 附件先插入占位符再原地替换，用户在上传期间可以继续打字不被打断
                         val attach = rememberCommentAttachments(
                             repoId = repoId,
-                            onUploaded = { url, alt ->
-                                field = insertAtCursor(field, attachmentMarkdown(url, alt))
+                            onTransformText = { transform ->
+                                field = transform(field)
                                 onAnswer(f.index, listOf(field.text))
                             },
                             onUploadingChange = onUploadingChange,

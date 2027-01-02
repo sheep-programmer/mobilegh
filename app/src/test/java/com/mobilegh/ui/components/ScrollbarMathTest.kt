@@ -128,4 +128,21 @@ class ScrollbarMathTest {
         // 中等长度按比例计算
         assertEquals(60f, computeScrollbarThumbLength(trackPx = 600f, viewportFraction = 0.10f, minThumbPx = 26f, maxThumbPx = 88f), 1e-4f)
     }
+
+    @Test fun buildReleaseScrollbarNodesTracksDynamicallyGrowingVersions() {
+        val page1 = (1..10).map { "rel:$it" to "v1.$it.0" }
+        val nodes1 = buildReleaseScrollbarNodes(page1, firstItemIndex = 0, totalItems = 11)
+        assertEquals(10, nodes1.size)
+        assertEquals("v1.1.0", nodes1.first().title)
+        assertEquals(0, nodes1.first().itemIndex)
+        assertEquals("v1.10.0", nodes1.last().title)
+        assertEquals(9, nodes1.last().itemIndex)
+
+        val page2 = (1..20).map { "rel:$it" to "v1.$it.0" }
+        val nodes2 = buildReleaseScrollbarNodes(page2, firstItemIndex = 0, totalItems = 21)
+        assertEquals(20, nodes2.size)
+        assertEquals("v1.20.0", nodes2.last().title)
+        assertEquals(19, nodes2.last().itemIndex)
+        assertTrue(nodes2[10].fraction > nodes2[0].fraction)
+    }
 }

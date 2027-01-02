@@ -24,6 +24,7 @@ import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
 import com.mobilegh.ui.components.GhDialog
 import com.mobilegh.ui.components.GhField
+import com.mobilegh.ui.components.ScrollbarLazyColumn
 import com.mobilegh.ui.theme.Gh
 
 internal fun commandPaletteMatches(query: String, label: String, subtitle: String = ""): Boolean {
@@ -49,7 +50,7 @@ fun CommandPaletteDialog(onDismiss: () -> Unit) {
     GhDialog(tr("快速跳转"), onDismiss, dismissText = tr("关闭")) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             GhField(query, { query = it }, tr("输入功能名称、owner/repo 或 owner/repo#123"), Modifier.fillMaxWidth())
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            ScrollbarLazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 items(filtered, key = { it.first }) { (label, screen) ->
                     Row(Modifier.fillMaxWidth().clickable { onDismiss(); nav.push(screen) }.padding(vertical = 11.dp)) { Text(label, color = Gh.c.fg) }
                 }

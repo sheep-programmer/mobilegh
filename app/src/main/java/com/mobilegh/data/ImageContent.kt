@@ -70,6 +70,34 @@ internal object ImageContent {
     fun clearAvatarAliases() {
         avatarAliases.clear()
     }
+    private val PRIVATE_ATTACHMENT_PATH = Regex(
+        """^/\d+/\d+-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.[a-z0-9]+$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * 公开仓库的 body_html 会把 `github.com/user-attachments/assets/<uuid>` 改写成带 5 分钟 JWT 的
+     * `private-user-images.githubusercontent.com/<uid>/<id>-<uuid>.<ext>?jwt=...`。
+     * 仅在已确认公开仓库的前提下提取不含任何令牌的原始附件地址，用于走加速镜像兜底。
+     */
+    fun publicUserAttachmentUrl(url: String): String? {
+        val (host, path, _) = parseUrl(url) ?: return null
+        if (host != "private-user-images.githubusercontent.com") return null
+        val uuid = PRIVATE_ATTACHMENT_PATH.matchEntire(path)?.groupValues?.get(1)?.lowercase() ?: return null
+        return "https://github.com/user-attachments/assets/$uuid"
+    }
+
+    /**
+     * 去掉 GitHub 短期签名图片（private-user-images）的 `?jwt=...` 查询串，生成稳定的缓存身份键。
+     * 这样 5 分钟 JWT 轮换后，已下载过的截图仍能直接命中本账号的内存与磁盘缓存，无需重复下载。
+     */
+    fun stableSignedImageKey(url: String): String? {
+        val (host, path, query) = parseUrl(url) ?: return null
+        if (host != "private-user-images.githubusercontent.com" || query.isNullOrBlank()) return null
+        if ("jwt=" !in query) return null
+        return "https://$host$path"
+    }
+
     /** 安全解析 URL 中的 host、path、query，避免 URI 遇空格/特殊字符时抛异常导致解析直接失败 */
     fun parseUrl(url: String): Triple<String, String, String?>? {
         val scheme = url.indexOf("://")

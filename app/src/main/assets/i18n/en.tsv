@@ -5399,3 +5399,65 @@ Aa Bb Cc   0123\nQuick brown fox\n中文字体预览	Aa Bb Cc   0123\nQuick brow
 关闭时，同一条剪贴板链接只提示一次；开启后，每次切回应用都会再次提示。	When off, each clipboard link is prompted only once. When on, returning to the app prompts again.
 优先使用安卓原生文件选择器	Prefer Android native file picker
 上传文件、选择目录或附加任意文件时优先拉起安卓原生「文件」（DocumentsUI）；当前设备不可用时自动回退到系统默认选择器。	Prefer Android’s built-in DocumentsUI picker when uploading files, folders, or arbitrary attachments. Falls back to the system default if unavailable.
+图片	Image
+图片 ×{0}	{0} images
+视频 ×{0}	{0} videos
+取消引用	Remove quote
+引用正文	Quoting description
+引用 @{0}	Quoting @{0}
+跳转到引用原文	Jump to quoted message
+已添加引用	Quote added
+有新的未读通知时提醒你，包括评论、回复、Issue、PR 和仓库更新	Alert you on unread notifications including comments, replies, issues, PRs, and repository updates
+系统提醒内容	System alert types
+评论、回复与 @ 提及	Comments, replies & mentions
+有人评论、回复你的 Issue / PR / 讨论或 @ 提及你时发送系统提醒	Send alerts when someone comments, replies, or @mentions you in an issue, PR, or discussion
+收到新的或状态变更的 Issue 通知时发送系统提醒	Send alerts for new or updated issue notifications
+收到新的 PR 活动或评审通知时发送系统提醒	Send alerts for pull request activity and review notifications
+讨论提醒	Discussion alerts
+收到新的 Discussion 讨论通知时发送系统提醒	Send alerts for new discussion notifications
+CI / Actions 提醒	CI / Actions alerts
+工作流失败或 CI 活动更新时发送系统提醒	Send alerts for workflow failures and CI activity
+Release 与其他通知	Releases & other updates
+关注的仓库发布新版本或其他仓库通知时发送系统提醒	Send alerts for new releases and other repository updates
+隐藏 Dependabot、Renovate 和 GitHub Actions 等机器人通知。	Hide notifications from bots such as Dependabot, Renovate, and GitHub Actions.
+已按静音规则隐藏 {0} 条通知	{0} notifications hidden by mute rules
+调整	Adjust
+上传失败	Upload failed
+已插入 {0} 个附件，另有 {1} 个失败：{2}	Inserted {0} attachments; {1} failed: {2}
+正在上传 {0}	Uploading {0}
+表情	Smileys
+人物	People
+自然	Nature
+饮食	Food
+旅行	Travel
+活动	Activity
+物品	Objects
+符号	Symbols
+旗帜	Flags
+最近	Recent
+表情与情绪	Smileys & Emotion
+人物与手势	People & Body
+动物与自然	Animals & Nature
+饮食与饮品	Food & Drink
+旅行与地点	Travel & Places
+活动与运动	Activities
+物品与工具	Objects
+符号与标识	Symbols
+GitHub 专属	GitHub Custom
+最近使用	Recently Used
+正在加载贡献统计与代码行数…	Loading contribution stats & code changes…
+单周最高 {0}	Peak {0}/wk
+统计 {0} 周	{0} weeks tracked
+新增代码行	Lines added
+删除代码行	Lines deleted
+次提交	commits
+全部版本	All releases
+正式版	Stable
+搜索版本	Search releases
+版本号、更新说明或文件名	Tag, release notes, or asset name
+没有匹配的版本	No matching releases
+版本目录	Releases outline
+已加载的用户中没有匹配结果	No matches among the users loaded so far
+搜索用户名或角色	Search by username or role
+暂无协作者	No collaborators yet
+搜索团队	Search teams

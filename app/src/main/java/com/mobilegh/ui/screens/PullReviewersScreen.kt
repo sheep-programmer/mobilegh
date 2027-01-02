@@ -1,7 +1,6 @@
 package com.mobilegh.ui.screens
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -44,6 +43,7 @@ import com.mobilegh.ui.components.LoadBox
 import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.RegisterScrollTop
+import com.mobilegh.ui.components.ScrollbarLazyColumn
 import com.mobilegh.ui.components.UserItem
 import com.mobilegh.ui.components.boxedItems
 import com.mobilegh.ui.components.rememberCtx
@@ -207,7 +207,7 @@ internal fun ReviewerDirectory(model: ReviewerListState, pager: Pager<*>, reques
             }
         }
         HDivider()
-        LazyColumn(
+        ScrollbarLazyColumn(
             modifier = Modifier.fillMaxSize(),
             state = state,
             contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),

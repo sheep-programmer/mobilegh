@@ -26,6 +26,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -225,7 +226,9 @@ private suspend fun translateRun(parts: List<Inline.Text>, translate: suspend (S
     val request = input.trim()
     if (request.length > 12_288) return fallback()
     val translated = translate(request)
-    if (translated.isBlank() || translated == request) return parts
+    if (translated.isBlank() || translated == request) {
+        return if (markers.isNotEmpty()) fallback() else parts
+    }
 
     val output = mutableListOf<Inline.Text>()
     fun add(text: String, style: InlineStyle) {
@@ -319,6 +322,7 @@ internal fun isTranslatableHtmlBlock(block: HtmlBlock): Boolean = when (block) {
     is HtmlBlock.Image,
     is HtmlBlock.ImageRow,
     is HtmlBlock.Video,
+    is HtmlBlock.AttachmentLink,
     is HtmlBlock.YouTube,
     is HtmlBlock.Web,
     HtmlBlock.Rule,
@@ -567,7 +571,9 @@ private fun translateRunSync(parts: List<Inline.Text>, lookup: (String) -> Strin
     val request = input.trim()
     if (request.length > 12_288) return fallback()
     val translated = lookup(request) ?: return null
-    if (translated.isBlank() || translated == request) return parts
+    if (translated.isBlank() || translated == request) {
+        return if (markers.isNotEmpty()) fallback() else parts
+    }
 
     val output = ArrayList<Inline.Text>(parts.size)
     fun add(text: String, style: InlineStyle) {
@@ -871,25 +877,66 @@ internal class DocumentTranslation(
             assembleFromCache(block, docLang) ?: translationJobs.withPermit {
                 // 第一阶段：收集整个块未命中文本并走 12ms 微批合并，让同屏所有可见块合为 1 次 HTTP 往返同时呈现
                 prefetchBlocks(listOf(block), coalesce = true)
-                // 第二阶段：优先纯内存同步组装；若极少数标记损坏退回分段，再按需经微批合入翻译
-                assembleFromCache(block, docLang) ?: mapDocumentInlines(listOf(block)) { parts ->
-                    val language = resolveLanguageForParts(parts, docLang)
-                    if (language == target) return@mapDocumentInlines parts
-                    translateInlineRuns(parts) { text ->
-                        readCachedPolished(language, text) ?: run {
-                            val output = TranslationEngine.translate(
-                                text = text,
-                                target = target,
-                                source = hintSource(language),
-                            )
-                            lastProvider = output.provider
-                            val src = output.detectedSource ?: language ?: "en"
-                            polishTranslation(text, output.text, src, target).also {
-                                saveTranslation(language, text, it)
+                // 第二阶段：优先纯内存同步组装；若含大量行内标记导致译文标记损坏或回原文，把所有分段正文一次打包批量翻译再组装。
+                assembleFromCache(block, docLang) ?: run {
+                    val fallbackGrouped = LinkedHashMap<String?, LinkedHashSet<String>>()
+                    val segs = ArrayList<String>()
+                    visitBlockInlines(block) { parts ->
+                        val language = resolveLanguageForParts(parts, docLang)
+                        if (language == target) return@visitBlockInlines
+                        for (part in parts) {
+                            if (part is Inline.Text && !part.style.code) {
+                                segs.clear()
+                                collectProseSegments(part.text, segs)
+                                for (seg in segs) {
+                                    if (readCachedPolished(language, seg) == null) {
+                                        fallbackGrouped.getOrPut(language) { LinkedHashSet() }.add(seg)
+                                    }
+                                }
                             }
                         }
-                    }.asTranslationOf(parts)
-                }.single().also { storeTranslatedBlock(block, it) }
+                    }
+                    if (fallbackGrouped.isNotEmpty()) {
+                        coroutineScope {
+                            fallbackGrouped.entries.map { (lang, textsSet) ->
+                                async {
+                                    val list = textsSet.toList()
+                                    val outputs = TranslationEngine.translateBatch(
+                                        texts = list,
+                                        target = target,
+                                        source = hintSource(lang),
+                                        coalesce = true,
+                                    )
+                                    list.forEachIndexed { idx, req ->
+                                        val out = outputs[idx]
+                                        lastProvider = out.provider
+                                        val src = out.detectedSource ?: lang ?: "en"
+                                        val polished = polishTranslation(req, out.text, src, target)
+                                        saveTranslation(lang, req, polished)
+                                    }
+                                }
+                            }.awaitAll()
+                        }
+                    }
+                    assembleFromCache(block, docLang) ?: mapDocumentInlines(listOf(block)) { parts ->
+                        val language = resolveLanguageForParts(parts, docLang)
+                        if (language == target) return@mapDocumentInlines parts
+                        translateInlineRuns(parts) { text ->
+                            readCachedPolished(language, text) ?: run {
+                                val output = TranslationEngine.translate(
+                                    text = text,
+                                    target = target,
+                                    source = hintSource(language),
+                                )
+                                lastProvider = output.provider
+                                val src = output.detectedSource ?: language ?: "en"
+                                polishTranslation(text, output.text, src, target).also {
+                                    saveTranslation(language, text, it)
+                                }
+                            }
+                        }.asTranslationOf(parts)
+                    }.single().also { storeTranslatedBlock(block, it) }
+                }
             }
         }
     }
@@ -1202,25 +1249,21 @@ private fun TranslatedDocumentBlock(
     }
     var result by remember(engine, block) { mutableStateOf(engine.tryTranslateCached(block)) }
     val isScrolling = LocalListScrolling.current
+    val currentAnchor by rememberUpdatedState(anchor)
     // LazyColumn 负责分块文档的可见性。普通 HTML 只让在屏幕内的段落触发翻译和预取。
     var visible by remember(chunked) { mutableStateOf(chunked) }
     val failed = engine.failed
     val attempt = engine.attempt
-    LaunchedEffect(engine, block, visible, failed, attempt, mode, anchor) {
+    // 不把 mode 和 anchor 放入 LaunchedEffect 键：切双语/仅译文或语言条异步到达改变 firstBlockIndex 时，
+    // 绝不中途打断正在翻译中的段落，避免出现下方已译完而上方段落永远卡住的情况。
+    LaunchedEffect(engine, block, visible, failed, attempt) {
         if (!visible) return@LaunchedEffect
         if (chunked && !failed && result != null) engine.launchPrefetchAhead(block)
         if (result == null && !failed) {
-            try {
+            val updated = try {
                 if (isScrolling()) delay(32L)
                 if (chunked) engine.launchPrefetchAhead(block)
-                val updated = engine.tryTranslateCached(block) ?: engine.translate(block)
-                if (updated != block) {
-                    if (anchor != null) {
-                        if (isScrolling()) snapshotFlow { isScrolling() }.first { !it }
-                        engine.blockIndex(block)?.let(anchor::beforeResize)
-                    } else awaitScrollSettle(isScrolling)
-                }
-                result = updated
+                engine.tryTranslateCached(block) ?: engine.translate(block)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -1228,6 +1271,14 @@ private fun TranslatedDocumentBlock(
                 engine.markFailed(friendlyTranslationError(error))
                 return@LaunchedEffect
             }
+            if (updated != block) {
+                val activeAnchor = currentAnchor
+                if (activeAnchor != null) {
+                    if (isScrolling()) snapshotFlow { isScrolling() }.first { !it }
+                    engine.blockIndex(block)?.let(activeAnchor::beforeResize)
+                } else awaitScrollSettle(isScrolling)
+            }
+            result = updated
         }
         if (result != null && result != block) engine.markTranslated()
         if (!failed && result != null && !chunked) engine.launchPrefetchAhead(block)
@@ -1247,7 +1298,7 @@ internal fun bilingualAlignedText(block: HtmlBlock.Aligned): HtmlBlock.Aligned {
     fun textOnly(parts: List<Inline>) = parts.filterNot { it is Inline.Image }
     return block.copy(blocks = block.blocks.mapNotNull { child ->
         when (child) {
-            is HtmlBlock.Image, is HtmlBlock.ImageRow, is HtmlBlock.Video, is HtmlBlock.YouTube -> null
+            is HtmlBlock.Image, is HtmlBlock.ImageRow, is HtmlBlock.Video, is HtmlBlock.AttachmentLink, is HtmlBlock.YouTube -> null
             is HtmlBlock.Paragraph -> child.copy(inlines = textOnly(child.inlines))
                 .takeIf { p -> p.inlines.any { it is Inline.Text && it.text.isNotBlank() } }
             is HtmlBlock.Aligned -> bilingualAlignedText(child).takeIf { it.blocks.isNotEmpty() }

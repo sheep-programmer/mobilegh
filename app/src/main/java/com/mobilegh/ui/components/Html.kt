@@ -261,6 +261,8 @@ internal fun WebHtmlView(
     val webReady = remember { mutableStateOf(false) }
     // 在 AndroidView 释放已脱离视图树的实例后销毁，避免提前 destroy 仍附着的 WebView。
     val webRef = remember { arrayOfNulls<WebView>(1) }
+    // 追踪延迟任务（0=显隐兜底，1=快照截取），释放 WebView 时必须一并取消，防止销毁后再调用 draw() 引发 SIGSEGV。
+    val pendingCallbacks = remember { arrayOfNulls<Runnable>(2) }
     /** 代码块「放大」：非空时弹出全屏代码视图 */
     val codeZoom = remember { mutableStateOf<String?>(null) }
     /** 图表全屏查看（mermaid、GeoJSON、TopoJSON、STL）：非空时弹出 */
@@ -300,8 +302,15 @@ internal fun WebHtmlView(
                     setBackgroundColor(0)
                     // 内容排版完成前保持透明，再淡入：否则滚动时能看见未排版的半成品页面（列表里的闪烁）
                     alpha = 0f
-                    // 兜底：页面没报告高度时也要显示出来
-                    postDelayed({ revealHtml(); webReady.value = true }, 1500)
+                    // 兜底：页面没报告高度时也要显示出来；销毁或脱离窗口后不再执行
+                    val revealTask = Runnable {
+                        if (webRef[0] === this@apply && isAttachedToWindow) {
+                            revealHtml()
+                            webReady.value = true
+                        }
+                    }
+                    pendingCallbacks[0] = revealTask
+                    postDelayed(revealTask, 1500)
                     isVerticalScrollBarEnabled = false
                     isHorizontalScrollBarEnabled = false
                     overScrollMode = WebView.OVER_SCROLL_NEVER
@@ -345,7 +354,16 @@ internal fun WebHtmlView(
                             this@apply.revealHtml()
                             webReady.value = true
                             // 排版完成后在主线程上把网页画进位图，供再次滚入时作为占位（只画 WebView 自己，不带屏幕上的其它控件）
-                            if (!standalone) this@apply.postDelayed({ this@apply.captureSnapshot(cacheKeyState.value) }, 300)
+                            if (!standalone) {
+                                pendingCallbacks[1]?.let { this@apply.removeCallbacks(it) }
+                                val snapshotTask = Runnable {
+                                    if (webRef[0] === this@apply && this@apply.isAttachedToWindow) {
+                                        this@apply.captureSnapshot(cacheKeyState.value)
+                                    }
+                                }
+                                pendingCallbacks[1] = snapshotTask
+                                this@apply.postDelayed(snapshotTask, 300)
+                            }
                         }
 
                         @JavascriptInterface
@@ -378,9 +396,18 @@ internal fun WebHtmlView(
                 }
             },
             onRelease = { wv ->
-                // 离开屏幕前留一张快照：再次滚入时先显示它，而不是空白等待重新排版
-                // 重建时新的 WebView 可能先于旧的释放登记；只清理自己
-                if (webRef[0] === wv) webRef[0] = null
+                // 重建时新的 WebView 可能先于旧的释放登记；只清理自己，并取消待执行的延迟回调，
+                // 避免已销毁的 WebView 稍后执行 captureSnapshot -> draw() 触发原生空指针崩溃。
+                if (webRef[0] === wv) {
+                    webRef[0] = null
+                    pendingCallbacks[0]?.let { wv.removeCallbacks(it) }
+                    pendingCallbacks[1]?.let { wv.removeCallbacks(it) }
+                    pendingCallbacks[0] = null
+                    pendingCallbacks[1] = null
+                }
+                wv.setOnScrollChangeListener(null)
+                wv.setOnLongClickListener(null)
+                wv.webViewClient = WebViewClient()
                 wv.removeJavascriptInterface("Bridge")
                 wv.stopLoading()
                 wv.destroy()
@@ -702,6 +729,7 @@ internal fun DiagramZoomDialog(kind: String, source: String, dark: Boolean, onDi
                     },
                     onRelease = { wv ->
                         if (viewer[0] === wv) viewer[0] = null
+                        wv.webViewClient = WebViewClient()
                         wv.removeJavascriptInterface("DiagramViewer")
                         wv.stopLoading()
                         wv.destroy()

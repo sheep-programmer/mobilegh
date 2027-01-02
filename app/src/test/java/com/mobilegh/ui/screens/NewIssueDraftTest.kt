@@ -188,4 +188,31 @@ class NewIssueDraftTest {
         assertFalse(newIssueDraftOrEmpty("新标题", "默认正文", initialMeta, template, emptyMap()).empty)
         assertTrue(newIssueDraftOrEmpty("", "", NewIssueMeta(), template = null, emptyMap()).empty)
     }
+
+    @Test fun clearedYamlFormFieldDoesNotProduceGhostDraft() {
+        val fields = listOf(
+            com.mobilegh.data.IssueFormField(index = 0, type = "input", label = "ADBlocker version"),
+            com.mobilegh.data.IssueFormField(index = 1, type = "textarea", label = "Steps to reproduce"),
+        )
+        val template = com.mobilegh.data.IssueTemplate(
+            file = "bug_report.yml",
+            name = "Bug report",
+            title = "",
+            body = "",
+            fields = fields,
+        )
+        val defaultBody = com.mobilegh.data.IssueTemplates.renderBody(fields, emptyMap())
+        // 模拟用户输入 "sjsjs" 后又删空（字段回调传入 listOf("") 或纯空白）
+        val clearedAnswers = mapOf(0 to listOf(""), 1 to listOf("   "))
+        assertTrue(
+            "typing and clearing YAML form fields must produce an empty draft",
+            newIssueDraftOrEmpty("", defaultBody, NewIssueMeta(), template, clearedAnswers).empty,
+        )
+        val filledAnswers = mapOf(0 to listOf("1.2.3"))
+        val filledBody = com.mobilegh.data.IssueTemplates.renderBody(fields, filledAnswers)
+        assertFalse(
+            "actual non-empty YAML form answers must still save as draft",
+            newIssueDraftOrEmpty("", filledBody, NewIssueMeta(), template, filledAnswers).empty,
+        )
+    }
 }

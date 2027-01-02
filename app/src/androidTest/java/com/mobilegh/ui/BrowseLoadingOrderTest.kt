@@ -1795,10 +1795,10 @@ class BrowseLoadingOrderTest {
             fun confirmClose() {
                 compose.onNodeWithContentDescription("更多").performClick()
                 compose.onNodeWithText("关闭所选").performClick()
-                compose.onNodeWithText("应用").performClick()
+                compose.onAllNodesWithText("关闭所选").onLast().performClick()
             }
             confirmClose()
-            compose.waitUntil(10_000) { compose.onNodeWithText("在 #42 停止", substring = true).isDisplayed() }
+            compose.waitUntil(10_000) { compose.onNodeWithText("更新到 #42 时中断", substring = true).isDisplayed() }
             compose.onNodeWithText("关闭").performClick()
             compose.onNodeWithText("已选择 1 条").assertIsDisplayed()
             compose.onNodeWithText("First task").assertDoesNotExist()
@@ -1842,7 +1842,7 @@ class BrowseLoadingOrderTest {
             compose.onNodeWithText("mobile").performClick()
             compose.onNodeWithText("确定").performClick()
             assertEquals(0, applied.get())
-            compose.onNodeWithText("应用").performClick()
+            compose.onAllNodesWithText("添加标签").onLast().performClick()
             compose.waitUntil(8_000) { applied.get() == 1 && compose.onNodeWithText("Pull Requests").isDisplayed() }
             assertFalse(server.requests.any { it.startsWith("PUT ") })
         }
@@ -2550,7 +2550,7 @@ class BrowseLoadingOrderTest {
             compose.waitUntil(10_000) { compose.onNodeWithText("有未提交或未推送的更改").isDisplayed() }
             compose.onNodeWithText("删除").performClick()
             compose.onNodeWithText("删除工作区？").assertIsDisplayed()
-            compose.onAllNodesWithText("删除").onLast().assertIsNotEnabled()
+            compose.onNodeWithText("永久删除").assertIsNotEnabled()
             assertTrue(server.requests.none { it.startsWith("DELETE") })
         }
     }

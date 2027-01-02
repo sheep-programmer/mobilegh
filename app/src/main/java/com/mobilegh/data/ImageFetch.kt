@@ -56,6 +56,8 @@ object ImageFetch {
     private const val MAX_NODE_MEMO = 1024
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(10))
+    /** 磁盘缓存淘汰与重定向副本落盘独立排队，绝不阻塞刚下载完的图片立刻返回给界面解码。 */
+    private val diskMaintenanceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
     @Volatile
     private var explicitDiskDir: File? = null
@@ -85,7 +87,8 @@ object ImageFetch {
     private fun diskTarget(target: String, account: String?): String {
         val host = ImageContent.parseUrl(target)?.first
         return if (account != null && (host == Net.apiHost || host == "api.github.com" ||
-                host == "raw.githubusercontent.com" || host == "uploads.github.com")) {
+                host == "raw.githubusercontent.com" || host == "uploads.github.com" ||
+                host == "private-user-images.githubusercontent.com" || host == "objects.githubusercontent.com")) {
             "${account.lowercase()}:$target"
         } else target
     }
@@ -169,7 +172,7 @@ object ImageFetch {
             } finally {
                 if (tmp.exists()) tmp.delete()
             }
-            trimDiskCacheIfNeeded(dir, version.entry.isAvatar)
+            diskMaintenanceScope.launch { trimDiskCacheIfNeeded(dir, version.entry.isAvatar) }
         } catch (error: InterruptedException) {
             throw error
         } catch (_: Throwable) {
@@ -217,21 +220,21 @@ object ImageFetch {
         Api.http.newBuilder()
             // Keep disk publication in the versioned image cache, not in a second, unversioned HTTP cache.
             .cache(null)
-            .connectionPool(okhttp3.ConnectionPool(20, 5, TimeUnit.MINUTES))
+            .connectionPool(okhttp3.ConnectionPool(24, 5, TimeUnit.MINUTES))
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .callTimeout(10, TimeUnit.SECONDS)
-            // 列表页会同时出现十几张头像；默认「每主机 5 个并发」会把它们排成一条长队。
-            .dispatcher(Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 16 })
+            // 列表页和长 README 会同时出现十几张图片；提高单主机与全局并发上限避免排长队。
+            .dispatcher(Dispatcher().apply { maxRequests = 80; maxRequestsPerHost = 24 })
             .build()
     }
 
     private val mirrorHttp by lazy {
         okhttp3.OkHttpClient.Builder().proxySelector(AppNetwork.proxySelector())
-            .connectionPool(okhttp3.ConnectionPool(20, 5, TimeUnit.MINUTES))
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(8, TimeUnit.SECONDS)
-            .callTimeout(10, TimeUnit.SECONDS)
+            .connectionPool(okhttp3.ConnectionPool(24, 5, TimeUnit.MINUTES))
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(8, TimeUnit.SECONDS)
             .dispatcher(http.dispatcher)
             .build()
     }
@@ -241,9 +244,28 @@ object ImageFetch {
         http.newBuilder().readTimeout(10, TimeUnit.SECONDS).callTimeout(12, TimeUnit.SECONDS).build()
     }
 
-    // 限制建立连接与两次读之间的空闲时间。持续传输的大图不应每隔十秒就从头下载。
-    private val streamingHttp by lazy { http.newBuilder().callTimeout(95, TimeUnit.SECONDS).build() }
-    private val streamingMirror by lazy { mirrorHttp.newBuilder().callTimeout(95, TimeUnit.SECONDS).build() }
+    // 限制建立连接与两次读之间的空闲时间。持续传输的大图不应每隔十秒就从头下载，但卡死的镜像应尽早切换。
+    private val streamingHttp by lazy {
+        http.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(95, TimeUnit.SECONDS)
+            .build()
+    }
+    private val streamingMirror by lazy {
+        mirrorHttp.newBuilder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .callTimeout(95, TimeUnit.SECONDS)
+            .build()
+    }
+
+    internal fun warmUp() {
+        http
+        mirrorHttp
+        streamingMirror
+        avatarHttp
+    }
 
     // 大批 README 图片与评论区预取不能占满头像的网络队列。
     private val avatarDispatcher by lazy { Dispatcher().apply { maxRequests = 12; maxRequestsPerHost = 12 } }
@@ -293,12 +315,43 @@ object ImageFetch {
     /** 这张图上次是从哪个节点拿到的。字节缓存被淘汰后重下时直接命中正确的节点 */
     private val nodeMemo = object : LruCache<String, Pair<Long, String>>(MAX_NODE_MEMO) {}
 
+    /** 已确认公开仓库中的 private-user-images 基础路径 → 不含 JWT 的 user-attachments 地址。 */
+    private val publicAttachmentFallbacks = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 512
+    }
+    internal val publicAttachmentVersion = MutableStateFlow(0)
+    private val privateImageUrlRegex = Regex("""https://private-user-images\.githubusercontent\.com/[^\s"'<>]+""")
+
+    internal fun rememberPublicAttachment(url: String) {
+        val fallback = ImageContent.publicUserAttachmentUrl(url) ?: return
+        val base = url.substringBefore('?')
+        val previous = synchronized(publicAttachmentFallbacks) { publicAttachmentFallbacks.put(base, fallback) }
+        if (previous != fallback) {
+            failed.remove(cacheKey(url))
+            publicAttachmentVersion.value = publicAttachmentVersion.value + 1
+        }
+    }
+
+    internal fun rememberPublicAttachments(html: String?) {
+        if (html.isNullOrBlank() || "private-user-images.githubusercontent.com" !in html) return
+        privateImageUrlRegex.findAll(html).forEach { match ->
+            rememberPublicAttachment(match.value)
+        }
+    }
+
+    internal fun publicAttachmentFallback(url: String): String? =
+        synchronized(publicAttachmentFallbacks) { publicAttachmentFallbacks[url.substringBefore('?')] }
+
+    internal fun hasPublicAttachmentFallback(url: String): Boolean =
+        Net.rawMode != 2 && publicAttachmentFallback(url) != null
+
     fun clearCache() {
         cache.evictAll()
         avatarByteCache.evictAll()
         failed.evictAll()
         animations.evictAll()
         nodeMemo.evictAll()
+        synchronized(publicAttachmentFallbacks) { publicAttachmentFallbacks.clear() }
         ImageContent.clearAvatarAliases()
     }
 
@@ -312,7 +365,7 @@ object ImageFetch {
     }
 
     internal class Entry(
-        val target: String,
+        @Volatile var target: String,
         val key: String,
         val generation: Int,
         val account: String?,
@@ -359,16 +412,24 @@ object ImageFetch {
         val normalized = normalize(url)
         val avatarCanon = ImageContent.resolveAvatarCanonical(normalized)
         val isAvatar = avatarCanon != null
+        val signedIdentity = if (isAvatar) null else ImageContent.stableSignedImageKey(normalized)
         val target = if (avatarCanon != null) {
             // 同一作者的所有查询参数/尺寸变体统一按 256px 拉取一次并共享同一份缓存，避免重复下载
             if (ImageContent.isNumericAvatarIdentity(avatarCanon)) "$avatarCanon?v=4&s=256"
             else "$avatarCanon?s=256"
         } else normalized
-        val identity = avatarCanon ?: normalized
+        val identity = avatarCanon ?: signedIdentity ?: normalized
         val key = accountKey(identity, generation, account)
-        val disk = if (isAvatar) identity else diskTarget(normalized, account)
+        val disk = if (isAvatar) identity else diskTarget(identity, account)
         return synchronized(entries) {
-            entries[key]?.get() ?: Entry(
+            val existing = entries[key]?.get()
+            if (existing != null) {
+                if (signedIdentity != null && normalized != existing.target && !MediaProxy.hasExpiredToken(normalized)) {
+                    existing.target = normalized
+                    failed.remove(existing.key)
+                }
+                existing
+            } else Entry(
                 target = target,
                 key = key,
                 generation = generation,
@@ -414,7 +475,9 @@ object ImageFetch {
 
     fun cacheKey(url: String): String {
         val normalized = normalize(url)
-        val identity = ImageContent.resolveAvatarCanonical(normalized) ?: normalized
+        val identity = ImageContent.resolveAvatarCanonical(normalized)
+            ?: ImageContent.stableSignedImageKey(normalized)
+            ?: normalized
         return accountKey(identity, Session.generation, Session.login)
     }
 
@@ -435,7 +498,17 @@ object ImageFetch {
 
     internal fun cached(version: Version): Result? = cachedSource(version)?.result
 
-    internal fun cachedSource(version: Version): Source? {
+    internal fun cachedSource(version: Version): Source? =
+        cachedSourceDirect(version) ?: run {
+            val canonical = ImageContent.decodeCamoCanonicalUrl(version.entry.target) ?: return@run null
+            val fallback = cachedSourceDirect(version(canonical, version.entry.generation, version.entry.account)) ?: return@run null
+            version.ifCurrent {
+                byteCache(version.entry.isAvatar).put(version.key, fallback.result)
+                Source(fallback.result, version.byteRevision)
+            }
+        }
+
+    private fun cachedSourceDirect(version: Version): Source? {
         if (Thread.currentThread().isInterrupted) return null
         val revision = version.ifCurrent {
             memory(version)?.let { return it }
@@ -537,11 +610,11 @@ object ImageFetch {
             val window = if (limitedRace) 2 else RACE_WINDOW
             var route = AppNetwork.routeChange
             val allowPrefix = cover && !force && !refresh && !readme && !version.entry.isAvatar
-            var network = fetchNetwork(version, force || refresh, background && !refresh, route, window, allowPrefix)
+            var network = fetchNetwork(version, force || refresh, background && !refresh, limitedRace, route, window, allowPrefix)
             if (route.isCompleted && network.result == null && network.animation == null && !network.missing && (!background || refresh)) {
                 runBlocking { AppNetwork.awaitReconnect() }
                 route = AppNetwork.routeChange
-                network = fetchNetwork(version, force || refresh, background && !refresh, route, window, allowPrefix)
+                network = fetchNetwork(version, force || refresh, background && !refresh, limitedRace, route, window, allowPrefix)
             }
             val r = network.result
             val animation = network.animation
@@ -616,7 +689,9 @@ object ImageFetch {
                                 finalVersion.contentRevision = finalVersion.byteRevision
                                 finalVersion.byteRevision
                             }
-                            if (revision != null) writeDiskCache(finalVersion, r, revision, writer)
+                            if (revision != null) {
+                                diskMaintenanceScope.launch { writeDiskCache(finalVersion, r, revision, writer) }
+                            }
                         }
                     }
                 }
@@ -657,8 +732,38 @@ object ImageFetch {
     }
 
     internal fun raceCandidatesForTarget(target: String, key: String = cacheKey(target)): List<Pair<String, String>> {
+        val host = ImageContent.parseUrl(target)?.first
+        if (host == "private-user-images.githubusercontent.com") {
+            val expired = MediaProxy.hasExpiredToken(target)
+            val fallback = if (Net.rawMode != 2) publicAttachmentFallback(target) else null
+            val fallbackCandidates = if (fallback != null) {
+                val fallbackPreferred = nodeMemo.get(key)?.takeIf { it.first == Net.mirrorGeneration }?.second
+                    ?: Net.lastImageNode(fallback)
+                prioritizeRaceCandidates(Net.imageCandidates(fallback), fallbackPreferred)
+            } else emptyList()
+            if (expired) {
+                return fallbackCandidates
+            }
+            if (fallbackCandidates.isEmpty()) return listOf(Net.DIRECT.id to target)
+            val merged = ArrayList<Pair<String, String>>(1 + fallbackCandidates.size)
+            val seen = HashSet<String>()
+            merged += Net.DIRECT.id to target
+            seen += target
+            var attachmentDirect: Pair<String, String>? = null
+            for ((node, url) in fallbackCandidates) {
+                if (node == Net.DIRECT.id) {
+                    // JWT 未过期时，槽位 0 已经是直连签名地址；把会 302 回同一地址的 github.com 直连放到镜像之后，
+                    // 让首轮 4 个竞速名额留给 1 个签名直连 + 3 个独立加速镜像。
+                    attachmentDirect = "attachment-direct" to url
+                } else if (seen.add(url)) {
+                    merged += node to url
+                }
+            }
+            attachmentDirect?.let { if (seen.add(it.second)) merged += it }
+            return merged
+        }
         val preferred = nodeMemo.get(key)?.takeIf { it.first == Net.mirrorGeneration }?.second
-            ?: Net.lastImageNode(target)?.takeIf { Net.imageClass(target) == "raw" }
+            ?: Net.lastImageNode(target)?.takeIf { Net.imageClass(target) in setOf("raw", "attachment") }
         val base = prioritizeRaceCandidates(Net.imageCandidates(target), preferred)
         val canonical = ImageContent.decodeCamoCanonicalUrl(target) ?: return base
         val extra = ArrayList<Pair<String, String>>()
@@ -673,7 +778,8 @@ object ImageFetch {
     }
 
     private fun fetchNetwork(
-        version: Version, force: Boolean, background: Boolean, route: Deferred<Unit>, window: Int, cover: Boolean,
+        version: Version, force: Boolean, background: Boolean, limitedRace: Boolean,
+        route: Deferred<Unit>, window: Int, cover: Boolean,
     ): Outcome {
         val target = version.entry.target
         val key = version.key
@@ -681,11 +787,18 @@ object ImageFetch {
         if (version.ifCurrent { true } != true) return Outcome(null, false)
         val mirrorGeneration = Net.mirrorGeneration
         val routes = raceCandidatesForTarget(target, key)
+        if (routes.isEmpty()) {
+            return Outcome(null, false, failure = if (MediaProxy.hasExpiredToken(target)) "expired token" else "no routes")
+        }
         val raw = Net.imageClass(target) == "raw"
-        val candidates = if (raw || window < RACE_WINDOW) exploreCandidates(routes) else routes
+        val restricted = limitedRace || background
+        val candidates = if (restricted || window < RACE_WINDOW) exploreCandidates(routes) else routes
         val outcomes = ConcurrentHashMap<String, Outcome>()
         val official = candidates.filter { isOfficialCandidate(it.first) }
-        fun sourceMissing() = official.isNotEmpty() && official.all { outcomes[it.first]?.missing == true }
+        val hasPublicAttachmentFallback = ImageContent.parseUrl(target)?.first == "private-user-images.githubusercontent.com" &&
+            candidates.any { it.first != Net.DIRECT.id }
+        fun sourceMissing() = official.isNotEmpty() && !hasPublicAttachmentFallback && official.all { outcomes[it.first]?.missing == true }
+        val effectiveWindow = if (raw) minOf(window, if (restricted) 2 else 3) else window
         val winner = retryImageLoad(
             maxAttempts = if (raw || background || candidates.size <= 1) 1 else 2,
             retryDelayMs = 300,
@@ -693,7 +806,7 @@ object ImageFetch {
         ) { attempt ->
             val remaining = if (attempt == 0) candidates else candidates.filter { outcomes[it.first]?.missing != true }
             race(version, remaining, force || attempt != 0, outcomes, mirrorGeneration, route,
-                if (raw) minOf(window, 2) else window, cover)
+                effectiveWindow, cover, background)
         }
         if (token != Session.token || version.ifCurrent { true } != true) {
             winner?.second?.animation?.file?.delete()
@@ -708,8 +821,11 @@ object ImageFetch {
             return Outcome(null, false, if (sourceMissing()) 404 else null, failure = detail)
         }
         val (winningNode, outcome) = winner
-        if (winningNode != "canonical") {
-            Net.markImageOk(target, winningNode, mirrorGeneration)
+        if (winningNode != "canonical" && winningNode != "attachment-direct") {
+            val classifyTarget = if (winningNode != Net.DIRECT.id &&
+                ImageContent.parseUrl(target)?.first == "private-user-images.githubusercontent.com"
+            ) publicAttachmentFallback(target) ?: target else target
+            Net.markImageOk(classifyTarget, winningNode, mirrorGeneration)
             nodeMemo.put(key, mirrorGeneration to winningNode)
         }
         return outcome
@@ -847,11 +963,17 @@ object ImageFetch {
         route: Deferred<Unit>,
         window: Int,
         cover: Boolean,
+        background: Boolean,
     ): Pair<String, Outcome>? {
         if (candidates.isEmpty()) return null
         val target = version.entry.target
+        val host = ImageContent.parseUrl(target)?.first
         val raw = Net.imageClass(target) == "raw"
-        val streaming = raw || mimeOf(target) in setOf("image/webp", "image/gif")
+        val attachmentOrSigned = Net.imageClass(target) == "attachment" ||
+            host == "private-user-images.githubusercontent.com" || host == "objects.githubusercontent.com"
+        val streaming = raw || attachmentOrSigned || mimeOf(target) in setOf("image/webp", "image/gif")
+        val initialSlots = minOf(window, candidates.size)
+        val trackProgress = streaming || (!background && candidates.size > initialSlots)
         val lastProgress = AtomicLong(0)
         val winner = java.util.concurrent.atomic.AtomicReference<Pair<String, Outcome>?>(null)
         var next = 0
@@ -900,7 +1022,7 @@ object ImageFetch {
                             if (cover && it.body.contentLength() >= 1024 * 1024) synchronized(calls) {
                                 if (!stopped && winner.get() == null) version.largeCover.value = true
                             }
-                            parse(call, it, url, if (streaming) lastProgress else null, cover) { frame ->
+                            parse(call, it, url, if (trackProgress) lastProgress else null, cover) { frame ->
                                 synchronized(calls) {
                                     if (!stopped && !route.isCompleted && winner.get() == null) {
                                         version.ifCurrent { version.preview.compareAndSet(null, frame) }
@@ -932,13 +1054,16 @@ object ImageFetch {
                 } else outcome.animation?.file?.delete()
                 return@settle
             }
-            if (shouldQuarantineImageNodeForTarget(target, node, outcome.code)) {
-                Net.markImageFail(target, node, mirrorGeneration)
-            } else if (outcome.skipNode && outcome.quarantineNode && node != Net.DIRECT.id) {
+            val classifyTarget = if (node != Net.DIRECT.id && host == "private-user-images.githubusercontent.com") {
+                publicAttachmentFallback(target) ?: target
+            } else target
+            if (shouldQuarantineImageNodeForTarget(classifyTarget, node, outcome.code)) {
+                Net.markImageFail(classifyTarget, node, mirrorGeneration)
+            } else if (outcome.skipNode && outcome.quarantineNode && node != Net.DIRECT.id && node != "attachment-direct") {
                 // 临时 408/429/5xx 或连接中断只影响本次请求，不能把节点冷却两分钟。
-                Net.markImageFail(target, node, mirrorGeneration)
-            } else if (outcome.skipNode && node != Net.DIRECT.id && node != Net.GITHUB_API_ID) {
-                Net.markImageTransientFail(target, node, mirrorGeneration)
+                Net.markImageFail(classifyTarget, node, mirrorGeneration)
+            } else if (outcome.skipNode && node != Net.DIRECT.id && node != Net.GITHUB_API_ID && node != "attachment-direct") {
+                Net.markImageTransientFail(classifyTarget, node, mirrorGeneration)
             }
             // 这个节点没成，立刻补上下一个候选
             if (remaining.decrementAndGet() == 0) done.countDown() else launch.run()
@@ -947,21 +1072,42 @@ object ImageFetch {
         val registration = route.invokeOnCompletion { done.countDown() }
         try {
             val start = System.nanoTime()
-            if (raw && candidates.size > 1) {
-                // 先试上次成功的线路，响应慢时再补另一条。失败回调会直接换下一个节点。
+            val lastGoodRaw = if (raw) Net.lastImageNode(target) else null
+            val hasGoodMirror = lastGoodRaw != null && !isOfficialCandidate(lastGoodRaw)
+            if (raw && initialSlots > 1 && hasGoodMirror) {
+                // 已有成功的镜像时先发主线路，100ms 无进展即补足剩余并发窗口（双镜像 + 兜底），新仓库冷图不再干等。
                 launch.run()
-                if (!done.await(450, TimeUnit.MILLISECONDS) && lastProgress.get() == 0L) launch.run()
-            } else repeat(minOf(window, candidates.size)) { launch.run() }
-            if (!streaming) done.await(25, TimeUnit.SECONDS)
-            else {
-                val second = TimeUnit.SECONDS.toNanos(1)
-                val deadline = start + 95 * second
-                var until = start + 14 * second
-                while (!done.await((until - System.nanoTime()).coerceAtLeast(0), TimeUnit.NANOSECONDS)) {
-                    val progress = lastProgress.get()
-                    if (progress == 0L || System.nanoTime() >= deadline) break
-                    until = minOf(deadline, progress + 10 * second)
-                    if (until <= System.nanoTime()) break
+                val staggerMs = if (background) 220L else 100L
+                if (!done.await(staggerMs, TimeUnit.MILLISECONDS) && lastProgress.get() == 0L) {
+                    repeat(initialSlots - 1) { launch.run() }
+                }
+            } else repeat(initialSlots) { launch.run() }
+            // 前台仍有候选镜像且首轮线路 1.2s / 2.4s 仍未返回任何字节（常见于镜像 TCP 黑洞或冷回源卡死）时，
+            // 提前追加候补节点竞速，把最差等待从 6~10s 压到 1~2s。
+            var settled = done.count == 0L
+            if (!settled && !background && candidates.size > initialSlots) {
+                for (stepMs in longArrayOf(1_200L, 1_200L)) {
+                    if (done.await(stepMs, TimeUnit.MILLISECONDS)) {
+                        settled = true
+                        break
+                    }
+                    if (lastProgress.get() == 0L) launch.run() else break
+                }
+            }
+            if (!settled) {
+                if (!streaming) {
+                    val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+                    done.await((25_000L - elapsedMs).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+                } else {
+                    val second = TimeUnit.SECONDS.toNanos(1)
+                    val deadline = start + 95 * second
+                    var until = start + 14 * second
+                    while (!done.await((until - System.nanoTime()).coerceAtLeast(0), TimeUnit.NANOSECONDS)) {
+                        val progress = lastProgress.get()
+                        if (progress == 0L || System.nanoTime() >= deadline) break
+                        until = minOf(deadline, progress + 10 * second)
+                        if (until <= System.nanoTime()) break
+                    }
                 }
             }
             return winner.get()
@@ -1060,6 +1206,8 @@ internal fun shouldQuarantineImageNode(code: Int?, transportFailure: Boolean, in
     return code == 401 || code == 403 || code == 451
 }
 
-/** Avatar mirrors returning known-invalid 400/404 responses are disabled for the image class. */
+/** Avatar and user-attachment mirrors returning 400/404 are incompatible and disabled for that class. */
 internal fun shouldQuarantineImageNodeForTarget(target: String, node: String, code: Int?): Boolean =
-    Net.imageClass(target) == "avatar" && node != Net.DIRECT.id && node != Net.GITHUB_API_ID && code in setOf(400, 404)
+    Net.imageClass(target) in setOf("avatar", "attachment") &&
+        node != Net.DIRECT.id && node != Net.GITHUB_API_ID && node != "attachment-direct" &&
+        code in setOf(400, 404)

@@ -796,6 +796,45 @@ fun OnRepoChanged(
     }
 }
 
+/**
+ * 从下级页面返回本页时自动触发一次静默刷新，及时同步最新评论数、状态变更与新条目。
+ * 首次进入不触发；通过 [minIntervalMs] 防抖避免快速往返重复请求。
+ */
+@Composable
+fun OnReturnSilentRefresh(
+    key: Any = Unit,
+    minIntervalMs: Long = 3_000L,
+    minAwayMs: Long = 400L,
+    canRefresh: () -> Boolean = { true },
+    refresh: () -> Unit,
+) {
+    val nav = LocalNav.current
+    val entry = LocalEntry.current
+    val isTop = nav.top === entry
+    val site = androidx.compose.runtime.currentCompositeKeyHashCode
+    // [0]=leftAtMs (>0 表示离开过本页), [1]=lastSyncMs
+    val state = retain("return-sync:$key:$site") { LongArray(2) }
+    val currentCanRefresh by rememberUpdatedState(canRefresh)
+    val currentRefresh by rememberUpdatedState(refresh)
+    LaunchedEffect(isTop, key) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!isTop) {
+            if (state[0] == 0L) state[0] = now
+            return@LaunchedEffect
+        }
+        val leftAt = state[0]
+        if (leftAt > 0L) {
+            state[0] = 0L
+            if (entry.sameAccount() && now - leftAt >= minAwayMs &&
+                now - state[1] >= minIntervalMs && currentCanRefresh()
+            ) {
+                state[1] = now
+                currentRefresh()
+            }
+        }
+    }
+}
+
 /** 当前账号仍是打开此页面时的账号 */
 fun Entry.sameAccount(): Boolean = Session.token != null && Session.generation == generation && Session.login == login
 

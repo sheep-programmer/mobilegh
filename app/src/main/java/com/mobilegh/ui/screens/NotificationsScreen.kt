@@ -245,7 +245,10 @@ internal fun isNotificationVisibleInFilter(
     filter: Int,
     readIds: Set<String>,
     markedUnreadIds: Set<String>,
-): Boolean = filter != 0 || n.id in markedUnreadIds || (n.unread && n.id !in readIds)
+    readAt: Map<String, String> = emptyMap(),
+    readThreads: Map<String, String> = emptyMap(),
+): Boolean = filter != 0 || n.id in markedUnreadIds ||
+    (n.unread && !com.mobilegh.data.isLocallyReadEffective(n, readIds, readAt, readThreads))
 
 // ---------------- 本机状态 ----------------
 
@@ -259,6 +262,8 @@ internal class NotifState(saved: LocalNotifications) {
     val known = mutableStateListOf<Notification>().apply { addAll(saved.known) }
     /** 服务端仍为 unread，但本机已点开或标为已读 */
     val read = mutableStateListOf<String>().apply { addAll(saved.read) }
+    val readAt = mutableStateMapOf<String, String>().apply { putAll(saved.readAt) }
+    val readThreads = mutableStateMapOf<String, String>().apply { putAll(saved.readThreads) }
 
     /** 服务端已是已读，本机又改回未读 */
     val markedUnread = mutableStateListOf<String>().apply { addAll(saved.unread) }
@@ -268,6 +273,7 @@ internal class NotifState(saved: LocalNotifications) {
 
     /** 已完成条目本身，供「已完成」视图使用 */
     val doneItems = mutableStateListOf<Notification>().apply { addAll(saved.done) }
+    val doneAt = mutableStateMapOf<String, String>().apply { putAll(saved.doneAt) }
 
     /** 本机刚取消订阅 / 忽略的线程（仅用于显示「已取消订阅」图标） */
     val unsubscribed = mutableStateListOf<String>()
@@ -287,7 +293,13 @@ internal class NotifState(saved: LocalNotifications) {
     /** 用户点了批量操作的「取消」：正在进行的请求会完成，之后的条目不再发起 */
     var busyCancelRequested by mutableStateOf(false)
 
-    class Pending(val wasRead: Boolean, val wasUnread: Boolean) {
+    class Pending(
+        val wasRead: Boolean,
+        val wasUnread: Boolean,
+        val prevReadAt: String? = null,
+        val prevReadThreadAt: String? = null,
+        val threadKey: String? = null,
+    ) {
         var job: Job? = null
         var committing by mutableStateOf(false)
     }
@@ -296,9 +308,17 @@ internal class NotifState(saved: LocalNotifications) {
     val readIds by derivedStateOf { read.toList().toHashSet() }
     val markedUnreadIds by derivedStateOf { markedUnread.toList().toHashSet() }
     val doneIds by derivedStateOf { done.toList().toHashSet() }
+    val doneThreadKeys by derivedStateOf { doneItems.toList().mapTo(HashSet(), ::notificationThreadKey) }
+    val doneItemUpdatedAtByKey by derivedStateOf { doneItems.toList().associate { notificationThreadKey(it) to it.updatedAt } }
+
+    fun isDone(n: Notification): Boolean =
+        com.mobilegh.data.isLocallyDoneEffective(n, doneIds, doneThreadKeys, doneAt.toMap(), doneItemUpdatedAtByKey)
+
+    fun isRead(n: Notification): Boolean =
+        com.mobilegh.data.isLocallyReadEffective(n, readIds, readAt.toMap(), readThreads.toMap())
 
     fun unread(n: Notification): Boolean =
-        n.id !in doneIds && (n.id in markedUnreadIds || n.unread && n.id !in readIds)
+        !isDone(n) && (n.id in markedUnreadIds || (n.unread && !isRead(n)))
 
     fun markMany(items: List<Notification>, asRead: Boolean) {
         val ids = items.mapTo(LinkedHashSet()) { it.id }
@@ -306,19 +326,46 @@ internal class NotifState(saved: LocalNotifications) {
         remove.removeAll(ids)
         ids.removeAll(add.toList().toSet())
         add.addAll(ids)
+        if (asRead) {
+            items.forEach { n ->
+                val ts = n.updatedAt?.takeIf { it.isNotBlank() }
+                if (ts != null) {
+                    readAt[n.id] = com.mobilegh.data.latestNotificationTimestamp(readAt[n.id], ts) ?: ts
+                    val key = notificationThreadKey(n)
+                    readThreads[key] = com.mobilegh.data.latestNotificationTimestamp(readThreads[key], ts) ?: ts
+                }
+            }
+        } else {
+            items.forEach { n ->
+                readAt.remove(n.id)
+                readThreads.remove(notificationThreadKey(n))
+            }
+        }
     }
 
     fun snapshot(): LocalNotifications {
         val undo = pending.toMap()
+        val pendingKeys = undo.values.mapNotNull { it.threadKey }.toSet()
         fun ids(list: List<String>, restore: (Pending) -> Boolean): List<String> =
             if (undo.isEmpty()) list.takeLast(5000)
             else (list.filterNot { it in undo } + undo.filterValues(restore).keys).takeLast(5000)
+        val snapReadAt = LinkedHashMap<String, String>()
+        readAt.forEach { (k, v) -> if (k !in undo) snapReadAt[k] = v }
+        undo.forEach { (id, p) -> if (p.prevReadAt != null) snapReadAt[id] = p.prevReadAt }
+        val snapReadThreads = LinkedHashMap<String, String>()
+        readThreads.forEach { (k, v) -> if (k !in pendingKeys) snapReadThreads[k] = v }
+        undo.values.forEach { p -> if (p.threadKey != null && p.prevReadThreadAt != null) snapReadThreads[p.threadKey] = p.prevReadThreadAt }
+        val snapDoneAt = LinkedHashMap<String, String>()
+        doneAt.forEach { (k, v) -> if (k !in undo && k !in pendingKeys) snapDoneAt[k] = v }
         return LocalNotifications(
             read = ids(read.toList()) { it.wasRead },
             unread = ids(markedUnread.toList()) { it.wasUnread },
             done = doneItems.toList().asSequence().filterNot { it.id in undo }.take(500).toList(),
             known = known.toList(),
             ignored = ignored.toList(),
+            readAt = snapReadAt,
+            doneAt = snapDoneAt,
+            readThreads = snapReadThreads,
         )
     }
 
@@ -327,36 +374,148 @@ internal class NotifState(saved: LocalNotifications) {
         if (id !in read) read.add(id)
     }
 
+    fun markRead(n: Notification) {
+        markRead(n.id)
+        val ts = n.updatedAt?.takeIf { it.isNotBlank() } ?: Instant.now().toString()
+        readAt[n.id] = com.mobilegh.data.latestNotificationTimestamp(readAt[n.id], ts) ?: ts
+        val key = notificationThreadKey(n)
+        readThreads[key] = com.mobilegh.data.latestNotificationTimestamp(readThreads[key], ts) ?: ts
+    }
+
     fun markUnread(id: String) {
         if (id !in markedUnread) markedUnread.add(id)
         read.remove(id)
+        readAt.remove(id)
     }
 
-    /** 撤销一次「完成」：恢复条目并还原它原本的已读标记 */
+    fun markUnread(n: Notification) {
+        markUnread(n.id)
+        readThreads.remove(notificationThreadKey(n))
+    }
+
+    /** 撤销一次「完成」：按 ID 与规范化线程键同时清理本地 REST/GraphQL 副本，避免撤销后残留幽灵项 */
     fun restore(id: String) {
+        val existing = doneItems.firstOrNull { it.id == id }
         val p = pending.remove(id)
-        done.remove(id)
-        doneItems.removeAll { it.id == id }
+        val key = p?.threadKey ?: existing?.let(::notificationThreadKey)
+        purgeDone(id, key)
         read.remove(id)
+        readAt.remove(id)
+        if (key != null) readThreads.remove(key)
         markedUnread.remove(id)
         if (p != null) {
             if (p.wasRead) read.add(id)
             if (p.wasUnread) markedUnread.add(id)
+            if (p.prevReadAt != null) readAt[id] = p.prevReadAt
+            if (key != null && p.prevReadThreadAt != null) readThreads[key] = p.prevReadThreadAt
         }
     }
 
+    fun restore(n: Notification) {
+        val key = notificationThreadKey(n)
+        val matchingIds = doneItems.filter { it.id == n.id || notificationThreadKey(it) == key }.map { it.id } + n.id
+        var restoredPending: Pending? = null
+        matchingIds.distinct().forEach { mid ->
+            pending.remove(mid)?.let { if (restoredPending == null) restoredPending = it }
+            read.remove(mid)
+            readAt.remove(mid)
+            markedUnread.remove(mid)
+        }
+        purgeDone(n.id, key)
+        readThreads.remove(key)
+        val p = restoredPending
+        if (p != null) {
+            if (p.wasRead) read.add(n.id)
+            if (p.wasUnread) markedUnread.add(n.id)
+            if (p.prevReadAt != null) readAt[n.id] = p.prevReadAt
+            if (p.prevReadThreadAt != null) readThreads[key] = p.prevReadThreadAt
+        }
+    }
+
+    private fun purgeDone(id: String, key: String?) {
+        val removedIds = doneItems.filter { it.id == id || (key != null && notificationThreadKey(it) == key) }.map { it.id }.toSet() + id
+        done.removeAll(removedIds)
+        doneItems.removeAll { it.id in removedIds || (key != null && notificationThreadKey(it) == key) }
+        removedIds.forEach { doneAt.remove(it) }
+        if (key != null) doneAt.remove(key)
+    }
+
     /** 失败回滚：条目仍在列表里，只需还原已读标记 */
-    fun rollbackRead(id: String, wasRead: Boolean, wasUnread: Boolean) {
+    fun rollbackRead(id: String, wasRead: Boolean, wasUnread: Boolean, prevReadAt: String? = null, threadKey: String? = null, prevReadThreadAt: String? = null) {
         read.remove(id)
         markedUnread.remove(id)
+        readAt.remove(id)
+        if (threadKey != null) readThreads.remove(threadKey)
         if (wasRead) read.add(id)
         if (wasUnread) markedUnread.add(id)
+        if (prevReadAt != null) readAt[id] = prevReadAt
+        if (threadKey != null && prevReadThreadAt != null) readThreads[threadKey] = prevReadThreadAt
     }
 
     fun complete(n: Notification) {
-        if (n.id !in done) done.add(n.id)
-        doneItems.removeAll { it.id == n.id }
+        val key = notificationThreadKey(n)
+        purgeDone(n.id, key)
+        done.add(n.id)
         doneItems.add(0, n)
+        val ts = n.updatedAt?.takeIf { it.isNotBlank() }
+        if (ts != null) {
+            doneAt[n.id] = ts
+            doneAt[key] = ts
+        }
+    }
+
+    /** 服务端推来带新 updatedAt 的未读通知（新评论/新回复/CI 重跑）时，自动清理过期的本地已读/完成标记。 */
+    fun reconcileWithServer(items: List<Notification>) {
+        if (items.isEmpty()) return
+        for (n in items) {
+            if (!n.unread || n.id in pending) continue
+            val key = notificationThreadKey(n)
+            if ((n.id in doneIds || key in doneThreadKeys) && !isDone(n)) {
+                purgeDone(n.id, key)
+            }
+            if ((n.id in readIds || key in readThreads) && !isRead(n)) {
+                read.remove(n.id)
+                readAt.remove(n.id)
+                readThreads.remove(key)
+            }
+        }
+    }
+
+    /** 云端已完成列表刷新后，移除已在云端撤销完成的本地残余条目（保留撤销窗口内与刚提交的条目）。 */
+    fun reconcileCloudDone(cloudDone: List<Notification>, recentCompletedKeys: Set<String>) {
+        val cloudKeys = cloudDone.mapTo(HashSet(), ::notificationThreadKey)
+        val stale = doneItems.filter { item ->
+            val k = notificationThreadKey(item)
+            item.id !in pending && k !in cloudKeys && k !in recentCompletedKeys
+        }
+        stale.forEach { purgeDone(it.id, notificationThreadKey(it)) }
+    }
+
+    /** 合并其他页面（如直接打开 Issue/PR/系统通知/通知栏操作）写入的本机已读状态。 */
+    fun mergeExternal(saved: LocalNotifications) {
+        val externalReadIds = saved.read.toSet()
+        saved.readAt.forEach { (id, ts) ->
+            if (id in pending || id in writing) return@forEach
+            val prev = readAt[id]
+            val latest = com.mobilegh.data.latestNotificationTimestamp(prev, ts) ?: ts
+            if (latest != prev) {
+                readAt[id] = latest
+                markedUnread.remove(id)
+                if (id !in read) read.add(id)
+            }
+        }
+        saved.readThreads.forEach { (tk, ts) ->
+            val prev = readThreads[tk]
+            val latest = com.mobilegh.data.latestNotificationTimestamp(prev, ts) ?: ts
+            if (latest != prev) {
+                readThreads[tk] = latest
+            }
+        }
+        externalReadIds.forEach { id ->
+            if (id !in pending && id !in writing && id !in read && id !in markedUnread) {
+                read.add(id)
+            }
+        }
     }
 }
 
@@ -849,11 +1008,17 @@ fun NotificationsScreen() {
     var selectedCloudFilter by remember { mutableStateOf<com.mobilegh.data.OfficialNotificationFilter?>(null) }
     var cloudSavedItems by remember { mutableStateOf<List<Notification>>(emptyList()) }
     var cloudDoneItems by remember { mutableStateOf<List<Notification>>(emptyList()) }
+    var cloudDoneSyncedOnce by remember { mutableStateOf(false) }
+    val recentDoneAt = remember { mutableStateMapOf<String, Long>() }
     var cloudQueryItems by remember { mutableStateOf<List<Notification>>(emptyList()) }
     var cloudViewLoading by remember { mutableStateOf(false) }
     var cloudViewError by remember { mutableStateOf<String?>(null) }
 
-    fun refreshCloudView(mode: Int = filter, cloudFilter: com.mobilegh.data.OfficialNotificationFilter? = selectedCloudFilter) {
+    fun refreshCloudView(
+        mode: Int = filter,
+        cloudFilter: com.mobilegh.data.OfficialNotificationFilter? = selectedCloudFilter,
+        onCloudDoneFetched: ((List<Notification>) -> Unit)? = null,
+    ) {
         entry.scope.launch {
             cloudViewLoading = true
             cloudViewError = null
@@ -869,7 +1034,12 @@ fun NotificationsScreen() {
                     }
                     mode == 4 -> {
                         val list = com.mobilegh.data.OfficialNotifications.fetchDoneThreads()
-                        cloudDoneItems = list.orEmpty().map { it.toNotification() }
+                        if (list != null) {
+                            val mapped = list.map { it.toNotification() }
+                            cloudDoneItems = mapped
+                            cloudDoneSyncedOnce = true
+                            onCloudDoneFetched?.invoke(mapped)
+                        }
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -885,14 +1055,9 @@ fun NotificationsScreen() {
     LaunchedEffect(entry.login) {
         if (!entry.login.isNullOrBlank()) com.mobilegh.data.OfficialNotifications.syncMetaAsync(force = false)
     }
-    LaunchedEffect(filter, selectedCloudFilter) {
-        if (selectedCloudFilter != null || filter == 3 || filter == 4) {
-            refreshCloudView(filter, selectedCloudFilter)
-        }
-    }
 
     val f = filter.coerceIn(0, 2) // 固定到当前 REST Pager（0 未读 / 1 全部 / 2 参与）
-    val pager = rememberBrowsePager("notif:$f", "notifications") { p, force -> GitHub.notifications(f == 1, f == 2, p, force) }
+    val pager = rememberBrowsePager("notif:$f", "notifications", verifyCached = true) { p, force -> GitHub.notifications(f == 1, f == 2, p, force) }
     val listState = rememberLazyListState()
     com.mobilegh.nav.OnTabReselect(Tab.Notifications) { listState.fastScrollToTop() }
 
@@ -908,8 +1073,102 @@ fun NotificationsScreen() {
         return
     }
 
-    LaunchedEffect(pager) {
+    fun pruneRecentDoneKeys(): Set<String> {
+        val now = System.currentTimeMillis()
+        val expired = recentDoneAt.entries.filter { now - it.value > 20_000L }.map { it.key }
+        expired.forEach { recentDoneAt.remove(it) }
+        return recentDoneAt.keys.toSet()
+    }
+
+    LaunchedEffect(filter, selectedCloudFilter) {
+        if (selectedCloudFilter != null || filter == 3 || filter == 4) {
+            refreshCloudView(filter, selectedCloudFilter) { fetched ->
+                state.reconcileCloudDone(fetched, pruneRecentDoneKeys())
+            }
+        }
+    }
+
+    // 监听外部页面（如直接打开 Issue/PR/Discussion、通知栏快捷已读、系统通知点按）写入的本机已读状态
+    val storeRevision by NotificationStore.changes.collectAsState()
+    LaunchedEffect(storeRevision, entry.login) {
+        val login = entry.login ?: return@LaunchedEffect
+        val latest = withContext(Dispatchers.IO) { NotificationStore.read(login) }
+        state.mergeExternal(latest)
+    }
+
+    // 从详情页返回或回到前台时，立刻合并本地已读状态并静默拉取最新通知，保证读完即消失、新回复及时出现
+    val isTopEntry = nav.stack.lastOrNull()?.id == entry.id || (nav.stack.isEmpty() && nav.tab == Tab.Notifications)
+    val lastReturnSync = retain("notif:return-sync") { longArrayOf(0L) }
+    val wasAway = retain("notif:was-away") { booleanArrayOf(false) }
+    val wasPaused = retain("notif:was-paused") { booleanArrayOf(false) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, isTopEntry, pager, filter, selectedCloudFilter) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
+                wasPaused[0] = true
+            } else if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && isTopEntry && wasPaused[0]) {
+                wasPaused[0] = false
+                if (!entry.login.isNullOrBlank() && Session.token != null) {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now - lastReturnSync[0] >= 3_000L) {
+                        lastReturnSync[0] = now
+                        if (selectedCloudFilter != null || filter == 3 || filter == 4) {
+                            refreshCloudView(filter, selectedCloudFilter) { fetched ->
+                                state.reconcileCloudDone(fetched, pruneRecentDoneKeys())
+                            }
+                        } else if (pager.loadedOnce && !pager.refreshing) {
+                            pager.refreshSilently()
+                        }
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(isTopEntry, f) {
+        if (!isTopEntry) {
+            wasAway[0] = true
+            return@LaunchedEffect
+        }
+        val login = entry.login
+        if (!login.isNullOrBlank()) {
+            val latest = withContext(Dispatchers.IO) { NotificationStore.read(login) }
+            state.mergeExternal(latest)
+        }
+        if (wasAway[0]) {
+            wasAway[0] = false
+            if (!login.isNullOrBlank() && Session.token != null) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (pager.loadedOnce && !pager.refreshing && now - lastReturnSync[0] >= 3_000L) {
+                    lastReturnSync[0] = now
+                    pager.refreshSilently()
+                }
+            }
+        }
+    }
+
+    val syncedRemoteReadIds = remember { HashSet<String>() }
+    LaunchedEffect(pager, f) {
         androidx.compose.runtime.snapshotFlow { pager.items.toList() }.collect { loaded ->
+            if (loaded.isNotEmpty()) {
+                state.reconcileWithServer(loaded)
+                val login = entry.login
+                if (f == 0 && !login.isNullOrBlank()) {
+                    NotificationStore.rememberServerInbox(login, loaded)
+                }
+                // 如果用户之前在其他页面（如仓库 Issue 列表）已经阅读过该主题，这里补发一次远端已读同步
+                if (!login.isNullOrBlank() && Session.token != null) {
+                    loaded.forEach { n ->
+                        val tk = notificationThreadKey(n)
+                        if (n.unread && tk in state.readThreads && state.isRead(n) && n.id !in state.markedUnread && syncedRemoteReadIds.add(n.id)) {
+                            entry.scope.launch {
+                                runCatching { com.mobilegh.data.OfficialNotifications.markRead(n.id, tk) }
+                            }
+                        }
+                    }
+                }
+            }
             val merged = (loaded + state.known).distinctBy { it.id }.take(1000)
             if (merged != state.known.toList()) { state.known.clear(); state.known.addAll(merged) }
         }
@@ -932,24 +1191,35 @@ fun NotificationsScreen() {
     val markedUnreadIds = state.markedUnreadIds
     val doneIds = state.doneIds
     val readIds = state.readIds
-    val doneThreadKeys = remember(state.doneItems.toList()) { state.doneItems.mapTo(HashSet(), ::notificationThreadKey) }
-    val extraUnread = remember(knownItems, markedUnreadIds, doneIds) {
+    val readAtMap = state.readAt.toMap()
+    val readThreadsMap = state.readThreads.toMap()
+    val doneAtMap = state.doneAt.toMap()
+    val doneThreadKeys = state.doneThreadKeys
+    val doneUpdatedByKey = state.doneItemUpdatedAtByKey
+    val extraUnread = remember(knownItems, markedUnreadIds, doneIds, doneThreadKeys, doneAtMap, doneUpdatedByKey) {
         if (markedUnreadIds.isEmpty()) emptyList()
-        else knownItems.filter { it.id in markedUnreadIds && it.id !in doneIds }
+        else knownItems.filter {
+            it.id in markedUnreadIds &&
+                !com.mobilegh.data.isLocallyDoneEffective(it, doneIds, doneThreadKeys, doneAtMap, doneUpdatedByKey)
+        }
     }
-    val visible = remember(pagerItems, extraUnread, doneIds, doneThreadKeys, readIds, markedUnreadIds, filter) {
+    val visible = remember(
+        pagerItems, extraUnread, doneIds, doneThreadKeys, doneAtMap, doneUpdatedByKey,
+        readIds, readAtMap, readThreadsMap, markedUnreadIds, filter,
+    ) {
         val seenIds = HashSet<String>()
         val seenThreads = HashSet<String>()
         (pagerItems.asSequence() + extraUnread.asSequence())
             .filter {
-                it.id !in doneIds &&
-                    notificationThreadKey(it) !in doneThreadKeys &&
-                    isNotificationVisibleInFilter(it, filter, readIds, markedUnreadIds) &&
+                !com.mobilegh.data.isLocallyDoneEffective(it, doneIds, doneThreadKeys, doneAtMap, doneUpdatedByKey) &&
+                    isNotificationVisibleInFilter(it, filter, readIds, markedUnreadIds, readAtMap, readThreadsMap) &&
                     seenIds.add(it.id) &&
                     seenThreads.add(notificationThreadKey(it))
             }.toList()
     }
-    val unreadCount = remember(visible, state.readIds, markedUnreadIds) { visible.count(state::unread) }
+    val unreadCount = remember(visible, readIds, readAtMap, readThreadsMap, markedUnreadIds, doneIds, doneThreadKeys, doneAtMap, doneUpdatedByKey) {
+        visible.count(state::unread)
+    }
     LaunchedEffect(f, unreadCount, pager.loadedOnce) {
         if (f == 0 && pager.loadedOnce) Badges.unread = unreadCount
     }
@@ -967,6 +1237,7 @@ fun NotificationsScreen() {
     /** 还原一次「完成」：条目回到列表，已读标记与角标一并还原 */
     fun restoreDone(id: String) {
         val n = state.doneItems.firstOrNull { it.id == id } ?: return
+        recentDoneAt.remove(notificationThreadKey(n))
         state.restore(id)
         if (state.unread(n)) bumpBadge(1)
     }
@@ -981,13 +1252,21 @@ fun NotificationsScreen() {
 
     /** 完成一条：先本地生效，撤销窗口结束后才真正 DELETE */
     fun finish(n: Notification) {
-        if (n.id in state.done || state.busyLabel != null || n.id in state.writing) return
-        val p = NotifState.Pending(wasRead = n.id in state.read, wasUnread = n.id in state.markedUnread)
+        if (state.isDone(n) || state.busyLabel != null || n.id in state.writing) return
+        val key = notificationThreadKey(n)
+        val p = NotifState.Pending(
+            wasRead = n.id in state.read,
+            wasUnread = n.id in state.markedUnread,
+            prevReadAt = state.readAt[n.id],
+            prevReadThreadAt = state.readThreads[key],
+            threadKey = key,
+        )
         if (state.unread(n)) bumpBadge(-1)
         state.complete(n)
-        state.markRead(n.id)
+        state.markRead(n)
         state.pending[n.id] = p
         selected.remove(n.id)
+        com.mobilegh.service.GitHubNotificationDelivery.cancel(ctx, n.id)
 
         // 放在 Entry 作用域：切走页面也会按时提交
         p.job = entry.scope.launch {
@@ -1012,8 +1291,15 @@ fun NotificationsScreen() {
                 }
                 p.committing = true
                 try {
-                    com.mobilegh.data.OfficialNotifications.markDone(n.id)
+                    com.mobilegh.data.OfficialNotifications.markDone(n.id, key)
                     state.pending.remove(n.id)
+                    recentDoneAt[key] = System.currentTimeMillis()
+                    cloudDoneItems = (listOf(n) + cloudDoneItems).distinctBy(::notificationThreadKey)
+                    if (filter == 4) {
+                        refreshCloudView(4, null) { fetched ->
+                            state.reconcileCloudDone(fetched, pruneRecentDoneKeys())
+                        }
+                    }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Throwable) {
@@ -1031,22 +1317,27 @@ fun NotificationsScreen() {
     /** 单条已读 / 未读切换 */
     fun toggleRead(n: Notification) {
         if (state.busyLabel != null || n.id in state.writing || n.id in state.pending) return
+        val key = notificationThreadKey(n)
         if (state.unread(n)) {
             val wasRead = n.id in state.read
             val wasUnread = n.id in state.markedUnread
-            state.markRead(n.id)
+            val prevReadAt = state.readAt[n.id]
+            val prevReadThreadAt = state.readThreads[key]
+            state.markRead(n)
             bumpBadge(-1)
-            if (n.unread && !wasRead) {
+            com.mobilegh.service.GitHubNotificationDelivery.cancel(ctx, n.id)
+            entry.login?.let { NotificationStore.markReadLocal(it, n.id, n.updatedAt, key) }
+            if (n.unread) {
                 state.writing[n.id] = true
                 entry.scope.launch {
                     try {
-                        GitHub.markRead(n.id)
+                        com.mobilegh.data.OfficialNotifications.markRead(n.id, key)
                     } catch (e: kotlinx.coroutines.CancellationException) {
-                        state.rollbackRead(n.id, wasRead, wasUnread)
+                        state.rollbackRead(n.id, wasRead, wasUnread, prevReadAt, key, prevReadThreadAt)
                         bumpBadge(1)
                         throw e
                     } catch (e: Throwable) {
-                        state.rollbackRead(n.id, wasRead, wasUnread)
+                        state.rollbackRead(n.id, wasRead, wasUnread, prevReadAt, key, prevReadThreadAt)
                         bumpBadge(1)
                         ctx.toast(e.friendly())
                     } finally {
@@ -1057,22 +1348,24 @@ fun NotificationsScreen() {
         } else {
             val wasRead = n.id in state.read
             val wasUnread = n.id in state.markedUnread
-            state.markUnread(n.id)
+            val prevReadAt = state.readAt[n.id]
+            val prevReadThreadAt = state.readThreads[key]
+            state.markUnread(n)
             bumpBadge(1)
             state.writing[n.id] = true
             entry.scope.launch {
                 try {
-                    val synced = com.mobilegh.data.OfficialNotifications.markUnread(n.id)
+                    val synced = com.mobilegh.data.OfficialNotifications.markUnread(n.id, key)
                     ctx.toast(
                         if (synced) tr("已标为未读（已同步至 GitHub）")
                         else tr("已在本机标为未读，当前授权无法同步到 GitHub"),
                     )
                 } catch (e: kotlinx.coroutines.CancellationException) {
-                    state.rollbackRead(n.id, wasRead, wasUnread)
+                    state.rollbackRead(n.id, wasRead, wasUnread, prevReadAt, key, prevReadThreadAt)
                     bumpBadge(-1)
                     throw e
                 } catch (e: Throwable) {
-                    state.rollbackRead(n.id, wasRead, wasUnread)
+                    state.rollbackRead(n.id, wasRead, wasUnread, prevReadAt, key, prevReadThreadAt)
                     bumpBadge(-1)
                     ctx.toast(e.friendly())
                 } finally {
@@ -1085,12 +1378,13 @@ fun NotificationsScreen() {
     /** 云端保存 / 取消保存通知 */
     fun toggleSaved(n: Notification) {
         if (state.busyLabel != null || n.id in state.writing || n.id in state.pending) return
+        val key = notificationThreadKey(n)
         state.writing[n.id] = true
         entry.scope.launch {
             try {
-                val (nowSaved, synced) = com.mobilegh.data.OfficialNotifications.toggleSaved(n.id)
+                val (nowSaved, synced) = com.mobilegh.data.OfficialNotifications.toggleSaved(n.id, key)
                 if (synced) {
-                    if (!nowSaved) cloudSavedItems = cloudSavedItems.filterNot { it.id == n.id }
+                    if (!nowSaved) cloudSavedItems = cloudSavedItems.filterNot { it.id == n.id || notificationThreadKey(it) == key }
                     ctx.toast(if (nowSaved) tr("通知已保存到 GitHub") else tr("已在 GitHub 上取消保存这条通知"))
                 } else {
                     ctx.toast(tr("当前授权无法将通知保存到 GitHub"))
@@ -1108,13 +1402,15 @@ fun NotificationsScreen() {
     /** 将已完成的云端通知移回收件箱（markNotificationAsUndone） */
     fun undoCloudDone(n: Notification) {
         if (state.busyLabel != null || n.id in state.writing) return
+        val key = notificationThreadKey(n)
         state.writing[n.id] = true
         entry.scope.launch {
             try {
-                val synced = com.mobilegh.data.OfficialNotifications.markUndone(n.id)
+                val synced = com.mobilegh.data.OfficialNotifications.markUndone(n.id, key)
                 if (synced) {
-                    state.restore(n.id)
-                    cloudDoneItems = cloudDoneItems.filterNot { it.id == n.id }
+                    recentDoneAt.remove(key)
+                    state.restore(n)
+                    cloudDoneItems = cloudDoneItems.filterNot { it.id == n.id || notificationThreadKey(it) == key }
                     ctx.toast(tr("已移回收件箱（已同步至 GitHub）"))
                     pager.refreshSilently()
                 } else {
@@ -1130,15 +1426,16 @@ fun NotificationsScreen() {
         }
     }
 
-    /** 打开通知：未读的顺带标为已读 */
+    /**
+     * 打开通知：不要在列表页点按的瞬间立刻把条目删掉，避免还没进入目标页/内容尚未加载就消失。
+     * - Issue / PR / Discussion / Release / Commit 等详情页会在正文真正加载出来后再自动标为已读，
+     *   用户看完返回通知页时条目即刻消失；若尚未加载完就提前返回，条目保持未读不丢失。
+     * - 其他入口（Actions、邀请、仓库页）在跳转生效后再写入已读状态，返回后同样立即同步。
+     */
     fun open(n: Notification) {
-        if (state.unread(n)) {
-            val wasRead = n.id in state.read
-            state.markRead(n.id)
-            bumpBadge(-1)
-            // 打开失败不回滚：用户已经看过这条
-            if (n.unread && !wasRead) entry.act({ ctx.toast(it) }) { GitHub.markRead(n.id) }
-        }
+        val key = notificationThreadKey(n)
+        val login = entry.login?.takeIf { it.isNotBlank() }
+        if (login != null) NotificationStore.rememberServerInbox(login, listOf(n))
         val (o, r) = n.repository.owner.login to n.repository.name
         val target = n.subject.url?.let { Links.route(it) }
             ?: when (n.subject.type) {
@@ -1147,13 +1444,32 @@ fun NotificationsScreen() {
                 "RepositoryInvitation" -> Screen.Invitations
                 else -> Screen.Repo(o, r)
             }
+        fun markAfterPush(destination: Screen) {
+            val marksOnContentLoad = destination is Screen.IssueDetail ||
+                destination is Screen.DiscussionDetail ||
+                destination is Screen.Releases ||
+                destination is Screen.CommitDetail
+            if (marksOnContentLoad || !state.unread(n)) return
+            bumpBadge(-1)
+            com.mobilegh.service.GitHubNotificationDelivery.cancel(ctx, n.id)
+            login?.let { NotificationStore.markReadLocal(it, n.id, n.updatedAt, key) }
+            if (n.unread) entry.scope.launch {
+                runCatching { com.mobilegh.data.OfficialNotifications.markRead(n.id, key) }
+            }
+        }
         val latest = n.subject.latestCommentUrl
         // 通知对应的最新评论：读出它的网页地址（带 #issuecomment-N 之类的锚点）再定位；取不到时退回主题页
         if (latest.isNullOrBlank()) {
             nav.push(target)
+            markAfterPush(target)
         } else {
-            entry.act({ nav.push(target) }) {
-                nav.push(Links.route(GitLinks.commentWebUrl(latest)) ?: target)
+            entry.act({
+                nav.push(target)
+                markAfterPush(target)
+            }) {
+                val dest = Links.route(GitLinks.commentWebUrl(latest)) ?: target
+                nav.push(dest)
+                markAfterPush(dest)
             }
         }
     }
@@ -1255,15 +1571,21 @@ fun NotificationsScreen() {
                     val n = byId.getValue(id)
                     when (kind) {
                         BulkKind.Done -> {
-                            com.mobilegh.data.OfficialNotifications.markDone(id)
+                            val key = notificationThreadKey(n)
+                            com.mobilegh.data.OfficialNotifications.markDone(id, key)
                             val wasUnread = state.unread(n)
                             state.complete(n)
+                            recentDoneAt[key] = System.currentTimeMillis()
+                            cloudDoneItems = (listOf(n) + cloudDoneItems).distinctBy(::notificationThreadKey)
+                            com.mobilegh.service.GitHubNotificationDelivery.cancel(ctx, id)
                             if (wasUnread) bumpBadge(-1)
                         }
                         BulkKind.Read -> {
-                            if (n.unread && id !in state.read) GitHub.markRead(id)
+                            val key = notificationThreadKey(n)
+                            if (n.unread && !state.isRead(n)) com.mobilegh.data.OfficialNotifications.markRead(id, key)
                             val wasUnread = state.unread(n)
-                            state.markRead(id)
+                            state.markRead(n)
+                            com.mobilegh.service.GitHubNotificationDelivery.cancel(ctx, id)
                             if (wasUnread) bumpBadge(-1)
                         }
                         BulkKind.Ignore -> {
@@ -1292,6 +1614,9 @@ fun NotificationsScreen() {
         notificationOrganizationOptions(visible, selectedOrganizationsSet)
     }
     val muteConfig = com.mobilegh.data.NotificationMuteRules.config
+    val mutedCount = remember(visible, muteConfig) {
+        if (!muteConfig.hasMuteRules) 0 else visible.count { com.mobilegh.data.NotificationMuteRules.isMuted(it, muteConfig) }
+    }
     val matched = remember(visible, selectedTypesSet, selectedReasonsSet, selectedReposSet, selectedOrganizationsSet, muteConfig) {
         visible.filter { n ->
             !com.mobilegh.data.NotificationMuteRules.isMuted(n, muteConfig) &&
@@ -1377,7 +1702,10 @@ fun NotificationsScreen() {
                                 if (items.isNotEmpty()) {
                                     entry.scope.launch {
                                         val synced = runCatching {
-                                            com.mobilegh.data.OfficialNotifications.markManyUnread(items.map { it.id })
+                                            com.mobilegh.data.OfficialNotifications.markManyUnread(
+                                                items.map { it.id },
+                                                items.associate { it.id to notificationThreadKey(it) },
+                                            )
                                         }.getOrDefault(false)
                                         ctx.toast(
                                             if (synced) trf("已将 {0} 条标为未读（已同步至 GitHub）", items.size)
@@ -1402,7 +1730,7 @@ fun NotificationsScreen() {
                     )
                     OcButton(
                         R.drawable.oc_bell_slash, { muteDialog = true },
-                        if (com.mobilegh.data.NotificationMuteRules.config.isActive) g.accent else g.fg,
+                        if (muteConfig.hasMuteRules) g.accent else g.fg,
                         description = tr("提醒与静音"),
                     )
                     OcButton(
@@ -1433,17 +1761,27 @@ fun NotificationsScreen() {
                     onUnsave = { toggleSaved(it) },
                 )
             } else if (filter == 4) {
-                val mergedDone = remember(cloudDoneItems, state.doneItems.toList(), state.pending.toMap()) {
-                    (state.doneItems.filter { it.id in state.pending } + cloudDoneItems + state.doneItems)
+                val cloudSynced = cloudNotif.support == com.mobilegh.data.MobileCloudSupport.Supported
+                val mergedDone = remember(cloudDoneItems, cloudSynced, cloudDoneSyncedOnce, state.doneItems.toList(), state.pending.toMap(), recentDoneAt.toMap()) {
+                    val pendingDone = state.doneItems.filter { it.id in state.pending }
+                    val localExtras = if (cloudSynced && cloudDoneSyncedOnce) {
+                        val recent = pruneRecentDoneKeys()
+                        state.doneItems.filter { notificationThreadKey(it) in recent }
+                    } else state.doneItems.toList()
+                    (pendingDone + localExtras + cloudDoneItems)
                         .distinctBy(::notificationThreadKey)
                 }
                 DoneView(
                     items = mergedDone,
                     state = state,
-                    cloudSynced = cloudNotif.support == com.mobilegh.data.MobileCloudSupport.Supported,
+                    cloudSynced = cloudSynced,
                     loading = cloudViewLoading,
                     error = cloudViewError,
-                    onRefresh = { refreshCloudView(4, null) },
+                    onRefresh = {
+                        refreshCloudView(4, null) { fetched ->
+                            state.reconcileCloudDone(fetched, pruneRecentDoneKeys())
+                        }
+                    },
                     onOpen = { open(it) },
                     onUndo = { undoDone(it) },
                     onCloudUndone = { undoCloudDone(it) },
@@ -1574,8 +1912,15 @@ fun NotificationsScreen() {
             Box(Modifier.weight(1f)) {
                 val activeCloudFilter = selectedCloudFilter
                 if (activeCloudFilter != null) {
-                    val cloudFiltered = remember(cloudQueryItems, doneIds) {
-                        cloudQueryItems.filter { it.id !in doneIds }
+                    val onlyUnreadQuery = activeCloudFilter.queryString.contains("is:unread", ignoreCase = true)
+                    val cloudFiltered = remember(
+                        cloudQueryItems, doneIds, doneThreadKeys, doneAtMap, doneUpdatedByKey,
+                        readIds, readAtMap, readThreadsMap, markedUnreadIds, onlyUnreadQuery,
+                    ) {
+                        cloudQueryItems.filter { n ->
+                            !com.mobilegh.data.isLocallyDoneEffective(n, doneIds, doneThreadKeys, doneAtMap, doneUpdatedByKey) &&
+                                (!onlyUnreadQuery || state.unread(n))
+                        }
                     }
                     ScrollbarLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(0.dp).aboveNavigation()) {
                         item {
@@ -1664,6 +2009,29 @@ fun NotificationsScreen() {
                     header = {
                         // 仓库协作邀请和组织邀请不在通知接口里，这里单独合并进来，接受 / 拒绝与「仓库 → 待处理邀请」一致
                         item(key = "invites") { InvitationBlock() }
+                        if (mutedCount > 0) item(key = "muted-notice") {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(g.canvasSubtle)
+                                    .border(1.dp, g.borderMuted, RoundedCornerShape(8.dp))
+                                    .clickable { muteDialog = true }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Oc(R.drawable.oc_bell_slash, g.fgMuted, 14.dp)
+                                Text(
+                                    trf("已按静音规则隐藏 {0} 条通知", mutedCount),
+                                    fontSize = 12.sp,
+                                    color = g.fgMuted,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(tr("调整"), fontSize = 12.sp, color = g.accent, fontWeight = FontWeight.Medium)
+                            }
+                        }
                         if (busy) item(key = "bulk") {
                             BulkBanner(
                                 state.busyLabel ?: "", state.busyDone, state.busyTotal,
@@ -1787,8 +2155,12 @@ fun NotificationsScreen() {
 
     if (muteDialog) {
         val current = com.mobilegh.data.NotificationMuteRules.config
+        var notifyComments by remember(muteDialog) { mutableStateOf(current.notifyComments) }
         var notifyIssues by remember(muteDialog) { mutableStateOf(current.notifyIssues) }
         var notifyPrs by remember(muteDialog) { mutableStateOf(current.notifyPrs) }
+        var notifyDiscussions by remember(muteDialog) { mutableStateOf(current.notifyDiscussions) }
+        var notifyCi by remember(muteDialog) { mutableStateOf(current.notifyCi) }
+        var notifyReleases by remember(muteDialog) { mutableStateOf(current.notifyReleases) }
         var muteBots by remember(muteDialog) { mutableStateOf(current.muteBots) }
         var mutedRepos by remember(muteDialog) { mutableStateOf(current.mutedRepos.toList().sorted()) }
         var mutedKeywords by remember(muteDialog) { mutableStateOf(current.mutedKeywords) }
@@ -1802,8 +2174,12 @@ fun NotificationsScreen() {
                     muteBots = muteBots,
                     mutedRepos = finalRepos,
                     mutedKeywords = finalKeywords,
+                    notifyComments = notifyComments,
                     notifyIssues = notifyIssues,
                     notifyPrs = notifyPrs,
+                    notifyDiscussions = notifyDiscussions,
+                    notifyCi = notifyCi,
+                    notifyReleases = notifyReleases,
                 ),
             )
             muteDialog = false
@@ -1852,11 +2228,26 @@ fun NotificationsScreen() {
                             .border(1.dp, g.border, cardShape)
                             .padding(horizontal = 14.dp, vertical = 6.dp),
                     ) {
-                        SwitchRow(tr("Issue 提醒"), tr("收到新的或更新的 Issue 通知时发送系统提醒（默认关闭）"), notifyIssues) { notifyIssues = it }
+                        SwitchRow(tr("评论、回复与 @ 提及"), tr("有人评论、回复你的 Issue / PR / 讨论或 @ 提及你时发送系统提醒"), notifyComments) { notifyComments = it }
                         HDivider()
-                        SwitchRow(tr("Pull Request 提醒"), tr("收到新的或更新的 PR 通知时发送系统提醒（默认关闭）"), notifyPrs) { notifyPrs = it }
+                        SwitchRow(tr("Issue 提醒"), tr("收到新的或状态变更的 Issue 通知时发送系统提醒"), notifyIssues) { notifyIssues = it }
                         HDivider()
-                        SwitchRow(tr("自动静音机器人通知"), tr("包括 Dependabot、Renovate 和 GitHub Actions 等机器人。"), muteBots) { muteBots = it }
+                        SwitchRow(tr("Pull Request 提醒"), tr("收到新的 PR 活动或评审通知时发送系统提醒"), notifyPrs) { notifyPrs = it }
+                        HDivider()
+                        SwitchRow(tr("讨论提醒"), tr("收到新的 Discussion 讨论通知时发送系统提醒"), notifyDiscussions) { notifyDiscussions = it }
+                        HDivider()
+                        SwitchRow(tr("CI / Actions 提醒"), tr("工作流失败或 CI 活动更新时发送系统提醒"), notifyCi) { notifyCi = it }
+                        HDivider()
+                        SwitchRow(tr("Release 与其他通知"), tr("关注的仓库发布新版本或其他仓库通知时发送系统提醒"), notifyReleases) { notifyReleases = it }
+                    }
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .clip(cardShape)
+                            .background(g.canvas, cardShape)
+                            .border(1.dp, g.border, cardShape)
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                    ) {
+                        SwitchRow(tr("自动静音机器人通知"), tr("隐藏 Dependabot、Renovate 和 GitHub Actions 等机器人通知。"), muteBots) { muteBots = it }
                     }
                     MuteRuleListSection(
                         title = tr("静音仓库"),

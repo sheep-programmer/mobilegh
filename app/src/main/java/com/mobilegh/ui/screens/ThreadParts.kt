@@ -45,6 +45,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.Role
@@ -100,6 +101,10 @@ import kotlinx.coroutines.launch
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trc
 import com.mobilegh.i18n.trf
+import androidx.compose.runtime.LaunchedEffect
+import com.mobilegh.ui.components.HtmlBlock
+import com.mobilegh.ui.components.QuoteInfo
+import com.mobilegh.ui.components.toQuoteInfo
 import com.mobilegh.ui.components.CompactSearchField
 
 val REACTIONS = listOf(
@@ -243,14 +248,20 @@ internal fun TimelineCard(
     commentId: String? = null,
     visibility: com.mobilegh.data.CommentVisibility? = null,
     onTasklistToggle: ((Int) -> Unit)? = null,
+    compactQuotes: Boolean = false,
+    resolveQuoteJump: ((com.mobilegh.ui.components.QuoteInfo) -> (() -> Unit)?)? = null,
+    highlighted: Boolean = false,
     footer: (@Composable () -> Unit)? = null,
 ) {
     val g = Gh.c
     val nav = LocalNav.current
     val shape = RoundedCornerShape(6.dp)
-    Column(modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(shape).background(g.canvas).border(1.dp, borderColor, shape)) {
+    val effectiveBorder = if (highlighted) g.accent else borderColor
+    val borderWidth = if (highlighted) 1.5.dp else 1.dp
+    val headerBg = if (highlighted) g.accent.copy(alpha = if (g.dark) 0.18f else 0.10f) else g.canvasSubtle
+    Column(modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(shape).background(g.canvas).border(borderWidth, effectiveBorder, shape)) {
         Row(
-            Modifier.fillMaxWidth().background(g.canvasSubtle, RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)),
+            Modifier.fillMaxWidth().background(headerBg, RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // 作者名很长时，徽章换到下一行完整显示，而不是被挤成竖排
@@ -280,7 +291,14 @@ internal fun TimelineCard(
             if (html.isNullOrBlank()) {
                 Text(emptyText, Modifier.padding(12.dp), fontSize = 13.sp, color = g.fgMuted)
             } else {
-                HtmlView(html, Modifier.padding(horizontal = 4.dp, vertical = 2.dp), baseUrl = baseUrl, onTasklistToggle = onTasklistToggle)
+                HtmlView(
+                    html,
+                    Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                    baseUrl = baseUrl,
+                    onTasklistToggle = onTasklistToggle,
+                    compactQuotes = compactQuotes,
+                    resolveQuoteJump = resolveQuoteJump,
+                )
             }
             if (footer != null) Box(Modifier.padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 12.dp)) { footer() }
         }
@@ -826,12 +844,261 @@ fun DiscardChangesDialog(onKeep: () -> Unit, onDiscard: () -> Unit) {
     }
 }
 
+/** 回复时附加在输入栏上方的引用条数据，不把大段 Markdown 塞进编辑框。 */
+internal data class ReplyQuote(
+    val author: String?,
+    val excerpt: String,
+    val sourceUrl: String? = null,
+    val targetId: Long? = null,
+    val mediaCount: Int = 0,
+)
+
+private val MD_IMAGE_REGEX = Regex("""!\[[^\]\n]*]\([^)\n]+\)""")
+private val HTML_IMG_REGEX = Regex("""(?is)<img\b[^>]*>""")
+private val HTML_VIDEO_REGEX = Regex("""(?is)<video\b[^>]*>.*?</video>|<video\b[^>]*>""")
+private val MD_LINK_REGEX = Regex("""\[([^\]\n]+)]\([^)\n]+\)""")
+private val HTML_TAG_REGEX = Regex("""<[^>]+>""")
+private val MD_HEADING_PREFIX = Regex("""^#{1,6}\s+""")
+private val MD_TASK_PREFIX = Regex("""^[-*+]\s+\[([ xX])]\s+""")
+private val MULTI_SPACE_REGEX = Regex("""\s+""")
+private val COMMENT_FRAGMENT_REGEX = Regex("""#(?:issuecomment|discussioncomment)-(\d+)""")
+private val THREAD_URL_REGEX = Regex("""/(?:issues|pull|discussions)/(\d+)(?:$|\?|#(?!issuecomment-|discussioncomment-))""")
+private val LEADING_MENTION_REGEX = Regex("""^@([A-Za-z0-9-]+)(?:\s*(?:写道|wrote)\s*[:：]?)?\s*$""")
+
+/** 从原消息提取简洁的引用摘要，去掉原图/视频外链，避免编辑框塞满大串 Markdown 以及发出后重复加载图片。 */
+internal fun buildReplyQuote(
+    author: String?,
+    rawBody: String?,
+    sourceUrl: String? = null,
+    targetId: Long? = null,
+): ReplyQuote {
+    val source = rawBody.orEmpty().replace("\r\n", "\n").trim()
+    val rawLines = source.lines()
+    // 若原消息本身包含引用头，优先取发言人自己的正文，避免层层套娃引用
+    val nonQuoted = rawLines.filterNot { it.trimStart().startsWith(">") }
+    val working = (if (nonQuoted.any { it.isNotBlank() }) nonQuoted else rawLines.map { it.trimStart().removePrefix(">").trimStart() })
+        .joinToString("\n")
+
+    var mediaCount = 0
+    val imageTag = "[${tr("图片")}]"
+    val videoTag = "[${tr("视频")}]"
+    var cleaned = MD_IMAGE_REGEX.replace(working) { mediaCount++; " $imageTag " }
+    cleaned = HTML_IMG_REGEX.replace(cleaned) { mediaCount++; " $imageTag " }
+    cleaned = HTML_VIDEO_REGEX.replace(cleaned) { mediaCount++; " $videoTag " }
+    cleaned = MD_LINK_REGEX.replace(cleaned) { it.groupValues[1] }
+    cleaned = HTML_TAG_REGEX.replace(cleaned, " ")
+
+    val lines = cleaned.lines().mapNotNull { raw ->
+        var line = raw.trim()
+        if (line.isEmpty()) return@mapNotNull null
+        line = MD_HEADING_PREFIX.replace(line, "")
+        line = MD_TASK_PREFIX.replace(line) { m -> if (m.groupValues[1].equals("x", true)) "☑ " else "☐ " }
+        line = line.replace("**", "").replace("__", "").replace("`", "")
+        line = MULTI_SPACE_REGEX.replace(line, " ").trim()
+        line.takeIf { it.isNotEmpty() }
+    }
+    val joined = lines.take(4).joinToString(" ").trim()
+    val excerpt = when {
+        joined.isNotBlank() -> if (joined.length > 220) joined.take(219).trimEnd() + "…" else joined
+        mediaCount > 1 -> "[${trf("图片 ×{0}", mediaCount)}]"
+        mediaCount == 1 -> imageTag
+        else -> tr("查看原文")
+    }
+    return ReplyQuote(
+        author = author?.takeIf { it.isNotBlank() },
+        excerpt = excerpt,
+        sourceUrl = sourceUrl?.takeIf { it.isNotBlank() },
+        targetId = targetId,
+        mediaCount = mediaCount,
+    )
+}
+
+/** 发送评论时将上方引用条拼装为标准 GitHub 引用块，保留原文跳转链接且不携带图片地址。 */
+internal fun composeReplyWithQuote(replyText: String, quote: ReplyQuote?): String {
+    val body = replyText.trim()
+    if (quote == null) return body
+    val header = when {
+        !quote.author.isNullOrBlank() && !quote.sourceUrl.isNullOrBlank() -> "> **[@${quote.author}](${quote.sourceUrl})**"
+        !quote.author.isNullOrBlank() -> "> **@${quote.author}**"
+        !quote.sourceUrl.isNullOrBlank() -> "> **[${tr("查看原文")}](${quote.sourceUrl})**"
+        else -> null
+    }
+    val quoteLines = quote.excerpt.trim().lines().map { it.trim() }.filter { it.isNotEmpty() }.take(3).map { "> $it" }
+    val block = (listOfNotNull(header) + quoteLines).joinToString("\n")
+    return if (body.isEmpty()) block else "$block\n\n$body"
+}
+
+internal data class QuotedSourceCandidate(
+    val key: String,
+    val listIndex: Int,
+    val author: String?,
+    val rawText: String?,
+    val html: String? = null,
+    val commentId: Long? = null,
+    val isBody: Boolean = false,
+)
+
+private fun normalizeForQuoteMatch(text: String): String {
+    var s = MD_IMAGE_REGEX.replace(text, " ")
+    s = HTML_IMG_REGEX.replace(s, " ")
+    s = HTML_VIDEO_REGEX.replace(s, " ")
+    s = MD_LINK_REGEX.replace(s) { it.groupValues[1] }
+    s = HTML_TAG_REGEX.replace(s, " ")
+    return MULTI_SPACE_REGEX.replace(s, " ").trim().lowercase()
+}
+
+/** 将评论里的引用块解析到同线程中对应的原文卡片（优先按评论锚点精确匹配，再按正文片段回退匹配）。 */
+internal fun resolveThreadQuoteTarget(
+    block: HtmlBlock.Quote,
+    candidates: List<QuotedSourceCandidate>,
+    threadNumber: Int? = null,
+): QuotedSourceCandidate? = resolveThreadQuoteTarget(block.toQuoteInfo(), candidates, threadNumber)
+
+internal fun resolveThreadQuoteTarget(
+    quote: com.mobilegh.ui.components.QuoteInfo,
+    candidates: List<QuotedSourceCandidate>,
+    threadNumber: Int? = null,
+): QuotedSourceCandidate? {
+    if (candidates.isEmpty()) return null
+    val links = quote.links
+    for (link in links) {
+        COMMENT_FRAGMENT_REGEX.find(link)?.groupValues?.get(1)?.toLongOrNull()?.let { cid ->
+            candidates.firstOrNull { it.commentId == cid }?.let { return it }
+        }
+    }
+    if (threadNumber != null) {
+        for (link in links) {
+            val match = THREAD_URL_REGEX.find(link)?.groupValues?.get(1)?.toIntOrNull()
+            if (match == threadNumber) {
+                candidates.firstOrNull { it.isBody }?.let { return it }
+            }
+        }
+    }
+    val plain = quote.text
+    val lines = plain.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    var hintedAuthor: String? = null
+    val contentLines = mutableListOf<String>()
+    lines.forEachIndexed { idx, line ->
+        val m = if (idx == 0) LEADING_MENTION_REGEX.matchEntire(line) else null
+        if (m != null) {
+            hintedAuthor = m.groupValues[1]
+        } else {
+            val cleaned = line.replace("[${tr("图片")}]", "").replace("[${tr("视频")}]", "").trim()
+            if (cleaned.length >= 4) contentLines.add(cleaned)
+        }
+    }
+    val ordered = buildList {
+        if (hintedAuthor != null) {
+            addAll(candidates.asReversed().filter { it.author.equals(hintedAuthor, ignoreCase = true) })
+        }
+        addAll(candidates.asReversed().filterNot { hintedAuthor != null && it.author.equals(hintedAuthor, ignoreCase = true) })
+    }
+    val snippets = buildList {
+        val full = normalizeForQuoteMatch(contentLines.joinToString(" ")).removeSuffix("…")
+        if (full.length >= 4) {
+            add(full.take(48))
+            if (full.length > 20) add(full.take(20))
+        }
+        contentLines.forEach { line ->
+            val norm = normalizeForQuoteMatch(line).removeSuffix("…")
+            if (norm.length >= 4) add(norm.take(36))
+        }
+    }.distinct()
+    if (snippets.isNotEmpty()) {
+        for (candidate in ordered) {
+            val source = normalizeForQuoteMatch(candidate.rawText ?: candidate.html.orEmpty())
+            if (source.isBlank()) continue
+            if (snippets.any { it in source }) return candidate
+        }
+    }
+    if (hintedAuthor != null) {
+        ordered.firstOrNull { it.author.equals(hintedAuthor, ignoreCase = true) }?.let { return it }
+    }
+    if (quote.hasMedia || "[${tr("图片")}]" in plain || "[${tr("视频")}]" in plain) {
+        return ordered.firstOrNull { candidate ->
+            val raw = candidate.rawText.orEmpty()
+            val html = candidate.html.orEmpty()
+            "<img" in html || "<video" in html || "![" in raw
+        }
+    }
+    return null
+}
+
+@Composable
+internal fun ReplyQuoteBanner(
+    quote: ReplyQuote,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+) {
+    val g = Gh.c
+    val shape = RoundedCornerShape(8.dp)
+    val title = quote.author?.let { trf("引用 @{0}", it) } ?: tr("引用正文")
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(g.canvasSubtle)
+            .border(1.dp, g.borderMuted, shape)
+            .then(if (onClick != null) Modifier.clickable(onClickLabel = tr("跳转到引用原文"), onClick = onClick) else Modifier)
+            .drawBehind {
+                drawRect(g.accent, topLeft = Offset.Zero, size = Size(3.dp.toPx(), size.height))
+            }
+            .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Oc(R.drawable.oc_quote, g.accent, 12.dp)
+                Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = g.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (quote.mediaCount > 0) {
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(g.canvas)
+                            .border(1.dp, g.borderMuted, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Oc(R.drawable.oc_file_media, g.fgMuted, 10.dp)
+                        Text(
+                            if (quote.mediaCount > 1) trf("图片 ×{0}", quote.mediaCount) else tr("图片"),
+                            fontSize = 10.sp,
+                            color = g.fgMuted,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            Text(
+                quote.excerpt,
+                fontSize = 12.5.sp,
+                lineHeight = 17.sp,
+                color = g.fgMuted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        IconButton(
+            onClick = onClear,
+            modifier = Modifier.size(32.dp).semantics { contentDescription = tr("取消引用") },
+        ) {
+            Oc(R.drawable.oc_x, g.fgMuted, 15.dp)
+        }
+    }
+}
+
 /**
  * 页面底部的评论输入栏。胶囊只放正文和表情，附件与发送独立在外，把宽度让给文字。
  * 点正文打开全屏；表情在胶囊里直接插入，不进入全屏。草稿仍绑在这一栏上。
  */
 @Composable
-fun CommentComposerBar(
+internal fun CommentComposerBar(
     value: TextFieldValue,
     onValueChange: (TextFieldValue) -> Unit,
     preview: Boolean,
@@ -843,14 +1110,40 @@ fun CommentComposerBar(
     onSend: () -> Unit,
     /** 非空时工具栏显示附件按钮（Issue / PR 评论）；[onAttach] 弹文件选择并负责上传与插入 */
     onAttach: (() -> Unit)? = null,
+    uploading: String? = null,
+    quote: ReplyQuote? = null,
+    onClearQuote: (() -> Unit)? = null,
+    onQuoteClick: (() -> Unit)? = null,
+    openEditorSignal: Int = 0,
 ) {
     val g = Gh.c
     var fullscreenEdit by remember { mutableStateOf(false) }
-    val canSend = !sending && value.text.isNotBlank()
+    LaunchedEffect(openEditorSignal) {
+        if (openEditorSignal > 0) fullscreenEdit = true
+    }
+    val canSend = !sending && uploading == null && value.text.isNotBlank()
     val attachmentLabel = trc("添加附件", "comment")
 
     Column(Modifier.background(g.canvas).navigationBarsPadding()) {
         HDivider()
+        if (uploading != null) {
+            Row(
+                Modifier.fillMaxWidth().background(g.canvasSubtle).padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GhSpinner(Modifier.size(14.dp), strokeWidth = 2.dp)
+                Text(trf("正在上传 {0}", uploading), fontSize = 12.sp, color = g.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (quote != null && onClearQuote != null) {
+            ReplyQuoteBanner(
+                quote = quote,
+                onClear = onClearQuote,
+                onClick = onQuoteClick,
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp),
+            )
+        }
         Row(
             Modifier.fillMaxWidth().padding(start = if (onAttach == null) 12.dp else 4.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -915,6 +1208,28 @@ fun CommentComposerBar(
                 onPreviewChange(false)
             },
             placeholder = tr("发表评论（支持 Markdown）"),
+            header = if ((quote != null && onClearQuote != null) || uploading != null) ({
+                Column {
+                    if (uploading != null) {
+                        Row(
+                            Modifier.fillMaxWidth().background(g.canvasSubtle).padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            GhSpinner(Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Text(trf("正在上传 {0}", uploading), fontSize = 12.sp, color = g.fgMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    if (quote != null && onClearQuote != null) {
+                        ReplyQuoteBanner(
+                            quote = quote,
+                            onClear = onClearQuote,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+            }) else null,
+            previewText = composeReplyWithQuote(value.text, quote),
             trailing = sendButton,
         )
     }

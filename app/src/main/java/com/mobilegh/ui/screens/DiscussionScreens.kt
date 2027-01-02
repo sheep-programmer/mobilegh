@@ -227,6 +227,12 @@ internal class DiscussionCursorPager<T>(
         request(replace = true, trigger = if (fromPull) Trigger.Pull else Trigger.Default)
     }
 
+    fun refreshSilently() {
+        if (!loaded || loading || refreshing || pages.isEmpty()) return
+        stop()
+        request(replace = true, trigger = Trigger.Default)
+    }
+
     fun retry() {
         if (!loading && !refreshing) request(replaceOnRetry, trigger = Trigger.Retry)
     }
@@ -322,6 +328,13 @@ fun DiscussionsScreen(
         repository.refresh(fromPull)
         categories.refresh(fromPull)
         discussions.refresh(fromPull)
+    }
+    com.mobilegh.nav.OnReturnSilentRefresh(
+        key = "$owner/$name",
+        minIntervalMs = 3_000L,
+        canRefresh = { discussions.loaded && !discussions.loading && !discussions.refreshing },
+    ) {
+        discussions.refreshSilently()
     }
     val initialContentReady = repository.data?.enabled == false ||
         (repository.data != null && categories.loaded && discussions.loaded)
@@ -482,14 +495,76 @@ fun DiscussionDetailScreen(
         if (refreshed) upvotes.keys.toList().filterNot { upvoting[it] == true }.forEach { upvotes.remove(it) }
     }
     val warmed = remember(comments, thread.successVersion) { intArrayOf(0) }
-    LaunchedEffect(comments.items.size, thread.successVersion) {
+    val tokenChecked = retain("discussion:token") { intArrayOf(-1) }
+    LaunchedEffect(t, comments.items.size, thread.successVersion) {
+        val current = t ?: return@LaunchedEffect
+        val isPublic = com.mobilegh.data.Net.isConfirmedPublic(owner, name)
+        if (isPublic) {
+            withContext(Dispatchers.Default) {
+                com.mobilegh.data.ImageFetch.rememberPublicAttachments(current.discussion.bodyHtml)
+                comments.items.forEach { com.mobilegh.data.ImageFetch.rememberPublicAttachments(it.bodyHtml) }
+            }
+        }
+        if (tokenChecked[0] == thread.successVersion || thread.loading || thread.silentRefreshing) return@LaunchedEffect
+        val version = thread.successVersion
+        val bodyHtml = current.discussion.bodyHtml
+        val commentHtmls = comments.items.map { it.bodyHtml }
+        val expired = withContext(Dispatchers.Default) {
+            (!bodyHtml.isNullOrBlank() && com.mobilegh.data.MediaProxy.hasExpiredToken(bodyHtml)) ||
+                commentHtmls.any { !it.isNullOrBlank() && com.mobilegh.data.MediaProxy.hasExpiredToken(it) }
+        }
+        tokenChecked[0] = version
+        if (expired && thread.successVersion == version && !thread.silentRefreshing) thread.refreshSilently()
+    }
+    val prewarmWidth = remember(ctx) {
+        val dm = ctx.resources.displayMetrics
+        com.mobilegh.ui.components.Images.readmePrewarmWidth(dm.widthPixels, dm.density)
+    }
+    LaunchedEffect(t?.discussion?.bodyHtml, t?.discussion?.url, thread.successVersion, prewarmWidth) {
+        val disc = t?.discussion ?: return@LaunchedEffect
+        val bodyHtml = disc.bodyHtml?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        if (com.mobilegh.data.Net.isConfirmedPublic(owner, name)) {
+            com.mobilegh.data.ImageFetch.rememberPublicAttachments(bodyHtml)
+        }
+        com.mobilegh.ui.components.HtmlParser.prewarm(
+            listOf(bodyHtml),
+            disc.url.ifBlank { "https://github.com/$owner/$name/discussions/$number" },
+            imageBudget = 12,
+            decodeImages = true,
+            skipQuotes = true,
+            imageMaxDim = prewarmWidth,
+        )
+    }
+    LaunchedEffect(comments.items.size, thread.successVersion, prewarmWidth) {
         val rows = comments.items
         val start = warmed[0].coerceAtMost(rows.size)
         warmed[0] = rows.size
-        // Resolve relative URLs with the same base as TimelineCard.
-        for (index in start until minOf(rows.size, start + 20)) {
-            val row = rows[index]
-            if (!row.isMinimized) com.mobilegh.ui.components.HtmlParser.prewarm(listOf(row.bodyHtml), row.url, imageBudget = 0)
+        val visibleRows = (start until minOf(rows.size, start + 20))
+            .map { rows[it] }
+            .filterNot { it.isMinimized }
+        if (visibleRows.isEmpty()) return@LaunchedEffect
+        val isPublic = com.mobilegh.data.Net.isConfirmedPublic(owner, name)
+        val imageUrls = withContext(Dispatchers.Default) {
+            val urls = LinkedHashSet<String>()
+            // Resolve relative URLs with the same base as TimelineCard.
+            for (row in visibleRows) {
+                if (isPublic) com.mobilegh.data.ImageFetch.rememberPublicAttachments(row.bodyHtml)
+                val parsed = com.mobilegh.ui.components.HtmlParser.parseCached(row.bodyHtml, row.url)
+                if (urls.size < 8) {
+                    com.mobilegh.ui.components.HtmlParser.extractImageUrls(
+                        parsed.blocks,
+                        limit = 8 - urls.size,
+                        skipQuotes = true,
+                    ).filter {
+                        !(com.mobilegh.data.MediaProxy.hasExpiredToken(it) &&
+                            !com.mobilegh.data.ImageFetch.hasPublicAttachmentFallback(it))
+                    }.forEach { urls.add(it) }
+                }
+            }
+            urls.toList()
+        }
+        for (imgUrl in imageUrls) {
+            launch(Dispatchers.IO) { com.mobilegh.ui.components.Images.prepareReadmeImage(imgUrl, prewarmWidth) }
         }
     }
     LaunchedEffect(expanded, comments.items) {
@@ -503,6 +578,13 @@ fun DiscussionDetailScreen(
     fun reload(fromPull: Boolean = false) {
         thread.refresh(fromPull)
         if (expanded != null) replies.refresh(fromPull)
+    }
+    com.mobilegh.nav.OnReturnSilentRefresh(
+        key = "discussion-detail:$owner/$name:$number",
+        minIntervalMs = 4_000L,
+        canRefresh = { !thread.loading && !thread.silentRefreshing && thread.data != null },
+    ) {
+        thread.refreshSilently()
     }
 
     fun afterWrite() {
@@ -593,9 +675,113 @@ fun DiscussionDetailScreen(
                 if (comment.viewerCanDelete) add(MenuAction(tr("删除"), danger = true) { deletingComment = comment })
             }
 
+            val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+            val uiScope = androidx.compose.runtime.rememberCoroutineScope()
+            var highlightedId by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(highlightedId) {
+                if (highlightedId != null) {
+                    kotlinx.coroutines.delay(1600)
+                    highlightedId = null
+                }
+            }
+            // 阅读讨论详情时，立即同步将关联的未读通知标记为已读。
+            val latestDiscussionViewedAt = remember(discussion.updatedAt, comments.items.size, replies.items.size) {
+                var stamp = discussion.updatedAt ?: discussion.createdAt
+                comments.items.forEach { c ->
+                    stamp = com.mobilegh.data.latestNotificationTimestamp(stamp, c.createdAt)
+                    c.replies?.items?.forEach { r ->
+                        stamp = com.mobilegh.data.latestNotificationTimestamp(stamp, r.createdAt)
+                    }
+                }
+                replies.items.forEach { r ->
+                    stamp = com.mobilegh.data.latestNotificationTimestamp(stamp, r.createdAt)
+                }
+                stamp
+            }
+            LaunchedEffect(owner, name, number, latestDiscussionViewedAt, entry.login) {
+                val login = entry.login?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+                val keys = setOf(com.mobilegh.data.threadKeyForWebUrl(owner, name, "discussions", number))
+                val unreadThreads = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.mobilegh.data.NotificationStore.markViewedThreadsRead(login, keys, latestDiscussionViewedAt)
+                }
+                if (unreadThreads.isNotEmpty()) {
+                    com.mobilegh.ui.Badges.unread = (com.mobilegh.ui.Badges.unread - unreadThreads.size).coerceAtLeast(0)
+                    unreadThreads.forEach { n ->
+                        com.mobilegh.service.GitHubNotificationDelivery.cancel(ctx, n.id)
+                        entry.scope.launch {
+                            runCatching {
+                                com.mobilegh.data.OfficialNotifications.markRead(n.id, com.mobilegh.data.notificationThreadKey(n))
+                            }
+                        }
+                    }
+                }
+            }
+            val discussionCandidates = buildList {
+                add(
+                    QuotedSourceCandidate(
+                        key = "body",
+                        listIndex = 1,
+                        author = discussion.author?.login,
+                        rawText = discussion.body,
+                        html = discussion.bodyHtml,
+                        isBody = true,
+                    ),
+                )
+                val commentAnchorRegex = Regex("""#discussioncomment-(\d+)""")
+                var nextIdx = 2
+                if (data.answer != null) {
+                    nextIdx += 2 // answer-title + answer card
+                }
+                nextIdx += 1 // comments-title
+                comments.items.forEach { item ->
+                    val cid = commentAnchorRegex.find(item.url)?.groupValues?.get(1)?.toLongOrNull()
+                    add(
+                        QuotedSourceCandidate(
+                            key = item.id,
+                            listIndex = nextIdx++,
+                            author = item.author?.login,
+                            rawText = item.body,
+                            html = item.bodyHtml,
+                            commentId = cid,
+                        ),
+                    )
+                    val full = expanded == item.id && repliesFor == item.id
+                    val shown = if (full) replies.items else item.replies?.items.orEmpty()
+                    shown.forEach { reply ->
+                        val rid = commentAnchorRegex.find(reply.url)?.groupValues?.get(1)?.toLongOrNull()
+                        add(
+                            QuotedSourceCandidate(
+                                key = reply.id,
+                                listIndex = nextIdx++,
+                                author = reply.author?.login,
+                                rawText = reply.body,
+                                html = reply.bodyHtml,
+                                commentId = rid,
+                            ),
+                        )
+                    }
+                    val more = if (full) replies.hasMore else item.replies?.hasNextPage ?: (item.replyCount > 0)
+                    if (full || more) nextIdx += 1
+                }
+            }
             @Composable
             fun Comment(comment: DiscussionComment, topLevel: Boolean, modifier: Modifier = Modifier) {
                 val answer = comment.isAnswer
+                val currentIdx = discussionCandidates.firstOrNull { it.key == comment.id }?.listIndex ?: Int.MAX_VALUE
+                val prior = remember(discussionCandidates, currentIdx) {
+                    discussionCandidates.filter { it.listIndex < currentIdx }
+                }
+                val jumpResolver = remember(prior, number) {
+                    { quote: com.mobilegh.ui.components.QuoteInfo ->
+                        resolveThreadQuoteTarget(quote, prior, number)?.let { target ->
+                            {
+                                highlightedId = target.key
+                                uiScope.launch { listState.animateScrollToItem(target.listIndex) }
+                                Unit
+                            }
+                        }
+                    }
+                }
                 TimelineCard(
                     comment.author?.asUser(), comment.createdAt,
                     when {
@@ -609,12 +795,15 @@ fun DiscussionDetailScreen(
                     borderColor = if (answer) g.success else g.border,
                     badgeColor = if (answer) g.success else g.fgMuted,
                     emptyText = if (comment.isMinimized) tr("此评论已被折叠") else tr("没有提供内容。"),
+                    compactQuotes = true,
+                    resolveQuoteJump = jumpResolver,
+                    highlighted = highlightedId == comment.id,
                 ) {
                     Upvote(comment.id, comment.upvoteCount, comment.viewerHasUpvoted, comment.viewerCanUpvote)
                 }
             }
 
-            ScrollbarLazyColumn(Modifier.fillMaxSize()) {
+            ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState) {
                 item(key = "header") {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         com.mobilegh.ui.components.SelectionContainer {
@@ -630,6 +819,8 @@ fun DiscussionDetailScreen(
                     // HTML comes only from GitHub's bodyHTML, never from raw Markdown or errors.
                     TimelineCard(
                         discussion.author?.asUser(), discussion.createdAt, null, discussion.bodyHtml, discussion.url,
+                        compactQuotes = true,
+                        highlighted = highlightedId == "body",
                         menu = buildList {
                             if (allowed) add(MenuAction(tr("回复讨论")) { compose() })
                             if (discussion.viewerCanUpdate) add(MenuAction(tr("编辑")) { editingDiscussion = true })

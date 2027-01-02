@@ -31,6 +31,13 @@ import com.mobilegh.data.BlockedAccount
 import com.mobilegh.data.Session
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalFocusManager
+import com.mobilegh.ui.components.CompactSearchField
+import com.mobilegh.ui.components.EmptyState
+import com.mobilegh.ui.components.FieldAction
+import com.mobilegh.ui.components.HDivider
+import com.mobilegh.ui.components.verticalScrollWithBar
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Screen
 import com.mobilegh.nav.rememberLoader
@@ -110,20 +117,40 @@ fun BlockedUsersScreen() {
     val loader = rememberLoader("blocked-users") { AccountExtras.blockedUsers(it) }
     val nav = LocalNav.current
     val scope = rememberCoroutineScope(); val ctx = rememberCtx()
+    val focus = LocalFocusManager.current
+    var query by rememberSaveable { mutableStateOf("") }
     var remove by remember { mutableStateOf<BlockedAccount?>(null) }
     Page(tr("屏蔽名单")) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-            when {
-                loader.loading && loader.data == null -> Loading(Modifier.fillMaxWidth().height(100.dp))
-                loader.error != null && loader.data == null && loader.httpErrorCode != 403 -> InlineError(loader.error!!, Modifier.fillMaxWidth()) { loader.load(true) }
-                loader.httpErrorCode == 403 -> Text(tr("你没有管理屏蔽名单的权限。"), color = Gh.c.fgMuted)
-                loader.data.orEmpty().isEmpty() -> Text(tr("还没有屏蔽任何人"), color = Gh.c.fgMuted)
-                else -> loader.data.orEmpty().forEach { user ->
-                    Card(Modifier.fillMaxWidth().padding(vertical = 5.dp)) { Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Avatar(user.avatarUrl, 34.dp, Modifier.clickable { nav.push(Screen.Profile(user.login)) })
-                        Text(user.login, Modifier.weight(1f).padding(horizontal = 10.dp).clickable { nav.push(Screen.Profile(user.login)) }, color = Gh.c.fg)
-                        GhButton(tr("解除屏蔽"), danger = true, onClick = { remove = user })
-                    } }
+        Column(Modifier.padding(pad).fillMaxSize()) {
+            val all = loader.data.orEmpty()
+            val q = query.trim().removePrefix("@")
+            val filtered = remember(all, q) {
+                if (q.isEmpty()) all else all.filter { it.login.contains(q, ignoreCase = true) }
+            }
+            if (all.isNotEmpty()) {
+                CompactSearchField(
+                    query, { query = it }, tr("搜索用户名或姓名"),
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    onSearch = { focus.clearFocus() },
+                ) {
+                    if (query.isNotEmpty()) FieldAction(R.drawable.oc_x, tr("清空搜索")) { query = "" }
+                }
+                HDivider()
+            }
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScrollWithBar().padding(16.dp)) {
+                when {
+                    loader.loading && loader.data == null -> Loading(Modifier.fillMaxWidth().height(100.dp))
+                    loader.error != null && loader.data == null && loader.httpErrorCode != 403 -> InlineError(loader.error!!, Modifier.fillMaxWidth()) { loader.load(true) }
+                    loader.httpErrorCode == 403 -> EmptyState(tr("你没有管理屏蔽名单的权限。"), R.drawable.oc_lock, Modifier.fillMaxWidth().padding(vertical = 32.dp))
+                    all.isEmpty() -> EmptyState(tr("还没有屏蔽任何人"), R.drawable.oc_people, Modifier.fillMaxWidth().padding(vertical = 32.dp))
+                    filtered.isEmpty() -> EmptyState(tr("无匹配结果"), R.drawable.oc_people, Modifier.fillMaxWidth().padding(vertical = 32.dp))
+                    else -> filtered.forEach { user ->
+                        Card(Modifier.fillMaxWidth().padding(vertical = 5.dp)) { Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Avatar(user.avatarUrl, 34.dp, Modifier.clickable { nav.push(Screen.Profile(user.login)) })
+                            Text(user.login, Modifier.weight(1f).padding(horizontal = 10.dp).clickable { nav.push(Screen.Profile(user.login)) }, color = Gh.c.fg)
+                            GhButton(tr("解除屏蔽"), danger = true, onClick = { remove = user })
+                        } }
+                    }
                 }
             }
         }
@@ -139,7 +166,7 @@ fun InstalledAppsScreen() {
     val loader = rememberLoader("installed-apps") { AccountExtras.installations(it) }
     val ctx = rememberCtx()
     Page(tr("已安装的 GitHub 应用")) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+        Column(Modifier.padding(pad).fillMaxSize().verticalScrollWithBar().padding(16.dp)) {
             when {
                 loader.loading && loader.data == null -> Loading(Modifier.fillMaxWidth().height(100.dp))
                 loader.error != null && loader.data == null && loader.httpErrorCode != 403 -> InlineError(loader.error!!, Modifier.fillMaxWidth()) { loader.load(true) }

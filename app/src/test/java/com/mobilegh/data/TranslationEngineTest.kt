@@ -590,4 +590,33 @@ class TranslationEngineTest {
             TranslationEngine.coalesceWindowMs = prevWindow
         }
     }
+
+    @Test
+    fun cancellingOneWaiterDoesNotAbortSharedInFlightTranslation() = runBlocking {
+        TranslationEngine.googleEndpointOverride = server.url("/translate_a/t").toString()
+        val prevWindow = TranslationEngine.coalesceWindowMs
+        TranslationEngine.coalesceWindowMs = 0L
+        try {
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .headersDelay(220, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .body("""[["共享在途译文","en"]]""")
+                    .build(),
+            )
+            val first = async {
+                TranslationEngine.translate("Shared paragraph", "zh", providerOverride = TranslationProviderKind.Google, immediate = true)
+            }
+            kotlinx.coroutines.delay(30L)
+            val second = async {
+                TranslationEngine.translate("Shared paragraph", "zh", providerOverride = TranslationProviderKind.Google, immediate = true)
+            }
+            kotlinx.coroutines.delay(30L)
+            first.cancel()
+            assertEquals("共享在途译文", second.await().text)
+            assertEquals(1, server.requestCount)
+        } finally {
+            TranslationEngine.coalesceWindowMs = prevWindow
+        }
+    }
 }

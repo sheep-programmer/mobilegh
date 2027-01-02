@@ -3,15 +3,18 @@ package com.mobilegh.ui
 import androidx.activity.ComponentActivity
 import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MonotonicFrameClock
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -152,6 +155,51 @@ class ScrollbarGestureTest {
             assertTrue(state.firstVisibleItemScrollOffset > 0)
             assertEquals(1, changes.count { it.dragging && it.fraction == 1f })
             assertEquals(ScrollbarDragState(false, 1f), changes.last())
+        }
+    }
+
+    @Test fun idlePersistentThumbAllowsRightEdgeClicksAndDragsWhenDraggedVertically() {
+        var rightEdgeClicks = 0
+        compose.setContent {
+            MobileGhTheme {
+                ScrollbarLazyColumn(
+                    Modifier.size(240.dp).testTag("list"),
+                    state = state,
+                    onDragStateChange = { changes.add(it) },
+                ) {
+                    item {
+                        Box(Modifier.fillMaxWidth().height(48.dp)) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .size(48.dp)
+                                    .testTag("right-edge-action")
+                                    .clickable { rightEdgeClicks++ },
+                            )
+                        }
+                    }
+                    items(99) { Box(Modifier.fillMaxWidth().height(48.dp)) }
+                }
+            }
+        }
+        compose.runOnIdle {
+            assertFalse(state.isScrollInProgress)
+            assertTrue(state.canScrollForward)
+        }
+        compose.onNodeWithTag("right-edge-action").performClick()
+        compose.runOnIdle {
+            assertEquals(1, rightEdgeClicks)
+            assertTrue("tapping a right-edge button must not start scrollbar dragging", changes.isEmpty())
+        }
+        compose.onNodeWithTag("list").performTouchInput {
+            down(Offset(right - 4f, height * 0.08f))
+            moveTo(Offset(right - 4f, centerY))
+            up()
+        }
+        compose.runOnIdle {
+            assertTrue("dragging idle scrollbar vertically must scroll the list", state.firstVisibleItemIndex in 35..60)
+            assertTrue(changes.any { it.dragging })
+            assertFalse(changes.last().dragging)
         }
     }
 

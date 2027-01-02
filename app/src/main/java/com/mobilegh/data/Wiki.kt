@@ -33,8 +33,12 @@ object Wiki {
         }
     }
 
-    suspend fun page(owner: String, name: String, page: String?, force: Boolean = false): String =
-        Api.text(rawUrl(owner, name, page), accept = "text/plain", force = force)
+    suspend fun page(owner: String, name: String, page: String?, force: Boolean = false): String {
+        val direct = rawUrl(owner, name, page)
+        if (force) return Api.text(direct, accept = "text/plain", force = true)
+        val mirror = Net.freshWikiRawUrl(owner, name, page) ?: return Api.text(direct, accept = "text/plain", force = false)
+        return GitHub.readSource({ Net.readPublicRawMirror(mirror, allowHtml = false) }, { Api.text(direct, accept = "text/plain", force = false) })
+    }
 
     private val WIKI_LINK = Regex("""\[\[([^\[\]|]+)(?:\|([^\[\]]+))?]]""")
 }

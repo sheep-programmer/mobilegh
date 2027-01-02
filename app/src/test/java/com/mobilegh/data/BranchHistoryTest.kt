@@ -81,4 +81,53 @@ class BranchHistoryTest {
             Session.generation = generation
         }
     }
+
+    @Test fun autoDiscoveryUsesRepositoryActivityInsteadOfAlphabeticallyFirstBranch() {
+        Api.cacheDir = Files.createTempDirectory("branch-history-auto").toFile().apply { deleteOnExit() }
+        val previous = Net.apiProxy
+        val pagesSha = "2c8f81ccee170497ac60651337ffd25c10dffa93"
+        val oldSha = "cc1a82b000000000000000000000000000000000"
+        val masterSha = "3724efc000000000000000000000000000000000"
+        try {
+            MockWebServer().use { server ->
+                server.dispatcher = object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val target = request.target
+                        return when {
+                            target.contains("/activity?") -> MockResponse.Builder().body(
+                                """[{"id":1,"activity_type":"push","ref":"refs/heads/pages","timestamp":"2027-01-01T10:39:13Z","after":"$pagesSha"}]"""
+                            ).build()
+                            target.endsWith("/repos/uazo/cromite") -> MockResponse.Builder().body(
+                                """{"name":"cromite","default_branch":"master"}"""
+                            ).build()
+                            target.contains("/branches?") -> MockResponse.Builder().body(
+                                """[{"name":"134_0_6998_178"},{"name":"ci"},{"name":"master"},{"name":"pages"}]"""
+                            ).build()
+                            target.contains("sha=pages") -> MockResponse.Builder().body(
+                                """[{"sha":"$pagesSha","commit":{"message":"Update filters","committer":{"date":"2027-01-01T10:39:07Z"}},"author":{"login":"uazo"}}]"""
+                            ).build()
+                            target.contains("sha=master") -> MockResponse.Builder().body(
+                                """[{"sha":"$masterSha","commit":{"message":"Sync Gerrit","committer":{"date":"2026-09-19T13:36:22Z"}},"author":{"login":"uazo"}}]"""
+                            ).build()
+                            target.contains("sha=134_0_6998_178") -> MockResponse.Builder().body(
+                                """[{"sha":"$oldSha","commit":{"message":"Old release","committer":{"date":"2025-12-01T00:00:00Z"}},"author":{"login":"uazo"}}]"""
+                            ).build()
+                            else -> MockResponse.Builder().body("[]").build()
+                        }
+                    }
+                }
+                server.start(InetAddress.getByName("127.0.0.1"), 0)
+                Net.apiProxy = server.url("/").toString().trimEnd('/')
+                runBlocking {
+                    val (items, ordered) = GitHub.commitPushes("uazo", "cromite", force = true, limit = 2)
+                    assertEquals("pages", ordered.first().name)
+                    assertEquals("master", ordered[1].name)
+                    assertEquals(listOf("pages", "master"), items.map { it.ref })
+                    assertEquals("2027-01-01T10:39:13Z", items.first().at)
+                }
+            }
+        } finally {
+            Net.apiProxy = previous
+        }
+    }
 }

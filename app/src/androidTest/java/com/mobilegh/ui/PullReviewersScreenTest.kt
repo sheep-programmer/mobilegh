@@ -191,6 +191,30 @@ class PullReviewersScreenTest {
         compose.waitUntil(5000) { compose.onAllNodesWithText("later").fetchSemanticsNodes().size == 2 }
         assertEquals(4, calls.get())
     }
+
+    @Test fun reviewerListSupportsRightSideScrollbarDrag() {
+        val pager = Pager<Review>(nav.root.scope, fetchPage = { _, _ -> PagerPage(emptyList(), hasMore = false) })
+        pager.restoreFrom(reviews, 1, true)
+        compose.setContent {
+            CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.root) {
+                MobileGhTheme {
+                    val model = remember(pager.contentVersion) {
+                        reviewerListState(pager.items.map { it.user!! to it.state })
+                    }
+                    ReviewerDirectory(model, pager, null, false)
+                }
+            }
+        }
+        compose.onNodeWithText("reviewer-1").assertIsDisplayed()
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performTouchInput {
+            down(androidx.compose.ui.geometry.Offset(right - 4f, height * 0.08f))
+            moveTo(androidx.compose.ui.geometry.Offset(right - 4f, bottom - 8f))
+            up()
+        }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("reviewer-31").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("reviewer-31").assertIsDisplayed()
+    }
 }
 
 

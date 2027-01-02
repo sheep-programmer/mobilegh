@@ -30,6 +30,8 @@ import kotlinx.coroutines.launch
 class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val threadId = intent.getStringExtra(EXTRA_THREAD_ID)?.takeIf { it.isNotBlank() } ?: return
+        val updatedAt = intent.getStringExtra(EXTRA_UPDATED_AT)
+        val threadKey = intent.getStringExtra(EXTRA_THREAD_KEY)
         val notifId = intent.getIntExtra(EXTRA_NOTIF_ID, threadId.hashCode())
         val action = intent.action ?: return
         val replyText = if (action == ACTION_QUICK_REPLY) {
@@ -45,8 +47,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 if (NotificationStore.storage.prefs == null) NotificationStore.init(appCtx)
                 when (action) {
                     ACTION_MARK_READ -> {
-                        GitHub.markRead(threadId)
-                        Session.login?.let { NotificationStore.markReadLocal(it, threadId) }
+                        Session.login?.let { NotificationStore.markReadLocal(it, threadId, updatedAt, threadKey) }
+                        com.mobilegh.data.OfficialNotifications.markRead(threadId, threadKey)
                         if (Badges.unread > 0) Badges.unread = (Badges.unread - 1).coerceAtLeast(0)
                         NotificationManagerCompat.from(appCtx).cancel(notifId)
                         Widgets.update(appCtx, WidgetStore.Kind.Inbox)
@@ -57,8 +59,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         val number = intent.getIntExtra(EXTRA_NUMBER, 0)
                         if (owner.isNotBlank() && repo.isNotBlank() && number > 0 && !replyText.isNullOrBlank()) {
                             GitHub.addComment(owner, repo, number, replyText)
-                            runCatching { GitHub.markRead(threadId) }
-                            Session.login?.let { NotificationStore.markReadLocal(it, threadId) }
+                            Session.login?.let { NotificationStore.markReadLocal(it, threadId, updatedAt, threadKey) }
+                            runCatching { com.mobilegh.data.OfficialNotifications.markRead(threadId, threadKey) }
                             if (Badges.unread > 0) Badges.unread = (Badges.unread - 1).coerceAtLeast(0)
                             NotificationManagerCompat.from(appCtx).cancel(notifId)
                             Widgets.update(appCtx, WidgetStore.Kind.Inbox)
@@ -91,6 +93,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
         const val ACTION_MARK_READ = "com.mobilegh.action.NOTIFY_MARK_READ"
         const val ACTION_QUICK_REPLY = "com.mobilegh.action.NOTIFY_QUICK_REPLY"
         const val EXTRA_THREAD_ID = "thread_id"
+        const val EXTRA_UPDATED_AT = "updated_at"
+        const val EXTRA_THREAD_KEY = "thread_key"
         const val EXTRA_NOTIF_ID = "notif_id"
         const val EXTRA_OWNER = "owner"
         const val EXTRA_REPO = "repo"
@@ -107,11 +111,19 @@ class NotificationActionReceiver : BroadcastReceiver() {
             return Triple(match.groupValues[1], match.groupValues[2], num)
         }
 
-        fun markReadIntent(ctx: Context, threadId: String, notifId: Int): PendingIntent {
+        fun markReadIntent(
+            ctx: Context,
+            threadId: String,
+            notifId: Int,
+            updatedAt: String? = null,
+            threadKey: String? = null,
+        ): PendingIntent {
             val intent = Intent(ctx, NotificationActionReceiver::class.java)
                 .setAction(ACTION_MARK_READ)
                 .setData(android.net.Uri.parse("mobilegh://notify-action/read/$threadId"))
                 .putExtra(EXTRA_THREAD_ID, threadId)
+                .putExtra(EXTRA_UPDATED_AT, updatedAt)
+                .putExtra(EXTRA_THREAD_KEY, threadKey)
                 .putExtra(EXTRA_NOTIF_ID, notifId)
             return PendingIntent.getBroadcast(
                 ctx,
@@ -121,11 +133,22 @@ class NotificationActionReceiver : BroadcastReceiver() {
             )
         }
 
-        fun quickReplyAction(ctx: Context, threadId: String, notifId: Int, owner: String, repo: String, number: Int): NotificationCompat.Action {
+        fun quickReplyAction(
+            ctx: Context,
+            threadId: String,
+            notifId: Int,
+            owner: String,
+            repo: String,
+            number: Int,
+            updatedAt: String? = null,
+            threadKey: String? = null,
+        ): NotificationCompat.Action {
             val intent = Intent(ctx, NotificationActionReceiver::class.java)
                 .setAction(ACTION_QUICK_REPLY)
                 .setData(android.net.Uri.parse("mobilegh://notify-action/reply/$threadId"))
                 .putExtra(EXTRA_THREAD_ID, threadId)
+                .putExtra(EXTRA_UPDATED_AT, updatedAt)
+                .putExtra(EXTRA_THREAD_KEY, threadKey)
                 .putExtra(EXTRA_NOTIF_ID, notifId)
                 .putExtra(EXTRA_OWNER, owner)
                 .putExtra(EXTRA_REPO, repo)

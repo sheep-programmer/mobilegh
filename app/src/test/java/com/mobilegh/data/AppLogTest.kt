@@ -261,4 +261,54 @@ class AppLogTest {
 
         assertTrue(AppLog.entries.count { it.message == message } >= 2)
     }
+
+    @Test
+    fun decodeTombstoneProto_extractsSignalAndPrioritizesCrashingThread() {
+        fun varint(v: Long): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            var x = v
+            while (true) {
+                if ((x and 0x7FL.inv()) == 0L) {
+                    out.write(x.toInt())
+                    break
+                }
+                out.write(((x and 0x7FL) or 0x80L).toInt())
+                x = x ushr 7
+            }
+            return out.toByteArray()
+        }
+        fun fieldVarint(num: Int, v: Long) = varint((num.toLong() shl 3) or 0L) + varint(v)
+        fun fieldBytes(num: Int, payload: ByteArray) =
+            varint((num.toLong() shl 3) or 2L) + varint(payload.size.toLong()) + payload
+        fun fieldStr(num: Int, s: String) = fieldBytes(num, s.encodeToByteArray())
+        fun frame(pc: Long, fn: String, off: Long, file: String) =
+            fieldVarint(1, pc) + fieldStr(4, fn) + fieldVarint(5, off) + fieldStr(6, file)
+        fun threadEntry(tid: Long, name: String, vararg frames: ByteArray): ByteArray {
+            var body = fieldVarint(1, tid) + fieldStr(2, name)
+            for (f in frames) body += fieldBytes(4, f)
+            return fieldBytes(16, fieldVarint(1, tid) + fieldBytes(2, body))
+        }
+
+        val signal = fieldVarint(1, 11) + fieldStr(2, "SIGSEGV") + fieldStr(4, "SEGV_MAPERR") + fieldVarint(9, 0x28)
+        val cause = fieldStr(1, "null pointer dereference")
+        // 刻意把崩溃线程放在非崩溃线程后面，验证解码结果会把崩溃线程置顶输出
+        val proto = fieldStr(2, "vendor/device:16/release") +
+            fieldStr(4, "2027-01-02 16:29:20+0800") +
+            fieldVarint(5, 16550) +
+            fieldVarint(6, 16550) +
+            fieldStr(9, "com.mobilegh") +
+            fieldBytes(10, signal) +
+            fieldBytes(15, cause) +
+            threadEntry(16600, "RenderThread", frame(0x100, "syscall", 4, "/apex/libc.so")) +
+            threadEntry(16550, "main", frame(0x280, "AwContents::OnDraw", 16, "/base.apk!libwebviewchromium.so"))
+
+        val decoded = AppLog.decodeTombstoneProto(proto)
+        assertNotNull(decoded)
+        assertTrue(decoded!!.contains("signal: SIGSEGV (SEGV_MAPERR), fault addr 0x28"))
+        assertTrue(decoded.contains("Cause: null pointer dereference"))
+        assertTrue(decoded.contains("=== Crashing thread: main (tid=16550) ==="))
+        assertTrue(decoded.contains("AwContents::OnDraw+16"))
+        assertTrue(decoded.indexOf("Crashing thread: main") < decoded.indexOf("RenderThread"))
+        assertNull(AppLog.decodeTombstoneProto("plain text trace".encodeToByteArray()))
+    }
 }

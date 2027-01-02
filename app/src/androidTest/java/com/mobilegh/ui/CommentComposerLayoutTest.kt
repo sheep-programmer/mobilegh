@@ -218,4 +218,42 @@ class CommentComposerLayoutTest {
             compose.runOnIdle { assertEquals("Thanks @developer8 Resolved!", value.value.text) }
         }
     }
+
+    @Test fun replyQuoteBannerRendersAboveComposerWithoutPollutingInput() {
+        val draft = DraftController(Drafts.store(compose.activity), null, "quote-banner-test")
+        val text = mutableStateOf(editorValue(""))
+        val activeQuote = mutableStateOf<com.mobilegh.ui.screens.ReplyQuote?>(
+            com.mobilegh.ui.screens.buildReplyQuote(
+                author = "ksksmnejs",
+                rawBody = "![shot](https://github.com/user-attachments/assets/11111111-1111-1111-1111-111111111111)\n每次都会这样",
+                sourceUrl = "https://github.com/sheep-programmer/mobilegh/issues/50#issuecomment-1",
+                targetId = 1L,
+            ),
+        )
+        var jumped = 0
+        compose.runOnUiThread { I18n.select(AppLanguage.Chinese) }
+        compose.setContent {
+            MobileGhTheme {
+                Box(Modifier.fillMaxSize().background(Gh.c.canvas), contentAlignment = Alignment.BottomCenter) {
+                    var preview by remember { mutableStateOf(false) }
+                    CommentComposerBar(
+                        text.value, { text.value = it }, preview, { preview = it }, null, false, draft,
+                        quote = activeQuote.value,
+                        onClearQuote = { activeQuote.value = null },
+                        onQuoteClick = { jumped++ },
+                        onSend = {},
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("引用 @ksksmnejs").assertIsDisplayed().performClick()
+        compose.onNodeWithText("每次都会这样", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("写评论…").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals("", text.value.text)
+            assertEquals(1, jumped)
+        }
+        compose.onNodeWithContentDescription("取消引用").assertIsDisplayed().performClick()
+        compose.onNodeWithText("引用 @ksksmnejs").assertDoesNotExist()
+    }
 }

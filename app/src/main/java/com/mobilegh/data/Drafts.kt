@@ -3,6 +3,9 @@ package com.mobilegh.data
 import android.content.Context
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -76,7 +79,10 @@ class DraftStore internal constructor(private val storage: LocalRecordStorage) {
 
     /** 删除列表里的一条草稿（按存储键） */
     fun remove(key: String) {
-        if (key.startsWith("draft:")) storage.remove(key)
+        if (key.startsWith("draft:")) {
+            storage.remove(key)
+            Drafts.notifyChanged()
+        }
     }
 
     fun save(login: String, context: String, value: DraftValue, origin: String? = null, now: Long = System.currentTimeMillis()) {
@@ -85,13 +91,22 @@ class DraftStore internal constructor(private val storage: LocalRecordStorage) {
         require((value.template?.length ?: 0) <= 1024 && value.answers.size <= 500) { tr("草稿太长，无法保存在本机") }
         require(value.answers.all { it.values.size <= 100 && it.values.all { v -> v.length <= 65_536 } }) { tr("草稿太长，无法保存在本机") }
         if (value.empty) clear(login, context)
-        else storage.write(key(login, context), json.encodeToString(value.copy(meta = DraftMeta(context, origin, now))))
+        else {
+            storage.write(key(login, context), json.encodeToString(value.copy(meta = DraftMeta(context, origin, now))))
+            Drafts.notifyChanged()
+        }
     }
-    fun clear(login: String, context: String) = storage.remove(key(login, context))
+    fun clear(login: String, context: String) {
+        storage.remove(key(login, context))
+        Drafts.notifyChanged()
+    }
 }
 
 object Drafts {
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mutableChanges = MutableStateFlow(0L)
+    val changes: StateFlow<Long> = mutableChanges.asStateFlow()
+    internal fun notifyChanged() { mutableChanges.value = mutableChanges.value + 1L }
     fun store(context: Context): DraftStore {
         val prefs = context.applicationContext.getSharedPreferences("editor_drafts_v1", Context.MODE_PRIVATE)
         return DraftStore(object : LocalRecordStorage {

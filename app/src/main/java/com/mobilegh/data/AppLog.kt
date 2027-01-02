@@ -936,7 +936,16 @@ object AppLog {
         am.getHistoricalProcessExitReasons(ctx.packageName, 0, 10).sortedBy { it.timestamp }.forEach { info ->
             if (info.timestamp <= seen) return@forEach
             newest = maxOf(newest, info.timestamp)
-            val trace = runCatching { info.traceInputStream?.use { readText(it, MAX_THREAD_DUMP) } }.getOrNull()
+            val trace = runCatching {
+                info.traceInputStream?.use { stream ->
+                    if (info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) {
+                        val raw = readBytes(stream, MAX_NATIVE_TOMBSTONE_BYTES)
+                        decodeTombstoneProto(raw) ?: raw.toString(Charsets.UTF_8).take(MAX_THREAD_DUMP)
+                    } else {
+                        readText(stream, MAX_THREAD_DUMP)
+                    }
+                }
+            }.getOrNull()
             val level = when (info.reason) {
                 ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE, ApplicationExitInfo.REASON_ANR -> "ERROR"
                 ApplicationExitInfo.REASON_LOW_MEMORY, ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "WARN"
@@ -1058,7 +1067,10 @@ object AppLog {
     }
 
     /** 最多读取 [limit] 个字符，超出部分丢弃，避免超大的 trace 撑爆内存 */
-    private fun readText(input: InputStream, limit: Int): String {
+    private fun readText(input: InputStream, limit: Int): String =
+        readBytes(input, limit).toString(Charsets.UTF_8)
+
+    private fun readBytes(input: InputStream, limit: Int): ByteArray {
         val out = ByteArrayOutputStream()
         val buf = ByteArray(8192)
         while (out.size() < limit) {
@@ -1066,7 +1078,178 @@ object AppLog {
             if (n < 0) break
             out.write(buf, 0, minOf(n, limit - out.size()))
         }
-        return out.toString("UTF-8")
+        return out.toByteArray()
+    }
+
+    private const val MAX_NATIVE_TOMBSTONE_BYTES = 512 * 1024
+
+    /**
+     * 解析 Android 11+ ApplicationExitInfo(REASON_CRASH_NATIVE) 返回的二进制 Tombstone protobuf。
+     * 按线格式解码信号、故障地址、原因、崩溃线程与调用栈，并把崩溃线程放到最前面，
+     * 避免直接当 UTF-8 文本输出时被截断或混入乱码。非 protobuf 输入返回 null。
+     */
+    internal fun decodeTombstoneProto(data: ByteArray): String? {
+        if (data.size < 8) return null
+        val len = data.size
+        fun readVarint(pos: Int): Pair<Long, Int>? {
+            var p = pos
+            var result = 0L
+            var shift = 0
+            while (p < len && shift < 64) {
+                val b = data[p++].toInt() and 0xFF
+                result = result or ((b and 0x7F).toLong() shl shift)
+                if ((b and 0x80) == 0) return result to p
+                shift += 7
+            }
+            return null
+        }
+        fun parseFields(start: Int, end: Int, onField: (fieldNum: Int, wireType: Int, value: Long, s: Int, e: Int) -> Unit): Boolean {
+            var p = start
+            while (p < end) {
+                val (tag, next) = readVarint(p) ?: return false
+                p = next
+                val fieldNum = (tag ushr 3).toInt()
+                val wireType = (tag and 7L).toInt()
+                if (fieldNum <= 0) return false
+                when (wireType) {
+                    0 -> {
+                        val (v, n) = readVarint(p) ?: return false
+                        p = n
+                        onField(fieldNum, 0, v, 0, 0)
+                    }
+                    1 -> {
+                        if (p + 8 > end) return false
+                        var v = 0L
+                        for (i in 0 until 8) v = v or ((data[p + i].toLong() and 0xFF) shl (i * 8))
+                        p += 8
+                        onField(fieldNum, 1, v, 0, 0)
+                    }
+                    2 -> {
+                        val (sizeLong, n) = readVarint(p) ?: return false
+                        val size = sizeLong.toInt()
+                        if (size < 0 || n + size > end) return false
+                        p = n + size
+                        onField(fieldNum, 2, 0L, n, p)
+                    }
+                    5 -> {
+                        if (p + 4 > end) return false
+                        var v = 0L
+                        for (i in 0 until 4) v = v or ((data[p + i].toLong() and 0xFF) shl (i * 8))
+                        p += 4
+                        onField(fieldNum, 5, v, 0, 0)
+                    }
+                    else -> return false
+                }
+            }
+            return true
+        }
+        fun utf8(s: Int, e: Int) = String(data, s, e - s, Charsets.UTF_8).trimEnd('\u0000')
+
+        var fingerprint: String? = null
+        var timestamp: String? = null
+        var pid = -1L
+        var crashedTid = -1L
+        var processName: String? = null
+        var sigName: String? = null
+        var sigCodeName: String? = null
+        var faultAddr: Long? = null
+        var abortMessage: String? = null
+        val causes = mutableListOf<String>()
+        data class DecodedThread(val tid: Long, val name: String, val frames: List<String>)
+        val threads = LinkedHashMap<Long, DecodedThread>()
+
+        fun parseFrame(s: Int, e: Int): String? {
+            var relPc = 0L
+            var fn = ""
+            var fnOff = 0L
+            var file = ""
+            if (!parseFields(s, e) { f, w, v, fs, fe ->
+                when {
+                    f == 1 && w == 0 -> relPc = v
+                    f == 4 && w == 2 -> fn = utf8(fs, fe)
+                    f == 5 && w == 0 -> fnOff = v
+                    f == 6 && w == 2 -> file = utf8(fs, fe)
+                }
+            }) return null
+            if (file.isEmpty() && fn.isEmpty()) return null
+            val pc = relPc.toString(16).padStart(16, '0')
+            val sym = if (fn.isEmpty()) "" else if (fnOff > 0) " ($fn+$fnOff)" else " ($fn)"
+            return "pc $pc  $file$sym"
+        }
+
+        fun parseThreadEntry(s: Int, e: Int) {
+            var mapTid = -1L
+            var bodyS = -1
+            var bodyE = -1
+            if (!parseFields(s, e) { f, w, v, fs, fe ->
+                when {
+                    f == 1 && w == 0 -> mapTid = v
+                    f == 2 && w == 2 -> { bodyS = fs; bodyE = fe }
+                }
+            } || mapTid < 0 || bodyS < 0) return
+            var name = ""
+            val frames = mutableListOf<String>()
+            parseFields(bodyS, bodyE) { f, w, _, fs, fe ->
+                when {
+                    f == 2 && w == 2 -> name = utf8(fs, fe)
+                    f == 4 && w == 2 -> parseFrame(fs, fe)?.let { frames.add(it) }
+                }
+            }
+            threads[mapTid] = DecodedThread(mapTid, name, frames)
+        }
+
+        val ok = parseFields(0, len) { f, w, v, s, e ->
+            when {
+                f == 2 && w == 2 -> fingerprint = utf8(s, e)
+                f == 4 && w == 2 -> timestamp = utf8(s, e)
+                f == 5 && w == 0 -> pid = v
+                f == 6 && w == 0 -> crashedTid = v
+                f == 9 && w == 2 && processName == null -> processName = utf8(s, e)
+                f == 10 && w == 2 -> parseFields(s, e) { sf, sw, sv, ss, se ->
+                    when {
+                        sf == 2 && sw == 2 -> sigName = utf8(ss, se)
+                        sf == 4 && sw == 2 -> sigCodeName = utf8(ss, se)
+                        sf == 9 && sw == 0 -> faultAddr = sv
+                    }
+                }
+                f == 14 && w == 2 -> abortMessage = utf8(s, e)
+                f == 15 && w == 2 -> parseFields(s, e) { cf, cw, _, cs, ce ->
+                    if (cf == 1 && cw == 2) causes.add(utf8(cs, ce))
+                }
+                f == 16 && w == 2 -> parseThreadEntry(s, e)
+            }
+        }
+        if (!ok || (sigName == null && threads.isEmpty() && fingerprint == null)) return null
+        return buildString {
+            fingerprint?.let { appendLine("Build fingerprint: $it") }
+            timestamp?.let { appendLine("Timestamp: $it") }
+            if (pid >= 0) appendLine("pid: $pid, tid: $crashedTid, process: ${processName ?: ""}")
+            if (sigName != null) {
+                val addr = faultAddr?.let { ", fault addr 0x${it.toString(16)}" }.orEmpty()
+                appendLine("signal: $sigName (${sigCodeName ?: ""})$addr")
+            }
+            causes.forEach { appendLine("Cause: $it") }
+            abortMessage?.takeIf { it.isNotBlank() }?.let { appendLine("Abort message: $it") }
+            val primary = threads[crashedTid]
+            if (primary != null) {
+                appendLine()
+                appendLine("=== Crashing thread: ${primary.name} (tid=${primary.tid}) ===")
+                primary.frames.take(40).forEachIndexed { idx, frame ->
+                    appendLine("  #${idx.toString().padStart(2, '0')} $frame")
+                }
+            }
+            val others = threads.values.filter { it.tid != crashedTid && it.frames.isNotEmpty() }.take(8)
+            if (others.isNotEmpty()) {
+                appendLine()
+                appendLine("=== Other threads (${threads.size} total, showing ${others.size}) ===")
+                for (t in others) {
+                    appendLine("--- ${t.name} (tid=${t.tid}) ---")
+                    t.frames.take(12).forEachIndexed { idx, frame ->
+                        appendLine("  #${idx.toString().padStart(2, '0')} $frame")
+                    }
+                }
+            }
+        }.take(MAX_THREAD_DUMP)
     }
 
     private fun sanitized(raw: AppLogEntry) = if (raw.detail == null) raw else raw.copy(detail = redact(raw.detail))

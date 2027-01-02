@@ -330,4 +330,49 @@ class DocumentTranslationTest {
             server.close()
         }
     }
+
+    @Test fun unchangedMarkedParagraphFallsBackToBatchedProseTranslation() = runBlocking {
+        val link = InlineStyle(link = "https://example.org/aa")
+        val bold = InlineStyle(bold = true)
+        val paragraph = HtmlBlock.Paragraph(listOf(
+            Inline.Text("ACE Music v1 Flash", bold),
+            Inline.Text(" is ranked first on "),
+            Inline.Text("AA", link),
+            Inline.Text(" for local inference."),
+        ))
+        val parsed = ParsedHtml(listOf(paragraph))
+        val cache = TranslationParagraphCache()
+        val engine = DocumentTranslation(parsed, "zh", cache, "test:marked-fallback")
+        val old = TranslationEngine.provider
+        val server = MockWebServer()
+        server.start()
+        try {
+            TranslationEngine.invalidateCaches()
+            TranslationEngine.selectProvider(TranslationProviderKind.Google)
+            TranslationEngine.googleEndpointOverride = server.url("/translate_a/t").toString()
+            TranslationEngine.httpOverride = OkHttpClient()
+            // 模拟译文引擎遇到多标记串直接原样退回，引擎应自动降级为单次批量分段翻译，而不是永久卡在原文
+            server.enqueue(
+                MockResponse.Builder()
+                    .body("""["[XQ0X]ACE Music v1 Flash[XQ1X] is ranked first on [XQ2X]AA[XQ3X] for local inference."]""")
+                    .build(),
+            )
+            server.enqueue(
+                MockResponse.Builder()
+                    .body("""["ACE 音乐 v1 Flash","在","AA","上的本地推理排名第一。"]""")
+                    .build(),
+            )
+            val translated = engine.translate(paragraph) as HtmlBlock.Paragraph
+            val joined = translated.inlines.filterIsInstance<Inline.Text>().joinToString("") { it.text }
+            assertTrue("expected Chinese fallback translation, actual=$joined", "排名第一" in joined)
+            assertEquals(2, server.requestCount)
+        } finally {
+            engine.close()
+            TranslationEngine.selectProvider(old)
+            TranslationEngine.httpOverride = null
+            TranslationEngine.googleEndpointOverride = null
+            TranslationEngine.invalidateCaches()
+            server.close()
+        }
+    }
 }

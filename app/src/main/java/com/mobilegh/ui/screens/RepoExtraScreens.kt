@@ -11,8 +11,25 @@ import com.mobilegh.data.releaseAssetSuffix
 
 import com.mobilegh.ui.components.MenuRow
 import com.mobilegh.ui.components.verticalScrollWithBar
+import com.mobilegh.ui.components.ScrollbarDragState
 import com.mobilegh.ui.components.ScrollbarLazyColumn
+import com.mobilegh.ui.components.ScrollbarOutlineOverlay
+import com.mobilegh.ui.components.activeScrollbarNodeIndex
+import com.mobilegh.ui.components.buildReleaseScrollbarNodes
+import com.mobilegh.ui.components.EmptyState
+import com.mobilegh.ui.components.FieldAction
+import com.mobilegh.ui.components.RefreshBox
+import com.mobilegh.ui.components.RegisterScrollTop
 import com.mobilegh.ui.components.MenuGroup
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -158,10 +175,40 @@ import androidx.compose.foundation.layout.size
 
 // ======================= Releases =======================
 
+internal enum class ReleaseTypeFilter {
+    All, Stable, Prerelease;
+
+    val label: String get() = when (this) {
+        All -> tr("全部版本")
+        Stable -> tr("正式版")
+        Prerelease -> tr("预发布")
+    }
+}
+
+internal fun releaseMatchesQuery(release: Release, query: String, typeFilter: ReleaseTypeFilter): Boolean {
+    when (typeFilter) {
+        ReleaseTypeFilter.All -> Unit
+        ReleaseTypeFilter.Stable -> if (release.prerelease || release.draft) return false
+        ReleaseTypeFilter.Prerelease -> if (!release.prerelease) return false
+    }
+    val q = query.trim()
+    if (q.isEmpty()) return true
+    return release.tagName.contains(q, ignoreCase = true) ||
+        release.name?.contains(q, ignoreCase = true) == true ||
+        release.body?.contains(q, ignoreCase = true) == true ||
+        release.author?.login?.contains(q, ignoreCase = true) == true ||
+        release.assets.any { it.name.contains(q, ignoreCase = true) }
+}
+
+private const val RELEASE_SEARCH_LOAD_LIMIT = 10
+
 @Composable
 fun ReleasesScreen(owner: String, name: String, tag: String? = null, releaseId: Long? = null) {
     val nav = LocalNav.current
+    val entry = LocalEntry.current
     val ctx = rememberCtx()
+    val g = Gh.c
+    val scope = rememberCoroutineScope()
     val group = repoGroup(owner, name)
     val pager = rememberBrowsePager("releases", group, 10) { p, f -> GitHub.releases(owner, name, p, f) }
     val repo = rememberRepoInfo(owner, name)
@@ -177,8 +224,20 @@ fun ReleasesScreen(owner: String, name: String, tag: String? = null, releaseId: 
     }
     val expanded = retain("expanded") { mutableStateMapOf<Long, Boolean>() }
     var platformIndex by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+    var typeIndex by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     val platform = ReleasePlatform.entries[platformIndex]
+    val typeFilter = ReleaseTypeFilter.entries[typeIndex]
     OnRepoChanged(owner, name) { pager.refresh(); latest.refresh(); target.refresh() }
+    com.mobilegh.nav.OnReturnSilentRefresh(
+        key = "releases:$owner/$name:${tag.orEmpty()}:${releaseId ?: ""}",
+        minIntervalMs = 4_000L,
+        canRefresh = { pager.loadedOnce && !pager.loading && !pager.silentRefreshing && !pager.refreshing },
+    ) {
+        if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
+        if (!latest.loading && !latest.silentRefreshing) latest.refreshSilently()
+        if ((tag != null || releaseId != null) && !target.loading && !target.silentRefreshing) target.refreshSilently()
+    }
     val canPush = repo.data?.let { it.permissions?.push == true && !it.archived } == true
     var deleting by remember { mutableStateOf<Release?>(null) }
     fun menuFor(r: Release): List<MenuAction> = buildList {
@@ -188,6 +247,124 @@ fun ReleasesScreen(owner: String, name: String, tag: String? = null, releaseId: 
     }
     val showTarget = tag != null || releaseId != null
     val targetRelease = target.data
+    val loadedList = pager.items.toList()
+    // 只有版本内容实际加载出来后才把关联 Release 通知标为已读，避免点进列表前就消失。
+    LaunchedEffect(owner, name, targetRelease?.id, loadedList.firstOrNull()?.id, entry.login) {
+        val login = entry.login?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val loaded = buildList {
+            targetRelease?.let(::add)
+            addAll(loadedList.take(10))
+        }
+        if (loaded.isEmpty()) return@LaunchedEffect
+        val keys = buildSet {
+            loaded.forEach { r ->
+                if (r.id > 0L) add(com.mobilegh.data.threadKeyForSegment(owner, name, "releases", r.id.toString()))
+                if (r.tagName.isNotBlank()) {
+                    add(com.mobilegh.data.threadKeyForSegment(owner, name, "releases/tag", r.tagName))
+                }
+            }
+        }
+        val latestStamp = loaded.mapNotNull { it.publishedAt ?: it.createdAt }
+            .fold<String, String?>(null) { acc, cur -> com.mobilegh.data.latestNotificationTimestamp(acc, cur) }
+        val unread = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.mobilegh.data.NotificationStore.markViewedThreadsRead(login, keys, latestStamp)
+        }
+        if (unread.isNotEmpty()) {
+            com.mobilegh.ui.Badges.unread = (com.mobilegh.ui.Badges.unread - unread.size).coerceAtLeast(0)
+            unread.forEach { n ->
+                com.mobilegh.service.GitHubNotificationDelivery.cancel(ctx, n.id)
+                entry.scope.launch {
+                    runCatching {
+                        com.mobilegh.data.OfficialNotifications.markRead(n.id, com.mobilegh.data.notificationThreadKey(n))
+                    }
+                }
+            }
+        }
+    }
+    val hasActiveFilter = searchQuery.isNotBlank() || typeFilter != ReleaseTypeFilter.All
+    DisposableEffect(pager, hasActiveFilter) { onDispose { pager.cancelLoadAll() } }
+    LaunchedEffect(pager, hasActiveFilter, pager.refreshing) {
+        if (!hasActiveFilter || pager.refreshing) return@LaunchedEffect
+        kotlinx.coroutines.delay(300)
+        snapshotFlow { !pager.loading && !pager.silentRefreshing }.first { it }
+        if (!pager.end && pager.error == null) pager.loadChunked(RELEASE_SEARCH_LOAD_LIMIT)
+    }
+    val visibleReleases = remember(loadedList, targetRelease?.id, searchQuery, typeFilter) {
+        loadedList.filter { r ->
+            (targetRelease == null || r.id != targetRelease.id) && releaseMatchesQuery(r, searchQuery, typeFilter)
+        }.distinctBy { it.id }
+    }
+    val showTargetCard = showTarget && (targetRelease == null || releaseMatchesQuery(targetRelease, searchQuery, typeFilter))
+    val targetSlotCount = if (showTargetCard) 1 else 0
+    val listState = rememberEntryLazyListState("releases")
+    RegisterScrollTop(listState)
+    var prevReleaseFilter by remember { mutableStateOf(searchQuery to typeFilter) }
+    LaunchedEffect(searchQuery, typeFilter) {
+        val next = searchQuery to typeFilter
+        if (prevReleaseFilter != next) {
+            prevReleaseFilter = next
+            listState.scrollToItem(0)
+        }
+    }
+    LaunchedEffect(pager, listState, visibleReleases.size, hasActiveFilter) {
+        if (hasActiveFilter) return@LaunchedEffect
+        snapshotFlow {
+            val li = listState.layoutInfo
+            val last = li.visibleItemsInfo.lastOrNull()
+            pager.canLoadMore && pager.error == null && last != null &&
+                li.totalItemsCount > visibleReleases.size && last.index >= li.totalItemsCount - 6
+        }.collect { if (it) pager.loadMore() }
+    }
+    var dragState by remember(listState) { mutableStateOf(ScrollbarDragState()) }
+    val itemCount by remember(listState) { derivedStateOf { listState.layoutInfo.totalItemsCount } }
+    val outlineEntries = remember(targetRelease, showTargetCard, visibleReleases) {
+        buildList {
+            if (showTargetCard && targetRelease != null) {
+                val label = targetRelease.tagName.ifBlank { targetRelease.name.orEmpty() }
+                add("target:${targetRelease.id}" to label)
+            }
+            visibleReleases.forEach { r ->
+                val label = r.tagName.ifBlank { r.name.orEmpty() }
+                add("rel:${r.id}" to label)
+            }
+        }
+    }
+    val releaseNodes = remember(outlineEntries, itemCount, targetSlotCount, showTargetCard, targetRelease) {
+        if (outlineEntries.size < 2) emptyList()
+        else {
+            val firstIdx = if (showTargetCard && targetRelease != null) 0 else targetSlotCount
+            val total = itemCount.coerceAtLeast(firstIdx + outlineEntries.size)
+            buildReleaseScrollbarNodes(outlineEntries, firstIdx, total)
+        }
+    }
+    val activeReleaseIndex by remember(listState, releaseNodes, dragState) {
+        derivedStateOf {
+            if (!dragState.dragging || releaseNodes.isEmpty()) -1
+            else activeScrollbarNodeIndex(
+                releaseNodes,
+                dragState.fraction,
+                listState.firstVisibleItemIndex,
+                0,
+                dragState.sectionFractions,
+            )
+        }
+    }
+    val showReleaseOutline = activeReleaseIndex >= 0
+    val hasHeaderResults = (targetRelease != null && showTargetCard) || (showTarget && target.loading)
+    val refreshAll = {
+        latest.refresh()
+        target.refresh()
+        pager.pullRefresh(keepPages = hasActiveFilter) {
+            if (!listState.canScrollBackward) listState.requestScrollToItem(0)
+        }
+    }
+    fun toggleRelease(id: Long, itemIndex: Int, currentlyExpanded: Boolean) {
+        expanded[id] = !currentlyExpanded
+        if (currentlyExpanded) {
+            // 收起长版本说明时锚定到该 Release 顶部，避免卡片高度骤减后落到下面其他版本
+            scope.launch { listState.scrollToItem(itemIndex.coerceAtLeast(0)) }
+        }
+    }
     Page(
         "Releases", subtitle = "$owner/$name", onSubtitleClick = { nav.toRepoHome(owner, name) },
         translationInMenu = true,
@@ -196,45 +373,173 @@ fun ReleasesScreen(owner: String, name: String, tag: String? = null, releaseId: 
             TranslationMoreMenu(listOf(MenuAction(tr("刷新")) { pager.refresh(); latest.refresh(); target.refresh() }))
         },
     ) { pad ->
-        PagedList(
-            pager, Modifier.padding(pad), empty = tr("还没有发布版本"), divider = false, boxed = false,
-            emptyAction = if (canPush) tr("新建 Release") else tr("刷新"),
-            onEmptyAction = if (canPush) ({ nav.push(Screen.EditRelease(owner, name)) }) else null,
-            onRefresh = {
-                latest.refresh()
-                target.refresh()
-            },
-            // 顶部的指定版本也算列表内容，去重后只剩这一张卡片时不显示空状态。
-            hasHeaderResults = targetRelease != null || (showTarget && target.loading),
-            itemFilter = targetRelease?.let { t -> { r: Release -> r.id != t.id } },
-            header = {
-                item {
-                    Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        Dropdown(tr(platform.label), ReleasePlatform.entries.map { tr(it.label) }, { platformIndex = it }, active = platform != ReleasePlatform.All)
+        Column(Modifier.padding(pad).fillMaxSize()) {
+            // 顶部搜索框 + 精炼筛选条
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(g.canvas)
+                    .padding(top = 8.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CompactSearchField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    label = tr("搜索版本"),
+                    hint = tr("版本号、更新说明或文件名"),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    trailing = if (searchQuery.isNotEmpty()) ({
+                        FieldAction(R.drawable.oc_x, tr("清除搜索")) { searchQuery = "" }
+                    }) else null,
+                )
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ReleasePlatform.entries.forEachIndexed { idx, p ->
+                        ReleaseFilterPill(
+                            label = tr(p.label),
+                            selected = platformIndex == idx,
+                            onClick = { platformIndex = idx },
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .padding(horizontal = 2.dp)
+                            .width(1.dp)
+                            .height(16.dp)
+                            .background(g.borderMuted),
+                    )
+                    ReleaseTypeFilter.entries.forEachIndexed { idx, tf ->
+                        ReleaseFilterPill(
+                            label = tf.label,
+                            selected = typeIndex == idx,
+                            onClick = { typeIndex = idx },
+                        )
                     }
                 }
-                if (showTarget) item {
-                    when {
-                        targetRelease != null -> ReleaseCard(
-                            owner, name, targetRelease, latest.data == targetRelease.id, expanded[targetRelease.id] != false,
-                            menu = menuFor(targetRelease), platform = platform,
-                        ) { expanded[targetRelease.id] = !(expanded[targetRelease.id] ?: true) }
-                        target.loading -> Loading(Modifier.fillMaxWidth().heightIn(min = 120.dp))
-                        target.error != null -> Text(target.error!!, Modifier.padding(16.dp), color = Gh.c.danger, fontSize = 13.sp)
-                        else -> Text(trf("没有找到版本 {0}", tag ?: "#$releaseId"), Modifier.padding(16.dp), color = Gh.c.fgMuted, fontSize = 13.sp)
+            }
+            HDivider()
+            RefreshBox(
+                pager.refreshing,
+                refreshAll,
+                Modifier.weight(1f).fillMaxWidth(),
+                pager.error.takeIf { pager.items.isNotEmpty() },
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    ScrollbarLazyColumn(
+                        Modifier.fillMaxSize(),
+                        state = listState,
+                        contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp),
+                        sectionNodes = releaseNodes,
+                        showSectionNodes = { showReleaseOutline },
+                        activeSectionIndex = { activeReleaseIndex },
+                        onDragStateChange = { dragState = it },
+                    ) {
+                        if (showTargetCard) item(key = "release-target") {
+                            when {
+                                targetRelease != null -> {
+                                    val isExp = expanded[targetRelease.id] != false
+                                    ReleaseCard(
+                                        owner, name, targetRelease, latest.data == targetRelease.id, isExp,
+                                        menu = menuFor(targetRelease), platform = platform,
+                                    ) { toggleRelease(targetRelease.id, 0, isExp) }
+                                }
+                                target.loading -> Loading(Modifier.fillMaxWidth().heightIn(min = 120.dp))
+                                target.error != null -> Text(target.error!!, Modifier.padding(16.dp), color = Gh.c.danger, fontSize = 13.sp)
+                                else -> Text(trf("没有找到版本 {0}", tag ?: "#$releaseId"), Modifier.padding(16.dp), color = Gh.c.fgMuted, fontSize = 13.sp)
+                            }
+                        }
+                        itemsIndexed(visibleReleases, key = { _, r -> r.id }) { idx, r ->
+                            val isLatest = latest.data?.let { it == r.id } ?: (loadedList.firstOrNull()?.id == r.id)
+                            val isExp = expanded[r.id] == true
+                            ReleaseCard(
+                                owner, name, r, isLatest, isExp,
+                                menu = menuFor(r), platform = platform,
+                            ) { toggleRelease(r.id, targetSlotCount + idx, isExp) }
+                        }
+                        val footerKey = if (visibleReleases.isEmpty()) "release-empty" else "release-footer"
+                        item(key = footerKey) {
+                            when {
+                                pager.error != null && pager.items.isEmpty() -> ErrorState(pager.error!!, Modifier.fillMaxWidth().heightIn(min = 240.dp), retry = pager::retry)
+                                pager.error != null -> Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                                    SectionActionChip(tr("加载失败，点击重试")) { pager.retry() }
+                                }
+                                pager.loading && !pager.refreshing ->
+                                    if (visibleReleases.isEmpty()) Loading(Modifier.fillMaxWidth().heightIn(min = 260.dp), Skeleton.Feed)
+                                    else Loading(Modifier.fillMaxWidth().padding(24.dp))
+                                hasActiveFilter && !pager.end && visibleReleases.isEmpty() -> EmptyState(
+                                    tr("没有匹配的版本"),
+                                    R.drawable.oc_tag,
+                                    Modifier.fillMaxWidth().heightIn(min = 240.dp),
+                                    tr("加载更多"),
+                                    { pager.loadMore() },
+                                )
+                                hasActiveFilter && !pager.end -> Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                                    SectionActionChip(tr("加载更多")) { pager.loadMore() }
+                                }
+                                pager.end && visibleReleases.isEmpty() && !hasHeaderResults -> EmptyState(
+                                    if (pager.items.isEmpty()) tr("还没有发布版本") else tr("没有匹配的版本"),
+                                    R.drawable.oc_tag,
+                                    Modifier.fillMaxWidth().heightIn(min = 240.dp),
+                                    if (pager.items.isEmpty()) {
+                                        if (canPush) tr("新建 Release") else tr("刷新")
+                                    } else tr("清除筛选"),
+                                    if (pager.items.isEmpty()) {
+                                        if (canPush) ({ nav.push(Screen.EditRelease(owner, name)) }) else refreshAll
+                                    } else ({
+                                        searchQuery = ""
+                                        typeIndex = 0
+                                    }),
+                                )
+                            }
+                        }
                     }
+                    ScrollbarOutlineOverlay(
+                        visible = showReleaseOutline,
+                        nodes = releaseNodes,
+                        activeIndex = activeReleaseIndex,
+                        modifier = Modifier.align(Alignment.CenterEnd).padding(end = 26.dp),
+                        title = tr("版本目录"),
+                        icon = R.drawable.oc_tag,
+                    )
                 }
-            },
-            skeleton = Skeleton.Feed,
-        ) { r ->
-            val isLatest = latest.data?.let { it == r.id } ?: (pager.items.firstOrNull() == r)
-            ReleaseCard(
-                owner, name, r, isLatest, expanded[r.id] == true,
-                menu = menuFor(r), platform = platform,
-            ) { expanded[r.id] = !(expanded[r.id] ?: false) }
+            }
         }
     }
     deleting?.let { r -> DeleteReleaseDialog(owner, name, r, { deleting = null }) { deleting = null; pager.update { l -> l.removeAll { it.id == r.id } } } }
+}
+
+@Composable
+private fun ReleaseFilterPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val g = Gh.c
+    val shape = RoundedCornerShape(8.dp)
+    Box(
+        Modifier
+            .heightIn(min = 32.dp)
+            .clip(shape)
+            .background(if (selected) g.accentSubtle else g.canvasSubtle)
+            .border(1.dp, if (selected) g.accent.copy(alpha = 0.6f) else g.borderMuted, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            color = if (selected) g.accent else g.fgMuted,
+            fontSize = 12.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+        )
+    }
 }
 
 @Composable
@@ -1696,41 +2001,79 @@ fun CollaboratorsScreen(owner: String, name: String) {
     val repo = rememberRepoInfo(owner, name)
     val collabs = rememberLoader("collabs") { GitHub.collaborators(owner, name, it) }
     val pending = rememberLoader("pending") { runCatching { GitHub.pendingInvites(owner, name, it) }.getOrDefault(emptyList()) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
     var adding by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<String?>(null) }
     var cancelingInvite by remember { mutableStateOf<Invitation?>(null) }
     fun reload() { collabs.load(true); pending.load(true) }
     Page(tr("协作者"), subtitle = "$owner/$name", actions = { OcButton(R.drawable.oc_plus, { adding = true }) }) { pad ->
         LoadBox(collabs, Modifier.padding(pad).fillMaxSize(), skeleton = Skeleton.User) { list ->
-            ScrollbarLazyColumn(Modifier.fillMaxSize()) {
-                val inv = pending.data.orEmpty()
-                if (inv.isNotEmpty()) {
-                    item { SectionTitle(tr("待接受的邀请")) }
-                    boxedItems(inv) { i ->
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (i.invitee != null) Avatar(i.invitee.avatarUrl, 32.dp) else Oc(R.drawable.oc_mail, g.fgMuted)
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(i.invitee?.login ?: tr("邮箱邀请"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(trf("权限：{0}（{1}）", permZh(i.permissions), if (i.expired) tr("已过期") else relTime(i.createdAt)), fontSize = 12.sp, color = if (i.expired) g.attention else g.fgMuted)
+            val q = query.trim().removePrefix("@")
+            val inv = remember(pending.data, q) {
+                val all = pending.data.orEmpty()
+                if (q.isEmpty()) all else all.filter { i ->
+                    i.invitee?.login?.contains(q, ignoreCase = true) == true ||
+                        i.permissions.contains(q, ignoreCase = true) ||
+                        permZh(i.permissions).contains(q, ignoreCase = true)
+                }
+            }
+            val filtered = remember(list, q) {
+                if (q.isEmpty()) list else list.filter { u ->
+                    userMatchesQuery(u, q) ||
+                        u.roleName?.contains(q, ignoreCase = true) == true ||
+                        permZh(u.roleName ?: "").contains(q, ignoreCase = true)
+                }
+            }
+            Column(Modifier.fillMaxSize()) {
+                CompactSearchField(
+                    query, { query = it }, tr("搜索用户名或角色"),
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    onSearch = { focus.clearFocus() },
+                ) {
+                    if (query.isNotEmpty()) FieldAction(R.drawable.oc_x, tr("清空搜索")) { query = "" }
+                }
+                HDivider()
+                ScrollbarLazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                    if (inv.isNotEmpty()) {
+                        item { SectionTitle(tr("待接受的邀请")) }
+                        boxedItems(inv) { i ->
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                if (i.invitee != null) Avatar(i.invitee.avatarUrl, 32.dp) else Oc(R.drawable.oc_mail, g.fgMuted)
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(i.invitee?.login ?: tr("邮箱邀请"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = g.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(trf("权限：{0}（{1}）", permZh(i.permissions), if (i.expired) tr("已过期") else relTime(i.createdAt)), fontSize = 12.sp, color = if (i.expired) g.attention else g.fgMuted)
+                                }
+                                GhButton(tr("撤销邀请"), danger = true) { cancelingInvite = i }
                             }
-                            GhButton(tr("撤销邀请"), danger = true) { cancelingInvite = i }
                         }
                     }
-                }
-                item { SectionTitle(trf("拥有访问权限的人 ({0})", list.size)) }
-                boxedItems(list) { u ->
-                    Row(
-                        Modifier.fillMaxWidth().clickable { nav.push(Screen.Profile(u.login)) }.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Avatar(u.avatarUrl, 36.dp)
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(u.login, fontWeight = FontWeight.SemiBold, color = g.fg, fontSize = 15.sp)
-                            Text(permZh(u.roleName ?: ""), fontSize = 12.sp, color = g.fgMuted)
+                    if (filtered.isNotEmpty()) {
+                        item { SectionTitle(trf("拥有访问权限的人 ({0})", filtered.size)) }
+                        boxedItems(filtered) { u ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable { nav.push(Screen.Profile(u.login)) }.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Avatar(u.avatarUrl, 36.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(u.login, fontWeight = FontWeight.SemiBold, color = g.fg, fontSize = 15.sp)
+                                    Text(permZh(u.roleName ?: ""), fontSize = 12.sp, color = g.fgMuted)
+                                }
+                                if (!u.login.equals(owner, true)) OcButton(R.drawable.oc_trash, { removing = u.login }, g.danger)
+                            }
                         }
-                        if (!u.login.equals(owner, true)) OcButton(R.drawable.oc_trash, { removing = u.login }, g.danger)
+                    }
+                    if (inv.isEmpty() && filtered.isEmpty()) {
+                        item {
+                            EmptyState(
+                                if (q.isNotEmpty()) tr("无匹配结果") else tr("暂无协作者"),
+                                R.drawable.oc_people,
+                                Modifier.fillParentMaxSize(),
+                            )
+                        }
                     }
                 }
             }

@@ -51,9 +51,108 @@ class ImageNodeSelectionTest {
         assertEquals(listOf(Net.DIRECT.id), Net.imageCandidates(camo).map { it.first })
     }
 
-    @Test fun githubUserAttachmentsDoNotFanOutToPublicMirrors() {
+    @Test fun githubUserAttachmentsRacePrefixMirrorsAndDirect() {
+        val prevMode = Net.rawMode
+        try {
+            Net.rawMode = 0
+            val attachment = "https://github.com/user-attachments/assets/123e4567-e89b-12d3-a456-426614174000"
+            assertEquals("attachment", Net.imageClass(attachment))
+            val candidates = Net.imageCandidates(attachment)
+            assertTrue("public attachment should include prefix mirrors", candidates.size > 1)
+            assertTrue(candidates.any { it.first == Net.DIRECT.id && it.second == attachment })
+            assertTrue(candidates.any { it.first != Net.DIRECT.id && it.second.endsWith(attachment) })
+
+            Net.rawMode = 2
+            assertEquals(listOf(Net.DIRECT.id to attachment), Net.imageCandidates(attachment))
+        } finally {
+            Net.rawMode = prevMode
+        }
+    }
+
+    @Test fun attachmentMirrorsReturning400Or404AreQuarantined() {
         val attachment = "https://github.com/user-attachments/assets/123e4567-e89b-12d3-a456-426614174000"
-        assertEquals(listOf(Net.DIRECT.id to attachment), Net.imageCandidates(attachment))
+        assertTrue(shouldQuarantineImageNodeForTarget(attachment, "monlor", 404))
+        assertTrue(shouldQuarantineImageNodeForTarget(attachment, "ghgo", 400))
+        assertFalse(shouldQuarantineImageNodeForTarget(attachment, Net.DIRECT.id, 404))
+        assertFalse(shouldQuarantineImageNodeForTarget(attachment, "attachment-direct", 404))
+    }
+
+    @Test fun githubApiSuccessDoesNotPoisonRawMirrorPreference() {
+        val prevMode = Net.rawMode
+        try {
+            Net.rawMode = 0
+            Net.markImageOk(raw, "gh-proxy")
+            assertEquals("gh-proxy", Net.lastImageNode(raw))
+            Net.markImageOk(raw, Net.GITHUB_API_ID)
+            assertEquals("gh-proxy", Net.lastImageNode(raw))
+        } finally {
+            Net.rawMode = prevMode
+        }
+    }
+
+    @Test fun rawImageCandidatesMixJsDelivrAndPrefixInTopTwo() {
+        val prevMode = Net.rawMode
+        try {
+            Net.rawMode = 0
+            Net.onNetworkRouteChanged()
+            Net.latency["jsd-mirror"] = 20L
+            Net.latency["jsd-mirror-cn"] = 25L
+            Net.latency["gh-proxy-edge"] = 40L
+            val topTwoTypes = Net.imageCandidates(raw)
+                .take(2)
+                .mapNotNull { (id, _) -> Net.nodes.firstOrNull { it.id == id }?.type }
+                .toSet()
+            assertEquals(setOf(NodeType.JsDelivr, NodeType.Prefix), topTwoTypes)
+        } finally {
+            Net.onNetworkRouteChanged()
+            Net.rawMode = prevMode
+        }
+    }
+
+    @Test fun privateUserImagesStableKeyAndPublicFallbackRespectVisibility() {
+        val prevMode = Net.rawMode
+        val validJwt = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJleHAiOjQxMDI0NDQ4MDB9.sig"
+        val expiredJwt = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJleHAiOjEwMDB9.sig"
+        val base = "https://private-user-images.githubusercontent.com/300401932/769348719-8b20535d-c188-4b25-90db-4bba3c51c5f9.jpg"
+        val freshUrl = "$base?jwt=$validJwt"
+        val expiredUrl = "$base?jwt=$expiredJwt"
+        val expectedPublic = "https://github.com/user-attachments/assets/8b20535d-c188-4b25-90db-4bba3c51c5f9"
+        try {
+            Net.rawMode = 0
+            ImageFetch.clearCache()
+            assertEquals(expectedPublic, ImageContent.publicUserAttachmentUrl(freshUrl))
+            assertEquals(base, ImageContent.stableSignedImageKey(freshUrl))
+            assertEquals(ImageFetch.cacheKey(freshUrl), ImageFetch.cacheKey(expiredUrl))
+
+            // 未确认公开仓库（或私有仓库）不会走公共镜像，且过期 JWT 不发必败 404 请求
+            assertEquals(listOf(Net.DIRECT.id to freshUrl), ImageFetch.raceCandidatesForTarget(freshUrl))
+            assertTrue(ImageFetch.raceCandidatesForTarget(expiredUrl).isEmpty())
+
+            // 确认公开仓库并登记兜底后，有效 JWT 与不含令牌的公开附件镜像并行竞速，且绝不把 JWT 传给镜像；
+            // 首轮 4 个槽位由 1 个直连签名 + 3 个独立镜像占满，冗余的 attachment-direct 排到末尾兜底。
+            ImageFetch.rememberPublicAttachment(freshUrl)
+            val freshCandidates = ImageFetch.raceCandidatesForTarget(freshUrl)
+            assertEquals(Net.DIRECT.id to freshUrl, freshCandidates.first())
+            assertTrue(freshCandidates.size > 4)
+            assertTrue(freshCandidates.drop(1).none { "jwt=" in it.second })
+            assertTrue(freshCandidates.subList(1, 4).none { it.first == "attachment-direct" || it.first == Net.DIRECT.id })
+            assertEquals("attachment-direct" to expectedPublic, freshCandidates.last())
+            assertTrue(freshCandidates.any { it.first != Net.DIRECT.id && it.second.endsWith(expectedPublic) })
+
+            // 缓存中 JWT 已过期时，跳过已过期的 404 直连，直接用不含 JWT 的公开附件地址和镜像加载
+            val expiredCandidates = ImageFetch.raceCandidatesForTarget(expiredUrl)
+            assertTrue(expiredCandidates.isNotEmpty())
+            assertTrue(expiredCandidates.none { "jwt=" in it.second })
+            assertTrue(expiredCandidates.any { it.second.endsWith(expectedPublic) })
+
+            // 关闭加速时不再附加公共镜像
+            Net.rawMode = 2
+            assertEquals(listOf(Net.DIRECT.id to freshUrl), ImageFetch.raceCandidatesForTarget(freshUrl))
+            assertTrue(ImageFetch.raceCandidatesForTarget(expiredUrl).isEmpty())
+        } finally {
+            ImageFetch.clearCache()
+            Net.rawMode = prevMode
+        }
     }
 
     @Test fun avatarDoesNotFanOutBeforeAWorkingNodeIsKnown() {

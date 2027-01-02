@@ -213,7 +213,25 @@ class MainActivity : FragmentActivity() {
             return
         }
         if (intent?.action == WidgetIntents.ACTION) {
-            // 桌面小组件：切到对应 Tab，点按的是某条通知时再打开该会话
+            // 系统通知点按：打开目标页面前立即标记已读并清除通知栏提醒，避免返回通知页时仍停留在未读列表
+            val notifThreadId = intent.getStringExtra(com.mobilegh.service.GitHubNotificationDelivery.EXTRA_NOTIFICATION_ID)
+                ?.takeIf { it.isNotBlank() }
+            if (notifThreadId != null) {
+                val updatedAt = intent.getStringExtra(com.mobilegh.service.GitHubNotificationDelivery.EXTRA_NOTIFICATION_UPDATED_AT)
+                val threadKey = intent.getStringExtra(com.mobilegh.service.GitHubNotificationDelivery.EXTRA_NOTIFICATION_THREAD_KEY)
+                val login = Session.login
+                if (!login.isNullOrBlank()) {
+                    com.mobilegh.data.NotificationStore.markReadLocal(login, notifThreadId, updatedAt, threadKey)
+                    if (com.mobilegh.ui.Badges.unread > 0) {
+                        com.mobilegh.ui.Badges.unread = (com.mobilegh.ui.Badges.unread - 1).coerceAtLeast(0)
+                    }
+                }
+                com.mobilegh.service.GitHubNotificationDelivery.cancel(this, notifThreadId)
+                lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { com.mobilegh.data.OfficialNotifications.markRead(notifThreadId, threadKey) }
+                }
+            }
+            // 桌面小组件 / 系统通知：切到对应 Tab，点按的是某条通知时再打开该会话
             val nav = vm.navFor(Session.generation)
             nav.popToRoot()
             intent.getStringExtra(WidgetIntents.EXTRA_TAB)?.let { name -> Tab.entries.firstOrNull { it.name == name } }?.let { nav.tab = it }

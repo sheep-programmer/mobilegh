@@ -49,13 +49,58 @@ internal fun imageVideo(image: Inline.Image): HtmlBlock? {
     return HtmlParser.youtubeId(image.src)?.let { HtmlBlock.YouTube(it, image.src, image.alt) }
 }
 
+private val BARE_GITHUB_ASSET_URL = Regex("""^https://github\.com/user-attachments/assets/[A-Za-z0-9-]+$""")
+
 internal fun standaloneVideo(inlines: List<Inline>): HtmlBlock? {
     val text = inlines.singleOrNull() as? Inline.Text ?: return null
     if (text.style.code) return null
     val label = text.text.trim()
     val url = text.style.link ?: label.takeIf { it.startsWith("http") && it.none(Char::isWhitespace) } ?: return null
     if (label.startsWith("download", ignoreCase = true) || label.startsWith("下载")) return null
-    return readmeVideo(url, null, label.takeUnless { it == url }.orEmpty())
+    readmeVideo(url, null, label.takeUnless { it == url }.orEmpty())?.let { return it }
+    if (label == url && BARE_GITHUB_ASSET_URL.matches(url)) return HtmlBlock.AttachmentLink(url)
+    return null
+}
+
+/**
+ * 段落中若通过 `<br>` 把裸视频/GitHub 附件链接与正文粘在一起（如 GitHub 表单字段紧贴输入文字），
+ * 按行拆出独占一行的视频或 `user-attachments/assets` 链接，分别按媒体块和普通段落渲染。
+ */
+internal fun splitStandaloneMediaLines(inlines: List<Inline>): List<HtmlBlock> {
+    standaloneVideo(inlines)?.let { return listOf(it) }
+    if (inlines.none { it is Inline.Break }) return listOf(HtmlBlock.Paragraph(inlines))
+    val lines = mutableListOf<List<Inline>>()
+    var current = mutableListOf<Inline>()
+    for (item in inlines) {
+        if (item is Inline.Break) {
+            lines += trimInlines(current)
+            current = mutableListOf()
+        } else {
+            current += item
+        }
+    }
+    lines += trimInlines(current)
+    val mediaLines = lines.map { line -> if (line.isEmpty()) null else standaloneVideo(line) }
+    if (mediaLines.none { it != null }) return listOf(HtmlBlock.Paragraph(inlines))
+    val out = mutableListOf<HtmlBlock>()
+    val textAcc = mutableListOf<Inline>()
+    fun flushText() {
+        val trimmed = trimInlines(textAcc)
+        textAcc.clear()
+        if (trimmed.isNotEmpty()) out += HtmlBlock.Paragraph(trimmed)
+    }
+    lines.forEachIndexed { idx, line ->
+        val media = mediaLines[idx]
+        if (media != null) {
+            flushText()
+            out += media
+        } else if (line.isNotEmpty()) {
+            if (textAcc.isNotEmpty()) textAcc += Inline.Break
+            textAcc += line
+        }
+    }
+    flushText()
+    return out.ifEmpty { listOf(HtmlBlock.Paragraph(inlines)) }
 }
 
 /** A linked poster and its caption must reference the very same watch page, including its fragment. */

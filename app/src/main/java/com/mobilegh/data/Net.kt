@@ -76,6 +76,8 @@ object Net {
     private const val MIRROR_TEXT_KEY = "mirrorCatalog"
     private const val MIRROR_TIME_KEY = "mirrorCheckedAt"
     private const val DISABLED_NODES_KEY = "disabledNodes"
+    private const val IMAGE_OK_KEY = "imageOk"
+    private const val LAST_README_KEY = "lastReadmeSource"
 
     private lateinit var prefs: SharedPreferences
     private lateinit var appContext: Context
@@ -104,7 +106,11 @@ object Net {
     var lastTest by mutableLongStateOf(0L)
 
     private val privateRepos = Collections.synchronizedSet(HashSet<String>())
+    private val publicRepos = Collections.synchronizedSet(HashSet<String>())
     private val unverifiedImageRepos = Collections.synchronizedSet(HashSet<String>())
+    private val publicBranches = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 1024
+    }
 
     val nodes: List<CdnNode> get() = builtins + custom
     private var disabledNodeIds by mutableStateOf(emptySet<String>())
@@ -155,10 +161,40 @@ object Net {
         val ids = nodes.mapTo(HashSet()) { it.id }
         restoreMeasurements("latency", latency, ids)
         restoreMeasurements("speeds", speeds, ids)
+        restoreImageNodeMemory(ids)
         AppNetwork.addRouteChangeListener { scope.launch { onNetworkRouteChanged() } }
     }
 
     private val measurements get() = MapSerializer(String.serializer(), Long.serializer())
+    private val stringMapSerializer get() = MapSerializer(String.serializer(), String.serializer())
+
+    private fun restoreImageNodeMemory(ids: Set<String>) {
+        imageOk.clear()
+        prefs.getString(IMAGE_OK_KEY, null)?.let { text ->
+            runCatching { Api.plain.decodeFromString(stringMapSerializer, text) }.getOrNull()?.let { saved ->
+                saved.forEach { (cls, id) ->
+                    if (id in ids && isNodeEnabled(id) && id != GITHUB_API_ID) imageOk[cls] = id
+                }
+            }
+        }
+        lastReadmeSource = prefs.getString(LAST_README_KEY, null)
+            ?.takeIf { it in ids && isNodeEnabled(it) }
+            ?.let { mirrorGeneration to it }
+    }
+
+    private fun persistImageOk() {
+        if (!::prefs.isInitialized) return
+        val snapshot = synchronized(this) { imageOk.toMap() }
+        prefs.edit().putString(IMAGE_OK_KEY, Api.plain.encodeToString(stringMapSerializer, snapshot)).apply()
+    }
+
+    private fun recordReadmeSource(generation: Long, id: String) {
+        val previous = lastReadmeSource?.takeIf { it.first == generation }?.second
+        lastReadmeSource = generation to id
+        if (previous != id && ::prefs.isInitialized) {
+            prefs.edit().putString(LAST_README_KEY, id).apply()
+        }
+    }
 
     private fun restoreMeasurements(key: String, target: MutableMap<String, Long>, ids: Set<String>) {
         target.clear()
@@ -215,10 +251,15 @@ object Net {
                 imageOk.values.removeAll(changed)
                 imageFailedByClass.values.forEach { it.keys.removeAll(changed) }
                 imageTransientFailures.values.forEach { it.keys.removeAll(changed) }
+                if (lastReadmeSource?.second in changed) {
+                    lastReadmeSource = null
+                    editor.remove(LAST_README_KEY)
+                }
                 lastTest = 0L
                 editor.putLong("lastTest", 0L)
                     .putString("latency", Api.plain.encodeToString(measurements, latency.toMap()))
                     .putString("speeds", Api.plain.encodeToString(measurements, speeds.toMap()))
+                    .putString(IMAGE_OK_KEY, Api.plain.encodeToString(stringMapSerializer, imageOk.toMap()))
             }
             builtins = next
             reconcileNodeSelection(editor, changed)
@@ -399,7 +440,10 @@ object Net {
     }
 
     fun markPrivate(fullName: String) {
-        privateRepos.add(fullName.lowercase())
+        val key = fullName.lowercase()
+        privateRepos.add(key)
+        publicRepos.remove(key)
+        synchronized(publicBranches) { publicBranches.remove(key) }
     }
 
     internal fun deferImageMirrors(owner: String, name: String) {
@@ -408,9 +452,48 @@ object Net {
 
     internal fun visibilityPending(owner: String, name: String) = "$owner/$name".lowercase() in unverifiedImageRepos
 
-    internal fun confirmImageVisibility(owner: String, name: String, privateRepo: Boolean) {
-        if (privateRepo) markPrivate("$owner/$name")
-        unverifiedImageRepos.remove("$owner/$name".lowercase())
+    internal fun confirmImageVisibility(owner: String, name: String, privateRepo: Boolean, defaultBranch: String? = null) {
+        val key = "$owner/$name".lowercase()
+        if (privateRepo) {
+            markPrivate(key)
+        } else {
+            privateRepos.remove(key)
+            publicRepos.add(key)
+            if (!defaultBranch.isNullOrBlank()) synchronized(publicBranches) { publicBranches[key] = defaultBranch }
+        }
+        unverifiedImageRepos.remove(key)
+    }
+
+    internal fun trackRepoVisibility(repo: Repo) {
+        val fullName = repo.fullName.ifBlank {
+            if (repo.owner.login.isNotBlank() && repo.name.isNotBlank()) "${repo.owner.login}/${repo.name}" else ""
+        }
+        if (fullName.isBlank()) return
+        val key = fullName.lowercase()
+        if (repo.isPrivate || repo.visibility == "internal") {
+            markPrivate(key)
+        } else if (repo.visibility == "public" && key !in privateRepos) {
+            publicRepos.add(key)
+            if (repo.defaultBranch.isNotBlank()) synchronized(publicBranches) { publicBranches[key] = repo.defaultBranch }
+        }
+    }
+
+    internal fun knownPublicBranch(owner: String, name: String): String? {
+        if (!isConfirmedPublic(owner, name)) return null
+        return synchronized(publicBranches) { publicBranches["$owner/$name".lowercase()] }
+    }
+
+    internal fun isConfirmedPublic(owner: String, name: String): Boolean {
+        val key = "$owner/$name".lowercase()
+        return key in publicRepos && key !in privateRepos && key !in unverifiedImageRepos
+    }
+
+    internal fun isConfirmedPublicRepoUrl(url: String): Boolean {
+        val (host, path, _) = ImageContent.parseUrl(url) ?: return false
+        if (host != "github.com") return false
+        val segs = path.split('/').filter { it.isNotEmpty() }
+        if (segs.size < 2) return false
+        return isConfirmedPublic(segs[0], segs[1])
     }
 
     fun isPrivate(o: String, r: String) = "$o/$r".lowercase() in privateRepos
@@ -473,6 +556,7 @@ object Net {
             host == "raw.githubusercontent.com" || host == "gist.githubusercontent.com" -> "raw"
             host == "avatars.githubusercontent.com" -> "avatar"
             host == "camo.githubusercontent.com" -> "camo"
+            host == "github.com" && url.substringBefore('?').contains("/user-attachments/") -> "attachment"
             host == "github.com" && url.substringBefore('?').endsWith("/badge.svg", ignoreCase = true) -> "badge"
             else -> "other"
         }
@@ -481,10 +565,13 @@ object Net {
     @Synchronized
     fun markImageOk(url: String, id: String, generation: Long = mirrorGeneration) {
         if (generation != mirrorGeneration) return
+        // 私有仓库或未确认公开性的仓库会走 GITHUB_API_ID，不能让它覆盖公开 raw 图片的加速节点记忆。
+        if (id == GITHUB_API_ID && rawMode != 2) return
         val cls = imageClass(url)
-        imageOk[cls] = id
+        val previous = imageOk.put(cls, id)
         imageFailedByClass[cls]?.remove(id)
         if (cls == "avatar" && id == DIRECT.id) avatarDirectFailedAt = 0L
+        if (previous != id) persistImageOk()
     }
 
     @Synchronized
@@ -497,7 +584,10 @@ object Net {
         if (generation != mirrorGeneration) return
         val cls = imageClass(url)
         imageFailedByClass.getOrPut(cls) { HashMap() }[id] = System.currentTimeMillis()
-        if (imageOk[cls] == id) imageOk.remove(cls)
+        if (imageOk[cls] == id) {
+            imageOk.remove(cls)
+            persistImageOk()
+        }
     }
 
     @Synchronized
@@ -574,12 +664,6 @@ object Net {
         val raw = parseRaw(url)
         val host = ImageContent.parseUrl(url)?.first ?: return listOf(DIRECT.id to url)
         if (host == "camo.githubusercontent.com") return listOf(DIRECT.id to url)
-        // Issue / comment attachments are signed by GitHub and are not compatible with
-        // public prefix mirrors. Trying those mirrors first adds several seconds before
-        // the direct request can follow GitHub's redirect to object storage.
-        if (host == "github.com" && url.contains("/user-attachments/")) {
-            return listOf(DIRECT.id to url)
-        }
         if (requiresDirectImage(url)) {
             if (raw != null) return listOf(GITHUB_API_ID to githubApiContentsUrl(raw), DIRECT.id to url)
             return listOf(DIRECT.id to url)
@@ -631,7 +715,13 @@ object Net {
                 { it.id != selectedRawId },
                 { latency[it.id]?.takeIf { l -> l >= 0 } ?: Long.MAX_VALUE },
             ),
-        )
+        ).toMutableList()
+        // 新仓库的 raw 图片在 jsDelivr 上常遇首次回源慢或限流：在自动模式下确保前两位覆盖不同类型节点（JsDelivr + Prefix），
+        // 避免竞速窗口里两条线路撞在同一个上游 CDN 上。
+        if (raw != null && rawMode == 0 && ordered.size >= 3 && ordered[0].type == ordered[1].type) {
+            val alternateIdx = ordered.indexOfFirst { it.type != ordered[0].type }
+            if (alternateIdx > 1) ordered.add(1, ordered.removeAt(alternateIdx))
+        }
         val list = ArrayList<Pair<String, String>>()
         val query = ImageContent.parseUrl(url)?.third
         for (n in ordered) {
@@ -687,7 +777,8 @@ object Net {
         synchronized(rawMirrorFailed) { rawMirrorFailed.clear() }
         mirrorGeneration++
         if (!::appContext.isInitialized) return
-        prefs.edit().remove("latency").remove("speeds").remove("bestRaw").remove("bestDl").remove("lastTest").apply()
+        prefs.edit().remove("latency").remove("speeds").remove("bestRaw").remove("bestDl")
+            .remove("lastTest").remove(IMAGE_OK_KEY).remove(LAST_README_KEY).apply()
         if (rawMode != 0 && downloadMode != 0) return
         routeReprobeJob = scope.launch {
             delay(350)
@@ -715,6 +806,54 @@ object Net {
         return if (node?.type == NodeType.Prefix) build(node, o, r, ref, encodedPath) else null
     }
 
+    /** Wiki 原文加速地址：规则与 [freshRawUrl] 一致，仅用于已确认非私有仓库。 */
+    internal fun freshWikiRawUrl(owner: String, name: String, page: String? = null): String? {
+        if (rawMode == 2 || isPrivate(owner, name) || visibilityPending(owner, name)) return null
+        val selected = rawNode()
+        val timings = latency.toMap()
+        if (rawMode == 0 && selected.type == NodeType.Direct && (timings[DIRECT.id] ?: -1) >= 0) return null
+        val failed = currentRawMirrorFailures()
+        val node = when {
+            selected.type == NodeType.Prefix && selected.id !in failed -> selected
+            rawMode == 0 -> enabledNodes.filter { n ->
+                n.type == NodeType.Prefix && n.id !in failed && (timings[n.id] ?: -1) >= 0
+            }.minByOrNull { timings.getValue(it.id) }
+                ?: enabledNodes.firstOrNull { it.type == NodeType.Prefix && it.id !in failed && it.id == DEFAULT_DL }
+                ?: enabledNodes.firstOrNull { it.type == NodeType.Prefix && it.id !in failed }
+            else -> null
+        }
+        return if (node?.type == NodeType.Prefix) node.base + Wiki.rawUrl(owner, name, page) else null
+    }
+
+    /** 经公共 Prefix 镜像探测公开仓库是否存在 Wiki 首页；返回 null 表示镜像不可用，由调用方回退直连。 */
+    internal suspend fun probePublicWikiHome(mirrorUrl: String): Boolean? {
+        val generation = mirrorGeneration
+        val target = mirrorUrl.toHttpUrlOrNull()?.takeIf { it.isHttps } ?: return null
+        val request = Request.Builder().url(target).header("Range", "bytes=0-1023").build()
+        val call = testClient.routed().newCall(request)
+        call.timeout().timeout(3, TimeUnit.SECONDS)
+        return try {
+            call.readResponse { response ->
+                val html = response.header("Content-Type")?.startsWith("text/html", ignoreCase = true) == true
+                when (response.code) {
+                    200, 206 -> if (html) {
+                        if (generation == mirrorGeneration) markRawMirrorFailed(mirrorUrl)
+                        null
+                    } else response.body.string().isNotBlank()
+                    404, 410 -> false
+                    416 -> if (response.header("Content-Range") == "bytes */0") false else null
+                    else -> {
+                        if (generation == mirrorGeneration) markRawMirrorFailed(mirrorUrl)
+                        null
+                    }
+                }
+            }
+        } catch (_: java.io.IOException) {
+            if (generation == mirrorGeneration) markRawMirrorFailed(mirrorUrl)
+            null
+        }
+    }
+
     private fun isProxyable(url: String) = isProxyableDownloadUrl(url)
 
     /** Release 资源 / 源码压缩包下载链接 */
@@ -737,6 +876,15 @@ object Net {
         disabledNodeIds = if (enabled) disabledNodeIds - id else disabledNodeIds + id
         mirrorGeneration++
         val editor = prefs.edit().putStringSet(DISABLED_NODES_KEY, disabledNodeIds)
+        if (!enabled) {
+            if (imageOk.values.removeAll(setOf(id))) {
+                editor.putString(IMAGE_OK_KEY, Api.plain.encodeToString(stringMapSerializer, imageOk.toMap()))
+            }
+            if (lastReadmeSource?.second == id) {
+                lastReadmeSource = null
+                editor.remove(LAST_README_KEY)
+            }
+        }
         reconcileNodeSelection(editor)
         editor.apply()
     }
@@ -860,14 +1008,32 @@ object Net {
             }.distinctBy { it.second }.take(3).toList()
     }
 
-    private suspend fun fetchReadmeBytes(url: String, limit: Int): ByteArray? {
-        val target = url.toHttpUrlOrNull()?.takeIf { it.isHttps } ?: return null
+    internal sealed interface ReadmeReadOutcome {
+        class Found(val bytes: ByteArray) : ReadmeReadOutcome
+        data object Missing : ReadmeReadOutcome
+        data object Failed : ReadmeReadOutcome
+    }
+
+    private suspend fun fetchReadmeOutcome(url: String, limit: Int): ReadmeReadOutcome {
+        val target = url.toHttpUrlOrNull()?.takeIf { it.isHttps } ?: return ReadmeReadOutcome.Failed
         val call = mirrorClient.routed().newCall(Request.Builder().url(target).build())
         call.timeout().timeout(3, TimeUnit.SECONDS)
-        return call.readResponse { response ->
-            if (response.code == 200) ImageContent.readLimited(response.body.byteStream(), limit) else null
+        return try {
+            call.readResponse { response ->
+                when (response.code) {
+                    200 -> ImageContent.readLimited(response.body.byteStream(), limit)
+                        ?.let(ReadmeReadOutcome::Found) ?: ReadmeReadOutcome.Failed
+                    404, 410 -> ReadmeReadOutcome.Missing
+                    else -> ReadmeReadOutcome.Failed
+                }
+            }
+        } catch (_: java.io.IOException) {
+            ReadmeReadOutcome.Failed
         }
     }
+
+    private suspend fun fetchReadmeBytes(url: String, limit: Int): ByteArray? =
+        (fetchReadmeOutcome(url, limit) as? ReadmeReadOutcome.Found)?.bytes
 
     internal suspend fun readmeMarkdown(
         repo: Repo,
@@ -908,12 +1074,126 @@ object Net {
             }
             return null
         }
-        if (rawMode == 0) lastReadmeSource = generation to winner.first
+        if (rawMode == 0) recordReadmeSource(generation, winner.first)
         return winner.second
     }
 
     internal fun verifiedReadme(bytes: ByteArray, file: Content): String? =
         if (bytes.size.toLong() == file.size && GitUpload.blobSha(bytes).equals(file.sha, true)) bytes.decodeToString() else null
+
+    /**
+     * 已知公开仓库的快速 README 镜像直取：不等待 `/contents/` 返回文件列表和 SHA，
+     * 在官方 `/readme` 响应偏慢时先用最快 CDN 节点拉出 `README.md` 原文渲染，官方回包后自动无缝替换。
+     */
+    internal fun fastPublicReadmeSources(repo: Repo, ref: String, fileName: String = "README.md"): List<Pair<String, String>> {
+        val owner = repo.owner.login
+        val name = repo.name
+        if (rawMode == 2 || repo.visibility != "public" || repo.isPrivate || isPrivate(owner, name) ||
+            visibilityPending(owner, name) || owner.isBlank() || name.isBlank() || ref.isBlank()) return emptyList()
+        val chosen = rawNode()
+        val failed = currentRawMirrorFailures()
+        val timings = latency.toMap()
+        val recent = lastReadmeSource?.takeIf { it.first == mirrorGeneration }?.second
+        val candidates = if (rawMode == 1) listOf(chosen) else enabledNodes.sortedWith(
+            compareBy<CdnNode>(
+                { (timings[it.id] ?: 0) < 0 },
+                { it.id != recent },
+                { it.id !in timings },
+                { it.id != chosen.id },
+                { timings[it.id] ?: Long.MAX_VALUE },
+            ),
+        )
+        val filtered = candidates.asSequence().filter { rawMode == 1 || it.id !in failed }
+            .filterNot { it.type == NodeType.JsDelivr && '/' in ref }
+            .toMutableList()
+        if (rawMode == 0 && filtered.size >= 3 && filtered[0].type == filtered[1].type) {
+            val alternateIdx = filtered.indexOfFirst { it.type != filtered[0].type && it.type != NodeType.Direct }
+            if (alternateIdx > 1) filtered.add(1, filtered.removeAt(alternateIdx))
+        }
+        return filtered.asSequence()
+            .mapNotNull { node ->
+                build(node, Api.q(owner), Api.q(name), Api.encodePath(ref), fileName)?.let { node.id to it }
+            }.distinctBy { it.second }.take(3).toList()
+    }
+
+    internal suspend fun fastPublicReadmeMarkdown(
+        repo: Repo,
+        ref: String,
+        read: (suspend (String, Int) -> ByteArray?)? = null,
+    ): String? {
+        val reader: suspend (String, Int) -> ReadmeReadOutcome = if (read != null) {
+            { url, limit ->
+                try {
+                    read(url, limit)?.let(ReadmeReadOutcome::Found) ?: ReadmeReadOutcome.Failed
+                } catch (_: java.io.IOException) {
+                    ReadmeReadOutcome.Failed
+                }
+            }
+        } else ::fetchReadmeOutcome
+        return fastPublicReadmeMarkdownWithOutcome(repo, ref, reader)
+    }
+
+    internal suspend fun fastPublicReadmeMarkdownWithOutcome(
+        repo: Repo,
+        ref: String,
+        read: suspend (String, Int) -> ReadmeReadOutcome,
+    ): String? {
+        val generation = mirrorGeneration
+        val account = Session.generation
+        val sources = fastPublicReadmeSources(repo, ref)
+        if (sources.isEmpty()) return null
+        fun current() = generation == mirrorGeneration && account == Session.generation
+        fun allowed(id: String) = current() && (rawMode == 0 || rawMode == 1 && rawNode().id == id) &&
+            byId(id) != null && !isPrivate(repo.owner.login, repo.name) && !visibilityPending(repo.owner.login, repo.name)
+        fun validMarkdown(bytes: ByteArray): String? {
+            if (bytes.isEmpty() || bytes.size > 1_048_576) return null
+            val head = String(bytes, 0, minOf(bytes.size, 96), Charsets.ISO_8859_1).trimStart().lowercase()
+            if (head.startsWith("<!doctype html") || head.startsWith("<html")) return null
+            return bytes.decodeToString().takeIf { it.isNotBlank() }
+        }
+        val missingOnMirror = java.util.concurrent.atomic.AtomicBoolean(false)
+        suspend fun fetch(source: Pair<String, String>): Pair<String, String>? {
+            if (!allowed(source.first)) return null
+            val outcome = read(source.second, 1_048_576)
+            if (!allowed(source.first)) return null
+            return when (outcome) {
+                is ReadmeReadOutcome.Found -> {
+                    val text = validMarkdown(outcome.bytes)
+                    if (text == null) rawMirrorFailed[source.first] = System.currentTimeMillis()
+                    text?.let { source.first to it }
+                }
+                ReadmeReadOutcome.Missing -> {
+                    // 仓库使用小写 readme.md 或没有 README 时，镜像返回 404 不代表节点故障，不能误拉黑最快镜像。
+                    missingOnMirror.set(true)
+                    null
+                }
+                ReadmeReadOutcome.Failed -> {
+                    rawMirrorFailed[source.first] = System.currentTimeMillis()
+                    null
+                }
+            }
+        }
+        val stagger = if (rawMode == 0 && lastReadmeSource?.first != generation) 0L else 60L
+        var winner = withTimeoutOrNull(2_800) {
+            firstAvailableRead(stagger, { fetch(sources.first()) }) {
+                val second = sources.getOrNull(1) ?: return@firstAvailableRead null
+                firstAvailableRead(120, { fetch(second) }) { sources.getOrNull(2)?.let { fetch(it) } }
+            }
+        }
+        if (winner == null && missingOnMirror.get() && current()) {
+            val lowerSources = fastPublicReadmeSources(repo, ref, "readme.md").take(2)
+            if (lowerSources.isNotEmpty()) {
+                winner = withTimeoutOrNull(1_600) {
+                    firstAvailableRead(60, { fetch(lowerSources.first()) }) {
+                        lowerSources.getOrNull(1)?.let { fetch(it) }
+                    }
+                }
+            }
+        }
+        if (!current() || winner == null) return null
+        if (rawMode == 0) recordReadmeSource(generation, winner.first)
+        return winner.second
+    }
 
     internal suspend fun readPublicRawMirror(url: String, allowHtml: Boolean): String? {
         val generation = mirrorGeneration

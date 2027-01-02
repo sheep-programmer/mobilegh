@@ -47,4 +47,32 @@ class GitHubEmojiTest {
         assertTrue(GitHubEmoji.search("does_not_exist_zzz").isEmpty())
         assertNotNull(GitHubEmoji.search("octocat").single().imageUrl)
     }
+
+    @Test fun everyEntryHasACategoryAndChineseSearchKeywords() {
+        for (category in GitHubEmoji.Category.entries) {
+            assertTrue("category ${category.id} should not be empty", GitHubEmoji.entriesFor(category).isNotEmpty())
+        }
+        assertEquals(GitHubEmoji.entries.size, GitHubEmoji.Category.entries.sumOf { GitHubEmoji.entriesFor(it).size })
+        assertTrue(GitHubEmoji.entries.all { it.keywords.isNotEmpty() })
+
+        assertEquals(GitHubEmoji.Category.Smileys, GitHubEmoji.find("grinning")?.category)
+        assertEquals(GitHubEmoji.Category.People, GitHubEmoji.find("+1")?.category)
+        assertEquals(GitHubEmoji.Category.Travel, GitHubEmoji.find("rocket")?.category)
+        assertEquals(GitHubEmoji.Category.GitHub, GitHubEmoji.find("octocat")?.category)
+    }
+
+    @Test fun searchSupportsChineseKeywordsSlangMultiTokenAndEnglishTags() {
+        assertTrue(GitHubEmoji.search("点赞").any { it.unicode == "👍" })
+        assertEquals("👍", GitHubEmoji.search("点赞").first().unicode)
+        assertEquals("🚀", GitHubEmoji.search("火箭").first().unicode)
+        assertTrue(GitHubEmoji.search("笑哭").any { it.unicode == "😂" })
+        assertTrue(GitHubEmoji.search("爱心").any { it.unicode == "❤️" })
+        assertTrue(GitHubEmoji.search("吃瓜").any { it.unicode == "🍉" })
+        assertTrue(GitHubEmoji.search("狗头").any { it.unicode == "🐶" })
+        assertTrue(GitHubEmoji.search("对勾").any { it.unicode == "✅" })
+        assertEquals(":octocat:", GitHubEmoji.search("章鱼猫").first().shortcode)
+        assertTrue(GitHubEmoji.search("松鼠").any { it.shortcode == ":shipit:" })
+        assertTrue(GitHubEmoji.search("微笑 天使").any { it.unicode == "😇" })
+        assertTrue(GitHubEmoji.search("happy").any { it.unicode == "😀" })
+    }
 }

@@ -73,4 +73,21 @@ class ReadmeMediaTest {
         assertTrue(html.contains("origin:'https://com.mobilegh'") && html.contains("start:92"))
         assertThrows(IllegalArgumentException::class.java) { youTubeEmbedHtml("bad'code", "https://com.mobilegh", 0) }
     }
+
+    @Test fun bareUserAttachmentLinksSplitOutForNativeMediaRendering() {
+        val asset1 = "https://github.com/user-attachments/assets/40a002b1-2c15-49a8-9d2b-c6996374ec35"
+        val asset2 = "https://github.com/user-attachments/assets/804d3fb5-9216-4574-9893-ccefd989d7cc"
+        // 单独成段的裸 user-attachments 链接（如 Discussion #56 未展开时的 bodyHTML）
+        val single = blocks("""<p dir="auto"><a href="$asset1">$asset1</a></p>""").single() as HtmlBlock.AttachmentLink
+        assertEquals(asset1, single.url)
+
+        // 紧贴正文、由 <br> 分隔的多个裸附件链接（如 Issue #50 / #54）
+        val mixed = blocks(
+            """<p dir="auto"><a href="$asset1">$asset1</a><br><a href="$asset2">$asset2</a><br>输入一些消息后再删除</p>""",
+        )
+        assertEquals(3, mixed.size)
+        assertEquals(asset1, (mixed[0] as HtmlBlock.AttachmentLink).url)
+        assertEquals(asset2, (mixed[1] as HtmlBlock.AttachmentLink).url)
+        assertTrue(mixed[2] is HtmlBlock.Paragraph)
+    }
 }

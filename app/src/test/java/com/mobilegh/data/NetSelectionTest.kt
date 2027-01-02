@@ -481,6 +481,104 @@ class NetSelectionTest {
         assertTrue("route change must clear raw mirror failure memory, actual=$afterReset", afterReset?.startsWith("https://gh-proxy.com/") == true)
     }
 
+    @Test fun fastPublicReadmeRejectsHtmlAndPrivateRepos() = runTest {
+        val repo = Repo(owner = User(login = "public-fixture"), name = "fast-readme", fullName = "public-fixture/fast-readme", visibility = "public")
+        Net.onNetworkRouteChanged()
+        Net.rawMode = 0
+        Net.bestRawId = "ghfast"
+        Net.latency.clear()
+        Net.latency.putAll(mapOf("ghfast" to 20L, "gh-proxy" to 40L))
+        try {
+            assertTrue(Net.fastPublicReadmeSources(repo.copy(visibility = null), "main").isEmpty())
+            assertTrue(Net.fastPublicReadmeSources(repo.copy(isPrivate = true), "main").isEmpty())
+            assertTrue(Net.fastPublicReadmeSources(repo.copy(visibility = "internal"), "main").isEmpty())
+
+            val sources = Net.fastPublicReadmeSources(repo, "main")
+            assertEquals("ghfast", sources.first().first)
+            // 自动模式下前两位同时覆盖 Prefix 与 JsDelivr，避免两个节点卡在同一上游 CDN
+            assertTrue("expected diverse CDN families in top 2, actual=$sources",
+                sources.take(2).mapNotNull { id -> Net.nodes.firstOrNull { it.id == id.first }?.type }.toSet().size == 2)
+            val markdown = Net.fastPublicReadmeMarkdown(repo, "main") { url, _ ->
+                if (url == sources.first().second) "<!doctype html><html>error</html>".encodeToByteArray()
+                else "# Fast Public README\n".encodeToByteArray()
+            }
+            assertEquals("# Fast Public README\n", markdown)
+
+            Net.rawMode = 2
+            assertTrue(Net.fastPublicReadmeSources(repo, "main").isEmpty())
+        } finally {
+            Net.onNetworkRouteChanged()
+        }
+    }
+
+    @Test fun freshWikiRawUrlAndPublicRepoConfirmationRespectVisibility() {
+        Net.rawMode = 0
+        Net.bestRawId = "gh-proxy"
+        Net.latency.clear()
+        Net.latency[Net.DIRECT.id] = -1
+        Net.latency["gh-proxy"] = 80
+        Net.confirmImageVisibility("public-fixture", "wiki-demo", privateRepo = false)
+        assertTrue(Net.isConfirmedPublicRepoUrl("https://github.com/public-fixture/wiki-demo/"))
+        val wikiMirror = Net.freshWikiRawUrl("public-fixture", "wiki-demo")
+        assertTrue(wikiMirror?.startsWith("https://gh-proxy.com/https://raw.githubusercontent.com/wiki/public-fixture/wiki-demo/Home.md") == true)
+
+        Net.confirmImageVisibility("public-fixture", "wiki-demo", privateRepo = true)
+        assertFalse(Net.isConfirmedPublicRepoUrl("https://github.com/public-fixture/wiki-demo/"))
+        assertNull(Net.freshWikiRawUrl("public-fixture", "wiki-demo"))
+    }
+
+    @Test fun fastPublicReadmeDoesNotPoisonMirrorOn404AndFallsBackToLowercaseReadme() = runTest {
+        val repo = Repo(
+            owner = User(login = "public-fixture"),
+            name = "lower-readme",
+            fullName = "public-fixture/lower-readme",
+            defaultBranch = "main",
+            visibility = "public",
+        )
+        Net.onNetworkRouteChanged()
+        Net.rawMode = 0
+        Net.bestRawId = "ghfast"
+        Net.latency.clear()
+        Net.latency.putAll(mapOf("ghfast" to 20L, "jsd-mirror" to 30L, "gh-proxy" to 40L))
+        try {
+            val requested = mutableListOf<String>()
+            val markdown = Net.fastPublicReadmeMarkdownWithOutcome(repo, "main") { url, _ ->
+                requested += url
+                if (url.endsWith("/README.md")) Net.ReadmeReadOutcome.Missing
+                else if (url.endsWith("/readme.md")) Net.ReadmeReadOutcome.Found("# Lowercase README\n".encodeToByteArray())
+                else Net.ReadmeReadOutcome.Failed
+            }
+            assertEquals("# Lowercase README\n", markdown)
+            assertTrue(requested.any { it.endsWith("/README.md") })
+            assertTrue(requested.any { it.endsWith("/readme.md") })
+            // 404 不应把健康镜像加入 rawMirrorFailed 冷却列表
+            val nextSources = Net.fastPublicReadmeSources(repo, "main")
+            assertEquals("ghfast", nextSources.first().first)
+        } finally {
+            Net.onNetworkRouteChanged()
+        }
+    }
+
+    @Test fun trackRepoVisibilityCachesKnownPublicBranchAndClearsOnPrivate() {
+        val publicRepo = Repo(
+            owner = User(login = "public-fixture"),
+            name = "branch-cache",
+            fullName = "public-fixture/branch-cache",
+            defaultBranch = "develop",
+            visibility = "public",
+            isPrivate = false,
+        )
+        Net.trackRepoVisibility(publicRepo)
+        assertEquals("develop", Net.knownPublicBranch("public-fixture", "branch-cache"))
+
+        Net.confirmImageVisibility("public-fixture", "branch-cache", privateRepo = true)
+        assertNull(Net.knownPublicBranch("public-fixture", "branch-cache"))
+
+        val internalRepo = publicRepo.copy(name = "internal-cache", fullName = "public-fixture/internal-cache", visibility = "internal")
+        Net.trackRepoVisibility(internalRepo)
+        assertNull(Net.knownPublicBranch("public-fixture", "internal-cache"))
+    }
+
     private data class SelectionSnapshot(
         val rawMode: Int,
         val downloadMode: Int,

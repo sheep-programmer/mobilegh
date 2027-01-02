@@ -121,6 +121,7 @@ import com.mobilegh.ui.components.relTime
 import com.mobilegh.ui.components.rememberCtx
 import com.mobilegh.ui.components.stateVisual
 import com.mobilegh.ui.components.toast
+import com.mobilegh.ui.components.ScrollbarLazyColumn
 import com.mobilegh.ui.theme.Gh
 import com.mobilegh.ui.theme.projectBg
 import com.mobilegh.ui.theme.projectFg
@@ -421,7 +422,7 @@ private fun ProjectBody(
                 }
             } else {
                 val listState = rememberLazyListState()
-                LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp), flingBehavior = com.mobilegh.ui.components.rememberDampedFlingBehavior()) {
+                ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)) {
                     boxedItems(shown, key = { it.id }) { item ->
                         ItemRow(item, d, groupField, actions(item), Modifier.combinedClickable(onClick = { open(item) }, onLongClick = { longPress(item) }))
                     }
@@ -734,7 +735,7 @@ private fun BoardColumn(
             if (canUpdate && !d.closed) OcButton(R.drawable.oc_plus, onAdd, g.fgMuted, description = tr("添加草稿"))
         }
         HDivider()
-        LazyColumn(
+        ScrollbarLazyColumn(
             Modifier.fillMaxWidth().weight(1f),
             contentPadding = PaddingValues(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),

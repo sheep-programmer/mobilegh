@@ -77,7 +77,75 @@ private fun authorKey(c: Commit): String? =
         ?: c.commit.author?.name?.takeIf { it.isNotBlank() }
         ?: c.commit.author?.email?.takeIf { it.isNotBlank() }
 
-private fun Commit.time(): String? = commit.author?.date ?: commit.committer?.date
+private fun Commit.time(): String? =
+    commit.committer?.date?.takeIf { it.isNotBlank() } ?: commit.author?.date?.takeIf { it.isNotBlank() }
+
+/**
+ * 汇总要读取提交历史的分支顺序：
+ * 1. 按仓库 `/activity` 倒序出现的活跃分支（跳过最新事件为删除分支的引用）；
+ * 2. 仓库默认分支；
+ * 3. REST `/branches` 返回的其余分支（GitHub 按字母序返回，不能直接当最近推送顺序）。
+ */
+internal fun recentBranchOrder(
+    activity: List<RepositoryEvent>,
+    defaultBranch: String?,
+    restBranches: List<Branch>,
+    maxBranches: Int = MAX_BRANCHES,
+): List<Branch> {
+    val byName = LinkedHashMap<String, Branch>(restBranches.size)
+    for (b in restBranches) {
+        if (b.name.isNotBlank() && b.name !in byName) byName[b.name] = b
+    }
+    val ordered = LinkedHashMap<String, Branch>()
+    val deleted = HashSet<String>()
+    for (event in activity) {
+        if (!event.ref.startsWith("refs/heads/")) continue
+        val branch = event.branch
+        if (branch.isBlank()) continue
+        if (event.activityType == "branch_deletion") {
+            if (branch !in ordered) deleted.add(branch)
+            continue
+        }
+        if (branch in deleted) continue
+        ordered.putIfAbsent(branch, byName[branch] ?: Branch(branch))
+    }
+    val def = defaultBranch?.takeIf { it.isNotBlank() }
+    if (def != null && def !in deleted) {
+        ordered.putIfAbsent(def, byName[def] ?: Branch(def))
+    }
+    for (b in restBranches) {
+        if (ordered.size >= maxBranches) break
+        if (b.name.isNotBlank() && b.name !in deleted) ordered.putIfAbsent(b.name, b)
+    }
+    return ordered.values.take(maxBranches)
+}
+
+/** 从仓库活动提取 `(分支名, headSha) -> 最新推送时间`，用于在 fast-forward 推送旧提交时还原真实推送时间。 */
+internal fun activityPushTimes(activity: List<RepositoryEvent>): Map<Pair<String, String>, String> {
+    val times = LinkedHashMap<Pair<String, String>, String>()
+    for (event in activity) {
+        if (!event.ref.startsWith("refs/heads/") || event.activityType == "branch_deletion") continue
+        val branch = event.branch
+        val sha = event.current ?: continue
+        val ts = event.timestamp.takeIf { it.isNotBlank() } ?: continue
+        val key = branch to sha
+        val existing = times[key]
+        if (existing == null || ts > existing) times[key] = ts
+    }
+    return times
+}
+
+internal fun applyActivityPushTimes(
+    pushes: List<CommitPush>,
+    activityTimes: Map<Pair<String, String>, String>,
+): List<CommitPush> {
+    if (activityTimes.isEmpty()) return pushes
+    return pushes.map { push ->
+        if (push.isTag) return@map push
+        val ts = activityTimes[push.ref to push.headSha]
+        if (ts != null && (push.at.isBlank() || ts > push.at)) push.copy(at = ts) else push
+    }
+}
 
 private fun secondsBetween(later: String?, earlier: String?): Long {
     if (later == null || earlier == null) return Long.MAX_VALUE

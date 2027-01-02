@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,8 +80,9 @@ fun DraftsScreen() {
     val g = Gh.c
     val store = remember { Drafts.store(ctx) }
     val login = Session.login
+    val changes by Drafts.changes.collectAsState()
     var version by remember { mutableStateOf(0) }
-    val list = remember(login, version) { login?.let { runCatching { store.list(it) }.getOrDefault(emptyList()) }.orEmpty() }
+    val list = remember(login, version, changes) { login?.let { runCatching { store.list(it) }.getOrDefault(emptyList()) }.orEmpty() }
     var clearAll by remember { mutableStateOf(false) }
     Page(
         tr("草稿"), subtitle = trf("{0} 条草稿", list.size),

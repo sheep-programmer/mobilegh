@@ -48,11 +48,14 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalFocusManager
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -104,11 +107,13 @@ import com.mobilegh.ui.components.Avatar
 import com.mobilegh.ui.components.BarChart
 import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.Chips
+import com.mobilegh.ui.components.CompactSearchField
 import com.mobilegh.ui.components.Dropdown
 import com.mobilegh.ui.components.EmptyState
 import com.mobilegh.ui.components.ErrorState
 import com.mobilegh.ui.components.EventCat
 import com.mobilegh.ui.components.EventItem
+import com.mobilegh.ui.components.FieldAction
 import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.GhDialog
 import com.mobilegh.ui.components.GhField
@@ -1008,6 +1013,16 @@ fun OrgScreen(login: String) {
 
 // ======================= 用户列表 / 动态 =======================
 
+internal fun userMatchesQuery(user: User, query: String): Boolean {
+    val q = query.trim().removePrefix("@")
+    if (q.isEmpty()) return true
+    return user.login.contains(q, ignoreCase = true) ||
+        user.name?.contains(q, ignoreCase = true) == true ||
+        user.bio?.contains(q, ignoreCase = true) == true ||
+        user.company?.contains(q, ignoreCase = true) == true ||
+        user.location?.contains(q, ignoreCase = true) == true
+}
+
 @Composable
 fun UsersScreen(kind: UserKind, a: String, b: String) {
     val title = when (kind) {
@@ -1037,6 +1052,28 @@ fun UsersScreen(kind: UserKind, a: String, b: String) {
         }
     })
     val state = rememberLazyListState()
+    var query by rememberSaveable(key) { mutableStateOf("") }
+    val searching = query.isNotBlank()
+    val focus = LocalFocusManager.current
+    var autoPages by rememberSaveable(key, query) { mutableIntStateOf(0) }
+    val matchCount = remember(pager.contentVersion, query) {
+        if (!searching) 0 else pager.items.count { userMatchesQuery(it, query) }
+    }
+    LaunchedEffect(pager, query, matchCount, pager.successVersion, pager.canLoadMore, pager.error) {
+        if (!searching || !pager.canLoadMore || pager.error != null || matchCount >= 10 || autoPages >= 4) return@LaunchedEffect
+        delay(250)
+        if (pager.canLoadMore && pager.error == null) {
+            autoPages++
+            pager.loadMore()
+        }
+    }
+    var prevQuery by remember { mutableStateOf(query) }
+    LaunchedEffect(query) {
+        if (prevQuery != query) {
+            prevQuery = query
+            state.scrollToItem(0)
+        }
+    }
     when (kind) {
         UserKind.Followers, UserKind.Following -> OnRepoChanged(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.SOCIAL) {
             if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
@@ -1045,6 +1082,13 @@ fun UsersScreen(kind: UserKind, a: String, b: String) {
             if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
         }
         else -> Unit
+    }
+    com.mobilegh.nav.OnReturnSilentRefresh(
+        key = key,
+        minIntervalMs = 4_000L,
+        canRefresh = { pager.loadedOnce && !pager.loading && !pager.silentRefreshing && !pager.refreshing },
+    ) {
+        if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
     }
     Page(title, subtitle = if (b.isNotEmpty()) "$a/$b" else a) { pad ->
         val restriction = pager.metadata.restrictedCount
@@ -1061,10 +1105,32 @@ fun UsersScreen(kind: UserKind, a: String, b: String) {
                 UserKind.Stargazers -> tr("还没有人 Star 这个仓库")
                 else -> tr("暂无内容")
             }
-            PagedList(pager, Modifier.padding(pad), state = state, empty = empty, itemKey = { user ->
-                if (kind == UserKind.Watchers) user.login else user.id
-            }, skeleton = Skeleton.User) { user ->
-                UserItem(user, subtitle = user.contributions?.let { trf("{0} 次提交", it) })
+            Column(Modifier.padding(pad).fillMaxSize()) {
+                CompactSearchField(
+                    query, { query = it }, tr("搜索用户名或姓名"),
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    onSearch = { focus.clearFocus() },
+                ) {
+                    if (query.isNotEmpty()) FieldAction(R.drawable.oc_x, tr("清空搜索")) { query = "" }
+                }
+                HDivider()
+                PagedList(
+                    pager,
+                    Modifier.weight(1f).fillMaxWidth(),
+                    state = state,
+                    empty = empty,
+                    emptyIcon = R.drawable.oc_people,
+                    emptyAction = if (searching) tr("清空搜索") else tr("刷新"),
+                    onEmptyAction = if (searching) ({ query = "" }) else null,
+                    autoLoad = !searching,
+                    itemFilter = if (searching) ({ userMatchesQuery(it, query) }) else null,
+                    filteredEmpty = tr("已加载的用户中没有匹配结果"),
+                    itemKey = { user -> if (kind == UserKind.Watchers) user.login else user.id },
+                    boxed = true,
+                    skeleton = Skeleton.User,
+                ) { user ->
+                    UserItem(user, subtitle = user.contributions?.let { trf("{0} 次提交", it) })
+                }
             }
         }
     }

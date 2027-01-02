@@ -470,4 +470,22 @@ class YouTubeEmbedTest {
         val single = parse("""<img src="a.png" width="37.5%">""").blocks.single() as HtmlBlock.ImageRow
         assertEquals(37.5f, single.images.single().widthPercent)
     }
+
+    @Test fun readmeChunkImagesAndPrewarmWidthMatchDisplayBuckets() {
+        val html = """
+            <p><img src="top.png"></p>
+            <p><img src="demo.gif"></p>
+            <p><picture><source media="(prefers-color-scheme: dark)" srcset="shot-dark.png"><img src="shot-light.png"></picture></p>
+            <p><img src="extra.webp"></p>
+        """.trimIndent()
+        val chunks = parse(html).blocks.map { listOf(it) }
+        val root = "https://github.com/a/b/blob/main/"
+        assertEquals(listOf(root + "shot-light.png", root + "extra.webp"), HtmlParser.readmeChunkImages(chunks, 1..3, dark = false))
+        assertEquals(listOf(root + "shot-dark.png"), HtmlParser.readmeChunkImages(chunks, 1..3, dark = true, limit = 1))
+
+        // 1080p 手机命中 1024 桶；1.5K/2K 手机命中 1536 桶，避免与 BlockImage 实际显示桶错配导致二次解码
+        assertEquals(1024, Images.readmePrewarmWidth(1080, 3f))
+        assertEquals(1536, Images.readmePrewarmWidth(1240, 3f))
+        assertEquals(1536, Images.readmePrewarmWidth(1440, 3.5f))
+    }
 }

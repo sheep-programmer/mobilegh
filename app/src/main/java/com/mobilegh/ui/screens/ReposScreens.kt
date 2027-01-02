@@ -271,6 +271,14 @@ fun ReposTab() {
     com.mobilegh.nav.OnRepoChanged(com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.ANY, com.mobilegh.data.RepoWrite.REPOS) {
         if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
     }
+    // 从仓库详情返回仓库列表时自动静默刷新，及时同步最新更新时间与 Star/Issue 变化
+    com.mobilegh.nav.OnReturnSilentRefresh(
+        key = key,
+        minIntervalMs = 6_000L,
+        canRefresh = { pager.loadedOnce && pager.items.isNotEmpty() && !pager.loading && !pager.silentRefreshing && !pager.refreshing },
+    ) {
+        pager.refreshSilently()
+    }
     val state = rememberLazyListState()
     // 双击「仓库」标签：优先快速回到顶部；若当前已在顶部且加载失败则顺便重试
     if (!organizations) com.mobilegh.nav.OnTabReselect(Tab.Repos) {

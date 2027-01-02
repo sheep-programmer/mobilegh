@@ -66,4 +66,44 @@ class CommitPushesTest {
         val noTime = listOf(Commit(sha = "x"), Commit(sha = "y"))
         assertEquals(2, splitPushes("refs/heads/main", noTime).size)
     }
+
+    @Test fun recentBranchOrderPrioritizesActivityAndDefaultAheadOfAlphabeticalBranches() {
+        val shaA = "a".repeat(40)
+        val shaB = "b".repeat(40)
+        val activity = listOf(
+            RepositoryEvent(1, "push", "refs/heads/pages", "2027-01-01T10:39:13Z", after = shaA),
+            RepositoryEvent(2, "branch_deletion", "refs/heads/deleted-branch", "2026-12-20T08:00:00Z"),
+            RepositoryEvent(3, "push", "refs/heads/deleted-branch", "2026-12-19T08:00:00Z", after = shaB),
+            RepositoryEvent(4, "force_push", "refs/heads/patch-1", "2026-12-18T06:28:33Z", after = shaB),
+        )
+        val restBranches = listOf(
+            Branch("134_0_6998_178"),
+            Branch("ci"),
+            Branch("master"),
+            Branch("pages"),
+        )
+        val ordered = recentBranchOrder(activity, defaultBranch = "master", restBranches = restBranches)
+        assertEquals(listOf("pages", "patch-1", "master", "134_0_6998_178", "ci"), ordered.map { it.name })
+    }
+
+    @Test fun applyActivityPushTimesUpdatesStaleCommitDateAndPrefersCommitterDate() {
+        val sha = "2c8f81ccee170497ac60651337ffd25c10dffa93"
+        val commit = Commit(
+            sha = sha,
+            commit = CommitInfo(
+                message = "Update filters",
+                author = GitActor(name = "uazo", date = "2026-01-01T00:00:00Z"),
+                committer = GitActor(name = "uazo", date = "2026-12-30T10:00:00Z"),
+            ),
+            author = User(login = "uazo"),
+        )
+        val split = splitPushes("refs/heads/pages", listOf(commit))
+        assertEquals("2026-12-30T10:00:00Z", split.single().at)
+
+        val activityTimes = activityPushTimes(
+            listOf(RepositoryEvent(1, "push", "refs/heads/pages", "2027-01-01T10:39:13Z", after = sha))
+        )
+        val enriched = applyActivityPushTimes(split, activityTimes)
+        assertEquals("2027-01-01T10:39:13Z", enriched.single().at)
+    }
 }

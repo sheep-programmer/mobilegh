@@ -273,6 +273,13 @@ private fun ColumnScope.StarFeedTab(
         OnRepoChanged(RepoWrite.ANY, RepoWrite.ANY, RepoWrite.STARS) {
             if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
         }
+        com.mobilegh.nav.OnReturnSilentRefresh(
+            key = "star:$login:$index:$descending",
+            minIntervalMs = 6_000L,
+            canRefresh = { pager.loadedOnce && pager.items.isNotEmpty() && !pager.loading && !pager.silentRefreshing && !pager.refreshing },
+        ) {
+            pager.refreshSilently()
+        }
     }
     // 普通浏览由 PagedList 靠近底部时续页，只有本地筛选或排序才需要扩大搜索范围。
     val scan = !searching && (query.isNotBlank() || localSort >= 0 || visibility != 0 || hideForks || selectedLanguage != null)

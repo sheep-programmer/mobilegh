@@ -606,6 +606,15 @@ private fun ObserveIssueWrites(owner: String?, name: String?, queryKey: String, 
             refreshExtra()
             if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
         }
+        // 看完 Issue/PR 返回列表时自动静默刷新，及时更新评论数、状态和最新条目
+        com.mobilegh.nav.OnReturnSilentRefresh(
+            key = queryKey,
+            minIntervalMs = 3_000L,
+            canRefresh = { pager.loadedOnce && !pager.loading && !pager.silentRefreshing && !pager.refreshing },
+        ) {
+            refreshExtra()
+            if (pager.items.isNotEmpty()) pager.refreshSilently() else pager.refresh()
+        }
     }
 }
 

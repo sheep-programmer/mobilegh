@@ -64,8 +64,8 @@ internal fun rememberRepoReadme(
     // the previous document laid out until the replacement is ready.
     var rendered by remember(retained, html, ref) {
         val current = retained.value?.takeIf { it.html == html && it.ref == ref }
-        // 长文档即使命中 HTML 缓存，拆分列表和建立锚点索引也可能耗时。返回时仍直接用已排好的文档。
-        val instant = current ?: html?.takeIf { it.length <= 48 * 1024 }?.let { raw ->
+        // 长文档即使命中 HTML 缓存，拆分列表和建立锚点索引也可能耗时。96KB 以内直接同步命中首帧渲染，避免闪一帧骨架。
+        val instant = current ?: html?.takeIf { it.length <= 96 * 1024 }?.let { raw ->
             val baseUrl = resolveBaseUrl(raw)
             HtmlParser.cached(raw, baseUrl)?.let { RepoReadmeDocument(raw, ref, baseUrl, it) }
         }
@@ -90,10 +90,14 @@ internal fun rememberRepoReadme(
     val document = rendered.takeIf { html != null }
     val dark = Gh.c.dark
     val context = LocalContext.current
-    LaunchedEffect(document, dark, ref, html) {
+    val prewarmWidth = remember(context) {
+        val dm = context.resources.displayMetrics
+        Images.readmePrewarmWidth(dm.widthPixels, dm.density)
+    }
+    LaunchedEffect(document, dark, ref, html, prewarmWidth) {
         if (document == null || document.html != html || document.ref != ref) return@LaunchedEffect
         val urls = withContext(Dispatchers.Default) { HtmlParser.readmeHeaderImages(document.renderedBlocks, dark) }
-        for (url in urls) launch { Images.prepareReadmeImage(url) }
+        for (url in urls) launch { Images.prepareReadmeImage(url, prewarmWidth) }
         if (Api.prefetchLimited()) return@LaunchedEffect
         val gallery = withContext(Dispatchers.IO) {
             val network = context.getSystemService(android.net.ConnectivityManager::class.java)

@@ -523,7 +523,7 @@ private fun AttachmentsPreviewDialog(
                 contentAlignment = Alignment.Center,
             ) {
                 if (current.isVideo) {
-                    VideoViewerContent(previewSrc)
+                    EmbeddedVideoPreview(previewSrc, Modifier.fillMaxSize())
                 } else {
                     val bmp = localBitmap
                     if (bmp != null) {
@@ -714,6 +714,8 @@ fun MarkdownFullscreenSheet(
     contextRepo: String?,
     onDismiss: () -> Unit,
     placeholder: String = tr("支持 Markdown"),
+    header: (@Composable () -> Unit)? = null,
+    previewText: String = value.text,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val g = Gh.c
@@ -746,8 +748,9 @@ fun MarkdownFullscreenSheet(
                     Modifier.fillMaxWidth().weight(1f)
                         .verticalScrollWithBar()
                         .padding(horizontal = 16.dp, vertical = 8.dp),
-                ) { MarkdownPreview(value.text, contextRepo) }
+                ) { MarkdownPreview(previewText, contextRepo) }
             } else {
+                header?.invoke()
                 SelectionMenuWindow { menu ->
                     TextField(
                         value, onValueChange,

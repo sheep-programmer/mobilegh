@@ -266,6 +266,38 @@ class ReleaseNotesUiTest {
         compose.onNodeWithText(checksum).assertIsDisplayed()
     }
 
+    @Test fun searchAndCollapseReturnToTheCollapsedReleaseHeader() {
+        val longNotes = (1..55).joinToString("\n\n") { "Release highlight paragraph $it with detailed changelog notes." }
+        val rel1 = releaseBody(longNotes, listOf("app-v2.0.0.apk"), id = 200)
+        val rel2 = releaseBody("Beta preview build", listOf("app-v1.9.0-beta.apk"), id = 190, prerelease = true)
+        val rel3 = releaseBody("Previous stable release", listOf("app-v1.8.0.apk"), id = 180)
+        serve { path ->
+            when (path.substringBefore('?')) {
+                "/repos/fixture/notes" -> 200 to "{}"
+                "/repos/fixture/notes/releases" -> 200 to "[$rel1,$rel2,$rel3]"
+                "/repos/fixture/notes/releases/latest" -> 200 to rel1
+                else -> 404 to "{}"
+            }
+        }
+        showReleases()
+        compose.waitUntil(8_000) { compose.onNodeWithText("Notes 200.0").isDisplayed() }
+
+        // 展开长版本说明，滚到底部点「收起」，应回到 Notes 200.0 顶部而不是跳到下方其他版本
+        compose.onAllNodesWithText("展开说明").onFirst().performClick()
+        compose.waitUntil(5_000) { compose.onNodeWithText("Release highlight paragraph 1 ", substring = true).isDisplayed() }
+        compose.onNodeWithText("收起").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onNodeWithText("Notes 200.0").isDisplayed() }
+
+        // 顶部搜索框按版本号/说明搜索
+        compose.onNodeWithContentDescription("搜索版本").performTextInput("190")
+        compose.waitUntil(5_000) {
+            compose.onNodeWithText("Notes 190.0").isDisplayed() &&
+                compose.onAllNodesWithText("Notes 200.0").fetchSemanticsNodes().isEmpty()
+        }
+        compose.onNodeWithContentDescription("清除搜索").performClick()
+        compose.waitUntil(5_000) { compose.onNodeWithText("Notes 200.0").isDisplayed() }
+    }
+
     private fun showReleases(tag: String? = null, releaseId: Long? = null) {
         show(Screen.Releases("fixture", "notes", tag, releaseId)) {
             ReleasesScreen("fixture", "notes", tag, releaseId)
@@ -281,10 +313,11 @@ class ReleaseNotesUiTest {
         }
     }
 
-    private fun releaseBody(body: String, assets: List<String> = listOf("mobilegh-universal.apk"), id: Int = 987): String = buildJsonObject {
+    private fun releaseBody(body: String, assets: List<String> = listOf("mobilegh-universal.apk"), id: Int = 987, prerelease: Boolean = false): String = buildJsonObject {
         put("id", id)
         put("tag_name", "v$id.0.0")
         put("name", "Notes $id.0")
+        put("prerelease", prerelease)
         put("published_at", "2026-12-26T08:00:00Z")
         put("body", body)
         put("assets", buildJsonArray {

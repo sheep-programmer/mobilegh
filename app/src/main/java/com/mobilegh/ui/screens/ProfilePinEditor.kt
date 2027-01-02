@@ -41,6 +41,7 @@ import com.mobilegh.ui.components.GitHubWebLogin
 import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.OcButton
+import com.mobilegh.ui.components.ScrollbarLazyColumn
 import com.mobilegh.ui.components.SectionActionChip
 import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.CancellationException
@@ -238,7 +239,7 @@ internal fun ProfilePinEditor(
                         catalog.items.filter { it.label.contains(query.trim(), ignoreCase = true) }
                             .sortedByDescending { it.key in catalog.checked }
                     }
-                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp).weight(1f, fill = false)) {
+                    ScrollbarLazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp).weight(1f, fill = false)) {
                         if (visible.isEmpty() && catalog.next == null) item {
                             Text(tr("没有匹配的项目"), Modifier.padding(vertical = 20.dp), color = colors.fgMuted)
                         }

@@ -214,10 +214,21 @@ internal fun readmeSlot(owner: String, name: String, ref: String?) =
     BrowseCache.slot(repoGroup(owner, name), browseKey("readme", ref), readmeCodec)
 
 private suspend fun loadReadme(
-    owner: String, name: String, ref: String?, force: Boolean, cached: LoadedReadme?,
+    owner: String,
+    name: String,
+    ref: String?,
+    force: Boolean,
+    cached: LoadedReadme?,
+    defaultBranchHint: String? = null,
 ): LoadedReadme? = withContext(Dispatchers.Default) {
     val result = GitHub.readmeBody(owner, name, ref, force, cached?.source) ?: return@withContext null
-    if (cached != null && result == cached.source) cached else LoadedReadme(result)
+    val loaded = if (cached != null && result == cached.source) cached else LoadedReadme(result)
+    val parseRef = ref ?: defaultBranchHint ?: "HEAD"
+    com.mobilegh.ui.components.HtmlParser.parseCached(
+        loaded.html,
+        readmeBaseUrl(owner, name, parseRef, loaded.html, loaded.path),
+    )
+    loaded
 }
 
 internal suspend fun defaultReadmeHtml(owner: String, name: String, force: Boolean = false): String? {
@@ -226,17 +237,23 @@ internal suspend fun defaultReadmeHtml(owner: String, name: String, force: Boole
     val saved = slot?.peek() ?: slot?.takeIf { !force && it.mayHaveSnapshot() }?.read()
     if (!force && slot != null && saved != null && !slot.stale(saved) && slot.version() == version) return saved.data?.html
     if (slot?.current() == false) return null
-    val loaded = loadReadme(owner, name, null, force || saved != null, saved?.data)
+    val loaded = loadReadme(owner, name, null, force || saved != null, saved?.data, Net.knownPublicBranch(owner, name))
     if (version != null && slot.peek() === saved) slot.save(loaded, version)
     return loaded?.html
 }
 
 @Composable
-internal fun rememberReadmeLoader(owner: String, name: String, ref: String? = null, verifyCached: Boolean = false): Loader<LoadedReadme?> {
+internal fun rememberReadmeLoader(
+    owner: String,
+    name: String,
+    ref: String? = null,
+    verifyCached: Boolean = false,
+    defaultBranchHint: String? = null,
+): Loader<LoadedReadme?> {
     val readme = retain(browseKey("readme", owner, name, ref)) { current ->
         val slot = readmeSlot(owner, name, ref)
         Loader(current.scope) { force ->
-            loadReadme(owner, name, ref, force, slot?.peek()?.data)
+            loadReadme(owner, name, ref, force, slot?.peek()?.data, defaultBranchHint)
         }.cached(slot, verifyCached).also { it.load() }
     }
     val checked = retain(browseKey("readme-token", owner, name, ref)) { booleanArrayOf(false) }
@@ -255,7 +272,16 @@ internal fun rememberReadmeLoader(owner: String, name: String, ref: String? = nu
 internal fun rememberRepoInfo(owner: String, name: String, verifyCached: Boolean = false): Loader<Repo> = retain("repo") { entry ->
     val slot = repoSlot(owner, name)
     val cached = slot?.peek()
-    if (cached == null) Net.deferImageMirrors(owner, name)
+    val preview = entry.repoPreview
+    val knownPublic = (preview != null && !preview.isPrivate && preview.visibility == "public" &&
+        preview.fullName.equals("$owner/$name", true) && !Net.isPrivate(owner, name)) ||
+        Net.isConfirmedPublic(owner, name)
+    if (knownPublic) {
+        // 列表接口已明确返回公开仓库，无需把 README 图片与镜像阻塞到详情接口返回后。
+        Net.confirmImageVisibility(owner, name, false, preview?.defaultBranch)
+    } else if (cached == null) {
+        Net.deferImageMirrors(owner, name)
+    }
     val prepared = cached != null && RepoPrefetch.consumeMetadata(slot.key, cached.savedAt, entry.generation)
     Loader(entry.scope) { force -> GitHub.repo(owner, name, force) }
         .cached(slot, verifyCached = (verifyCached && !prepared) || Net.visibilityPending(owner, name)).also { it.load() }
@@ -291,7 +317,12 @@ fun RepoScreen(owner: String, name: String) {
     val group = repoGroup(owner, name)
     val ref = retain("ref") { RepoRefSelection() }
     val requestedRef = ref.value
-    val readme = rememberReadmeLoader(owner, name, requestedRef)
+    val readme = rememberReadmeLoader(
+        owner,
+        name,
+        requestedRef,
+        defaultBranchHint = entry.repoPreview?.defaultBranch ?: Net.knownPublicBranch(owner, name),
+    )
     var requestedImageRefresh by remember(readme) { mutableIntStateOf(0) }
     val refreshedImages = remember(readme, readme.successVersion) {
         if (requestedImageRefresh > 0 && readme.successVersion >= requestedImageRefresh) ReadmeImageRefresh() else null
@@ -303,14 +334,6 @@ fun RepoScreen(owner: String, name: String) {
         retain(directoryKey(owner, name, "", requestedRef)) { DirectoryListing(it, owner, name, "", requestedRef) }
     } else null
     val rootFiles = directory?.items?.data
-    LaunchedEffect(repoAvailable, readme) {
-        if (repoAvailable && !detailsReady.isCompleted) {
-            withFrameNanos { }
-            // Give the README a brief head start without holding secondary counts behind a slow response.
-            withTimeoutOrNull(150) { snapshotFlow { !readme.loading }.first { it } }
-            detailsReady.complete(Unit)
-        }
-    }
     val signedIn = entry.sameAccount()
     val mergeQueue = if (signedIn) rememberBrowseLoader("merge-queue", group) {
         detailsReady.await()
@@ -417,6 +440,17 @@ fun RepoScreen(owner: String, name: String) {
             if (!openPulls.loading && !openPulls.silentRefreshing) openPulls.refresh()
         }
     }
+    // 从 Issue / PR / 讨论 / Release 等子页面返回仓库页时静默刷新关键计数与元数据，无需手动下拉。
+    com.mobilegh.nav.OnReturnSilentRefresh(
+        key = "$owner/$name",
+        minIntervalMs = 6_000L,
+        canRefresh = { canRefreshRepo() && repo.data != null },
+    ) {
+        repo.refreshSilently()
+        if (!openPulls.loading && !openPulls.silentRefreshing) openPulls.refreshSilently()
+        if (!releaseCount.loading && !releaseCount.silentRefreshing) releaseCount.refreshSilently()
+        discussionInfo?.let { if (!it.loading && !it.silentRefreshing) it.refreshSilently() }
+    }
     // Refresh the retained default README when metadata reports a new default branch.
     val defaultBranch = repo.data?.defaultBranch
     val readmeDefaultBranch = retain("readme-default-branch") { arrayOfNulls<String>(1) }
@@ -461,10 +495,20 @@ fun RepoScreen(owner: String, name: String) {
     var tocOpen by remember { mutableStateOf(false) }
     var anchorRequest by remember(requestedRef) { mutableStateOf<HtmlAnchorRequest?>(null) }
     val source = remember(rootFiles) { rootFiles?.singleOrNull { it.name.equals("README.md", true) } }
-    var preview by remember(readme, source, defaultBranch) { mutableStateOf<LoadedReadme?>(null) }
+    var preview by remember(readme, defaultBranch) { mutableStateOf<LoadedReadme?>(null) }
     val readmeError = readme.httpErrorCode
     val needsPreview = readme.data == null && (readme.loading || readme.silentRefreshing ||
         (readme.error != null && (readmeError == null || readmeError == -1 || readmeError >= 500)))
+    LaunchedEffect(repoAvailable, readme) {
+        if (repoAvailable && !detailsReady.isCompleted) {
+            withFrameNanos { }
+            // README 尚未就绪时给它更充足的优先带宽，避免 10 余个次要计数请求在 150ms 就同时抢占同一条连接。
+            withTimeoutOrNull(900) {
+                snapshotFlow { !readme.loading || readme.data != null || preview != null }.first { it }
+            }
+            detailsReady.complete(Unit)
+        }
+    }
     LaunchedEffect(needsPreview, r, source, repo.silentRefreshing, requestedRef, Net.mirrorGeneration) {
         if (!needsPreview || r == null || source == null || repo.silentRefreshing ||
             !r.fullName.equals("$owner/$name", true) || r.visibility != "public" || r.isPrivate) return@LaunchedEffect
@@ -476,7 +520,14 @@ fun RepoScreen(owner: String, name: String) {
         val result = try {
             withContext(Dispatchers.Default) {
                 val html = cached?.data ?: Net.readmeMarkdown(r, branchName, source)?.let(::renderReadmePreview)
-                html?.let { LoadedReadme(ReadmeBody(it)) }
+                html?.let {
+                    val loaded = LoadedReadme(ReadmeBody(it))
+                    com.mobilegh.ui.components.HtmlParser.parseCached(
+                        loaded.html,
+                        readmeBaseUrl(owner, name, branchName, loaded.html, loaded.path),
+                    )
+                    loaded
+                }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -486,6 +537,48 @@ fun RepoScreen(owner: String, name: String) {
         if (result != null && entry.generation == Session.generation && slot?.current() != false && slot?.version() == version) {
             preview = result
             if (cached == null && version != null) slot.save(result.html, version)
+        }
+    }
+    // 慢网下 `/repos/o/n/readme` 与 `/contents/` 可能都需要数秒；对已确认公开仓库立刻并行起跑加速镜像，
+    // 并在同一后台线程预解析 HTML，官方 HTML 返回后自动无缝替换，避免新仓库反复卡在空白骨架。
+    val fastPreviewRepo = r ?: entry.repoPreview ?: Net.knownPublicBranch(owner, name)?.let { knownBranch ->
+        Repo(
+            owner = com.mobilegh.data.User(login = owner),
+            name = name,
+            fullName = "$owner/$name",
+            defaultBranch = knownBranch,
+            visibility = "public",
+        )
+    }
+    LaunchedEffect(needsPreview, fastPreviewRepo, requestedRef, Net.mirrorGeneration) {
+        if (!needsPreview || preview != null || fastPreviewRepo == null || Net.rawMode == 2) return@LaunchedEffect
+        if (!Api.BASE.startsWith("https://", ignoreCase = true)) return@LaunchedEffect
+        if (!fastPreviewRepo.fullName.equals("$owner/$name", true) ||
+            fastPreviewRepo.visibility != "public" || fastPreviewRepo.isPrivate ||
+            Net.isPrivate(owner, name) || Net.visibilityPending(owner, name)
+        ) return@LaunchedEffect
+        val headStartMs = if (Net.rawNode().type != com.mobilegh.data.NodeType.Direct) 0L else 60L
+        if (headStartMs > 0L) kotlinx.coroutines.delay(headStartMs)
+        if (!needsPreview || preview != null || readme.data != null || entry.generation != Session.generation) return@LaunchedEffect
+        val branchName = requestedRef ?: fastPreviewRepo.defaultBranch
+        val result = try {
+            withContext(Dispatchers.Default) {
+                Net.fastPublicReadmeMarkdown(fastPreviewRepo, branchName)?.let(::renderReadmePreview)?.let { html ->
+                    val loaded = LoadedReadme(ReadmeBody(html))
+                    com.mobilegh.ui.components.HtmlParser.parseCached(
+                        loaded.html,
+                        readmeBaseUrl(owner, name, branchName, loaded.html, loaded.path),
+                    )
+                    loaded
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        if (result != null && preview == null && readme.data == null && entry.generation == Session.generation) {
+            preview = result
         }
     }
     val loadedReadme = readme.data ?: preview?.takeIf { needsPreview }
@@ -1330,6 +1423,30 @@ private fun RepoReadmeLazyColumn(
         }
     }
     val showReadmeOutline = activeNodeIndex >= 0
+    val prewarmCtx = rememberCtx()
+    val prewarmDark = Gh.c.dark
+    val prewarmWidth = remember(prewarmCtx) {
+        val dm = prewarmCtx.resources.displayMetrics
+        com.mobilegh.ui.components.Images.readmePrewarmWidth(dm.widthPixels, dm.density)
+    }
+    LaunchedEffect(document, state, readmeIndex, prewarmDark, prewarmWidth) {
+        if (document == null || !document.isChunked || document.chunks.size <= 4) return@LaunchedEffect
+        val warmed = HashSet<String>()
+        snapshotFlow { state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+            .collect { lastItem ->
+                if (lastItem < readmeIndex || Api.prefetchLimited()) return@collect
+                val lastChunk = (lastItem - readmeIndex - 1).coerceAtLeast(0)
+                val start = lastChunk + 1
+                val end = (lastChunk + 8).coerceAtMost(document.chunks.lastIndex)
+                if (start > end) return@collect
+                val urls = withContext(Dispatchers.Default) {
+                    com.mobilegh.ui.components.HtmlParser.readmeChunkImages(document.chunks, start..end, prewarmDark, limit = 8)
+                }.filter { warmed.add(it) }
+                for (url in urls) launch {
+                    com.mobilegh.ui.components.Images.prepareReadmeImage(url, prewarmWidth)
+                }
+            }
+    }
     Box(Modifier.fillMaxSize()) {
         if (document == null) {
             ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state) { content(null) { block, render -> render(block) } }

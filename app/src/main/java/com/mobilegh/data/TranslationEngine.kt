@@ -20,12 +20,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -230,9 +233,34 @@ object TranslationEngine {
     private val bingEmaMs = AtomicLong(0L)
     private val warmingUp = AtomicBoolean(false)
 
+    private class InFlightEntry(
+        val key: String,
+        val deferred: CompletableDeferred<TranslationOutput> = CompletableDeferred(),
+        var waiters: Int = 1,
+        var batch: InFlightBatch? = null,
+    )
+
+    private class InFlightBatch(
+        val entries: List<InFlightEntry>,
+        var job: Job? = null,
+    )
+
     private val requestSemaphore = Semaphore(10)
-    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<TranslationOutput>>()
+    private val inFlightLock = Any()
+    private val inFlight = HashMap<String, InFlightEntry>()
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private fun releaseInFlightWaiter(entry: InFlightEntry) {
+        val jobToCancel = synchronized(inFlightLock) {
+            entry.waiters--
+            val batch = entry.batch
+            if (batch != null && batch.entries.all { it.waiters <= 0 && !it.deferred.isCompleted }) {
+                batch.entries.forEach { inFlight.remove(it.key, it) }
+                batch.job
+            } else null
+        }
+        jobToCancel?.cancel()
+    }
 
     /** 仅内存会话级 L1 缓存（不落明文磁盘；切号/登出/清缓存即时清空），实现跨页面零延迟命中 */
     private val memoryCache = ByteBudgetLruCache<String, TranslationOutput>(12 * 1024 * 1024) { key, value ->
@@ -682,7 +710,19 @@ object TranslationEngine {
         val key = cacheKey(activeProvider, normSource, normTarget, trimmed)
 
         memoryCache.get(key)?.let { return it }
-        inFlight[key]?.let { return it.await() }
+        val existing = synchronized(inFlightLock) {
+            inFlight[key]?.takeUnless { it.deferred.isCancelled }?.also { it.waiters++ }
+        }
+        if (existing != null) {
+            try {
+                return existing.deferred.await()
+            } catch (cancel: CancellationException) {
+                if (!currentCoroutineContext().isActive) throw cancel
+                // 共享在途任务被另一条路径取消时，当前仍活跃的调用方直接走正常路径重试，避免段落永久卡住。
+            } finally {
+                releaseInFlightWaiter(existing)
+            }
+        }
 
         if (immediate || onProgress != null || coalesceWindowMs <= 0L) {
             return translateBatch(listOf(trimmed), normTarget, normSource, activeProvider, coalesce = false, onProgress = onProgress).first()
@@ -694,7 +734,8 @@ object TranslationEngine {
             deferred.await()
         } catch (cancel: CancellationException) {
             if (entry != null) releaseCoalescedWaiter(groupKey, trimmed, entry)
-            throw cancel
+            if (!currentCoroutineContext().isActive) throw cancel
+            translateBatch(listOf(trimmed), normTarget, normSource, activeProvider, coalesce = false).first()
         }
     }
 
@@ -720,7 +761,6 @@ object TranslationEngine {
         var toFlushNow: Pair<CoalesceKey, Map<String, CompletableDeferred<TranslationOutput>>>? = null
         val entry: CoalesceEntry
         synchronized(coalesceLock) {
-            inFlight[flightKey]?.let { return it to null }
             val batch = pendingBatches.getOrPut(groupKey) { PendingBatch() }
             val existing = batch.items[trimmed]
             if (existing != null) {
@@ -824,38 +864,43 @@ object TranslationEngine {
                 for ((trimmed, _, entry) in acquired) {
                     if (entry != null) releaseCoalescedWaiter(groupKey, trimmed, entry)
                 }
-                throw cancel
+                if (!currentCoroutineContext().isActive) throw cancel
+                translateBatch(texts, target, source, providerOverride, coalesce = false, onProgress = onProgress)
             }
         }
 
         val results = arrayOfNulls<TranslationOutput>(texts.size)
         val generation = Session.generation
-        val waitingOnExisting = ArrayList<Pair<Int, CompletableDeferred<TranslationOutput>>>()
+        val waitingEntries = ArrayList<Pair<Int, InFlightEntry>>()
         val ownedIndices = LinkedHashMap<String, MutableList<Int>>()
-        val ownedDeferreds = LinkedHashMap<String, Pair<String, CompletableDeferred<TranslationOutput>>>()
+        val ownedEntries = LinkedHashMap<String, InFlightEntry>()
 
-        texts.forEachIndexed { idx, raw ->
-            val trimmed = raw.trim()
-            if (trimmed.isEmpty()) {
-                results[idx] = TranslationOutput(raw, normSource, activeProvider)
-                return@forEachIndexed
-            }
-            val key = cacheKey(activeProvider, normSource, normTarget, trimmed)
-            memoryCache.get(key)?.let {
-                results[idx] = it
-                return@forEachIndexed
-            }
-            ownedIndices[trimmed]?.let {
-                it += idx
-                return@forEachIndexed
-            }
-            val fresh = CompletableDeferred<TranslationOutput>()
-            val existing = inFlight.putIfAbsent(key, fresh)
-            if (existing != null) {
-                waitingOnExisting += idx to existing
-            } else {
-                ownedIndices[trimmed] = mutableListOf(idx)
-                ownedDeferreds[trimmed] = key to fresh
+        synchronized(inFlightLock) {
+            texts.forEachIndexed { idx, raw ->
+                val trimmed = raw.trim()
+                if (trimmed.isEmpty()) {
+                    results[idx] = TranslationOutput(raw, normSource, activeProvider)
+                    return@forEachIndexed
+                }
+                val key = cacheKey(activeProvider, normSource, normTarget, trimmed)
+                memoryCache.get(key)?.let {
+                    results[idx] = it
+                    return@forEachIndexed
+                }
+                ownedIndices[trimmed]?.let {
+                    it += idx
+                    return@forEachIndexed
+                }
+                val existing = inFlight[key]?.takeUnless { it.deferred.isCancelled }
+                if (existing != null) {
+                    existing.waiters++
+                    waitingEntries += idx to existing
+                } else {
+                    val fresh = InFlightEntry(key)
+                    inFlight[key] = fresh
+                    ownedIndices[trimmed] = mutableListOf(idx)
+                    ownedEntries[trimmed] = fresh
+                }
             }
         }
 
@@ -863,38 +908,73 @@ object TranslationEngine {
         val revision = configRevision
         val ai = credentials
         if (toFetch.isNotEmpty()) {
-            try {
-                val outputs = withContext(Dispatchers.IO) {
-                    if (activeProvider == TranslationProviderKind.CustomAi && onProgress != null && texts.size == 1) {
+            val batchEntries = ownedEntries.values.toList()
+            val batch = InFlightBatch(batchEntries)
+            synchronized(inFlightLock) {
+                batchEntries.forEach { it.batch = batch }
+            }
+            val job = backgroundScope.launch {
+                try {
+                    val outputs = if (activeProvider == TranslationProviderKind.CustomAi && onProgress != null && texts.size == 1) {
                         listOf(requestSemaphore.withPermit {
                             translateWithCustomAi(toFetch.single(), normSource, normTarget, ai, onProgress = onProgress)
                         })
                     } else {
                         executeTranslateBatch(toFetch, normSource, normTarget, activeProvider, ai)
                     }
+                    if (generation != Session.generation || revision != configRevision) {
+                        throw CancellationException("Translation settings changed")
+                    }
+                    toFetch.forEachIndexed { pos, trimmed ->
+                        val out = outputs[pos]
+                        writeMemoryCache(activeProvider, normSource, normTarget, trimmed, out)
+                        ownedEntries[trimmed]?.deferred?.complete(out)
+                    }
+                } catch (cancel: CancellationException) {
+                    ownedEntries.values.forEach { it.deferred.cancel(cancel) }
+                } catch (error: Throwable) {
+                    ownedEntries.values.forEach { it.deferred.completeExceptionally(error) }
+                } finally {
+                    synchronized(inFlightLock) {
+                        ownedEntries.values.forEach { entry -> inFlight.remove(entry.key, entry) }
+                    }
                 }
-                if (generation != Session.generation || revision != configRevision) {
-                    throw CancellationException("Translation settings changed")
+            }
+            synchronized(inFlightLock) {
+                batch.job = job
+                if (batchEntries.all { it.waiters <= 0 && !it.deferred.isCompleted }) {
+                    batchEntries.forEach { inFlight.remove(it.key, it) }
+                    job.cancel()
                 }
-                toFetch.forEachIndexed { pos, trimmed ->
-                    val out = outputs[pos]
-                    writeMemoryCache(activeProvider, normSource, normTarget, trimmed, out)
-                    ownedIndices[trimmed]?.forEach { idx -> results[idx] = out }
-                    ownedDeferreds[trimmed]?.second?.complete(out)
-                }
-            } catch (cancel: CancellationException) {
-                ownedDeferreds.values.forEach { (_, d) -> d.cancel(cancel) }
-                throw cancel
-            } catch (error: Throwable) {
-                ownedDeferreds.values.forEach { (_, d) -> d.completeExceptionally(error) }
-                throw error
-            } finally {
-                ownedDeferreds.values.forEach { (key, d) -> inFlight.remove(key, d) }
+            }
+            for ((trimmed, entry) in ownedEntries) {
+                val indices = ownedIndices[trimmed].orEmpty()
+                for (idx in indices) waitingEntries += idx to entry
             }
         }
 
-        for ((idx, deferred) in waitingOnExisting) {
-            results[idx] = deferred.await()
+        val retryIndices = ArrayList<Int>()
+        try {
+            for ((idx, entry) in waitingEntries) {
+                try {
+                    results[idx] = entry.deferred.await()
+                } catch (cancel: CancellationException) {
+                    if (!currentCoroutineContext().isActive) throw cancel
+                    retryIndices += idx
+                }
+            }
+        } finally {
+            // 同一批内每个 owned entry 只登记了 1 个 waiter，按 entry 引用去重释放
+            val released = java.util.IdentityHashMap<InFlightEntry, Boolean>()
+            for ((_, entry) in waitingEntries) {
+                if (released.put(entry, true) == null) releaseInFlightWaiter(entry)
+            }
+        }
+
+        if (retryIndices.isNotEmpty() && currentCoroutineContext().isActive) {
+            val retryTexts = retryIndices.map { texts[it] }
+            val retried = translateBatch(retryTexts, target, source, providerOverride, coalesce = false, onProgress = onProgress)
+            retryIndices.forEachIndexed { pos, idx -> results[idx] = retried[pos] }
         }
 
         return results.map { it ?: TranslationOutput("", normSource, activeProvider) }

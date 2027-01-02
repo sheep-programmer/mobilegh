@@ -110,7 +110,9 @@ object Images {
     }
 
     private val sharedLoadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val previewDecoder = Dispatchers.Default.limitedParallelism(2)
+    private val previewDecoder = Dispatchers.Default.limitedParallelism(
+        Runtime.getRuntime().availableProcessors().coerceIn(2, 4),
+    )
 
     fun clearCache() {
         synchronized(mem) { mem.evictAll() }
@@ -144,9 +146,9 @@ object Images {
         Cover(Semaphore(3)),
         FirstRow(Cover.permits, true),
         NextRow(Semaphore(3), true),
-        Avatar(Semaphore(2)),
-        ReadmeHeader(Semaphore(3), true),
-        Gallery(Semaphore(2), true),
+        Avatar(Semaphore(4)),
+        ReadmeHeader(Semaphore(10), true),
+        Gallery(Semaphore(4), true),
         RepoOwner(Semaphore(2)),
     }
 
@@ -175,12 +177,19 @@ object Images {
         }
     }
 
-    /** 按目标源主机限流（每主机最多 6 并发，防止打爆 shields.io/单一源站），同时不让大图阻塞其他主机的徽章加载。 */
+    /** 按目标源主机限流：GitHub 与多镜像源放宽到 12 并发，第三方源保持 6 并发防止打爆单一源站。 */
     // 总共四个名额，预取最多占三个，当前视口始终可以启动新任务。
     private val exploreLoads = Semaphore(4)
-    private val globalLoads = Semaphore(32)
-    private val avatarLoads = Semaphore(8)
+    private val globalLoads = Semaphore(40)
+    private val avatarLoads = Semaphore(12)
     private val hostLoads = java.util.concurrent.ConcurrentHashMap<String, Semaphore>()
+    private val mirroredHosts = setOf(
+        "raw.githubusercontent.com",
+        "private-user-images.githubusercontent.com",
+        "user-images.githubusercontent.com",
+        "github.com",
+        "camo.githubusercontent.com",
+    )
 
     private fun hostPermit(target: String): Semaphore {
         val host = com.mobilegh.data.ImageContent.decodeCamoCanonicalUrl(target)
@@ -188,7 +197,13 @@ object Images {
             ?: com.mobilegh.data.ImageContent.parseUrl(target)?.first
             ?: "default"
         return hostLoads.computeIfAbsent(host) {
-            Semaphore(if (host == "avatars.githubusercontent.com") 16 else 6)
+            Semaphore(
+                when (host) {
+                    "avatars.githubusercontent.com" -> 16
+                    in mirroredHosts -> 12
+                    else -> 6
+                },
+            )
         }
     }
 
@@ -320,12 +335,17 @@ object Images {
         return load(ImageFetch.version(url), pixels, request = kind, allowNetwork = allowNetwork)?.bitmap
     }
 
+    internal fun readmePrewarmWidth(screenWidthPx: Int, density: Float): Int {
+        val contentPx = (screenWidthPx - (60f * density).toInt()).coerceIn(512, 1536)
+        return previewWidth(contentPx)
+    }
+
     internal suspend fun prepareGalleryImage(url: String) {
         load(ImageFetch.version(url), 512, fitWidth = true, request = ImageRequest.Gallery)
     }
 
-    internal suspend fun prepareReadmeImage(url: String) {
-        load(ImageFetch.version(url), 1024, fitWidth = true, request = ImageRequest.ReadmeHeader)
+    internal suspend fun prepareReadmeImage(url: String, maxDim: Int = 1024) {
+        load(ImageFetch.version(url), maxDim, fitWidth = true, request = ImageRequest.ReadmeHeader)
     }
 
     internal suspend fun load(
@@ -478,10 +498,11 @@ object Images {
                     budget.withPermit {
                         kotlinx.coroutines.withContext(Dispatchers.IO) {
                             if (mine.speculative && synchronized(decoding) { mine.readers == 0 }) return@withContext null
+                            val limitedRace = request != null && request != ImageRequest.ReadmeHeader
                             val first = runInterruptible {
                                 ImageFetch.fetchResilient(
                                     version, force, readme, diskChecked = checkCache,
-                                    background = mine.speculative, limitedRace = request != null, cover = cover,
+                                    background = mine.speculative && limitedRace, limitedRace = limitedRace, cover = cover,
                                 )
                             } ?: run {
                                 if (ImageFetch.animationFile(version.entry.target) != null) {
@@ -496,7 +517,7 @@ object Images {
                             val retry = version.ifCurrent { version.byteRevision == first.revision && !version.replaceDecoded }
                             if (mine.speculative || retry != true) return@withContext null
                             val fresh = runInterruptible {
-                                ImageFetch.fetchResilient(version, force = true, limitedRace = request != null)
+                                ImageFetch.fetchResilient(version, force = true, limitedRace = limitedRace)
                             } ?: return@withContext null
                             decodeSource(fresh).also {
                                 if (it == null) {
@@ -909,6 +930,7 @@ internal fun AnimatedSvgBox(
             if (playing) wv.onResume() else wv.onPause()
         },
         onRelease = { view ->
+            view.webViewClient = android.webkit.WebViewClient()
             view.stopLoading()
             view.destroy()
         },

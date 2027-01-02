@@ -7,10 +7,12 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import com.mobilegh.R
 import com.mobilegh.data.BrowseCache
 import com.mobilegh.data.OrgTeam
@@ -120,6 +122,32 @@ fun OrgTeamsScreen(org: String, slug: String?) {
     Page(team?.name ?: title, subtitle = if (slug == null) org else "@$org/$slug", actions = {
         OcButton(R.drawable.oc_sync, { pager.refresh() }, enabled = !busy && !pager.loading, description = tr("刷新"))
     }) { padding ->
+        var query by rememberSaveable(listKey) { mutableStateOf("") }
+        val searching = query.isNotBlank()
+        val focus = LocalFocusManager.current
+        var autoPages by rememberSaveable(listKey, query) { mutableIntStateOf(0) }
+        fun matchesRow(row: OrgTeamRow): Boolean {
+            val q = query.trim().removePrefix("@")
+            if (q.isEmpty()) return true
+            return when (row) {
+                is OrgTeam -> row.name.contains(q, ignoreCase = true) ||
+                    row.slug.contains(q, ignoreCase = true) ||
+                    row.description?.contains(q, ignoreCase = true) == true
+                is OrgTeamMember -> userMatchesQuery(row.user, q) ||
+                    row.role.label().contains(q, ignoreCase = true)
+            }
+        }
+        val matchCount = remember(pager.contentVersion, query) {
+            if (!searching) 0 else pager.items.count(::matchesRow)
+        }
+        LaunchedEffect(pager, query, matchCount, pager.successVersion, pager.canLoadMore, pager.error) {
+            if (!searching || !pager.canLoadMore || pager.error != null || matchCount >= 10 || autoPages >= 4) return@LaunchedEffect
+            delay(250)
+            if (pager.canLoadMore && pager.error == null) {
+                autoPages++
+                pager.loadMore()
+            }
+        }
         Column(Modifier.padding(padding).fillMaxSize()) {
             if (slug != null) {
                 Segmented(listOf(tr("直接成员"), tr("子团队成员")), if (children) 1 else 0,
@@ -127,9 +155,24 @@ fun OrgTeamsScreen(org: String, slug: String?) {
                     inherited = it == 1
                 }
             }
-            PagedList(pager, state = rememberEntryLazyListState(listKey), itemKey = { it.key },
+            CompactSearchField(
+                query, { query = it },
+                if (slug == null) tr("搜索团队") else tr("搜索用户名或姓名"),
+                Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                onSearch = { focus.clearFocus() },
+            ) {
+                if (query.isNotEmpty()) FieldAction(R.drawable.oc_x, tr("清空搜索")) { query = "" }
+            }
+            HDivider()
+            PagedList(pager, Modifier.weight(1f).fillMaxWidth(), state = rememberEntryLazyListState(listKey), itemKey = { it.key },
                 empty = if (slug == null) tr("暂无可见的团队") else tr("暂无成员"),
-                emptyIcon = R.drawable.oc_people, header = {
+                emptyIcon = R.drawable.oc_people,
+                emptyAction = if (searching) tr("清空搜索") else tr("刷新"),
+                onEmptyAction = if (searching) ({ query = "" }) else null,
+                autoLoad = !searching,
+                itemFilter = if (searching) ::matchesRow else null,
+                filteredEmpty = if (slug == null) tr("无匹配结果") else tr("已加载的用户中没有匹配结果"),
+                header = {
                     if (current != null) item {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)) {

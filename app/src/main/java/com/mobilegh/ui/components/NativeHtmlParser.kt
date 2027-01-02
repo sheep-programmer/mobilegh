@@ -26,6 +26,8 @@ internal sealed interface HtmlBlock {
     /** 一排并排的图片：徽章行、并排的截图。按图片自身大小流式排列，放不下自动换行 */
     data class ImageRow(val images: List<Inline.Image>) : HtmlBlock
     data class Video(val src: String, val poster: String? = null, val watchUrl: String = src) : HtmlBlock
+    /** 无扩展名的裸 `github.com/user-attachments/assets/<uuid>` 链接（视频/图片在紧贴文字时可能未被 GitHub 展开） */
+    data class AttachmentLink(val url: String) : HtmlBlock
     /** YouTube 视频（链接封面或 iframe）：显示封面，点播放键后在应用内播放。thumb 为封面地址，没有时用 YouTube 标准封面 */
     data class YouTube(val id: String, val thumb: String?, val title: String, val startSeconds: Int = 0) : HtmlBlock
     data class Details(val open: Boolean, val summary: List<Inline>, val blocks: List<HtmlBlock>) : HtmlBlock
@@ -141,7 +143,7 @@ internal object HtmlParser {
     private val prewarmDispatcher = kotlinx.coroutines.Dispatchers.Default.limitedParallelism(1)
 
     /** 提取前排关键图片地址，供后台预先拉取到本地缓存 */
-    fun extractImageUrls(blocks: List<HtmlBlock>, limit: Int = 16, dark: Boolean? = null): List<String> {
+    fun extractImageUrls(blocks: List<HtmlBlock>, limit: Int = 16, dark: Boolean? = null, skipQuotes: Boolean = false): List<String> {
         val urls = LinkedHashSet<String>()
         fun add(src: String, darkSrc: String?) {
             val url = if (dark == true && !darkSrc.isNullOrBlank()) darkSrc else src
@@ -171,7 +173,7 @@ internal object HtmlParser {
                     is HtmlBlock.Details -> if (dark == null || b.open) scanBlocks(b.blocks)
                     is HtmlBlock.Alert -> scanBlocks(b.children)
                     is HtmlBlock.ListBlock -> b.items.forEach { scanBlocks(it) }
-                    is HtmlBlock.Quote -> scanBlocks(b.blocks)
+                    is HtmlBlock.Quote -> if (!skipQuotes) scanBlocks(b.blocks)
                     else -> Unit
                 }
             }
@@ -180,17 +182,37 @@ internal object HtmlParser {
         return urls.toList()
     }
 
-    /** 标题、Logo 和徽章通常被拆成不同的滚动单元。只检查正文开头，不跨入折叠区。 */
+    /** 标题、Logo、首屏截图与徽章通常被拆成不同的滚动单元。提前预热前 32 块里的核心图片，不跨入折叠区。 */
     internal fun readmeHeaderImages(blocks: List<HtmlBlock>, dark: Boolean): List<String> {
-        val candidates = extractImageUrls(blocks.take(10), limit = 20, dark = dark)
+        val candidates = extractImageUrls(blocks.take(32), limit = 36, dark = dark)
         val (badges, others) = candidates.filterNot {
             (ImageContent.decodeCamoCanonicalUrl(it) ?: it).substringBefore('?').substringBefore('#').endsWith(".gif", true)
         }.partition {
             val path = (ImageContent.decodeCamoCanonicalUrl(it) ?: it).lowercase()
             "shields.io/" in path || "badge" in path
         }
-        // 首图与徽章同时启动，避免慢徽章占满首屏所有名额。
-        return (badges.take(1) + others.take(1) + badges.drop(1).take(3) + others.drop(1).take(1))
+        // 保持徽章与首图穿插启动，兼顾首屏状态标识与主图速度。
+        return (badges.take(1) + others.take(1) + badges.drop(1).take(7) + others.drop(1).take(5))
+    }
+
+    /** 滚动浏览长 README 时预取视口下方紧邻的若干分段图片（跳过动图 GIF），滑到即出图。 */
+    internal fun readmeChunkImages(
+        chunks: List<List<HtmlBlock>>,
+        range: IntRange,
+        dark: Boolean,
+        limit: Int = 8,
+    ): List<String> {
+        if (chunks.isEmpty() || limit <= 0) return emptyList()
+        val start = range.first.coerceAtLeast(0)
+        val end = range.last.coerceAtMost(chunks.lastIndex)
+        if (start > end) return emptyList()
+        val blocks = ArrayList<HtmlBlock>(end - start + 1)
+        for (i in start..end) blocks.addAll(chunks[i])
+        return extractImageUrls(blocks, limit = limit * 2, dark = dark)
+            .filterNot {
+                (ImageContent.decodeCamoCanonicalUrl(it) ?: it).substringBefore('?').substringBefore('#').endsWith(".gif", true)
+            }
+            .take(limit)
     }
 
     /** 只预取开头第一排按百分比拼接的仓库小图，不进入折叠区或表格。 */
@@ -213,36 +235,46 @@ internal object HtmlParser {
     }
 
     /**
-     * 预先解析：文档/评论加载完成后在后台逐条解析好，并静默预下载前排图片，滑到时秒开。
-     * Issue 详情页可以要求同时解码这批图片，让首屏附件不再经历第二次等待。
+     * 预先解析：文档/评论加载完成后先在单线程快速完成 HTML 解析并收集前排图片，
+     * 随即退出解析队列并发拉取与解码图片，不让慢图阻塞后续评论的解析与首屏图片启动。
      */
     suspend fun prewarm(
         htmls: List<String>,
         baseUrl: String,
         imageBudget: Int = 8,
         decodeImages: Boolean = false,
-    ) = kotlinx.coroutines.withContext(prewarmDispatcher) {
-        val prefetched = HashSet<String>()
-        for (html in htmls.take(24)) {
-            kotlinx.coroutines.yield()
-            if (html.isNotBlank()) {
-                val parsed = parseCached(html, baseUrl)
-                if (prefetched.size < imageBudget) {
-                    val urls = extractImageUrls(parsed.blocks, limit = imageBudget - prefetched.size)
-                        .filter { prefetched.add(it) }
-                    if (decodeImages) {
-                        coroutineScope {
-                            urls.map { imgUrl ->
-                                launch(Dispatchers.IO) {
-                                    Images.prepareReadmeImage(imgUrl)
-                                }
-                            }.forEach { it.join() }
-                        }
-                    } else {
-                        urls.forEach(com.mobilegh.data.ImageFetch::prefetch)
+        skipQuotes: Boolean = false,
+        imageMaxDim: Int = 1024,
+    ) {
+        val urlsToWarm = kotlinx.coroutines.withContext(prewarmDispatcher) {
+            val prefetched = LinkedHashSet<String>()
+            for (html in htmls.take(24)) {
+                kotlinx.coroutines.yield()
+                if (html.isNotBlank()) {
+                    val parsed = parseCached(html, baseUrl)
+                    if (prefetched.size < imageBudget) {
+                        extractImageUrls(parsed.blocks, limit = imageBudget - prefetched.size, skipQuotes = skipQuotes)
+                            .filter {
+                                !(com.mobilegh.data.MediaProxy.hasExpiredToken(it) &&
+                                    !com.mobilegh.data.ImageFetch.hasPublicAttachmentFallback(it))
+                            }
+                            .forEach { prefetched.add(it) }
                     }
                 }
             }
+            prefetched.toList()
+        }
+        if (urlsToWarm.isEmpty()) return
+        if (decodeImages) {
+            coroutineScope {
+                for (imgUrl in urlsToWarm) {
+                    launch(Dispatchers.IO) {
+                        Images.prepareReadmeImage(imgUrl, imageMaxDim)
+                    }
+                }
+            }
+        } else {
+            urlsToWarm.forEach(com.mobilegh.data.ImageFetch::prefetch)
         }
     }
 
@@ -250,9 +282,14 @@ internal object HtmlParser {
     private class Ctx(val baseUrl: String) {
         // 同一文档的块和行内元素共用选择器，不跨并发解析共享匹配状态。
         val webOnly by lazy(LazyThreadSafetyMode.NONE) { Selector.evaluatorOf(WEB_ONLY) }
+        val allowPublicAttachmentFallback by lazy(LazyThreadSafetyMode.NONE) {
+            com.mobilegh.data.Net.isConfirmedPublicRepoUrl(baseUrl)
+        }
         var taskIndex: Int = 0
         fun url(raw: String): String = safeResolve(baseUrl, raw)
-        fun imageUrl(raw: String): String = resolveImageUrl(baseUrl, raw)
+        fun imageUrl(raw: String): String = resolveImageUrl(baseUrl, raw).also { resolved ->
+            if (allowPublicAttachmentFallback) com.mobilegh.data.ImageFetch.rememberPublicAttachment(resolved)
+        }
     }
 
     internal fun resolveImageUrl(baseUrl: String, raw: String): String {
@@ -476,7 +513,7 @@ internal object HtmlParser {
 
     private fun flow(inl: List<Inline>): List<HtmlBlock> {
         val images = inl.filterIsInstance<Inline.Image>()
-        if (images.isEmpty()) return listOf(standaloneVideo(inl) ?: HtmlBlock.Paragraph(inl))
+        if (images.isEmpty()) return splitStandaloneMediaLines(inl)
         if (images.size == 1 && !isInlineImage(images.single())) {
             val image = images.single()
             if (inl.all { it === image || it is Inline.Break || (it is Inline.Text && it.text.isBlank()) }) {

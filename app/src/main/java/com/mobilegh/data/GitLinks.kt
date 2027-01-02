@@ -15,6 +15,49 @@ object GitLinks {
     @Serializable
     private data class CommentWebLink(val htmlUrl: String = "")
 
+    @Serializable
+    private data class CommentPreviewUser(val login: String = "")
+
+    @Serializable
+    private data class CommentPreviewPayload(
+        val htmlUrl: String = "",
+        val body: String? = null,
+        val user: CommentPreviewUser? = null,
+    )
+
+    data class CommentPreview(
+        val author: String?,
+        val snippet: String?,
+        val htmlUrl: String?,
+    )
+
+    private val MD_IMAGE = Regex("""!\[[^\]]*]\([^)]*\)""")
+    private val HTML_TAG = Regex("""<[^>]+>""")
+    private val MD_LINK = Regex("""\[([^\]]+)]\([^)]*\)""")
+    private val WHITESPACE = Regex("""\s+""")
+
+    internal fun summarizeCommentBody(raw: String?, maxChars: Int = 140): String? {
+        if (raw.isNullOrBlank()) return null
+        val lines = raw.replace("\r\n", "\n").lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith(">") }
+        val joined = lines.joinToString(" ").ifBlank { raw }
+        var clean = MD_IMAGE.replace(joined, "[${tr("图片")}]")
+        clean = MD_LINK.replace(clean) { it.groupValues[1] }
+        clean = HTML_TAG.replace(clean, " ")
+        clean = WHITESPACE.replace(clean, " ").trim()
+        if (clean.isEmpty()) return null
+        return if (clean.length > maxChars) clean.take(maxChars - 1).trimEnd() + "…" else clean
+    }
+
+    private fun apiPathOf(apiUrl: String): String? {
+        val afterApi = apiUrl.substringAfter("api.github.com", missingDelimiterValue = "")
+            .ifBlank { apiUrl.substringAfter(Net.apiHost, missingDelimiterValue = "") }
+            .substringBefore('#')
+        val path = afterApi.removePrefix("/api/v3")
+        return path.takeIf { it.startsWith("/repos/") }
+    }
+
     /**
      * blob / tree 链接的「分支 + 路径」候选，按 ref 由短到长排列。
      * 分支名可能含 /（如 feature/x），所以每个分界都是一个候选；去掉 refs/heads/、refs/tags/ 前缀。
@@ -58,8 +101,18 @@ object GitLinks {
      * 其中带着 #issuecomment-N 之类的锚点，交给路由即可定位到那条评论。
      */
     suspend fun commentWebUrl(apiUrl: String): String {
-        val path = apiUrl.substringAfter("api.github.com", missingDelimiterValue = "")
-        require(path.startsWith("/repos/")) { tr("无法识别的评论地址") }
+        val path = apiPathOf(apiUrl) ?: error(tr("无法识别的评论地址"))
         return Api.get<CommentWebLink>(path).htmlUrl
+    }
+
+    /** 读取最新评论/回复的作者、正文摘要与网页锚点，用于丰富系统通知提醒内容。 */
+    suspend fun commentPreview(apiUrl: String): CommentPreview? {
+        val path = apiPathOf(apiUrl) ?: return null
+        val payload = Api.get<CommentPreviewPayload>(path, force = false)
+        val author = payload.user?.login?.takeIf { it.isNotBlank() }
+        val snippet = summarizeCommentBody(payload.body)
+        val htmlUrl = payload.htmlUrl.takeIf { it.isNotBlank() }
+        if (author == null && snippet == null && htmlUrl == null) return null
+        return CommentPreview(author = author, snippet = snippet, htmlUrl = htmlUrl)
     }
 }

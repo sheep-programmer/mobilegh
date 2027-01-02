@@ -238,6 +238,7 @@ internal fun MainNavigation(nav: Navigator) {
                 runCatching {
                     val list = GitHub.notifications(false, false, 1, true)
                     if (generation != Session.generation || login != Session.login) return@launch
+                    if (login != null) com.mobilegh.data.NotificationStore.rememberServerInbox(login, list)
                     val unread = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         effectiveUnreadBadgeCount(login, list)
                     }

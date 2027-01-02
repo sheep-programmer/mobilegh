@@ -74,8 +74,10 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import com.mobilegh.data.ImageFetch
+import com.mobilegh.data.MediaProxy
 import com.mobilegh.data.Session
 import com.mobilegh.data.VideoRoute
+import com.mobilegh.data.routed
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -134,6 +136,8 @@ fun HtmlView(
     allowTranslation: Boolean = true,
     readingPositionKey: String? = null,
     onTasklistToggle: ((Int) -> Unit)? = null,
+    compactQuotes: Boolean = false,
+    resolveQuoteJump: ((QuoteInfo) -> (() -> Unit)?)? = null,
 ) {
     // 返回时正文必须在首帧参与布局，否则加载占位会把保留的滚动偏移截短。
     val retained = readingPositionKey?.let { key ->
@@ -157,9 +161,13 @@ fun HtmlView(
         Loading(modifier.fillMaxWidth().heightIn(min = 48.dp))
         return
     }
+    val quoteContext = remember(compactQuotes, resolveQuoteJump) {
+        if (compactQuotes || resolveQuoteJump != null) ThreadQuoteContext(compactQuotes, resolveQuoteJump) else null
+    }
     DocumentTranslationContent(parsedValue, allowTranslation) { header, translate ->
         NativeHtml(parsedValue.blocks, modifier, onAnchor, anchorRequest, baseUrl, header,
-            linkedImagesOpenLink = linkedImagesOpenLink, onTasklistToggle = onTasklistToggle, translate = translate)
+            linkedImagesOpenLink = linkedImagesOpenLink, onTasklistToggle = onTasklistToggle,
+            quoteContext = quoteContext, translate = translate)
     }
 }
 
@@ -234,11 +242,104 @@ internal fun <T : Any> findHtmlAnchor(anchors: Map<String, T>, anchor: String): 
     }?.value
 }
 
+/** 引用块摘要，供外层线程匹配并定位原文卡片，不暴露内部解析块结构。 */
+data class QuoteInfo(
+    val text: String,
+    val links: List<String>,
+    val hasMedia: Boolean,
+)
+
+internal fun HtmlBlock.Quote.toQuoteInfo(): QuoteInfo = QuoteInfo(
+    text = extractQuotePlainText(this),
+    links = extractQuoteLinks(this),
+    hasMedia = quoteHasMedia(this),
+)
+
+internal class ThreadQuoteContext(
+    val suppressImages: Boolean = true,
+    val resolveJump: ((QuoteInfo) -> (() -> Unit)?)? = null,
+)
+
+internal fun extractQuotePlainText(block: HtmlBlock.Quote): String {
+    val sb = StringBuilder()
+    fun walkInlines(inlines: List<Inline>) {
+        for (item in inlines) when (item) {
+            is Inline.Text -> sb.append(item.text)
+            is Inline.Break -> sb.append('\n')
+            is Inline.Image -> sb.append(' ')
+            is Inline.TaskCheckbox -> sb.append(' ')
+        }
+    }
+    fun walkBlocks(blocks: List<HtmlBlock>) {
+        for (child in blocks) {
+            when (child) {
+                is HtmlBlock.Heading -> { walkInlines(child.inlines); sb.append('\n') }
+                is HtmlBlock.Paragraph -> { walkInlines(child.inlines); sb.append('\n') }
+                is HtmlBlock.ListBlock -> child.items.forEach { walkBlocks(it) }
+                is HtmlBlock.Quote -> walkBlocks(child.blocks)
+                is HtmlBlock.Aligned -> walkBlocks(child.blocks)
+                is HtmlBlock.Details -> walkBlocks(child.blocks)
+                is HtmlBlock.Alert -> walkBlocks(child.children)
+                is HtmlBlock.Code -> { sb.append(child.text); sb.append('\n') }
+                else -> Unit
+            }
+        }
+    }
+    walkBlocks(block.blocks)
+    return sb.toString().trim()
+}
+
+internal fun extractQuoteLinks(block: HtmlBlock.Quote): List<String> {
+    val out = LinkedHashSet<String>()
+    fun walkInlines(inlines: List<Inline>) {
+        for (item in inlines) when (item) {
+            is Inline.Text -> item.style.link?.takeIf { it.isNotBlank() }?.let { out.add(it) }
+            is Inline.Image -> item.link?.takeIf { it.isNotBlank() }?.let { out.add(it) }
+            else -> Unit
+        }
+    }
+    fun walkBlocks(blocks: List<HtmlBlock>) {
+        for (child in blocks) when (child) {
+            is HtmlBlock.Heading -> walkInlines(child.inlines)
+            is HtmlBlock.Paragraph -> walkInlines(child.inlines)
+            is HtmlBlock.ListBlock -> child.items.forEach { walkBlocks(it) }
+            is HtmlBlock.Quote -> walkBlocks(child.blocks)
+            is HtmlBlock.Aligned -> walkBlocks(child.blocks)
+            is HtmlBlock.Details -> walkBlocks(child.blocks)
+            is HtmlBlock.Alert -> walkBlocks(child.children)
+            else -> Unit
+        }
+    }
+    walkBlocks(block.blocks)
+    return out.toList()
+}
+
+internal fun quoteHasMedia(block: HtmlBlock.Quote): Boolean {
+    fun scanInlines(inlines: List<Inline>) = inlines.any { it is Inline.Image }
+    fun scanBlocks(blocks: List<HtmlBlock>): Boolean = blocks.any { child ->
+        when (child) {
+            is HtmlBlock.Image, is HtmlBlock.ImageRow, is HtmlBlock.Video, is HtmlBlock.YouTube, is HtmlBlock.AttachmentLink -> true
+            is HtmlBlock.Paragraph -> scanInlines(child.inlines)
+            is HtmlBlock.Heading -> scanInlines(child.inlines)
+            is HtmlBlock.ListBlock -> child.items.any(::scanBlocks)
+            is HtmlBlock.Quote -> scanBlocks(child.blocks)
+            is HtmlBlock.Aligned -> scanBlocks(child.blocks)
+            is HtmlBlock.Details -> scanBlocks(child.blocks)
+            is HtmlBlock.Alert -> scanBlocks(child.children)
+            else -> false
+        }
+    }
+    return scanBlocks(block.blocks)
+}
+
 private val LocalHtmlScroll = staticCompositionLocalOf<HtmlScroll?> { null }
 private val LocalBaseUrl = staticCompositionLocalOf<String?> { null }
 private val LocalLinkedImagesOpenLink = staticCompositionLocalOf { false }
 private val LocalTasklistToggle = staticCompositionLocalOf<((Int) -> Unit)?> { null }
 private val LocalHtmlAnchorNavigation = staticCompositionLocalOf<((String) -> Boolean)?> { null }
+private val LocalThreadQuoteContext = staticCompositionLocalOf<ThreadQuoteContext?> { null }
+private val LocalInsideCompactQuote = staticCompositionLocalOf { false }
+private val LocalActiveQuoteJump = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 @Composable
 internal fun NativeHtml(
@@ -253,6 +354,7 @@ internal fun NativeHtml(
     linkedImagesOpenLink: Boolean = false,
     onTasklistToggle: ((Int) -> Unit)? = null,
     chunked: Boolean = false,
+    quoteContext: ThreadQuoteContext? = null,
     translate: @Composable (HtmlBlock, @Composable (HtmlBlock) -> Unit) -> Unit,
 ) {
     val density = LocalDensity.current.density
@@ -272,6 +374,7 @@ internal fun NativeHtml(
         LocalReadmeImageRefresh provides imageRefresh,
         LocalLinkedImagesOpenLink provides linkedImagesOpenLink,
         LocalTasklistToggle provides onTasklistToggle,
+        LocalThreadQuoteContext provides quoteContext,
     ) {
         SelectionContainer(Modifier.clipToBounds()) {
             Column(
@@ -295,17 +398,23 @@ internal fun NativeHtml(
 private fun RenderBlock(block: HtmlBlock, muted: Boolean) {
     val g = Gh.c
     val color = if (muted) g.fgMuted else g.fg
+    val inCompactQuote = LocalInsideCompactQuote.current
     when (block) {
         is HtmlBlock.Heading -> HeadingBlock(block)
-        is HtmlBlock.Paragraph -> HtmlText(block.inlines, color = color, fontSize = 15.sp, lineHeight = 22.sp)
+        is HtmlBlock.Paragraph -> HtmlText(
+            block.inlines, color = color,
+            fontSize = if (inCompactQuote) 13.5.sp else 15.sp,
+            lineHeight = if (inCompactQuote) 19.sp else 22.sp,
+        )
         is HtmlBlock.ListBlock -> ListView(block, muted)
         is HtmlBlock.Code -> CodeBlock(block.text, block.language)
         is HtmlBlock.Quote -> QuoteBlock(block)
         is HtmlBlock.Table -> TableBlock(block)
-        is HtmlBlock.Image -> BoxWithConstraints { BlockImage(block, maxWidth) }
-        is HtmlBlock.ImageRow -> ImageRowBlock(block)
-        is HtmlBlock.Video -> VideoTile(block)
-        is HtmlBlock.YouTube -> YouTubeTile(block)
+        is HtmlBlock.Image -> if (inCompactQuote) QuotedMediaPill(count = 1, isVideo = false) else BoxWithConstraints { BlockImage(block, maxWidth) }
+        is HtmlBlock.ImageRow -> if (inCompactQuote) QuotedMediaPill(count = block.images.size, isVideo = false) else ImageRowBlock(block)
+        is HtmlBlock.Video -> if (inCompactQuote) QuotedMediaPill(count = 1, isVideo = true) else VideoTile(block)
+        is HtmlBlock.AttachmentLink -> if (inCompactQuote) QuotedMediaPill(count = 1, isVideo = false) else AttachmentLinkBlock(block, muted)
+        is HtmlBlock.YouTube -> if (inCompactQuote) QuotedMediaPill(count = 1, isVideo = true) else YouTubeTile(block)
         is HtmlBlock.Details -> DetailsBlock(block)
         is HtmlBlock.Alert -> AlertBlock(block)
         is HtmlBlock.Web -> WebHtmlView(block.html, Modifier.fillMaxWidth(), block.baseUrl)
@@ -363,6 +472,11 @@ private fun BlockAlign?.textAlign(): TextAlign? = when (this) {
 private fun HeadingBlock(block: HtmlBlock.Heading) {
     val g = Gh.c
     val inBilingual = LocalInBilingualTranslation.current
+    val inCompactQuote = LocalInsideCompactQuote.current
+    if (inCompactQuote) {
+        HtmlText(block.inlines, color = g.fgMuted, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, lineHeight = 19.sp)
+        return
+    }
     if (inBilingual) {
         // 双语译文框内的标题紧凑排布：不重复 16~20dp 顶距、不画第二条底部分隔线，也不覆盖目录锚点坐标
         val (size, lineHeight) = when (block.level) {
@@ -421,21 +535,85 @@ private fun ListView(block: HtmlBlock.ListBlock, muted: Boolean) {
 }
 
 @Composable
+private fun QuotedMediaPill(count: Int, isVideo: Boolean) {
+    val g = Gh.c
+    val label = when {
+        isVideo && count > 1 -> trf("视频 ×{0}", count)
+        isVideo -> tr("视频")
+        count > 1 -> trf("图片 ×{0}", count)
+        else -> tr("图片")
+    }
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(g.canvas)
+            .border(1.dp, g.borderMuted, RoundedCornerShape(6.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Oc(if (isVideo) R.drawable.oc_play else R.drawable.oc_file_media, g.fgMuted, 13.dp)
+        Text(label, fontSize = 12.sp, color = g.fgMuted, maxLines = 1)
+    }
+}
+
+@Composable
 private fun QuoteBlock(block: HtmlBlock.Quote) {
     val g = Gh.c
-    val barColor = g.border
-    // 用 drawBehind 绘制左侧引用竖线，避免 Row.height(IntrinsicSize.Min) 在引用内含图片/表格
-    // (BoxWithConstraints / SubcomposeLayout) 时触发 Intrinsic 测量崩溃。
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .drawBehind {
-                drawRect(barColor, topLeft = Offset.Zero, size = Size(4.dp.toPx(), size.height))
-            }
-            .padding(start = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    val quoteCtx = LocalThreadQuoteContext.current
+    val nested = LocalInsideCompactQuote.current
+    if (quoteCtx == null || nested) {
+        val barColor = g.border
+        // 用 drawBehind 绘制左侧引用竖线，避免 Row.height(IntrinsicSize.Min) 在引用内含图片/表格
+        // (BoxWithConstraints / SubcomposeLayout) 时触发 Intrinsic 测量崩溃。
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .drawBehind {
+                    drawRect(barColor, topLeft = Offset.Zero, size = Size(4.dp.toPx(), size.height))
+                }
+                .padding(start = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            block.blocks.forEach { RenderBlock(it, muted = true) }
+        }
+        return
+    }
+    val info = remember(block) { block.toQuoteInfo() }
+    val jump = remember(info, quoteCtx) { quoteCtx.resolveJump?.invoke(info) }
+    val shape = RoundedCornerShape(8.dp)
+    val barColor = if (jump != null) g.accent.copy(alpha = 0.78f) else g.border
+    val containerModifier = Modifier
+        .fillMaxWidth()
+        .clip(shape)
+        .background(g.canvasSubtle)
+        .border(1.dp, g.borderMuted, shape)
+        .then(
+            if (jump != null) Modifier.clickable(onClickLabel = tr("跳转到引用原文"), onClick = jump) else Modifier,
+        )
+        .drawBehind {
+            drawRect(barColor, topLeft = Offset.Zero, size = Size(3.dp.toPx(), size.height))
+        }
+        .padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 8.dp)
+    CompositionLocalProvider(
+        LocalInsideCompactQuote provides quoteCtx.suppressImages,
+        LocalActiveQuoteJump provides jump,
     ) {
-        block.blocks.forEach { RenderBlock(it, muted = true) }
+        Column(containerModifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (jump != null) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Oc(R.drawable.oc_quote, g.accent, 12.dp)
+                    Spacer(Modifier.weight(1f))
+                    Text(tr("查看原文"), fontSize = 11.sp, color = g.accent, fontWeight = FontWeight.Medium)
+                    Oc(R.drawable.oc_arrow_up, g.accent, 11.dp)
+                }
+            }
+            block.blocks.forEach { RenderBlock(it, muted = true) }
+        }
     }
 }
 
@@ -741,7 +919,15 @@ private fun rememberReadmeImage(src: String, requestKey: String, visible: Boolea
     }
     var everVisible by remember(requestKey) { mutableStateOf(false) }
     if (visible) everVisible = true
-    LaunchedEffect(requestKey, pixels, attempt, everVisible, refresh) {
+    var fallbackRevision by remember(requestKey) { mutableIntStateOf(0) }
+    if ("private-user-images.githubusercontent.com" in src && image.bitmap == null && image.drawable == null && image.svg == null) {
+        LaunchedEffect(src, requestKey) {
+            if (ImageFetch.hasPublicAttachmentFallback(src)) return@LaunchedEffect
+            ImageFetch.publicAttachmentVersion.first { ImageFetch.hasPublicAttachmentFallback(src) }
+            fallbackRevision++
+        }
+    }
+    LaunchedEffect(src, requestKey, pixels, attempt, fallbackRevision, everVisible, refresh) {
         if (!everVisible) return@LaunchedEffect
         val revalidate = refresh != null && attempt == 0
         if (image.failed) image = ReadmeImage()
@@ -772,6 +958,9 @@ private fun rememberReadmeImage(src: String, requestKey: String, visible: Boolea
                     image = ReadmeImage(drawable = motion)
                     return@LaunchedEffect
                 }
+            }
+            if (attempt == 0 && MediaProxy.hasExpiredToken(src) && !ImageFetch.hasPublicAttachmentFallback(src)) {
+                return@LaunchedEffect
             }
             val missing = ImageFetch.isMissing(src)
             val svg = if (missing || ImageFetch.mimeOf(src)?.let { it != "image/svg+xml" } == true) null
@@ -1116,12 +1305,124 @@ internal fun videoAspectRatio(width: Int?, height: Int?, rotation: Int = 0): Flo
     return (w.toFloat() / h.toFloat()).takeIf { it.isFinite() && it > 0f }?.coerceIn(0.25f, 4f)
 }
 
+private val videoPreviewClient by lazy {
+    okhttp3.OkHttpClient.Builder()
+        .proxySelector(com.mobilegh.data.AppNetwork.proxySelector())
+        .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
+        .build()
+        .routed()
+}
+
+/**
+ * 基于 OkHttp 的按需 Range 数据源，替代 MediaMetadataRetriever.setDataSource(url, headers)。
+ * 原生 MediaHTTPConnection 不走应用代理且缺少严格超时，离开页面后会长期卡住 Binder 与 IO 线程；
+ * 这里支持协程取消时立即 cancel 当前请求，让底层迅速安全退出再释放 retriever。
+ */
+private class OkHttpVideoDataSource(
+    private val url: String,
+    private val client: okhttp3.OkHttpClient,
+) : android.media.MediaDataSource() {
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val activeCall = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>(null)
+    @Volatile private var totalLength: Long = -1L
+    @Volatile private var cachedStart: Long = -1L
+    @Volatile private var cachedBytes: ByteArray? = null
+
+    private fun ensureProbed(): Long {
+        val known = totalLength
+        if (known >= 0L || closed.get()) return known
+        val chunk = fetchRange(0L, 65_535L) ?: return -1L
+        return totalLength.takeIf { it >= 0L } ?: chunk.size.toLong().also { totalLength = it }
+    }
+
+    private fun fetchRange(start: Long, endInclusive: Long): ByteArray? {
+        if (closed.get() || start < 0L || endInclusive < start) return null
+        val req = okhttp3.Request.Builder()
+            .url(url)
+            .header("Range", "bytes=$start-$endInclusive")
+            .header("Accept-Encoding", "identity")
+            .header("User-Agent", "MobileGH/1.0 (Android)")
+            .build()
+        val call = client.newCall(req)
+        activeCall.set(call)
+        if (closed.get()) {
+            call.cancel()
+            activeCall.compareAndSet(call, null)
+            return null
+        }
+        return try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful && resp.code != 206) return null
+                val contentRange = resp.header("Content-Range")
+                if (contentRange != null) {
+                    val total = contentRange.substringAfter('/', "").trim().toLongOrNull()
+                    if (total != null && total > 0L) totalLength = total
+                } else if (resp.code == 200) {
+                    val len = resp.body.contentLength()
+                    if (len > 0L) totalLength = len
+                }
+                val limit = ((endInclusive - start + 1L).coerceAtMost(512L * 1024L)).toInt()
+                val bytes = com.mobilegh.data.ImageContent.readLimited(resp.body.byteStream(), limit) ?: return null
+                cachedStart = start
+                cachedBytes = bytes
+                bytes
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            activeCall.compareAndSet(call, null)
+        }
+    }
+
+    override fun getSize(): Long = ensureProbed()
+
+    override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+        if (closed.get() || position < 0L || size <= 0) return -1
+        val total = ensureProbed()
+        if (total >= 0L && position >= total) return -1
+        val cStart = cachedStart
+        val cBytes = cachedBytes
+        if (cStart >= 0L && cBytes != null && position >= cStart && position < cStart + cBytes.size) {
+            val from = (position - cStart).toInt()
+            val copy = minOf(size, cBytes.size - from)
+            System.arraycopy(cBytes, from, buffer, offset, copy)
+            return copy
+        }
+        val want = maxOf(size, 65_536).coerceAtMost(262_144)
+        val end = if (total > 0L) minOf(total - 1L, position + want - 1L) else position + want - 1L
+        val fetched = fetchRange(position, end) ?: return -1
+        if (fetched.isEmpty()) return -1
+        val copy = minOf(size, fetched.size)
+        System.arraycopy(fetched, 0, buffer, offset, copy)
+        return copy
+    }
+
+    override fun close() {
+        closed.set(true)
+        activeCall.getAndSet(null)?.cancel()
+        cachedBytes = null
+    }
+}
+
 /** 单次抽帧同时读取视频真实宽高比与封面帧，避免重复建立连接。 */
 private suspend fun extractVideoPreview(src: String, needFrame: Boolean): VideoPreview = withContext(Dispatchers.IO) {
+    val playable = VideoRoute.pick(src)
+    val parsedUrl = runCatching { android.net.Uri.parse(playable) }.getOrNull()
+    val isRemote = parsedUrl?.scheme.equals("http", ignoreCase = true) || parsedUrl?.scheme.equals("https", ignoreCase = true)
+    val dataSource = if (isRemote) OkHttpVideoDataSource(playable, videoPreviewClient) else null
+    val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+    val cancelHook = job?.invokeOnCompletion { dataSource?.close() }
     val retriever = android.media.MediaMetadataRetriever()
     try {
-        val playable = VideoRoute.pick(src)
-        retriever.setDataSource(playable, HashMap())
+        if (dataSource != null) {
+            if (dataSource.size <= 0L) return@withContext VideoPreview(null, null)
+            retriever.setDataSource(dataSource)
+        } else {
+            retriever.setDataSource(playable, HashMap())
+        }
         val metaRatio = videoAspectRatio(
             retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull(),
             retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull(),
@@ -1141,7 +1442,35 @@ private suspend fun extractVideoPreview(src: String, needFrame: Boolean): VideoP
     } catch (_: Exception) {
         VideoPreview(null, null)
     } finally {
+        cancelHook?.dispose()
+        runCatching { dataSource?.close() }
         runCatching { retriever.release() }
+    }
+}
+
+@Composable
+private fun AttachmentLinkBlock(block: HtmlBlock.AttachmentLink, muted: Boolean) {
+    val g = Gh.c
+    var visible by remember(block.url) { mutableStateOf(false) }
+    var kind by remember(block.url) { mutableStateOf(com.mobilegh.data.VideoRoute.cachedAssetKind(block.url)) }
+    LaunchedEffect(block.url, visible) {
+        if (visible && kind == null) {
+            kind = com.mobilegh.data.VideoRoute.probeAssetKind(block.url)
+        }
+    }
+    Box(Modifier.fillMaxWidth().onImageVisibilityChanged { visible = it }) {
+        when (kind) {
+            com.mobilegh.data.VideoRoute.AssetKind.Video -> VideoTile(HtmlBlock.Video(block.url, poster = null, watchUrl = block.url))
+            com.mobilegh.data.VideoRoute.AssetKind.Image -> BoxWithConstraints {
+                BlockImage(HtmlBlock.Image(block.url, "", null, null), maxWidth)
+            }
+            else -> HtmlText(
+                listOf(Inline.Text(block.url, InlineStyle(link = block.url))),
+                color = if (muted) g.fgMuted else g.fg,
+                fontSize = 15.sp,
+                lineHeight = 22.sp,
+            )
+        }
     }
 }
 
@@ -1245,7 +1574,13 @@ internal data class LinkSpan(val url: String, val start: Int, val end: Int, val 
 internal fun imageLinkOnTap(link: String?, linkedImagesOpenLink: Boolean, badge: Boolean): String? =
     link?.takeIf { it.isNotBlank() && (linkedImagesOpenLink || badge) }
 
-private fun buildInlineText(inlines: List<Inline>, accent: Color, codeBg: Color, onTasklistToggle: ((Int) -> Unit)?): BuiltText {
+private fun buildInlineText(
+    inlines: List<Inline>,
+    accent: Color,
+    codeBg: Color,
+    onTasklistToggle: ((Int) -> Unit)?,
+    suppressImages: Boolean = false,
+): BuiltText {
     val content = HashMap<String, InlineTextContent>()
     val links = mutableListOf<LinkSpan>()
     // 连续的带链接文字合并成一段：一个链接里的多段文字（粗体、代码等）算作同一个范围
@@ -1315,6 +1650,12 @@ private fun buildInlineText(inlines: List<Inline>, accent: Color, codeBg: Color,
                     }
                 }
                 is Inline.Image -> {
+                    if (suppressImages) {
+                        append("[")
+                        append(tr("图片"))
+                        append("]")
+                        return@forEachIndexed
+                    }
                     val id = "img$index"
                     val h = item.height ?: 20
                     val w = item.width ?: h
@@ -1360,10 +1701,15 @@ private fun HtmlText(
     val g = Gh.c
     val linkedImagesOpenLink = LocalLinkedImagesOpenLink.current
     val onTasklistToggle = LocalTasklistToggle.current
+    val inCompactQuote = LocalInsideCompactQuote.current
+    val quoteJump by rememberUpdatedState(LocalActiveQuoteJump.current)
     val onLink by rememberUpdatedState(htmlLinkOpener())
     val blockAlign = LocalBlockAlign.current
-    val built = remember(inlines, g.accent, g.dark, onTasklistToggle, Mono) {
-        buildInlineText(inlines, g.accent, if (g.dark) Color(0x33656C76) else Color(0x1F818B98), onTasklistToggle)
+    val built = remember(inlines, g.accent, g.dark, onTasklistToggle, Mono, inCompactQuote) {
+        buildInlineText(
+            inlines, g.accent, if (g.dark) Color(0x33656C76) else Color(0x1F818B98),
+            onTasklistToggle, suppressImages = inCompactQuote,
+        )
     }
     val text = built.text
     val layoutRef = remember { AtomicReference<TextLayoutResult?>(null) }
@@ -1449,8 +1795,13 @@ private fun HtmlText(
                 }
 
                 if (isTap) {
-                    // 在长按阈值内抬手且未滑动：普通点按，打开链接
-                    onLink(link, linkSpan?.label)
+                    // 在可跳转引用块内点按链接时优先跳回线程内原文，避免重复压入同一个 Issue 页面
+                    val jump = quoteJump
+                    if (jump != null) {
+                        jump()
+                    } else {
+                        onLink(link, linkSpan?.label)
+                    }
                     return@awaitEachGesture
                 }
 

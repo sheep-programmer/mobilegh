@@ -316,6 +316,32 @@ fun CommitDetailScreen(owner: String, name: String, sha: String) {
         },
     ) { pad ->
         LoadBox(data, Modifier.padding(pad).fillMaxSize(), skeleton = Skeleton.Thread) { c ->
+            val entry = com.mobilegh.nav.LocalEntry.current
+            LaunchedEffect(owner, name, c.sha, entry.login) {
+                val login = entry.login?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+                val keys = setOf(
+                    com.mobilegh.data.threadKeyForSegment(owner, name, "commits", c.sha),
+                    com.mobilegh.data.threadKeyForSegment(owner, name, "commit", c.sha),
+                )
+                val unread = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.mobilegh.data.NotificationStore.markViewedThreadsRead(
+                        login,
+                        keys,
+                        c.commit.committer?.date ?: c.commit.author?.date,
+                    )
+                }
+                if (unread.isNotEmpty()) {
+                    com.mobilegh.ui.Badges.unread = (com.mobilegh.ui.Badges.unread - unread.size).coerceAtLeast(0)
+                    unread.forEach { n ->
+                        com.mobilegh.service.GitHubNotificationDelivery.cancel(ctx, n.id)
+                        entry.scope.launch {
+                            runCatching {
+                                com.mobilegh.data.OfficialNotifications.markRead(n.id, com.mobilegh.data.notificationThreadKey(n))
+                            }
+                        }
+                    }
+                }
+            }
             val files = remember(c) { c.files.orEmpty().map { ParsedFile(it) } }
             val visible = remember(files, pathFilter) {
                 if (pathFilter.isBlank()) files else files.filter { it.file.filename.contains(pathFilter.trim(), ignoreCase = true) }

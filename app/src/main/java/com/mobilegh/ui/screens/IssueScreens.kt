@@ -316,6 +316,16 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
     val reviewDraft = rememberDraft("review:${owner.lowercase()}/${name.lowercase()}:$number")
     var comment by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(editorValue(draft.initial.body)) }
     var previewComment by remember { mutableStateOf(false) }
+    var replyQuote by retain("thread:reply-quote") { mutableStateOf<ReplyQuote?>(null) }
+    var openComposerSignal by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var highlightedCard by remember { mutableStateOf<String?>(null) }
+    val uiScope = rememberCoroutineScope()
+    LaunchedEffect(highlightedCard) {
+        if (highlightedCard != null) {
+            kotlinx.coroutines.delay(1600)
+            highlightedCard = null
+        }
+    }
     var sending by retain("thread:sending") { mutableStateOf(false) }
     var mergeDialog by remember { mutableStateOf(false) }
     var autoMergeDialog by remember { mutableStateOf(false) }
@@ -349,10 +359,11 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
     val pinned = rememberBrowseLoader("issue-pinned:$confirmedIssue", group, "pinned-v2:$number:$confirmedIssue") { if (!confirmedIssue) null else GitHub.issuePinned(owner, name, number) }
     val readOnly = repo.data?.archived == true || repo.data?.disabled == true || Session.token == null || Session.authExpired
     val access = ThreadAccess.of(repo.data?.permissions, readOnly, t?.issue?.user?.login, Session.login)
-    // 插入到光标处；视频用原生播放器的链接形式，图片保持 GitHub 的 Markdown 图语法（与新建 Issue 共用）
-    val attachLauncher = rememberCommentAttachments(repo.data?.id) { url, alt ->
-        comment = insertAtCursor(comment, attachmentMarkdown(url, alt))
-    }
+    // 先插入 GitHub 网页版同款上传占位符，上传完原地替换并保持光标稳定，不打断继续打字
+    val attachLauncher = rememberCommentAttachments(
+        repoId = repo.data?.id,
+        onTransformText = { transform -> comment = transform(comment) },
+    )
     /** 相关议题（网页版 Issue 侧栏的 Relationships）；接口不可用时整块隐藏，不影响正文 */
     val related = rememberBrowseLoader("related:$confirmedIssue", group, "related-v2:$number:$confirmedIssue") { if (confirmedIssue) GitHub.relatedIssues(owner, name, number, it) else null }
     // Issue Type 只存在 GraphQL 中，单独加载；部分 Token 无权限时不能阻塞整个详情
@@ -372,6 +383,25 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
     } else null
     val branches = linked?.data.orEmpty()
     val showDevelopment = !effectiveIsPull && (branches.isNotEmpty() || (access.triage && linked?.data != null))
+    val cards = IssueCardVisibility(hierarchy.data, related.data, blockedBy.data, blocking.data, access.triage)
+    val timelineOffset = threadTimelineOffset(
+        isPull = effectiveIsPull,
+        hasHierarchy = cards.showHierarchy,
+        hasRelated = cards.showRelated,
+        hasDependencies = cards.showDependencies,
+        hasClosingIssues = !closing.data.isNullOrEmpty(),
+        hasDevelopment = showDevelopment,
+    )
+    var timelineEntries by retain("thread:merged") {
+        mutableStateOf(emptyList<IssueTimelineEntry>(), androidx.compose.runtime.referentialEqualityPolicy())
+    }
+    LaunchedEffect(commentsLoader.contentVersion, reviewsLoader, reviewsLoader.contentVersion, timelineLoader.contentVersion) {
+        timelineEntries = withContext(Dispatchers.Default) { mergeIssueTimeline(comments, reviews, events) }
+    }
+    fun jumpToThreadCard(listIndex: Int, key: String) {
+        highlightedCard = key
+        uiScope.launch { listState.animateScrollToItem(listIndex.coerceAtLeast(0)) }
+    }
     var creatingBranch by remember { mutableStateOf(false) }
     var deletingIssue by remember { mutableStateOf(false) }
     val canDeleteIssue = !effectiveIsPull && !readOnly && repo.data?.permissions?.admin == true && node != null
@@ -426,6 +456,18 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
             }
             commentsLoader.refreshSilently()
         }
+    }
+    com.mobilegh.nav.OnReturnSilentRefresh(
+        key = "issue-detail:$owner/$name:$number",
+        minIntervalMs = 4_000L,
+        canRefresh = { !issueLoader.loading && !issueLoader.silentRefreshing && !writing && !sending && issueLoader.data != null },
+    ) {
+        issueLoader.refreshSilently()
+        if (effectiveIsPull) {
+            if (!pullLoader.loading && !pullLoader.silentRefreshing) pullLoader.refreshSilently()
+            if (!reviewsLoader.loading && !reviewsLoader.silentRefreshing) reviewsLoader.refreshSilently()
+        }
+        if (commentsLoader.loadedOnce && !commentsLoader.loading && !commentsLoader.silentRefreshing) commentsLoader.refreshSilently()
     }
 
     fun applyComment(id: Long, value: Comment?, countDelta: Int) {
@@ -785,19 +827,38 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                     comment, { comment = it }, previewComment, { previewComment = it },
                     "$owner/$name", sending, draft,
                     onAttach = if (!effectiveIsPull || access.write || access.triage || access.author) ({ attachLauncher.pick() }) else null,
+                    uploading = attachLauncher.uploading,
+                    quote = replyQuote,
+                    onClearQuote = { replyQuote = null },
+                    onQuoteClick = replyQuote?.let { q ->
+                        {
+                            val targetIdx = if (q.targetId == null) {
+                                (timelineOffset - 1) to "body"
+                            } else {
+                                timelineEntries.indexOfFirst { e ->
+                                    e is IssueTimelineEntry.Comment && e.value.id == q.targetId
+                                }.takeIf { it >= 0 }?.let { (timelineOffset + it) to "c${q.targetId}" }
+                            }
+                            if (targetIdx != null) jumpToThreadCard(targetIdx.first, targetIdx.second)
+                        }
+                    },
+                    openEditorSignal = openComposerSignal,
                     onSend = {
                         if (comment.text.isBlank() || sending) return@CommentComposerBar
                         sending = true
                         val submitted = DraftValue(body = comment.text)
+                        val activeQuote = replyQuote
+                        val payload = composeReplyWithQuote(submitted.body, activeQuote)
                         draft.update(submitted)
                         // 不跟随页面的作用域：离开页面时请求照常完成。若仍绑定页面，离开会取消请求，
                         // 而服务器可能已经写入，用户再发一次就会重复。草稿只在服务器确认后清除。
                         Drafts.scope.launch {
                             try {
-                                val added = entry.guarded { GitHub.addComment(owner, name, number, submitted.body.trim()) }
+                                val added = entry.guarded { GitHub.addComment(owner, name, number, payload) }
                                 withContext(Dispatchers.Main.immediate) {
                                     draft.submitted(submitted)
                                     if (comment.text == submitted.body) comment = TextFieldValue()
+                                    if (replyQuote == activeQuote) replyQuote = null
                                     previewComment = false
                                     ctx.toast(tr("评论已发布"))
                                     applyComment(added.id, added, 1)
@@ -826,44 +887,118 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
             val ids = remember(commentsLoader.contentVersion, comments.size) { comments.mapNotNull { it.nodeId } }
             val moderation = rememberModeration(ids, access.triage, commentsLoader.windowVersion)
             val reviewers = reviewData.model()
-            var timelineEntries by retain("thread:merged") {
-                mutableStateOf(emptyList<IssueTimelineEntry>(), androidx.compose.runtime.referentialEqualityPolicy())
-            }
-            LaunchedEffect(commentsLoader.contentVersion, reviewsLoader, reviewsLoader.contentVersion, timelineLoader.contentVersion) {
-                timelineEntries = withContext(Dispatchers.Default) { mergeIssueTimeline(comments, reviews, events) }
-            }
             val baseUrl = "https://github.com/$owner/$name/"
             val description = th.issue.bodyHtml ?: th.pull?.bodyHtml
-            LaunchedEffect(description) {
-                description?.let {
-                    // Issue 正文通常把截图放在首屏。预先解码前几张，避免页面已经打开后才开始第二轮解码。
-                    HtmlParser.prewarm(listOf(it), baseUrl, imageBudget = 8, decodeImages = true)
+            val isPublicRepo = repo.data?.let { !it.isPrivate && it.visibility == "public" } == true ||
+                com.mobilegh.data.Net.isConfirmedPublic(owner, name)
+            LaunchedEffect(repo.data) {
+                repo.data?.let(com.mobilegh.data.Net::trackRepoVisibility)
+            }
+            // 只要用户打开并阅读了这个 Issue / PR（无论从通知、仓库还是链接进入），立即同步将关联通知标记为已读。
+            val latestViewedAt = remember(th.issue.updatedAt, th.pull?.updatedAt, commentsLoader.contentVersion, reviewsLoader.contentVersion) {
+                var stamp = com.mobilegh.data.latestNotificationTimestamp(th.issue.updatedAt, th.pull?.updatedAt)
+                comments.forEach { c ->
+                    stamp = com.mobilegh.data.latestNotificationTimestamp(stamp, c.updatedAt ?: c.createdAt)
+                }
+                reviews.forEach { r ->
+                    stamp = com.mobilegh.data.latestNotificationTimestamp(stamp, r.submittedAt)
+                }
+                stamp
+            }
+            LaunchedEffect(owner, name, number, latestViewedAt, entry.login) {
+                val login = entry.login?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+                val keys = setOf(
+                    com.mobilegh.data.threadKeyForWebUrl(owner, name, "issues", number),
+                    com.mobilegh.data.threadKeyForWebUrl(owner, name, "pull", number),
+                )
+                val unreadThreads = withContext(Dispatchers.IO) {
+                    com.mobilegh.data.NotificationStore.markViewedThreadsRead(login, keys, latestViewedAt)
+                }
+                if (unreadThreads.isNotEmpty()) {
+                    com.mobilegh.ui.Badges.unread = (com.mobilegh.ui.Badges.unread - unreadThreads.size).coerceAtLeast(0)
+                    unreadThreads.forEach { n ->
+                        com.mobilegh.service.GitHubNotificationDelivery.cancel(ctx, n.id)
+                        entry.scope.launch {
+                            runCatching {
+                                com.mobilegh.data.OfficialNotifications.markRead(n.id, com.mobilegh.data.notificationThreadKey(n))
+                            }
+                        }
+                    }
                 }
             }
-            PrewarmComments(comments, commentsLoader.windowVersion, baseUrl)
+            LaunchedEffect(isPublicRepo, description, commentsLoader.contentVersion, reviewsLoader.contentVersion) {
+                if (!isPublicRepo) return@LaunchedEffect
+                withContext(Dispatchers.Default) {
+                    com.mobilegh.data.ImageFetch.rememberPublicAttachments(description)
+                    comments.forEach { com.mobilegh.data.ImageFetch.rememberPublicAttachments(it.bodyHtml) }
+                    reviews.forEach { com.mobilegh.data.ImageFetch.rememberPublicAttachments(it.bodyHtml) }
+                }
+            }
+            // GitHub 给 Issue/评论里的图片分配的 private-user-images JWT 只有 5 分钟有效期；
+            // 从本地缓存恢复时如果链接已过期，立即静默刷新接口换取新链接，避免一直显示 404 裂图。
+            val issueTokenChecked = retain("thread:issue-token") { intArrayOf(-1) }
+            LaunchedEffect(issueLoader.data, issueLoader.successVersion) {
+                val html = issueLoader.data?.bodyHtml ?: return@LaunchedEffect
+                if (issueTokenChecked[0] == issueLoader.successVersion || issueLoader.loading || issueLoader.silentRefreshing) return@LaunchedEffect
+                val version = issueLoader.successVersion
+                val expired = withContext(Dispatchers.Default) { com.mobilegh.data.MediaProxy.hasExpiredToken(html) }
+                issueTokenChecked[0] = version
+                if (expired && issueLoader.successVersion == version && !issueLoader.silentRefreshing) issueLoader.refreshSilently()
+            }
+            val pullTokenChecked = retain("thread:pull-token") { intArrayOf(-1) }
+            LaunchedEffect(pullLoader.data, pullLoader.successVersion) {
+                val html = pullLoader.data?.bodyHtml ?: return@LaunchedEffect
+                if (pullTokenChecked[0] == pullLoader.successVersion || pullLoader.loading || pullLoader.silentRefreshing) return@LaunchedEffect
+                val version = pullLoader.successVersion
+                val expired = withContext(Dispatchers.Default) { com.mobilegh.data.MediaProxy.hasExpiredToken(html) }
+                pullTokenChecked[0] = version
+                if (expired && pullLoader.successVersion == version && !pullLoader.silentRefreshing) pullLoader.refreshSilently()
+            }
+            val commentsTokenChecked = retain("thread:comments-token") { intArrayOf(-1) }
+            LaunchedEffect(commentsLoader.contentVersion, commentsLoader.successVersion) {
+                if (comments.isEmpty() || commentsTokenChecked[0] == commentsLoader.successVersion ||
+                    commentsLoader.loading || commentsLoader.silentRefreshing) return@LaunchedEffect
+                val version = commentsLoader.successVersion
+                val snapshot = comments.toList()
+                val expired = withContext(Dispatchers.Default) {
+                    snapshot.any { it.bodyHtml != null && com.mobilegh.data.MediaProxy.hasExpiredToken(it.bodyHtml) }
+                }
+                commentsTokenChecked[0] = version
+                if (expired && commentsLoader.successVersion == version && !commentsLoader.silentRefreshing) commentsLoader.refreshSilently()
+            }
+            val prewarmWidth = remember(ctx) {
+                val dm = ctx.resources.displayMetrics
+                com.mobilegh.ui.components.Images.readmePrewarmWidth(dm.widthPixels, dm.density)
+            }
+            LaunchedEffect(description, isPublicRepo, prewarmWidth) {
+                description?.let {
+                    if (isPublicRepo) com.mobilegh.data.ImageFetch.rememberPublicAttachments(it)
+                    // Issue 正文通常把截图放在首屏。按屏幕宽度桶预先解码前排图片，避免页面打开后再做第二轮解码。
+                    HtmlParser.prewarm(
+                        listOf(it),
+                        baseUrl,
+                        imageBudget = 12,
+                        decodeImages = true,
+                        skipQuotes = true,
+                        imageMaxDim = prewarmWidth,
+                    )
+                }
+            }
+            PrewarmComments(comments, commentsLoader.windowVersion, baseUrl, prewarmWidth)
             // 评论深链的偏移和列表渲染共用同一份卡片状态。
             val currentNodeId = th.issue.nodeId.orEmpty()
             val h = hierarchy.data
             val rel = related.data
             val blockers = blockedBy.data
             val dependents = blocking.data
-            val cards = IssueCardVisibility(h, rel, blockers, dependents, access.triage)
             val anchorIndex = (postedId ?: commentId?.takeUnless { located })?.let { id ->
-                val before = threadTimelineOffset(
-                    isPull = effectiveIsPull,
-                    hasHierarchy = cards.showHierarchy,
-                    hasRelated = cards.showRelated,
-                    hasDependencies = cards.showDependencies,
-                    hasClosingIssues = !closing.data.isNullOrEmpty(),
-                    hasDevelopment = showDevelopment,
-                )
                 timelineEntries.indexOfFirst { e ->
                     when (e) {
                         is IssueTimelineEntry.Comment -> e.value.id == id
                         is IssueTimelineEntry.Review -> e.value.id == id
                         is IssueTimelineEntry.Event -> false
                     }
-                }.takeIf { it >= 0 }?.let { before + it }
+                }.takeIf { it >= 0 }?.let { timelineOffset + it }
             }
             LaunchedEffect(anchorIndex) {
                 anchorIndex?.let {
@@ -969,16 +1104,28 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                 item { Spacer(Modifier.height(8.dp)) }
                 val base = "https://github.com/$owner/$name/"
                 val me = Session.login
-                fun quote(login: String?, text: String?) {
-                    val quoted = appendQuotedReply(comment.text, login, text)
-                    comment = TextFieldValue(quoted, androidx.compose.ui.text.TextRange(quoted.length))
+                val bodyListIndex = (timelineOffset - 1).coerceAtLeast(0)
+                val bodyCandidate = QuotedSourceCandidate(
+                    key = "body",
+                    listIndex = bodyListIndex,
+                    author = th.issue.user?.login,
+                    rawText = th.issue.body ?: th.pull?.body,
+                    html = th.issue.bodyHtml ?: th.pull?.bodyHtml,
+                    commentId = null,
+                    isBody = true,
+                )
+                fun quote(login: String?, text: String?, sourceUrl: String?, targetId: Long?) {
+                    replyQuote = buildReplyQuote(login, text, sourceUrl, targetId)
                     previewComment = false
-                    ctx.toast(tr("已将引用插入评论框"))
+                    openComposerSignal++
+                    ctx.toast(tr("已添加引用"))
                 }
                 item(key = "body", contentType = "body") {
                     val body = th.issue.body ?: th.pull?.body
                     TimelineCard(
                         th.issue.user, th.issue.createdAt, assoc(th.issue.authorAssociation), th.issue.bodyHtml ?: th.pull?.bodyHtml, base,
+                        compactQuotes = true,
+                        highlighted = highlightedCard == "body",
                         onTasklistToggle = if (access.editTitle && body != null) { index ->
                             if (!writing) {
                                 toggleTasklistCheckbox(body, index)?.let { updated ->
@@ -990,7 +1137,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                             }
                         } else null,
                         menu = buildList {
-                            add(MenuAction(tr("引用回复")) { quote(th.issue.user?.login, body) })
+                            add(MenuAction(tr("引用回复")) { quote(th.issue.user?.login, body, url, null) })
                             th.issue.nodeId?.takeIf { th.issue.updatedAt != null && th.issue.updatedAt != th.issue.createdAt }
                                 ?.let { id -> add(MenuAction(tr("编辑记录")) { revisionsOf = id to tr("正文编辑记录") }) }
                             // 这里只编辑正文；标题改由标题旁的铅笔直接编辑（见 ThreadHeader）
@@ -1002,6 +1149,34 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                     }
                 }
                 val entries = timelineEntries
+                val allQuoteCandidates = buildList {
+                    add(bodyCandidate)
+                    entries.forEachIndexed { entryIdx, entryItem ->
+                        when (entryItem) {
+                            is IssueTimelineEntry.Comment -> add(
+                                QuotedSourceCandidate(
+                                    key = "c${entryItem.value.id}",
+                                    listIndex = timelineOffset + entryIdx,
+                                    author = entryItem.value.user?.login,
+                                    rawText = entryItem.value.body,
+                                    html = entryItem.value.bodyHtml,
+                                    commentId = entryItem.value.id,
+                                ),
+                            )
+                            is IssueTimelineEntry.Review -> if (!entryItem.value.bodyHtml.isNullOrBlank()) add(
+                                QuotedSourceCandidate(
+                                    key = "r${entryItem.value.id}",
+                                    listIndex = timelineOffset + entryIdx,
+                                    author = entryItem.value.user?.login,
+                                    rawText = entryItem.value.body,
+                                    html = entryItem.value.bodyHtml,
+                                    commentId = entryItem.value.id,
+                                ),
+                            )
+                            is IssueTimelineEntry.Event -> Unit
+                        }
+                    }
+                }
                 items(entries.size, key = { i ->
                     when (val e = entries[i]) {
                         is IssueTimelineEntry.Comment -> "c${e.value.id}"
@@ -1009,14 +1184,30 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                         is IssueTimelineEntry.Event -> if (e.value.id != 0L) "e${e.value.id}" else "event:${e.ordinal}"
                     }
                 }, contentType = { entries[it].javaClass }) { idx ->
+                    val currentListIdx = timelineOffset + idx
+                    val priorCandidates = remember(allQuoteCandidates, currentListIdx) {
+                        allQuoteCandidates.filter { it.listIndex < currentListIdx }
+                    }
+                    val quoteResolver = remember(priorCandidates, number) {
+                        { quote: com.mobilegh.ui.components.QuoteInfo ->
+                            resolveThreadQuoteTarget(quote, priorCandidates, number)?.let { target ->
+                                { jumpToThreadCard(target.listIndex, target.key) }
+                            }
+                        }
+                    }
                     TimelineEntryFrame(first = idx == 0, last = idx == entries.lastIndex) {
                         when (val e = entries[idx]) {
                             is IssueTimelineEntry.Comment -> TimelineCard(
                                 e.value.user, e.value.createdAt, assoc(e.value.authorAssociation), e.value.bodyHtml, base,
                                 commentId = e.value.nodeId, visibility = e.value.nodeId?.let(moderation.comments::get),
+                                compactQuotes = true,
+                                resolveQuoteJump = quoteResolver,
+                                highlighted = highlightedCard == "c${e.value.id}",
                                 menu = buildList {
                                     moderation.action(e.value.nodeId)?.let { add(it) }
-                                    add(MenuAction(tr("引用回复")) { quote(e.value.user?.login, e.value.body) })
+                                    add(MenuAction(tr("引用回复")) {
+                                        quote(e.value.user?.login, e.value.body, e.value.htmlUrl.ifBlank { "$url#issuecomment-${e.value.id}" }, e.value.id)
+                                    })
                                     if (e.value.user?.login == me) {
                                         add(MenuAction(tr("编辑")) { editing = e.value.id to e.value.body.orEmpty() })
                                         add(MenuAction(tr("删除"), danger = true) { deleting = e.value.id })
@@ -1038,7 +1229,12 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                                 val menu = if (ReviewApi.canDismiss(e.value, access.write, th.pull?.state == "open")) {
                                     listOf(MenuAction(tr("驳回审查"), danger = true, enabled = !writing) { dismissingReview = e.value })
                                 } else emptyList()
-                                if (!e.value.bodyHtml.isNullOrBlank()) TimelineCard(e.value.user, e.value.submittedAt, label, e.value.bodyHtml, base, menu = menu)
+                                if (!e.value.bodyHtml.isNullOrBlank()) TimelineCard(
+                                    e.value.user, e.value.submittedAt, label, e.value.bodyHtml, base, menu = menu,
+                                    compactQuotes = true,
+                                    resolveQuoteJump = quoteResolver,
+                                    highlighted = highlightedCard == "r${e.value.id}",
+                                )
                                 else {
                                     val icon = when (e.value.state) {
                                         "APPROVED" -> R.drawable.oc_check_circle
@@ -1932,12 +2128,19 @@ internal fun Comment.withDisplayBody(): Comment =
     else copy(bodyHtml = "<p>" + com.mobilegh.ui.components.escapeHtml(body).replace("\n", "<br>") + "</p>")
 
 @Composable
-internal fun PrewarmComments(rows: List<Comment>, version: Int, baseUrl: String) {
+internal fun PrewarmComments(rows: List<Comment>, version: Int, baseUrl: String, imageMaxDim: Int = 1024) {
     val warmed = remember(version) { intArrayOf(0) }
-    LaunchedEffect(version, rows.size) {
+    LaunchedEffect(version, rows.size, imageMaxDim) {
         val window = commentWarmupWindow(rows, warmed[0])
         warmed[0] = rows.size
-        // 评论里的截图也常常出现在打开详情后的第一屏，预解码它们可以直接命中内存缓存。
-        HtmlParser.prewarm(window, baseUrl, imageBudget = 8, decodeImages = true)
+        // 评论里的截图也常常出现在打开详情后的第一屏，按目标宽度桶预解码可直接命中内存缓存；跳过引用块中的重复图片。
+        HtmlParser.prewarm(
+            window,
+            baseUrl,
+            imageBudget = 12,
+            decodeImages = true,
+            skipQuotes = true,
+            imageMaxDim = imageMaxDim,
+        )
     }
 }

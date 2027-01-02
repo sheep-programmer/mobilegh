@@ -40,6 +40,7 @@ import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.Page
+import com.mobilegh.ui.components.RefreshBox
 import com.mobilegh.ui.components.ScrollbarLazyColumn
 import com.mobilegh.ui.components.relTime
 import com.mobilegh.ui.theme.Gh
@@ -59,11 +60,13 @@ fun PushesScreen(owner: String, name: String) {
     var branches by remember { mutableStateOf<List<Branch>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
+    var refreshing by remember { mutableStateOf(false) }
     var revision by remember { mutableStateOf(0) }
     val state = rememberLazyListState()
 
     LaunchedEffect(revision) {
-        loading = true
+        val isRefresh = pushes != null
+        if (isRefresh) refreshing = true else loading = true
         error = null
         try {
             val (list, br) = GitHub.commitPushes(owner, name, force = revision > 0, limit = com.mobilegh.data.PUSH_PAGE)
@@ -75,6 +78,7 @@ fun PushesScreen(owner: String, name: String) {
             error = e.friendly()
         } finally {
             loading = false
+            refreshing = false
         }
     }
     OnRepoChanged(owner, name) { revision++ }
@@ -85,16 +89,18 @@ fun PushesScreen(owner: String, name: String) {
             list == null && loading -> Loading(Modifier.padding(pad).fillMaxSize())
             list == null && error != null -> ErrorState(error!!, Modifier.padding(pad).fillMaxSize()) { revision++ }
             list.isNullOrEmpty() -> EmptyState(tr("还没有提交记录"), R.drawable.oc_history, Modifier.padding(pad).fillMaxSize())
-            else -> ScrollbarLazyColumn(Modifier.padding(pad).fillMaxWidth(), state = state) {
-                items(list.size, key = { i -> list[i].stableKey() }) { i ->
-                    PushRow(owner, name, list[i])
-                }
-                item {
-                    Text(
-                        trf("根据 {0} 个分支的提交历史整理", branches.size),
-                        Modifier.fillMaxWidth().padding(16.dp),
-                        color = g.fgMuted, fontSize = 12.sp,
-                    )
+            else -> RefreshBox(refreshing, { revision++ }, Modifier.padding(pad).fillMaxSize(), error) {
+                ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state) {
+                    items(list.size, key = { i -> list[i].stableKey() }) { i ->
+                        PushRow(owner, name, list[i])
+                    }
+                    item {
+                        Text(
+                            trf("根据 {0} 个分支的提交历史整理", branches.size),
+                            Modifier.fillMaxWidth().padding(16.dp),
+                            color = g.fgMuted, fontSize = 12.sp,
+                        )
+                    }
                 }
             }
         }

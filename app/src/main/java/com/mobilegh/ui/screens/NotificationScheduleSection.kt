@@ -112,6 +112,48 @@ fun NotificationScheduleSection() {
         }
     }
 
+    if (config.enabled) {
+        val mute = com.mobilegh.data.NotificationMuteRules.config
+        SectionTitle(tr("系统提醒内容"))
+        MenuGroup {
+            SwitchRow(
+                tr("评论、回复与 @ 提及"),
+                tr("有人评论、回复你的 Issue / PR / 讨论或 @ 提及你时发送系统提醒"),
+                mute.notifyComments,
+            ) { com.mobilegh.data.NotificationMuteRules.update(mute.copy(notifyComments = it)) }
+            SwitchRow(
+                tr("Issue 提醒"),
+                tr("收到新的或状态变更的 Issue 通知时发送系统提醒"),
+                mute.notifyIssues,
+            ) { com.mobilegh.data.NotificationMuteRules.update(mute.copy(notifyIssues = it)) }
+            SwitchRow(
+                tr("Pull Request 提醒"),
+                tr("收到新的 PR 活动或评审通知时发送系统提醒"),
+                mute.notifyPrs,
+            ) { com.mobilegh.data.NotificationMuteRules.update(mute.copy(notifyPrs = it)) }
+            SwitchRow(
+                tr("讨论提醒"),
+                tr("收到新的 Discussion 讨论通知时发送系统提醒"),
+                mute.notifyDiscussions,
+            ) { com.mobilegh.data.NotificationMuteRules.update(mute.copy(notifyDiscussions = it)) }
+            SwitchRow(
+                tr("CI / Actions 提醒"),
+                tr("工作流失败或 CI 活动更新时发送系统提醒"),
+                mute.notifyCi,
+            ) { com.mobilegh.data.NotificationMuteRules.update(mute.copy(notifyCi = it)) }
+            SwitchRow(
+                tr("Release 与其他通知"),
+                tr("关注的仓库发布新版本或其他仓库通知时发送系统提醒"),
+                mute.notifyReleases,
+            ) { com.mobilegh.data.NotificationMuteRules.update(mute.copy(notifyReleases = it)) }
+            SwitchRow(
+                tr("自动静音机器人通知"),
+                tr("隐藏 Dependabot、Renovate 和 GitHub Actions 等机器人通知。"),
+                mute.muteBots,
+            ) { com.mobilegh.data.NotificationMuteRules.update(mute.copy(muteBots = it)) }
+        }
+    }
+
     val snap = cloudState.snapshot
     if (Session.login != null && cloudState.support == MobileCloudSupport.Supported && snap != null) {
         val push = snap.push

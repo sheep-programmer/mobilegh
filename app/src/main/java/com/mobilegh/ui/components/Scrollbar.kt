@@ -124,12 +124,13 @@ fun rememberDampedFlingBehavior(
 /**
  * 右侧滚动进度条（所有可滚动的列表和页面共用）。
  *
- * - 滚动时显示，停下约 1.2 秒后淡出，不挡住内容；
- * - 显示期间按住滑块上下拖动可以快速定位（长讨论、长文件不用一直甩）；
+ * - 内容超过一屏时始终保持淡雅可见，滚动时高亮加深，停下约 1.2 秒后回落到静止透明度；
+ * - 静止状态仅在沿纵轴拖动超过阈值后接管滑块，不拦截右侧按钮点击和边缘横向手势；
+ * - 滚动中或高亮期间按住滑块即可立即拖动快速定位（长讨论、长文件不用一直甩）；
  * - 直接画在列表上（绘制阶段读取滚动位置），滚动时不会触发额外的重组。
  */
-private class ScrollbarThumb(val persistent: Boolean = false) {
-    val idleAlpha = if (persistent) 0.45f else 0f
+private class ScrollbarThumb(val persistent: Boolean = true) {
+    val idleAlpha = if (persistent) 0.68f else 0f
     val opacity = Animatable(idleAlpha)
     var start = 0f
     var length = 0f
@@ -174,6 +175,7 @@ private fun Modifier.thumbDrag(
         val touchWidth = (if (vertical) 32.dp else 30.dp).toPx()
         val slack = (if (vertical) 24.dp else 20.dp).toPx()
         val inset = (if (vertical) 8.dp else 6.dp).toPx()
+        val touchSlop = viewConfiguration.touchSlop
         coroutineScope {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -186,16 +188,40 @@ private fun Modifier.thumbDrag(
                     origin < thumb.start - slack || origin > thumb.start + thumb.length + slack
                 ) return@awaitEachGesture
 
-                down.consume()
+                val immediateGrab = !vertical || !thumb.persistent || state.isScrollInProgress || thumb.opacity.value > thumb.idleAlpha + 0.12f
+                val length = thumb.length
+                val center = thumb.start + length / 2f
+                var startPosition = origin
+                if (immediateGrab) {
+                    down.consume()
+                } else {
+                    // 静止态不吞掉右侧按钮点击或横向手势，沿纵轴拖过阈值后再接管滚动条。
+                    var confirmed = false
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.singleOrNull() ?: return@awaitEachGesture
+                        if (change.id != down.id || change.isConsumed || !change.pressed || thumb.length <= 0f) return@awaitEachGesture
+                        val dy = change.position.y - down.position.y
+                        val dx = change.position.x - down.position.x
+                        if (abs(dx) > touchSlop && abs(dx) > abs(dy)) return@awaitEachGesture
+                        if (abs(dy) > touchSlop && abs(dy) >= abs(dx)) {
+                            change.consume()
+                            startPosition = change.position.y
+                            confirmed = true
+                            break
+                        }
+                    }
+                    if (!confirmed) return@awaitEachGesture
+                }
                 if (state.isScrollInProgress) {
                     launch(start = CoroutineStart.UNDISPATCHED) { state.stopScroll(MutatePriority.UserInput) }
                 }
-                val length = thumb.length
-                val center = thumb.start + length / 2f
-                val start = scrollbarFraction(center, inset, travel + length, length)
+                val initialPosition = if (immediateGrab) center else center + (startPosition - origin)
+                val start = scrollbarFraction(initialPosition, inset, travel + length, length)
                 thumb.dragFraction = start
                 thumb.dragging = true
                 try {
+                    if (!immediateGrab) drag(start)
                     notifyDrag?.invoke(ScrollbarDragState(true, start, fractionsOf()))
                     while (true) {
                         val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
@@ -310,6 +336,26 @@ internal fun buildReadmeScrollbarNodes(
     return out
 }
 
+/** 为 Release 列表构造滚动条版本预览节点；随分页加载动态扩展。 */
+internal fun buildReleaseScrollbarNodes(
+    items: List<Pair<String, String>>,
+    firstItemIndex: Int,
+    totalItems: Int,
+): List<ScrollbarSectionNode> {
+    if (items.isEmpty()) return emptyList()
+    val span = (totalItems - 1).coerceAtLeast(1).toFloat()
+    return items.mapIndexed { idx, (id, title) ->
+        val itemIndex = firstItemIndex + idx
+        ScrollbarSectionNode(
+            id = id,
+            title = title,
+            level = 1,
+            itemIndex = itemIndex,
+            fraction = (itemIndex / span).coerceIn(0f, 1f),
+        )
+    }
+}
+
 /**
  * 用滚动条同一套高度估算放置大纲节点。
  * 节点上的 [ScrollbarSectionNode.fraction] 只按列表下标等分；译文把 README 块拉高后，
@@ -406,7 +452,7 @@ private fun Modifier.scrollbar(
 ): Modifier {
     val g = Gh.c
     val density = LocalDensity.current
-    val geo = remember(state) { ScrollbarThumb() }
+    val geo = remember(state) { ScrollbarThumb(persistent = true) }
     val showExpandedTrack = sectionNodes.isNotEmpty() && geo.dragging && showSectionNodes()
     var lastActiveSection by remember(state, sectionNodes) { mutableIntStateOf(-1) }
     if (showExpandedTrack) {
@@ -426,12 +472,12 @@ private fun Modifier.scrollbar(
     val railFill = g.canvas
     val railBorder = g.border
     val accent = g.accent
-    val margin = with(density) { 1.5.dp.toPx() }
+    val margin = with(density) { 2.dp.toPx() }
     val inset = with(density) { 8.dp.toPx() }
-    val thinNormal = with(density) { 2.5.dp.toPx() }
-    val thickNormal = with(density) { 5.dp.toPx() }
-    val thinCompact = with(density) { 2.dp.toPx() }
-    val thickCompact = with(density) { 4.dp.toPx() }
+    val thinNormal = with(density) { 3.5.dp.toPx() }
+    val thickNormal = with(density) { 6.dp.toPx() }
+    val thinCompact = with(density) { 3.dp.toPx() }
+    val thickCompact = with(density) { 5.dp.toPx() }
     val compactHeightThreshold = with(density) { 560.dp.toPx() }
     val maxThumbNormal = with(density) { 88.dp.toPx() }
     val maxThumbCompact = with(density) { 52.dp.toPx() }
@@ -534,7 +580,7 @@ private fun Modifier.scrollbar(
                 }
             } else {
                 drawRoundRect(
-                    color = color.copy(alpha = (if (dragging) 0.78f else 0.36f) * alpha),
+                    color = color.copy(alpha = (if (dragging) 0.94f else 0.72f) * alpha),
                     topLeft = Offset(size.width - w - margin, top),
                     size = Size(w, thumb),
                     cornerRadius = CornerRadius(w / 2f, w / 2f),
@@ -660,10 +706,10 @@ fun Modifier.horizontalScrollbar(
     val geo = remember(state, persistent) { ScrollbarThumb(persistent) }
     val color = g.fgMuted
     val trackBg = g.borderMuted
-    val margin = with(density) { 1.5.dp.toPx() }
+    val margin = with(density) { 2.dp.toPx() }
     val inset = with(density) { 6.dp.toPx() }
-    val thin = with(density) { 2.dp.toPx() }
-    val thick = with(density) { 4.dp.toPx() }
+    val thin = with(density) { 3.dp.toPx() }
+    val thick = with(density) { 5.dp.toPx() }
     val minThumb = with(density) { 24.dp.toPx() }
 
     return this
@@ -699,14 +745,14 @@ fun Modifier.horizontalScrollbar(
 
             // 绘制横向轨道底色，直观展示横向总长度
             drawRoundRect(
-                color = trackBg.copy(alpha = 0.35f * alpha),
+                color = trackBg.copy(alpha = 0.42f * alpha),
                 topLeft = Offset(inset, top),
                 size = Size(track, h),
                 cornerRadius = CornerRadius(h / 2f, h / 2f),
             )
             // 绘制横向滑块
             drawRoundRect(
-                color = color.copy(alpha = (if (dragging) 0.9f else 0.65f) * alpha),
+                color = color.copy(alpha = (if (dragging) 0.94f else 0.72f) * alpha),
                 topLeft = Offset(left, top),
                 size = Size(thumb, h),
                 cornerRadius = CornerRadius(h / 2f, h / 2f),
@@ -778,6 +824,8 @@ fun ScrollbarOutlineOverlay(
     nodes: List<ScrollbarSectionNode>,
     activeIndex: Int,
     modifier: Modifier = Modifier,
+    title: String = tr("README 大纲"),
+    @androidx.annotation.DrawableRes icon: Int = R.drawable.oc_book,
 ) {
     val g = Gh.c
     var lastActive by remember { mutableIntStateOf(0) }
@@ -811,10 +859,10 @@ fun ScrollbarOutlineOverlay(
                     .padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Oc(R.drawable.oc_book, g.accent, 13.dp)
+                Oc(icon, g.accent, 13.dp)
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    tr("README 大纲"),
+                    title,
                     color = g.fg,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,

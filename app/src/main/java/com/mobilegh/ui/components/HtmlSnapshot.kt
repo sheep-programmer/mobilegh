@@ -49,16 +49,24 @@ internal object HtmlSnapshotCache {
  */
 internal fun WebView.captureSnapshot(key: String) {
     if (HtmlSnapshotCache.has(key)) return
+    if (!isAttachedToWindow || windowToken == null) return
     val w = width
     val h = height
-    if (w <= 0 || h <= 0 || alpha < 1f) return
-    val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-    draw(Canvas(bitmap))
-    if (bitmap.isUniform()) {
-        bitmap.recycle()
-        return
+    if (w <= 0 || h <= 0 || alpha < 1f || w.toLong() * h.toLong() > 16_000_000L) return
+    var bitmap: Bitmap? = null
+    try {
+        bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        draw(Canvas(bitmap))
+        if (bitmap.isUniform()) {
+            bitmap.recycle()
+            return
+        }
+        HtmlSnapshotCache.put(key, bitmap)
+    } catch (_: OutOfMemoryError) {
+        bitmap?.recycle()
+    } catch (_: Throwable) {
+        bitmap?.recycle()
     }
-    HtmlSnapshotCache.put(key, bitmap)
 }
 
 /** 抽样检查整张图是否只有一种颜色（空白页）。 */

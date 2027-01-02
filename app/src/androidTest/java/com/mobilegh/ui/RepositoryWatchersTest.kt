@@ -5,8 +5,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.mobilegh.data.Api
@@ -138,6 +140,33 @@ class RepositoryWatchersTest {
             compose.onNodeWithText("128 Star", substring = true).assertIsDisplayed()
             compose.onNodeWithText("还没有人 Star 这个仓库").assertDoesNotExist()
             compose.onNodeWithText("重试").assertDoesNotExist()
+        }
+    }
+
+    @Test fun stargazersCanBeSearchedAndCleared() {
+        LoopbackApi { method, path, _ ->
+            check(method == "GET")
+            when (path) {
+                "/repos/octocat/hello/stargazers?per_page=30&page=1" -> 200 to """[
+                    {"id":1,"login":"alice-dev","name":"Alice Chen"},
+                    {"id":2,"login":"bob-ops","name":"Bob Wang"},
+                    {"id":3,"login":"carol-ml","name":"Carol Li"}
+                ]"""
+                else -> error("Unexpected request $path")
+            }
+        }.use { server ->
+            showUsers(server, UserKind.Stargazers)
+            await("alice-dev", substring = true)
+            val search = compose.onNodeWithContentDescription("搜索用户名或姓名")
+            search.assertIsDisplayed()
+            search.performClick().performTextInput("@bob")
+            compose.waitForIdle()
+            compose.onNodeWithText("Bob Wang").assertIsDisplayed()
+            compose.onAllNodesWithText("Alice Chen").fetchSemanticsNodes().let { assertEquals(0, it.size) }
+            compose.onNodeWithContentDescription("清空搜索").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithText("Alice Chen").assertIsDisplayed()
+            compose.onNodeWithText("Carol Li").assertIsDisplayed()
         }
     }
 

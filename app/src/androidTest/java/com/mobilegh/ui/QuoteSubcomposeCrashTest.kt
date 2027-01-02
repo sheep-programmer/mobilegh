@@ -8,7 +8,10 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.mobilegh.i18n.AppLanguage
+import com.mobilegh.i18n.I18n
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Navigator
 import com.mobilegh.ui.components.BilingualBlockFrame
@@ -18,6 +21,7 @@ import com.mobilegh.ui.components.HtmlView
 import com.mobilegh.ui.components.Inline
 import com.mobilegh.ui.components.TableAlign
 import com.mobilegh.ui.theme.MobileGhTheme
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -97,5 +101,45 @@ class QuoteSubcomposeCrashTest {
         rule.onNodeWithText("课表", substring = true).assertIsDisplayed()
         rule.onNodeWithText("Save by semester", substring = true).assertIsDisplayed()
         rule.onNodeWithText("按学期保存", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun compactThreadQuoteSuppressesImageReloadAndTriggersJumpOnTap() {
+        val previousLang = I18n.choice
+        var jumped = 0
+        try {
+            rule.runOnUiThread { I18n.select(AppLanguage.Chinese) }
+            val html = """
+                <blockquote>
+                  <p><strong><a href="https://github.com/o/r/issues/50#issuecomment-7">@alice</a></strong></p>
+                  <p><img src="https://example.invalid/should-not-load.jpg" alt="shot" /></p>
+                  <p>每次都会一直转圈</p>
+                </blockquote>
+                <p>已修复，请更新测试</p>
+            """.trimIndent()
+            rule.setContent {
+                MobileGhTheme {
+                    CompositionLocalProvider(LocalNav provides Navigator()) {
+                        HtmlView(
+                            html = html,
+                            baseUrl = "https://github.com/o/r/issues/50",
+                            compactQuotes = true,
+                            resolveQuoteJump = { info ->
+                                if (info.links.any { "#issuecomment-7" in it }) ({ jumped++ }) else null
+                            },
+                        )
+                    }
+                }
+            }
+            rule.waitUntil(5_000) {
+                rule.onAllNodesWithText("查看原文", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            rule.onNodeWithText("查看原文", substring = true).assertIsDisplayed()
+            rule.onNodeWithText("图片", substring = true).assertIsDisplayed()
+            rule.onNodeWithText("每次都会一直转圈", substring = true).assertIsDisplayed().performClick()
+            rule.runOnIdle { assertEquals(1, jumped) }
+        } finally {
+            rule.runOnUiThread { I18n.select(previousLang) }
+        }
     }
 }

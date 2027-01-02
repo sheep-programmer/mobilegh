@@ -165,7 +165,7 @@ object GitHub {
         ).track()
 
     suspend fun userRepos(login: String, sort: String, page: Int, force: Boolean) =
-        Api.get<List<Repo>>("/users/$login/repos?type=owner&sort=$sort&per_page=$PER&page=$page", force)
+        Api.get<List<Repo>>("/users/$login/repos?type=owner&sort=$sort&per_page=$PER&page=$page", force).track()
 
     suspend fun orgRepos(org: String, sort: String, page: Int, force: Boolean) =
         Api.get<List<Repo>>("/orgs/$org/repos?type=all&sort=$sort&per_page=$PER&page=$page", force).track()
@@ -229,7 +229,7 @@ object GitHub {
      * 100 条一页既少翻页也少占额度。
      */
     suspend fun starred(login: String?, page: Int, force: Boolean, sort: String = "created", direction: String = "desc") =
-        Api.get<List<Repo>>(starredUrl(login, page, sort, direction), force)
+        Api.get<List<Repo>>(starredUrl(login, page, sort, direction), force).track()
 
     /** [starred] 的 URL 拼装：单独抽出来便于测试（REST 会静默忽略不认识的 sort，必须确定传对了） */
     internal fun starredUrl(login: String?, page: Int, sort: String, direction: String) =
@@ -237,7 +237,7 @@ object GitHub {
             "?sort=$sort&direction=$direction&per_page=$STARRED_PER&page=$page"
 
     internal suspend fun forks(o: String, n: String, sort: ForkSort, page: Int, force: Boolean) =
-        Api.get<List<Repo>>("${r(o, n)}/forks?sort=${requireNotNull(sort.restQuery)}&per_page=$PER&page=$page", force)
+        Api.get<List<Repo>>("${r(o, n)}/forks?sort=${requireNotNull(sort.restQuery)}&per_page=$PER&page=$page", force).track()
 
     internal data class NamedForkPage(val repos: List<Repo>, val nextCursor: String?)
 
@@ -325,12 +325,12 @@ object GitHub {
     suspend fun repo(o: String, n: String, force: Boolean = false, headers: Map<String, String> = emptyMap()) =
         Api.get<Repo>(r(o, n), force, headers = headers).also {
             val restricted = it.isPrivate || it.visibility == "internal"
-            Net.confirmImageVisibility(o, n, restricted)
+            Net.confirmImageVisibility(o, n, restricted, it.defaultBranch)
             if (restricted) Net.markPrivate(it.fullName)
         }
     suspend fun repoLicense(o: String, n: String) = Api.get<LicenseFile>("${r(o, n)}/license", false)
 
-    private fun List<Repo>.track() = onEach { if (it.isPrivate) Net.markPrivate(it.fullName) }
+    private fun List<Repo>.track() = onEach { Net.trackRepoVisibility(it) }
 
     suspend fun readme(o: String, n: String, ref: String?, force: Boolean = false): String? =
         readmeBody(o, n, ref, force, null)?.html
@@ -1849,9 +1849,10 @@ object GitHub {
     suspend fun received(login: String, page: Int, force: Boolean) = Api.get<List<Event>>("/users/$login/received_events?per_page=$PER&page=$page", force)
 
     /**
-     * 最近推送（按提交历史还原）：事件接口 /repos/{o}/{n}/events 对大仓库不完整，最近推送经常不显示；
-     * 提交历史接口一直可用。这里按分支读提交，把同一作者、时间相近的连续提交当成一次推送。
-     * [branches] 传上一次的结果即可复用分支列表，不必每页都重新拉。
+     * 最近推送（按最近活跃分支 + 提交历史还原）：
+     * - 未显式传入 [branches] 时，先结合 `/repos/{o}/{n}/activity` 与默认分支确定真正最近推送过的分支，
+     *   避免 `/branches` 按字母序返回导致旧分支（如 `134_0_...`）把 `master` / `pages` 挤掉；
+     * - 再并行读取最近活跃分支的提交，按作者与时间窗口合并为推送记录，并补齐 `/activity` 的推送时间。
      */
     suspend fun commitPushes(
         o: String, n: String, force: Boolean,
@@ -1863,12 +1864,16 @@ object GitHub {
         fun checkAccount() {
             if (generation != Session.generation) throw CancellationException("Account changed")
         }
-        val list = branches ?: branchesOnce(o, n, force, generation)
+        val discovered = if (branches == null) discoverRecentBranches(o, n, force, generation) else null
+        val list = branches ?: discovered!!.branches
+        val activityTimes = discovered?.activityTimes.orEmpty()
+        val priorityCount = if (discovered != null) discovered.priorityCount else 1
+        val branchPageSize = if (discovered != null) minOf(perBranch, maxOf(limit, PUSH_PAGE)) else perBranch
         val out = mutableListOf<CommitPush>()
         suspend fun history(branch: Branch): List<CommitPush> {
             checkAccount()
             val commits = try {
-                Api.get<List<Commit>>("${r(o, n)}/commits?sha=${Api.q(branch.name)}&per_page=$perBranch&page=1", force)
+                Api.get<List<Commit>>("${r(o, n)}/commits?sha=${Api.q(branch.name)}&per_page=$branchPageSize&page=1", force)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1876,35 +1881,76 @@ object GitHub {
             }
             return splitPushes("refs/heads/${branch.name}", commits)
         }
-        // 活跃仓库第一个分支就能填满一页。其余分支小批并行，按原顺序截断。
+        // 自动发现模式下先并行读完最近活跃的几个分支，确保跨分支最新推送都能参与排序；
+        // 显式传入分支列表时保留首分支优先、满页即停的行为。
         var index = 0
-        while (index < list.size && out.size < limit) {
-            val width = if (index == 0 || Api.prefetchLimited()) 1 else minOf(3, limit - out.size)
+        while (index < list.size && (index < priorityCount || out.size < limit)) {
+            val remainingPriority = (priorityCount - index).coerceAtLeast(0)
+            val width = when {
+                Api.prefetchLimited() -> 1
+                remainingPriority > 1 -> minOf(3, remainingPriority)
+                index == 0 -> 1
+                else -> minOf(3, (limit - out.size).coerceAtLeast(1))
+            }
             val end = minOf(list.size, index + width)
             if (end == index + 1) out += history(list[index])
             else coroutineScope {
                 val reads = (index until end).map { async { history(list[it]) } }
-                for (read in reads) {
-                    if (out.size >= limit) read.cancel() else out += read.await()
+                for ((offset, read) in reads.withIndex()) {
+                    val mustKeep = index + offset < priorityCount
+                    if (!mustKeep && out.size >= limit) read.cancel() else out += read.await()
                 }
             }
             index = end
         }
         checkAccount()
-        return out.sortedByDescending { it.at }.take(limit) to list
+        val enriched = applyActivityPushTimes(out, activityTimes)
+        return enriched.sortedByDescending { it.at }.take(limit) to list
     }
 
-    /** 分支列表，按最近提交排序；拉取失败时退回只含默认分支的一项，保证页面仍能显示提交记录 */
-    private suspend fun branchesOnce(o: String, n: String, force: Boolean, generation: Int): List<Branch> {
-        val all = try { branches(o, n, 1, force) }
-            catch (e: CancellationException) { throw e }
-            catch (_: Exception) { emptyList() }
-        if (all.isNotEmpty()) return all.take(MAX_BRANCHES)
+    private data class DiscoveredBranches(
+        val branches: List<Branch>,
+        val priorityCount: Int,
+        val activityTimes: Map<Pair<String, String>, String>,
+    )
+
+    /** 结合 `/activity`、默认分支与 `/branches` 排好真正最近活跃的分支顺序，避免字母序旧分支占满首屏。 */
+    private suspend fun discoverRecentBranches(o: String, n: String, force: Boolean, generation: Int): DiscoveredBranches = coroutineScope {
+        val activityDeferred = async {
+            try {
+                RepositoryActivity.page(ActivityFilter().path(o, n, null), null, force).first
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+        val repoDeferred = async {
+            try {
+                repo(o, n, force)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
+        val branchesDeferred = async {
+            try {
+                branches(o, n, 1, force)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+        val activity = activityDeferred.await()
+        val repoInfo = repoDeferred.await()
+        val restBranches = branchesDeferred.await()
         if (generation != Session.generation) throw CancellationException("Account changed")
-        val repo = try { repo(o, n, force) }
-            catch (e: CancellationException) { throw e }
-            catch (_: Exception) { return emptyList() }
-        return listOf(Branch(repo.defaultBranch))
+        val ordered = recentBranchOrder(activity, repoInfo?.defaultBranch, restBranches, MAX_BRANCHES)
+        val activeOnly = recentBranchOrder(activity, repoInfo?.defaultBranch, emptyList(), maxBranches = 5)
+        val priorityCount = activeOnly.size.coerceIn(1, ordered.size.coerceAtLeast(1))
+        DiscoveredBranches(ordered, priorityCount, activityPushTimes(activity))
     }
 
     suspend fun userEvents(login: String, page: Int, force: Boolean) = Api.get<List<Event>>("/users/$login/events?per_page=$PER&page=$page", force)
@@ -1922,7 +1968,7 @@ object GitHub {
     suspend fun searchRepos(q: String, sort: String?, page: Int, force: Boolean = false, perPage: Int = PER) = Api.get<SearchResult<Repo>>(
         "/search/repositories?q=${Api.q(q)}&per_page=$perPage&page=$page" + (sort?.let { "&sort=$it" } ?: ""),
         force,
-    )
+    ).also { it.items.track() }
     private const val USER_NODES_QUERY = """
         query MobileGHUserSearchEnrich(${'$'}ids: [ID!]!) {
           nodes(ids: ${'$'}ids) {

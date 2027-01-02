@@ -228,7 +228,7 @@ object Api {
             .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
-            .pingInterval(30, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
             .authenticator { _, response ->
                 val expected = response.request.header("Authorization")?.removePrefix("Bearer ")
                 val host = response.request.url.host
@@ -291,7 +291,11 @@ object Api {
     private val reads = SharedApiReads(networkScope)
     private val invalidations = PendingInvalidations(networkScope, ::removeCachedUrls)
     private val firstInteractiveRead by lazy {
-        http.newBuilder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(6, TimeUnit.SECONDS).build()
+        http.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(7, TimeUnit.SECONDS)
+            .build()
     }
 
     fun clearCache() = runCatching {

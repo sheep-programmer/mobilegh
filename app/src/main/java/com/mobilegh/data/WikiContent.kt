@@ -8,6 +8,11 @@ import java.io.IOException
 
 // has_wiki 表示允许使用 Wiki。仓库可能从未创建过首页。
 internal suspend fun hasWikiHome(owner: String, name: String, force: Boolean): Boolean {
+    if (!force) {
+        Net.freshWikiRawUrl(owner, name)?.let { mirror ->
+            Net.probePublicWikiHome(mirror)?.let { return it }
+        }
+    }
     val response = Api.call(
         "GET", Wiki.rawUrl(owner, name), accept = "text/plain", force = force,
         headers = mapOf("Range" to "bytes=0-1023"),

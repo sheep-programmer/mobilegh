@@ -2,14 +2,14 @@
 
 MobileGH is an Android client for GitHub built with Kotlin and Jetpack Compose. Explore a project, trace a change through the commit graph, review a pull request and follow its build from your phone or tablet.
 
-[简体中文](README.zh-CN.md) · [Download v0.50.0](https://github.com/sheep-programmer/mobilegh/releases/tag/v0.50.0) · [All releases](https://github.com/sheep-programmer/mobilegh/releases) · [Report an issue](https://github.com/sheep-programmer/mobilegh/issues)
+[简体中文](README.zh-CN.md) · [Download v0.51.0](https://github.com/sheep-programmer/mobilegh/releases/tag/v0.51.0) · [All releases](https://github.com/sheep-programmer/mobilegh/releases) · [Report an issue](https://github.com/sheep-programmer/mobilegh/issues)
 
-## What's new in v0.50.0
+## What's new in v0.51.0
 
-- **Pickers and attachments** ([#49](https://github.com/sheep-programmer/mobilegh/issues/49)): Issue and comment attachments now use Android’s native Photo Picker for single or multi-select media, avatars use single-select Photo Picker, and file/folder uploads prefer Android’s built-in DocumentsUI with automatic fallback. Issue attachments skip unsupported image mirrors and preload above-the-fold images.
-- **Folders, clipboard and issue numbers** ([#49](https://github.com/sheep-programmer/mobilegh/issues/49), [#53](https://github.com/sheep-programmer/mobilegh/issues/53)): Delete whole directories in one commit from the folder menu or long-press details dialog. Control clipboard link detection and repeat prompts under **Settings → Security & privacy**. Copy `#number` references from Issue, PR, and Discussion menus.
-- **Notifications and inline video** ([#50](https://github.com/sheep-programmer/mobilegh/issues/50), [#51](https://github.com/sheep-programmer/mobilegh/issues/51), [#52](https://github.com/sheep-programmer/mobilegh/issues/52)): Deduplicate REST and GraphQL threads by normalized URL, drop opened threads from Unread right away, and sync the Home badge with local read/done state. Portrait videos now render at their real aspect ratio with the fullscreen button placed beside the duration in the bottom timeline bar.
-- **Layout and polish**: Restored 16dp horizontal borders on Repositories, Stars, Favorites and file lists, refined repository category buttons and the Appearance theme preview card, fixed translated README outline scroll alignment, centered empty states in repository settings, and removed the initial menu jump on Discussions.
+- **Faster READMEs, images and inline attachments** ([#55](https://github.com/sheep-programmer/mobilegh/issues/55), [#57](https://github.com/sheep-programmer/mobilegh/issues/57)): Remember the fastest README and image routes across launches, parallelize HTML prewarm with scroll-ahead decoding, and fix `private-user-images` and bare `user-attachments/assets` image/video playback. Comment uploads now insert GitHub-style `<!-- Uploading ... -->` placeholders in place and drop deleted links from the preview strip right away.
+- **Notifications, drafts and reply quotes** ([#50](https://github.com/sheep-programmer/mobilegh/issues/50), [#54](https://github.com/sheep-programmer/mobilegh/issues/54)): Completed notifications can be undone cleanly without lingering duplicates, system alerts cover comments, replies, issues, PRs, discussions, CI, releases and bot updates, and unread items wait until the target page loads before marking read. Clearing text in an editor no longer leaves behind empty drafts. Reply quotes now stay compact above the composer without reloading embedded images, and tapping a quote jumps to the original message.
+- **Emoji tabs, Releases, Contributors, pushes and translation** ([#58](https://github.com/sheep-programmer/mobilegh/issues/58)): Added category tabs, a recent section, and full Chinese search to the emoji picker. Releases gained top search, platform/version filter pills, a live version outline on the scrollbar, and top-anchored collapse. Contributors show full commit and `+`/`-` line totals with a loading skeleton, Recent Pushes now orders branches by GitHub repository activity and default branch instead of alphabetical order, lists silently refresh on return, and upper translated paragraphs no longer stall.
+- **Searchable user lists and clearer scrollbars**: Added right-side scrollbars to PR reviewers and other lists, added search to Stargazers, Watchers, Followers, Following, Members, Collaborators, Teams and Blocked users, and made scrollbars slightly thicker, higher contrast and subtly visible at rest.
 
 ## Screenshots
 
@@ -63,12 +63,12 @@ Requires **Android 8.0 (API 26) or later**. Most phones use **ARM64**. Choose th
 
 | Device | Download |
 | --- | --- |
-| 64-bit ARM phones and tablets | [`app-arm64-v8a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.50.0/app-arm64-v8a-release.apk) |
-| 32-bit ARM devices | [`app-armeabi-v7a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.50.0/app-armeabi-v7a-release.apk) |
-| x86-64 devices and emulators | [`app-x86_64-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.50.0/app-x86_64-release.apk) |
-| Universal | [`app-universal-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.50.0/app-universal-release.apk) |
+| 64-bit ARM phones and tablets | [`app-arm64-v8a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.51.0/app-arm64-v8a-release.apk) |
+| 32-bit ARM devices | [`app-armeabi-v7a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.51.0/app-armeabi-v7a-release.apk) |
+| x86-64 devices and emulators | [`app-x86_64-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.51.0/app-x86_64-release.apk) |
+| Universal | [`app-universal-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.51.0/app-universal-release.apk) |
 
-Compare the SHA-256 digest of the downloaded file with [`SHA256SUMS.txt`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.50.0/SHA256SUMS.txt). Sign in with GitHub authorization or a personal access token (PAT). Available actions depend on account permissions, token scopes and organization policies.
+Compare the SHA-256 digest of the downloaded file with [`SHA256SUMS.txt`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.51.0/SHA256SUMS.txt). Sign in with GitHub authorization or a personal access token (PAT). Available actions depend on account permissions, token scopes and organization policies.
 
 ## Features
 

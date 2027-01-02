@@ -51,13 +51,25 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.datasource.BaseDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerControlView
 import androidx.media3.ui.PlayerView
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
+import java.io.InputStream
 import com.mobilegh.R
 import com.mobilegh.data.VideoRoute
 import com.mobilegh.i18n.tr
@@ -106,11 +118,124 @@ internal fun VideoViewerContent(src: String, onPlayer: (ExoPlayer) -> Unit = {})
     FullVideo(src, player, VideoViewer::close)
 }
 
+/** 弹窗/卡片内嵌的视频预览（不重复画全屏顶栏与状态栏留白，避免遮挡画面和出现无效关闭键）。 */
+@Composable
+internal fun EmbeddedVideoPreview(src: String, modifier: Modifier = Modifier) {
+    val player = rememberVideoPlayer(src)
+    VideoSurface(player, modifier, watchUrl = src)
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private class OkHttpMediaDataSource(private val client: OkHttpClient) : BaseDataSource(/* isNetwork = */ true) {
+    private var currentUri: Uri? = null
+    private var response: Response? = null
+    private var stream: InputStream? = null
+    private var bytesRemaining: Long = 0L
+    private var opened = false
+
+    override fun open(dataSpec: DataSpec): Long {
+        currentUri = dataSpec.uri
+        transferInitializing(dataSpec)
+        val reqBuilder = Request.Builder()
+            .url(dataSpec.uri.toString())
+            .header("User-Agent", "MobileGH/1.0 (Android)")
+            .header("Accept-Encoding", "identity")
+        dataSpec.httpRequestHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
+        val pos = dataSpec.position
+        val len = dataSpec.length
+        if (pos > 0L || len != C.LENGTH_UNSET.toLong()) {
+            val range = if (len != C.LENGTH_UNSET.toLong()) "bytes=$pos-${pos + len - 1}" else "bytes=$pos-"
+            reqBuilder.header("Range", range)
+        }
+        val resp = try {
+            client.newCall(reqBuilder.build()).execute()
+        } catch (e: IOException) {
+            throw HttpDataSource.HttpDataSourceException.createForIOException(e, dataSpec, HttpDataSource.HttpDataSourceException.TYPE_OPEN)
+        }
+        response = resp
+        if (!resp.isSuccessful) {
+            val code = resp.code
+            val msg = resp.message
+            val headers = resp.headers.toMultimap()
+            closeQuietly()
+            throw HttpDataSource.InvalidResponseCodeException(code, msg, null, headers, dataSpec, ByteArray(0))
+        }
+        val body = resp.body
+        val input = body.byteStream()
+        stream = input
+        val contentLength = body.contentLength()
+        // 服务端忽略 Range 返回 200 时，需要自行跳过前 pos 字节才能准确 seek（与 Media3 OkHttpDataSource 一致）
+        val bytesToSkip = if (resp.code == 200 && pos > 0L) pos else 0L
+        if (bytesToSkip > 0L) {
+            var remaining = bytesToSkip
+            val skipBuf = ByteArray(8192)
+            try {
+                while (remaining > 0L) {
+                    val skipped = input.read(skipBuf, 0, minOf(skipBuf.size.toLong(), remaining).toInt())
+                    if (skipped == -1) {
+                        closeQuietly()
+                        throw androidx.media3.datasource.DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+                    }
+                    remaining -= skipped
+                }
+            } catch (e: IOException) {
+                closeQuietly()
+                throw HttpDataSource.HttpDataSourceException.createForIOException(e, dataSpec, HttpDataSource.HttpDataSourceException.TYPE_OPEN)
+            }
+        }
+        bytesRemaining = when {
+            len != C.LENGTH_UNSET.toLong() -> len
+            contentLength >= 0L -> (contentLength - bytesToSkip).coerceAtLeast(0L)
+            else -> C.LENGTH_UNSET.toLong()
+        }
+        opened = true
+        transferStarted(dataSpec)
+        return bytesRemaining
+    }
+
+    override fun getResponseHeaders(): Map<String, List<String>> = response?.headers?.toMultimap().orEmpty()
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
+        if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
+        val toRead = if (bytesRemaining == C.LENGTH_UNSET.toLong()) length else minOf(length.toLong(), bytesRemaining).toInt()
+        val read = stream?.read(buffer, offset, toRead) ?: return C.RESULT_END_OF_INPUT
+        if (read == -1) return C.RESULT_END_OF_INPUT
+        if (bytesRemaining != C.LENGTH_UNSET.toLong()) bytesRemaining -= read
+        bytesTransferred(read)
+        return read
+    }
+
+    override fun getUri(): Uri? = response?.request?.url?.toString()?.let(Uri::parse) ?: currentUri
+
+    override fun close() {
+        currentUri = null
+        closeQuietly()
+        if (opened) {
+            opened = false
+            transferEnded()
+        }
+    }
+
+    private fun closeQuietly() {
+        runCatching { stream?.close() }
+        stream = null
+        runCatching { response?.close() }
+        response = null
+    }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 private fun rememberVideoPlayer(src: String): ExoPlayer {
     val context = LocalContext.current
     val player = remember(src, context) {
-        ExoPlayer.Builder(context).setAudioAttributes(AudioAttributes.DEFAULT, true).build()
+        val httpFactory = DataSource.Factory { OkHttpMediaDataSource(VideoRoute.streamClient) }
+        val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setAudioAttributes(AudioAttributes.DEFAULT, true)
+            .build()
     }
     var direct by remember(player) { mutableStateOf(false) }
     DisposableEffect(player) {

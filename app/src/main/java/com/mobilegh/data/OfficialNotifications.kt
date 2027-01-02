@@ -102,6 +102,7 @@ data class OfficialNotificationsState(
     val savedThreadIds: Set<String> = emptySet(),
     val ignoredThreadIds: Set<String> = emptySet(),
     val nodeIdByThreadId: Map<String, String> = emptyMap(),
+    val nodeIdByThreadKey: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -486,10 +487,12 @@ object OfficialNotifications {
         if (!account.matches(StarListAccount.current())) return
         val cur = mutableState.value
         val nextNodes = LinkedHashMap(cur.nodeIdByThreadId)
+        val nextNodesByKey = LinkedHashMap(cur.nodeIdByThreadKey)
         val nextSaved = if (replaceSaved) LinkedHashSet() else LinkedHashSet(cur.savedThreadIds)
         val nextIgnored = LinkedHashSet(cur.ignoredThreadIds)
         for (t in threads) {
             nextNodes[t.threadId] = t.nodeId
+            nextNodesByKey[notificationThreadKey(t.toNotification())] = t.nodeId
             if (t.isSaved) nextSaved += t.threadId else if (!replaceSaved) nextSaved -= t.threadId
             if (t.isIgnoredOrUnsubscribed) nextIgnored += t.threadId else nextIgnored -= t.threadId
         }
@@ -499,6 +502,7 @@ object OfficialNotifications {
             savedThreadIds = nextSaved,
             ignoredThreadIds = nextIgnored,
             nodeIdByThreadId = nextNodes,
+            nodeIdByThreadKey = nextNodesByKey,
         )
     }
 
@@ -523,7 +527,11 @@ object OfficialNotifications {
             val savedIds = threads.filter { it.isSaved }.mapTo(LinkedHashSet()) { it.threadId }
             val ignoredIds = threads.filter { it.isIgnoredOrUnsubscribed }.mapTo(LinkedHashSet()) { it.threadId }
             val nodeMap = LinkedHashMap(mutableState.value.nodeIdByThreadId)
-            threads.forEach { nodeMap[it.threadId] = it.nodeId }
+            val nodeByKeyMap = LinkedHashMap(mutableState.value.nodeIdByThreadKey)
+            threads.forEach { t ->
+                nodeMap[t.threadId] = t.nodeId
+                nodeByKeyMap[notificationThreadKey(t.toNotification())] = t.nodeId
+            }
             val next = OfficialNotificationsState(
                 login = account.login,
                 support = MobileCloudSupport.Supported,
@@ -534,6 +542,7 @@ object OfficialNotifications {
                 savedThreadIds = savedIds,
                 ignoredThreadIds = ignoredIds,
                 nodeIdByThreadId = nodeMap,
+                nodeIdByThreadKey = nodeByKeyMap,
             )
             mutableState.value = next
             next
@@ -608,18 +617,53 @@ object OfficialNotifications {
         }
     }
 
-    private suspend fun resolveNodeId(account: StarListAccount, threadId: String): String? {
-        mutableState.value.nodeIdByThreadId[threadId]?.let { return it }
+    private fun lookupCachedNodeId(threadId: String, threadKey: String?): String? {
+        val cur = mutableState.value
+        return cur.nodeIdByThreadId[threadId] ?: threadKey?.let { cur.nodeIdByThreadKey[it] }
+    }
+
+    private suspend fun resolveNodeId(
+        account: StarListAccount,
+        threadId: String,
+        threadKey: String? = null,
+        searchDone: Boolean = false,
+    ): String? {
+        lookupCachedNodeId(threadId, threadKey)?.let { return it }
         if (mutableState.value.support == MobileCloudSupport.Unavailable) return null
-        val meta = runCatching { syncMeta(force = true) }.getOrNull() ?: return null
-        return meta.nodeIdByThreadId[threadId]
+        if (searchDone) {
+            // 已完成线程不会出现在默认收件箱 meta 里，必须显式拉取 DONE 列表以解析 nodeId。
+            runCatching { fetchDoneThreads(first = 100) }
+            lookupCachedNodeId(threadId, threadKey)?.let { return it }
+        }
+        runCatching { syncMeta(force = true) }
+        return lookupCachedNodeId(threadId, threadKey)
+    }
+
+    /** 远程标为已读：REST 与 GraphQL ID 可能不同，优先匹配云端 nodeId，不可用或失败时回退 REST。 */
+    suspend fun markRead(threadId: String, threadKey: String? = null) = writeMutex.withLock {
+        val account = StarListAccount.current()
+        val nodeId = if (account != null && mutableState.value.support != MobileCloudSupport.Unavailable) {
+            lookupCachedNodeId(threadId, threadKey)
+        } else null
+        if (account != null && nodeId != null) {
+            try {
+                client.markRead(account, nodeId)
+                RepoWrite.invalidateNotifications()
+                return@withLock
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: MobileGraphQLUnavailableException) {
+                mutableState.value = mutableState.value.copy(support = MobileCloudSupport.Unavailable, syncedAtMs = System.currentTimeMillis())
+            }
+        }
+        GitHub.markRead(threadId)
     }
 
     /** 远程标为未读：返回 true 表示已通过官方 GraphQL 云端同步，false 表示当前令牌不支持，需退回本机模拟。 */
-    suspend fun markUnread(threadId: String): Boolean = writeMutex.withLock {
+    suspend fun markUnread(threadId: String, threadKey: String? = null): Boolean = writeMutex.withLock {
         val account = StarListAccount.current() ?: return@withLock false
         resetIfAccountChanged(account.login)
-        val nodeId = resolveNodeId(account, threadId) ?: return@withLock false
+        val nodeId = resolveNodeId(account, threadId, threadKey) ?: return@withLock false
         return@withLock try {
             client.markUnread(account, nodeId)
             RepoWrite.invalidateNotifications()
@@ -632,13 +676,13 @@ object OfficialNotifications {
         }
     }
 
-    suspend fun markManyUnread(threadIds: List<String>): Boolean = writeMutex.withLock {
+    suspend fun markManyUnread(threadIds: List<String>, threadKeysById: Map<String, String> = emptyMap()): Boolean = writeMutex.withLock {
         val account = StarListAccount.current() ?: return@withLock false
         resetIfAccountChanged(account.login)
         if (mutableState.value.support == MobileCloudSupport.Unavailable) return@withLock false
-        val missing = threadIds.any { it !in mutableState.value.nodeIdByThreadId }
+        val missing = threadIds.any { lookupCachedNodeId(it, threadKeysById[it]) == null }
         if (missing) runCatching { syncMeta(force = true) }
-        val nodeIds = threadIds.mapNotNull { mutableState.value.nodeIdByThreadId[it] }
+        val nodeIds = threadIds.mapNotNull { lookupCachedNodeId(it, threadKeysById[it]) }.distinct()
         if (nodeIds.isEmpty()) return@withLock false
         return@withLock try {
             client.markManyUnread(account, nodeIds)
@@ -653,10 +697,10 @@ object OfficialNotifications {
     }
 
     /** 远程标为已完成：优先走官方 GraphQL，不可用时回退公开 REST DELETE /notifications/threads/{id}。 */
-    suspend fun markDone(threadId: String) = writeMutex.withLock {
+    suspend fun markDone(threadId: String, threadKey: String? = null) = writeMutex.withLock {
         val account = StarListAccount.current()
         val nodeId = if (account != null && mutableState.value.support != MobileCloudSupport.Unavailable) {
-            mutableState.value.nodeIdByThreadId[threadId]
+            lookupCachedNodeId(threadId, threadKey)
         } else null
         if (account != null && nodeId != null) {
             try {
@@ -672,11 +716,11 @@ object OfficialNotifications {
         GitHub.markDone(threadId)
     }
 
-    /** 远程撤销完成（移回收件箱）：返回 true 表示已通过官方 GraphQL 移回云端收件箱。 */
-    suspend fun markUndone(threadId: String): Boolean = writeMutex.withLock {
+    /** 远程撤销完成（移回收件箱）：支持 REST ID / GraphQL threadKey 双重索引并在必要时拉取 DONE 列表补全 nodeId。 */
+    suspend fun markUndone(threadId: String, threadKey: String? = null): Boolean = writeMutex.withLock {
         val account = StarListAccount.current() ?: return@withLock false
         resetIfAccountChanged(account.login)
-        val nodeId = resolveNodeId(account, threadId) ?: return@withLock false
+        val nodeId = resolveNodeId(account, threadId, threadKey, searchDone = true) ?: return@withLock false
         return@withLock try {
             client.markUndone(account, nodeId)
             RepoWrite.invalidateNotifications()
@@ -690,11 +734,11 @@ object OfficialNotifications {
     }
 
     /** 云端保存 / 取消保存通知线程（对应 GitHub 网页/官方 App 的 Saved）。返回 `(nowSaved, syncedToCloud)`。 */
-    suspend fun toggleSaved(threadId: String): Pair<Boolean, Boolean> = writeMutex.withLock {
+    suspend fun toggleSaved(threadId: String, threadKey: String? = null): Pair<Boolean, Boolean> = writeMutex.withLock {
         val account = StarListAccount.current() ?: error(tr("请先登录 GitHub"))
         resetIfAccountChanged(account.login)
         val wasSaved = threadId in mutableState.value.savedThreadIds
-        val nodeId = resolveNodeId(account, threadId)
+        val nodeId = resolveNodeId(account, threadId, threadKey)
             ?: return@withLock (wasSaved to false)
         return@withLock try {
             if (wasSaved) {

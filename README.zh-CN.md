@@ -2,14 +2,14 @@
 
 MobileGH 是用 Kotlin 和 Jetpack Compose 开发的 Android GitHub 客户端。在手机或平板上发现项目、沿提交树图追踪改动、审查 Pull Request，还能接着看这次改动的构建结果。
 
-[English](README.md) · [下载 v0.50.0](https://github.com/sheep-programmer/mobilegh/releases/tag/v0.50.0) · [全部版本](https://github.com/sheep-programmer/mobilegh/releases) · [反馈问题](https://github.com/sheep-programmer/mobilegh/issues)
+[English](README.md) · [下载 v0.51.0](https://github.com/sheep-programmer/mobilegh/releases/tag/v0.51.0) · [全部版本](https://github.com/sheep-programmer/mobilegh/releases) · [反馈问题](https://github.com/sheep-programmer/mobilegh/issues)
 
-## v0.50.0 新变化
+## v0.51.0 新变化
 
-- **原生选择器与附件**（[#49](https://github.com/sheep-programmer/mobilegh/issues/49)）：Issue 和评论附件改用 Android 原生照片/视频选择器（支持直接单选或多选），头像改为单选；上传文件、目录与字体等入口优先拉起安卓原生「文件」（DocumentsUI）并支持自动回退，设置里提供开关。Issue 附件图片跳过不兼容镜像并预热首屏图片。
-- **文件夹删除、剪贴板与复制编号**（[#49](https://github.com/sheep-programmer/mobilegh/issues/49)、[#53](https://github.com/sheep-programmer/mobilegh/issues/53)）：子目录菜单和长按详情弹窗新增整文件夹原子删除及文件删除入口；「设置 → 安全与隐私」新增剪贴板链接检测与重复提示开关；Issue、PR 和 Discussion 详情页菜单新增「复制编号」（`#N`）。
-- **通知与行内视频**（[#50](https://github.com/sheep-programmer/mobilegh/issues/50)、[#51](https://github.com/sheep-programmer/mobilegh/issues/51)、[#52](https://github.com/sheep-programmer/mobilegh/issues/52)）：统一按线程地址去重避免「已完成」出现两条记录，点开未读后立即移出「未读」分组，并同步修复主页铃铛角标报假未读数的问题。竖屏视频按真实比例显示，全屏按钮收进底部进度条时间右侧。
-- **界面与细节**：恢复仓库、Star、收藏与目录列表的 16dp 外框留白，优化仓库顶部分类按钮与设置里的主题预览卡片，修复翻译后 README 大纲拖动错位、仓库设置空状态未居中以及讨论页首屏菜单跳动问题。
+- **README、图片加速与附件渲染**（[#55](https://github.com/sheep-programmer/mobilegh/issues/55)、[#57](https://github.com/sheep-programmer/mobilegh/issues/57)）：持久化记住最快的 README 与图片线路，并行预热首屏与后续段落图片；修复 Issue 内图片与裸 `user-attachments/assets` 视频/图片链接渲染及播放。上传附件改为网页版同款占位符，不影响继续打字，删掉文本中的附件链接后预览同步消失。
+- **通知、草稿与消息引用**（[#50](https://github.com/sheep-programmer/mobilegh/issues/50)、[#54](https://github.com/sheep-programmer/mobilegh/issues/54)）：修复「已完成」通知撤销不掉和机器人消息漏提醒的问题，系统提醒补齐评论、回复、Issue、PR、讨论、CI 与 Release，未读消息改为内容加载后再标已读。输入后清空不再残留空草稿。回复引用收在输入栏上方展示，正文引用不再重复加载图片并支持点击跳转原文。
+- **表情分类、Release、贡献者、最近推送与翻译**（[#58](https://github.com/sheep-programmer/mobilegh/issues/58)）：表情选择器新增分类标签、最近使用与完整中文搜索。Release 新增顶部搜索框、胶囊筛选条、随分页扩展的版本目录滚动条，并修复收起说明时跳到下方版本的问题。贡献者页面展示累计提交与代码增删行数并补齐加载骨架屏；修复「最近推送」按分支字母序误读旧分支的问题，改为结合仓库活动与默认分支优先展示真正最新的推送；主要列表返回时静默自动刷新，修复页面下方译完而上方段落卡住的问题。
+- **用户列表搜索与滚动条**：补齐 PR 审查者等页面右侧滚动条，为 Star、订阅、关注者、关注中、成员、协作者、团队和屏蔽名单新增顶部搜索框，并将全局滚动条略微加粗加深、静止时也保持可见。
 
 ## 界面预览
 
@@ -68,12 +68,12 @@ MobileGH 是用 Kotlin 和 Jetpack Compose 开发的 Android GitHub 客户端。
 
 | 设备 | 下载 |
 | --- | --- |
-| 64 位 ARM 手机和平板 | [`app-arm64-v8a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.50.0/app-arm64-v8a-release.apk) |
-| 32 位 ARM 设备 | [`app-armeabi-v7a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.50.0/app-armeabi-v7a-release.apk) |
-| x86-64 设备和模拟器 | [`app-x86_64-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.50.0/app-x86_64-release.apk) |
-| 通用版 | [`app-universal-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.50.0/app-universal-release.apk) |
+| 64 位 ARM 手机和平板 | [`app-arm64-v8a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.51.0/app-arm64-v8a-release.apk) |
+| 32 位 ARM 设备 | [`app-armeabi-v7a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.51.0/app-armeabi-v7a-release.apk) |
+| x86-64 设备和模拟器 | [`app-x86_64-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.51.0/app-x86_64-release.apk) |
+| 通用版 | [`app-universal-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.51.0/app-universal-release.apk) |
 
-下载后可用 [`SHA256SUMS.txt`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.50.0/SHA256SUMS.txt) 核对安装包的 SHA-256。支持 GitHub 授权和个人访问令牌（PAT）登录。可用操作取决于账号权限、令牌授权范围和组织策略。
+下载后可用 [`SHA256SUMS.txt`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.51.0/SHA256SUMS.txt) 核对安装包的 SHA-256。支持 GitHub 授权和个人访问令牌（PAT）登录。可用操作取决于账号权限、令牌授权范围和组织策略。
 
 ## 主要功能
 

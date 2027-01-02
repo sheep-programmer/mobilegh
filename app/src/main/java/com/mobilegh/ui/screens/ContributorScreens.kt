@@ -99,6 +99,7 @@ import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.SectionActionChip
+import com.mobilegh.ui.components.Skeleton
 import com.mobilegh.ui.theme.Gh
 import java.text.NumberFormat
 import java.time.Instant
@@ -270,7 +271,16 @@ fun ContributorsScreen(owner: String, name: String) {
     val pagedList = remember(current, pagingState.records, pagingState.nextPage) {
         current?.copy(records = pagingState.records, truncated = pagingState.nextPage != null, nextPage = pagingState.nextPage)
     }
-    val baseSnapshot = if (useRanking) ranked else pagedList ?: preview.data?.takeIf { loader.error == null }
+    // 常规仓库在进入贡献者页时等待完整周统计/代码行数就绪，不先闪出只有 3 条 bare 数据的简陋预览列表。
+    val awaitingInitialRanking = ranked == null && current != null && !current.oversized && current.weeklyEligible &&
+        !current.rateLimited && (!ranking.started || ranking.loading) && ranking.error == null
+    val baseSnapshot = when {
+        useRanking -> ranked
+        awaitingInitialRanking -> null
+        pagedList != null -> pagedList
+        !loader.loading && loader.error == null -> preview.data
+        else -> null
+    }
     val stale = !useRanking && (loader.error != null || loader.silentErrorMessage != null)
     val range = if (baseSnapshot?.source == ContributionSource.ContributorList) ContributionRange.All
         else ContributionRange.entries.getOrElse(selected) { ContributionRange.All }
@@ -308,14 +318,7 @@ fun ContributorsScreen(owner: String, name: String) {
     }) { pad ->
         when {
             snapshot == null && loader.error != null -> ErrorState(loader.error!!, Modifier.padding(pad).fillMaxSize()) { refresh() }
-            snapshot == null -> Column(
-                Modifier.padding(pad).fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Loading(Modifier.fillMaxWidth().height(48.dp))
-                Text(tr("正在加载贡献统计…"), color = g.fgMuted, fontSize = 13.sp)
-                Text(tr("GitHub 首次统计时可能要稍等片刻"), Modifier.padding(16.dp), color = g.fgMuted, fontSize = 12.sp)
-            }
+            snapshot == null -> ContributorLoadingSkeleton(Modifier.padding(pad).fillMaxSize())
             else -> Column(Modifier.padding(pad).fillMaxSize()) {
                 if (ranked != null && current != null) ContributorTabs(useRanking, current.commitPaged) {
                     choice = it
@@ -370,7 +373,7 @@ fun ContributorsScreen(owner: String, name: String) {
                             return@ScrollbarLazyColumn
                         }
                         if (summary == null) {
-                            item { Loading(Modifier.fillMaxWidth().height(48.dp)) }
+                            item { Loading(Modifier.fillMaxWidth().height(200.dp), Skeleton.Feed) }
                             return@ScrollbarLazyColumn
                         }
                         // 大仓库的列表模式直接从排名开始，不展示统计汇总卡片
@@ -515,30 +518,111 @@ private fun ContributionNotice(message: String, loading: Boolean, retry: () -> U
 }
 
 @Composable
+private fun ContributorLoadingSkeleton(modifier: Modifier = Modifier) {
+    val g = Gh.c
+    Column(
+        modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // 顶部 2×2 指标骨架（提交数、贡献者、新增代码、删除代码）
+        repeat(2) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                repeat(2) {
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(1.dp, g.borderMuted, RoundedCornerShape(8.dp))
+                            .background(g.canvas)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(Modifier.fillMaxWidth(0.55f).height(12.dp).clip(RoundedCornerShape(4.dp)).background(g.canvasSubtle))
+                        Box(Modifier.fillMaxWidth(0.75f).height(24.dp).clip(RoundedCornerShape(4.dp)).background(g.neutralMuted))
+                    }
+                }
+            }
+        }
+        // 周趋势图骨架
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(92.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .border(1.dp, g.borderMuted, RoundedCornerShape(8.dp))
+                .background(g.canvasSubtle),
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            GhSpinner(Modifier.size(14.dp), strokeWidth = 2.dp, color = g.accent)
+            Text(tr("正在加载贡献统计与代码行数…"), color = g.fgMuted, fontSize = 12.sp)
+        }
+        // 贡献者行骨架
+        Loading(Modifier.fillMaxWidth().weight(1f), Skeleton.Feed)
+    }
+}
+
+@Composable
 private fun ContributionOverview(summary: ContributionSummary, range: ContributionRange, snapshot: ContributionSnapshot) {
     val g = Gh.c
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (range == ContributionRange.Custom) {
             summary.requestedDates?.let { MutedText(trf("所选日期：{0}（UTC）", dateLabel(it))) }
         }
         if (summary.rangeUnavailable) return@Column
         val all = range == ContributionRange.All
-        FlowRow(
-            Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            OverviewCount(if (all) tr("累计提交（不含合并）") else tr("整周提交"), summary.commits, g.accent)
-            OverviewCount(if (snapshot.partialRanking) tr("上榜作者") else tr("贡献者"), summary.contributors.size.toLong(), g.fg)
-            val peak = remember(summary.weekly) {
-                if (summary.weekly.any { it.commits == null }) null else summary.weekly.maxOfOrNull { it.commits!! }
+        val peak = remember(summary.weekly) {
+            if (summary.weekly.any { it.commits == null }) null else summary.weekly.maxOfOrNull { it.commits!! }
+        }
+        // 2×2 卡片大屏突出展示提交数、贡献者数与代码增删行数
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OverviewStatCard(
+                label = if (all) tr("累计提交（不含合并）") else tr("整周提交"),
+                value = summary.commits?.let(::contributionCount) ?: "—",
+                color = g.accent,
+                subtitle = peak?.let { trf("单周最高 {0}", contributionCount(it)) },
+                modifier = Modifier.weight(1f),
+            )
+            OverviewStatCard(
+                label = if (snapshot.partialRanking) tr("上榜作者") else tr("贡献者"),
+                value = contributionCount(summary.contributors.size.toLong()),
+                color = g.fg,
+                subtitle = if (summary.weekly.isNotEmpty()) trf("统计 {0} 周", summary.weekly.size) else null,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        if (summary.additions != null || summary.deletions != null) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OverviewStatCard(
+                    label = tr("新增代码行"),
+                    value = summary.additions?.let { "+${contributionCount(it)}" } ?: "—",
+                    color = g.success,
+                    modifier = Modifier.weight(1f),
+                )
+                OverviewStatCard(
+                    label = tr("删除代码行"),
+                    value = summary.deletions?.let { "-${contributionCount(it)}" } ?: "—",
+                    color = g.danger,
+                    modifier = Modifier.weight(1f),
+                )
             }
-            if (peak != null) OverviewCount(tr("单周最高"), peak, g.fg)
         }
         if (summary.weekly.isNotEmpty()) {
-            WeeklyContributionGraph(summary.weekly, height = 80.dp, initiallySelected = false)
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .border(1.dp, g.border, RoundedCornerShape(8.dp))
+                    .background(g.canvas)
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+            ) {
+                WeeklyContributionGraph(summary.weekly, height = 84.dp, initiallySelected = false)
+            }
         }
-        ChangeCounts(summary.additions, summary.deletions)
         if (snapshot.partialRanking) {
             MutedText(tr("仅汇总榜内作者，累计提交数按 GitHub 贡献图计算。"))
         } else if (all && !summary.linesCoverAllCommits) {
@@ -553,10 +637,27 @@ private fun ContributionOverview(summary: ContributionSummary, range: Contributi
 }
 
 @Composable
-private fun OverviewCount(label: String, value: Long?, color: Color) {
-    Column {
-        Text(label, color = Gh.c.fgMuted, fontSize = 12.sp)
-        Text(value?.let(::contributionCount) ?: "—", color = color, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+private fun OverviewStatCard(
+    label: String,
+    value: String,
+    color: Color,
+    subtitle: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    val g = Gh.c
+    Column(
+        modifier
+            .clip(RoundedCornerShape(8.dp))
+            .border(1.dp, g.border, RoundedCornerShape(8.dp))
+            .background(g.canvas)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(label, color = g.fgMuted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(value, color = color, fontSize = 21.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (!subtitle.isNullOrBlank()) {
+            Text(subtitle, color = g.fgMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -595,6 +696,11 @@ private fun ContributorRow(
     val share = contributor.share
     val percentage = share?.let { String.format(Locale.getDefault(), "%.1f%%", it * 100) }
     val count = contributor.commits?.let(::contributionCount) ?: "—"
+    val linkedWeekly = remember(weeklyRecord) {
+        weeklyRecord?.let { aggregateContributions(ContributionSnapshot(listOf(it)), ContributionRange.All).contributors.singleOrNull() }
+    }
+    val rowAdditions = contributor.additions ?: linkedWeekly?.additions
+    val rowDeletions = contributor.deletions ?: linkedWeekly?.deletions
     val stacked = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 315 || count.length > 9
     val expandable = contributor.weekly.isNotEmpty() || weeklyRecord != null || login.isNotBlank()
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
@@ -613,12 +719,25 @@ private fun ContributorRow(
                         Oc(R.drawable.oc_people, g.fgMuted, 18.dp)
                     }
                 }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(displayName, color = g.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                         maxLines = if (login.isNotBlank()) 1 else 2, overflow = TextOverflow.Ellipsis)
                     if (stacked) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(count, color = g.fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         if (percentage != null) Text(percentage, color = g.fgMuted, fontSize = 12.sp)
+                    }
+                    if (rowAdditions != null || rowDeletions != null) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            rowAdditions?.let {
+                                Text("+${contributionCount(it)}", color = g.success, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            }
+                            rowDeletions?.let {
+                                Text("-${contributionCount(it)}", color = g.danger, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
                     }
                     if (share != null) Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50)).background(g.borderMuted)) {
                         if (share > 0) Box(Modifier.fillMaxWidth(share.toFloat().coerceIn(0f, 1f)).height(4.dp).background(g.success))
@@ -626,9 +745,13 @@ private fun ContributorRow(
                 }
             }
             if (!stacked) Column(horizontalAlignment = Alignment.End) {
-                Text(count, color = g.fg, fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold)
-                if (percentage != null) Text(percentage, color = g.fgMuted, fontSize = 12.sp)
+                Text(count, color = g.fg, fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold)
+                Text(
+                    if (percentage != null) "${tr("提交")} · $percentage" else tr("次提交"),
+                    color = g.fgMuted,
+                    fontSize = 11.sp,
+                )
             }
             if (expandable) IconButton(onClick = {
                 if (!expanded) onExpand()

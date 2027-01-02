@@ -370,7 +370,7 @@ fun arrangedShortcuts(layout: HomeLayout, builtins: List<HomeShortcut>, onSearch
 fun HomeFavoriteRow(repo: FavoriteRepo, canUp: Boolean, canDown: Boolean, onOpen: () -> Unit, onMove: (Int) -> Unit, onRemove: () -> Unit) {
     val g = Gh.c
     var menu by remember(repo.fullName) { mutableStateOf(false) }
-    val adjust = tr("调整收藏顺序")
+    val adjust = tr("调整收藏")
     Row(
         Modifier.fillMaxWidth()
             .combinedClickable(

@@ -2,14 +2,14 @@
 
 MobileGH is an Android client for GitHub built with Kotlin and Jetpack Compose. Explore a project, trace a change through the commit graph, review a pull request and follow its build from your phone or tablet.
 
-[简体中文](README.zh-CN.md) · [Download v0.49.0](https://github.com/sheep-programmer/mobilegh/releases/tag/v0.49.0) · [Release notes](docs/RELEASE_v0.49.0.md) · [Report an issue](https://github.com/sheep-programmer/mobilegh/issues)
+[简体中文](README.zh-CN.md) · [Download v0.50.0](https://github.com/sheep-programmer/mobilegh/releases/tag/v0.50.0) · [All releases](https://github.com/sheep-programmer/mobilegh/releases) · [Report an issue](https://github.com/sheep-programmer/mobilegh/issues)
 
-## What's new in v0.49.0
+## What's new in v0.50.0
 
-- **Batch uploads** now count changed paths and list files that were unchanged or skipped. You can search the report by path ([#48](https://github.com/sheep-programmer/mobilegh/issues/48)).
-- **Explore** prepares upcoming projects and caches small cover images. README outlines follow your translation settings, and returning to a public README can reuse recent translations.
-- **Repository previews** add PDF zoom, searchable text in supported office documents, and read-only inspection of ELF libraries and other binaries.
-- The **Contributors** page tries GitHub’s web chart first for public repositories and can show more than a year of weekly history.
+- **Pickers and attachments** ([#49](https://github.com/sheep-programmer/mobilegh/issues/49)): Issue and comment attachments now use Android’s native Photo Picker for single or multi-select media, avatars use single-select Photo Picker, and file/folder uploads prefer Android’s built-in DocumentsUI with automatic fallback. Issue attachments skip unsupported image mirrors and preload above-the-fold images.
+- **Folders, clipboard and issue numbers** ([#49](https://github.com/sheep-programmer/mobilegh/issues/49), [#53](https://github.com/sheep-programmer/mobilegh/issues/53)): Delete whole directories in one commit from the folder menu or long-press details dialog. Control clipboard link detection and repeat prompts under **Settings → Security & privacy**. Copy `#number` references from Issue, PR, and Discussion menus.
+- **Notifications and inline video** ([#50](https://github.com/sheep-programmer/mobilegh/issues/50), [#51](https://github.com/sheep-programmer/mobilegh/issues/51), [#52](https://github.com/sheep-programmer/mobilegh/issues/52)): Deduplicate REST and GraphQL threads by normalized URL, drop opened threads from Unread right away, and sync the Home badge with local read/done state. Portrait videos now render at their real aspect ratio with the fullscreen button placed beside the duration in the bottom timeline bar.
+- **Layout and polish**: Restored 16dp horizontal borders on Repositories, Stars, Favorites and file lists, refined repository category buttons and the Appearance theme preview card, fixed translated README outline scroll alignment, centered empty states in repository settings, and removed the initial menu jump on Discussions.
 
 ## Screenshots
 
@@ -17,14 +17,14 @@ The gallery below shows v0.45.0 on an Android 14 emulator with sample data. See 
 
 <table>
   <tr>
-    <td align="center" valign="top"><a href="docs/screenshots/en/01-home.png"><img src="docs/screenshots/en/01-home.png" alt="Favorite repositories, profile pins and shortcuts" width="240"></a><br>Home</td>
-    <td align="center" valign="top"><a href="docs/screenshots/en/28-explore.png"><img src="docs/screenshots/en/28-explore.png" alt="A two-column feed of projects with topics, languages and bookmarks" width="240"></a><br>Explore</td>
-    <td align="center" valign="top"><a href="docs/screenshots/en/commit-graph.png"><img src="docs/screenshots/en/commit-graph.png" alt="Branches, tags and merges in the commit history" width="240"></a><br>Commit graph</td>
+    <td align="center" valign="top"><a href="screenshots/en/01-home.png"><img src="screenshots/en/01-home.png" alt="Favorite repositories, profile pins and shortcuts" width="240"></a><br>Home</td>
+    <td align="center" valign="top"><a href="screenshots/en/28-explore.png"><img src="screenshots/en/28-explore.png" alt="A two-column feed of projects with topics, languages and bookmarks" width="240"></a><br>Explore</td>
+    <td align="center" valign="top"><a href="screenshots/en/commit-graph.png"><img src="screenshots/en/commit-graph.png" alt="Branches, tags and merges in the commit history" width="240"></a><br>Commit graph</td>
   </tr>
   <tr>
-    <td align="center" valign="top"><a href="docs/screenshots/en/29-contributors.png"><img src="docs/screenshots/en/29-contributors.png" alt="Author counts, weekly activity and date filters" width="240"></a><br>Contributors</td>
-    <td align="center" valign="top"><a href="docs/screenshots/en/30-actions.png"><img src="docs/screenshots/en/30-actions.png" alt="Recent runs, durations and success rate" width="240"></a><br>Actions</td>
-    <td align="center" valign="top"><a href="docs/screenshots/en/31-downloads.png"><img src="docs/screenshots/en/31-downloads.png" alt="Transfer speed, time remaining and paused or failed tasks" width="240"></a><br>Downloads</td>
+    <td align="center" valign="top"><a href="screenshots/en/29-contributors.png"><img src="screenshots/en/29-contributors.png" alt="Author counts, weekly activity and date filters" width="240"></a><br>Contributors</td>
+    <td align="center" valign="top"><a href="screenshots/en/30-actions.png"><img src="screenshots/en/30-actions.png" alt="Recent runs, durations and success rate" width="240"></a><br>Actions</td>
+    <td align="center" valign="top"><a href="screenshots/en/31-downloads.png"><img src="screenshots/en/31-downloads.png" alt="Transfer speed, time remaining and paused or failed tasks" width="240"></a><br>Downloads</td>
   </tr>
 </table>
 
@@ -33,27 +33,27 @@ The gallery below shows v0.45.0 on an Android 14 emulator with sample data. See 
 
 <table>
   <tr>
-    <td align="center" valign="top"><a href="docs/screenshots/en/03-repo.png"><img src="docs/screenshots/en/03-repo.png" alt="Project details, branch picker and repository actions" width="240"></a><br>Repository</td>
-    <td align="center" valign="top"><a href="docs/screenshots/en/02-repos.png"><img src="docs/screenshots/en/02-repos.png" alt="Search and filter repositories by owner" width="240"></a><br>Repository list</td>
-    <td align="center" valign="top"><a href="docs/screenshots/en/03-star-tab.png"><img src="docs/screenshots/en/03-star-tab.png" alt="Starred projects and lists" width="240"></a><br>Stars</td>
+    <td align="center" valign="top"><a href="screenshots/en/03-repo.png"><img src="screenshots/en/03-repo.png" alt="Project details, branch picker and repository actions" width="240"></a><br>Repository</td>
+    <td align="center" valign="top"><a href="screenshots/en/02-repos.png"><img src="screenshots/en/02-repos.png" alt="Search and filter repositories by owner" width="240"></a><br>Repository list</td>
+    <td align="center" valign="top"><a href="screenshots/en/03-star-tab.png"><img src="screenshots/en/03-star-tab.png" alt="Starred projects and lists" width="240"></a><br>Stars</td>
   </tr>
   <tr>
-    <td align="center" valign="top"><a href="docs/screenshots/en/19-file-readme.png"><img src="docs/screenshots/en/19-file-readme.png" alt="Formatted Markdown, links and code blocks" width="240"></a><br>README</td>
-    <td align="center" valign="top"><a href="docs/screenshots/en/04-issue.png"><img src="docs/screenshots/en/04-issue.png" alt="Issue details, labels and replies" width="240"></a><br>Issues</td>
-    <td align="center" valign="top"><a href="docs/screenshots/en/05-diff-split.png"><img src="docs/screenshots/en/05-diff-split.png" alt="Compare a file before and after a commit" width="240"></a><br>Split diff</td>
+    <td align="center" valign="top"><a href="screenshots/en/19-file-readme.png"><img src="screenshots/en/19-file-readme.png" alt="Formatted Markdown, links and code blocks" width="240"></a><br>README</td>
+    <td align="center" valign="top"><a href="screenshots/en/04-issue.png"><img src="screenshots/en/04-issue.png" alt="Issue details, labels and replies" width="240"></a><br>Issues</td>
+    <td align="center" valign="top"><a href="screenshots/en/05-diff-split.png"><img src="screenshots/en/05-diff-split.png" alt="Compare a file before and after a commit" width="240"></a><br>Split diff</td>
   </tr>
   <tr>
-    <td align="center" valign="top"><a href="docs/screenshots/en/feed.png"><img src="docs/screenshots/en/feed.png" alt="Events from repositories you follow" width="240"></a><br>Activity</td>
-    <td align="center" valign="top"><a href="docs/screenshots/en/commit-list.png"><img src="docs/screenshots/en/commit-list.png" alt="Commit history with branch and tag labels" width="240"></a><br>Commit list</td>
-    <td align="center" valign="top"><a href="docs/screenshots/en/21-job-log-dark.png"><img src="docs/screenshots/en/21-job-log-dark.png" alt="A failed build step and its log in dark mode" width="240"></a><br>Job log</td>
+    <td align="center" valign="top"><a href="screenshots/en/feed.png"><img src="screenshots/en/feed.png" alt="Events from repositories you follow" width="240"></a><br>Activity</td>
+    <td align="center" valign="top"><a href="screenshots/en/commit-list.png"><img src="screenshots/en/commit-list.png" alt="Commit history with branch and tag labels" width="240"></a><br>Commit list</td>
+    <td align="center" valign="top"><a href="screenshots/en/21-job-log-dark.png"><img src="screenshots/en/21-job-log-dark.png" alt="A failed build step and its log in dark mode" width="240"></a><br>Job log</td>
   </tr>
   <tr>
-    <td align="center" valign="top"><a href="docs/screenshots/en/dark/home.png"><img src="docs/screenshots/en/dark/home.png" alt="Shortcuts and pinned projects in dark mode" width="240"></a><br>Home in dark mode</td>
-    <td align="center" valign="top"><a href="docs/screenshots/en/dark/feed.png"><img src="docs/screenshots/en/dark/feed.png" alt="Activity and release events in dark mode" width="240"></a><br>Activity in dark mode</td>
+    <td align="center" valign="top"><a href="screenshots/en/dark/home.png"><img src="screenshots/en/dark/home.png" alt="Shortcuts and pinned projects in dark mode" width="240"></a><br>Home in dark mode</td>
+    <td align="center" valign="top"><a href="screenshots/en/dark/feed.png"><img src="screenshots/en/dark/feed.png" alt="Activity and release events in dark mode" width="240"></a><br>Activity in dark mode</td>
   </tr>
 </table>
 
-<a href="docs/screenshots/en/26-tablet-settings.png"><img src="docs/screenshots/en/26-tablet-settings.png" alt="Settings with a navigation rail on a landscape tablet" width="800"></a>
+<a href="screenshots/en/26-tablet-settings.png"><img src="screenshots/en/26-tablet-settings.png" alt="Settings with a navigation rail on a landscape tablet" width="800"></a>
 
 </details>
 
@@ -63,12 +63,12 @@ Requires **Android 8.0 (API 26) or later**. Most phones use **ARM64**. Choose th
 
 | Device | Download |
 | --- | --- |
-| 64-bit ARM phones and tablets | [`app-arm64-v8a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.49.0/app-arm64-v8a-release.apk) |
-| 32-bit ARM devices | [`app-armeabi-v7a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.49.0/app-armeabi-v7a-release.apk) |
-| x86-64 devices and emulators | [`app-x86_64-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.49.0/app-x86_64-release.apk) |
-| Universal | [`app-universal-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.49.0/app-universal-release.apk) |
+| 64-bit ARM phones and tablets | [`app-arm64-v8a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.50.0/app-arm64-v8a-release.apk) |
+| 32-bit ARM devices | [`app-armeabi-v7a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.50.0/app-armeabi-v7a-release.apk) |
+| x86-64 devices and emulators | [`app-x86_64-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.50.0/app-x86_64-release.apk) |
+| Universal | [`app-universal-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.50.0/app-universal-release.apk) |
 
-Compare the SHA-256 digest of the downloaded file with [`SHA256SUMS.txt`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.49.0/SHA256SUMS.txt). Sign in with GitHub authorization or a personal access token (PAT). Available actions depend on account permissions, token scopes and organization policies. [Authentication and permissions](docs/AUTH_CAPABILITIES.md)
+Compare the SHA-256 digest of the downloaded file with [`SHA256SUMS.txt`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.50.0/SHA256SUMS.txt). Sign in with GitHub authorization or a personal access token (PAT). Available actions depend on account permissions, token scopes and organization policies.
 
 ## Features
 
@@ -119,7 +119,7 @@ Release signing reads local `keystore.properties` or the `MOBILEGH_*` signing en
 
 Use `tools/readme_screenshots.sh` on a dedicated emulator to run the Chinese and English screenshot suite. Include the app version, Android version, reproduction steps, and screenshots when reporting a problem.
 
-[Feature list](docs/FEATURES.md) | [Release regression checklist](docs/RELEASE_REGRESSION.md) | [Open an issue](https://github.com/sheep-programmer/mobilegh/issues/new/choose)
+[Open an issue](https://github.com/sheep-programmer/mobilegh/issues/new/choose)
 
 ## License
 

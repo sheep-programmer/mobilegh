@@ -84,8 +84,8 @@ private class SkeletonShapes(density: Density, private val size: Size, private v
         blocks.addRoundRect(RoundRect(Rect(x.toPx(), y.toPx(), (x + w).toPx(), (y + h).toPx()), CornerRadius(radius.toPx())))
     }
 
-    private fun divider(y: Dp, start: Dp = page) {
-        lines.addRect(Rect(start.toPx(), y.toPx() - 1.dp.toPx(), size.width, y.toPx()))
+    private fun divider(y: Dp, start: Dp = page, end: Dp = 0.dp) {
+        lines.addRect(Rect(start.toPx(), y.toPx() - 1.dp.toPx(), size.width - end.toPx(), y.toPx()))
     }
 
     private fun frame(x: Dp, y: Dp, w: Dp, h: Dp) {
@@ -111,6 +111,17 @@ private class SkeletonShapes(density: Density, private val size: Size, private v
         }
     }
 
+    private fun boxedRows(height: Dp, top: Dp = 0.dp, row: (index: Int, y: Dp, left: Dp) -> Unit) {
+        if (width <= (page + 1.dp) * 2) return
+        val count = kotlin.math.ceil((size.height - top.toPx()) / height.toPx()).toInt().coerceIn(1, 40)
+        frame(page, 0.dp, width - page * 2, top + height * count)
+        repeat(count) { i ->
+            val y = top + height * i
+            if (y > 0.dp) divider(y, page + 1.dp, page + 1.dp)
+            row(i, y, page + Dimens.cardPadding)
+        }
+    }
+
     private fun share(index: Int, left: Dp, scale: Float = 1f): Dp =
         (width - left - page) * (LINE_WIDTHS[index % LINE_WIDTHS.size] * scale)
 
@@ -121,19 +132,22 @@ private class SkeletonShapes(density: Density, private val size: Size, private v
             block(42.dp, y + 42.dp, share(i + 2, 42.dp, 0.6f), 12.dp)
             divider(y + 72.dp)
         }
-        Skeleton.Repo -> rows(108.dp) { i, y -> repo(i, y); divider(y + 108.dp) }
+        Skeleton.Repo -> boxedRows(108.dp, row = ::repo)
         Skeleton.User -> rows(74.dp) { i, y ->
             block(page, y + 14.dp, 42.dp, 42.dp, 21.dp)
             block(70.dp, y + 17.dp, share(i, 70.dp, 0.6f), 14.dp)
             block(70.dp, y + 41.dp, share(i + 2, 70.dp), 12.dp)
             divider(y + 74.dp)
         }
-        Skeleton.File -> rows(60.dp, top = 40.dp) { i, y ->
-            if (i == 0) { block(page, 10.dp, 20.dp, 20.dp, 10.dp); block(44.dp, 13.dp, share(2, 44.dp), 14.dp); divider(40.dp) }
-            block(page, y + 22.dp, 16.dp, 16.dp)
-            block(44.dp, y + 13.dp, share(i + 1, 44.dp, 0.55f), 14.dp)
-            block(44.dp, y + 36.dp, share(i, 44.dp, 0.9f), 10.dp)
-            divider(y + 60.dp)
+        Skeleton.File -> boxedRows(60.dp, top = 40.dp) { i, y, left ->
+            val text = left + 28.dp
+            if (i == 0) {
+                block(left, 10.dp, 20.dp, 20.dp, 10.dp)
+                block(text, 13.dp, share(2, text), 14.dp)
+            }
+            block(left, y + 22.dp, 16.dp, 16.dp)
+            block(text, y + 13.dp, share(i + 1, text, 0.55f), 14.dp)
+            block(text, y + 36.dp, share(i, text, 0.9f), 10.dp)
         }
         Skeleton.Feed -> rows(136.dp, top = page) { i, y ->
             frame(page, y, width - page * 2, 124.dp)

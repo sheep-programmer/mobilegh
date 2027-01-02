@@ -30,8 +30,7 @@ import androidx.compose.ui.unit.sp
 import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import com.mobilegh.ui.components.rememberNativeOpenMultipleDocuments
 import com.mobilegh.R
 import com.mobilegh.data.AUTO_MERGE_METHODS
 import com.mobilegh.data.Asset
@@ -501,8 +500,8 @@ fun ReleaseAssetsBlock(
     val resolver = ctx.contentResolver
     val entry = LocalEntry.current
     var progress by remember { mutableStateOf<String?>(null) }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNullOrEmpty()) return@rememberLauncherForActivityResult
+    val pick = rememberNativeOpenMultipleDocuments { uris ->
+        if (uris.isEmpty()) return@rememberNativeOpenMultipleDocuments
         entry.act({
             progress = null
             ctx.toast(trf("附件上传失败：{0}", it))

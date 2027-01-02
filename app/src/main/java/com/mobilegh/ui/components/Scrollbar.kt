@@ -164,10 +164,12 @@ private fun Modifier.thumbDrag(
     vertical: Boolean,
     onDrag: (Float) -> Unit,
     onDragStateChange: ((ScrollbarDragState) -> Unit)? = null,
+    sectionFractions: () -> List<Float> = { emptyList() },
 ): Modifier = key(state) {
     ScrollbarVisibility(state, thumb, recentAlpha = if (vertical) 1f else 0.85f)
     val drag by rememberUpdatedState(onDrag)
     val notifyDrag by rememberUpdatedState(onDragStateChange)
+    val fractionsOf by rememberUpdatedState(sectionFractions)
     pointerInput(thumb, vertical) {
         val touchWidth = (if (vertical) 32.dp else 30.dp).toPx()
         val slack = (if (vertical) 24.dp else 20.dp).toPx()
@@ -194,7 +196,7 @@ private fun Modifier.thumbDrag(
                 thumb.dragFraction = start
                 thumb.dragging = true
                 try {
-                    notifyDrag?.invoke(ScrollbarDragState(true, start))
+                    notifyDrag?.invoke(ScrollbarDragState(true, start, fractionsOf()))
                     while (true) {
                         val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
                         if (change.id != down.id || change.isConsumed || thumb.length <= 0f) break
@@ -204,7 +206,7 @@ private fun Modifier.thumbDrag(
                         if (fraction != thumb.dragFraction) {
                             thumb.dragFraction = fraction
                             drag(fraction)
-                            notifyDrag?.invoke(ScrollbarDragState(true, fraction))
+                            notifyDrag?.invoke(ScrollbarDragState(true, fraction, fractionsOf()))
                         }
                         if (!change.pressed) break
                     }
@@ -239,6 +241,8 @@ data class ScrollbarSectionNode(
     val level: Int,
     val fraction: Float,
     val itemIndex: Int,
+    /** 标题在所属列表项内的位置，0 为项顶。译文改变项高后仍按这个比例落在项内。 */
+    val intra: Float = 0f,
 )
 
 /** 滚动条直接拖拽状态快照：只有用户按住右侧滑块拖拽时 [dragging] 才为 true；普通滑动列表始终为 false。 */
@@ -246,6 +250,8 @@ data class ScrollbarSectionNode(
 data class ScrollbarDragState(
     val dragging: Boolean = false,
     val fraction: Float = 0f,
+    /** 拖动期间按行高算出的大纲进度，与 [fraction] 同一套坐标。松手后清空。 */
+    val sectionFractions: List<Float> = emptyList(),
 )
 
 /** 将 README 标题映射为滚动条上的单调进度节点（0f..1f）。 */
@@ -273,6 +279,7 @@ internal fun buildReadmeScrollbarNodes(
                 level = h.level,
                 fraction = (readmeStart + span * t).coerceIn(0f, 1f),
                 itemIndex = readmeIndex,
+                intra = t,
             )
         }
     }
@@ -295,11 +302,34 @@ internal fun buildReadmeScrollbarNodes(
                 level = h.level,
                 fraction = frac,
                 itemIndex = itemIdx,
+                intra = sub,
             )
         }
         i = j
     }
     return out
+}
+
+/**
+ * 用滚动条同一套高度估算放置大纲节点。
+ * 节点上的 [ScrollbarSectionNode.fraction] 只按列表下标等分；译文把 README 块拉高后，
+ * 等分位置会和按行高拖动落到的章节错开。没有测量时保留等分结果。
+ */
+internal fun measuredSectionFractions(
+    nodes: List<ScrollbarSectionNode>,
+    measurements: ScrollMeasurements,
+    total: Int,
+    viewportPx: Float,
+    reverseLayout: Boolean = false,
+): List<Float> {
+    if (nodes.isEmpty() || total <= 0) return emptyList()
+    return nodes.map { node ->
+        val height = measurements.itemContentHeight(node.itemIndex)
+        // 比例为 1 时停在项内最后一像素，避免落到下一项的顶部。
+        val offset = if (height <= 1 || node.intra <= 0f) 0 else (node.intra * (height - 1)).toInt()
+        val fraction = measurements.fractionAt(total, viewportPx, node.itemIndex, offset) ?: node.fraction
+        if (reverseLayout) 1f - fraction else fraction
+    }
 }
 
 /** 计算当前拖拽位置对应的 README 大纲节点下标；未进入 README 区域时返回 -1。 */
@@ -308,13 +338,16 @@ internal fun activeScrollbarNodeIndex(
     dragFraction: Float,
     firstVisibleIndex: Int,
     readmeIndex: Int,
+    measuredFractions: List<Float> = emptyList(),
 ): Int {
     if (nodes.isEmpty()) return -1
-    val firstFrac = nodes.first().fraction
+    val measured = if (measuredFractions.size == nodes.size) measuredFractions else emptyList()
+    fun at(idx: Int) = measured.getOrElse(idx) { nodes[idx].fraction }
+    val firstFrac = at(0)
     if (firstVisibleIndex < readmeIndex && dragFraction < firstFrac - 0.02f) return -1
     var active = 0
     for (idx in nodes.indices) {
-        if (nodes[idx].fraction <= dragFraction + 0.015f) active = idx else break
+        if (at(idx) <= dragFraction + 0.015f) active = idx else break
     }
     return active
 }
@@ -369,6 +402,7 @@ private fun Modifier.scrollbar(
     showSectionNodes: () -> Boolean = { false },
     activeSectionIndex: () -> Int = { -1 },
     onDragStateChange: ((ScrollbarDragState) -> Unit)? = null,
+    sectionFractions: () -> List<Float> = { emptyList() },
 ): Modifier {
     val g = Gh.c
     val density = LocalDensity.current
@@ -410,7 +444,7 @@ private fun Modifier.scrollbar(
     val stroke = remember(strokeW) { Stroke(width = strokeW) }
     val minThumb = with(density) { 26.dp.toPx() }
     return this
-        .thumbDrag(state, geo, vertical = true, onDrag, onDragStateChange)
+        .thumbDrag(state, geo, vertical = true, onDrag, onDragStateChange, sectionFractions)
         .drawWithContent {
             drawContent()
             val alpha = geo.opacity.value
@@ -467,10 +501,12 @@ private fun Modifier.scrollbar(
                 )
                 // 绘制 README 章节圆点节点
                 val usableRange = track - thumb
+                val measured = sectionFractions()
                 for (marker in markers.indices) {
                     val mIdx = markers[marker]
                     val node = nodes[mIdx]
-                    val cy = inset + thumb / 2f + usableRange * node.fraction.coerceIn(0f, 1f)
+                    val frac = measured.getOrElse(mIdx) { node.fraction }
+                    val cy = inset + thumb / 2f + usableRange * frac.coerceIn(0f, 1f)
                     if (mIdx == activeIdx) {
                         drawCircle(
                             color = accent.copy(alpha = 0.24f * expandAlpha),
@@ -517,12 +553,18 @@ fun Modifier.lazyScrollbar(
     onDragStateChange: ((ScrollbarDragState) -> Unit)? = null,
 ): Modifier {
     val sizes = remember(state) { ScrollMeasurements() }
+    val sectionFractions = {
+        val info = state.layoutInfo
+        val viewport = (info.viewportEndOffset - info.viewportStartOffset).toFloat()
+        measuredSectionFractions(sectionNodes, sizes, info.totalItemsCount, viewport, info.reverseLayout)
+    }
     return scrollbar(
         state = state,
         sectionNodes = sectionNodes,
         showSectionNodes = showSectionNodes,
         activeSectionIndex = activeSectionIndex,
         onDragStateChange = onDragStateChange,
+        sectionFractions = sectionFractions,
         progress = {
             val info = state.layoutInfo
             sizes.updateLayout(

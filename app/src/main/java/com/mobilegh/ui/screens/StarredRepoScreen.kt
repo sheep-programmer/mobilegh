@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -83,6 +82,7 @@ import com.mobilegh.nav.rememberPager
 import com.mobilegh.nav.retain
 import com.mobilegh.ui.components.ActiveFilterChips
 import com.mobilegh.ui.components.Avatar
+import com.mobilegh.ui.components.boxedItems
 import com.mobilegh.ui.components.Dropdown
 import com.mobilegh.ui.components.EmptyState
 import com.mobilegh.ui.components.ErrorState
@@ -368,7 +368,7 @@ private fun ColumnScope.StarFeedTab(
                 (!hideForks || !it.fork) &&
                 (safeLang == null || it.language.equals(safeLang, ignoreCase = true))
         },
-        skeleton = Skeleton.Repo,
+        boxed = true, skeleton = Skeleton.Repo,
     ) { repo ->
         val actions = if (canManageStarLists) {
             listOf(MenuAction(tr("加入 Star 列表…"), icon = R.drawable.oc_checklist) { listsRepo = repo })
@@ -807,7 +807,7 @@ private fun StarListRows(
             }
             ScrollbarLazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(vertical = 6.dp).aboveNavigation()) {
                 item(contentType = "controls") { header() }
-                items(shown, key = { it.id }) { list -> StarListRow(list) { onOpen(list.id) } }
+                boxedItems(shown, key = { it.id }) { list -> StarListRow(list) { onOpen(list.id) } }
             }
             if (silentRefreshing) com.mobilegh.ui.components.SilentRefreshBanner(Modifier.align(Alignment.TopCenter))
         }
@@ -835,7 +835,7 @@ internal fun StarListCard(
         Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 9.dp),
+            .padding(horizontal = Dimens.cardPadding, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -949,7 +949,7 @@ private fun ColumnScope.StarListDetail(
         emptyIcon = R.drawable.oc_checklist,
         filteredEmpty = tr("已加载的仓库里没有匹配的结果"),
         itemFilter = { starMatches(it, query) },
-        skeleton = Skeleton.Repo,
+        boxed = true, skeleton = Skeleton.Repo,
     ) { repo ->
         RemovableRepoItem(
             repo = repo,

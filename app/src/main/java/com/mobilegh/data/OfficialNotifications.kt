@@ -622,6 +622,7 @@ object OfficialNotifications {
         val nodeId = resolveNodeId(account, threadId) ?: return@withLock false
         return@withLock try {
             client.markUnread(account, nodeId)
+            RepoWrite.invalidateNotifications()
             true
         } catch (e: CancellationException) {
             throw e
@@ -641,6 +642,7 @@ object OfficialNotifications {
         if (nodeIds.isEmpty()) return@withLock false
         return@withLock try {
             client.markManyUnread(account, nodeIds)
+            RepoWrite.invalidateNotifications()
             true
         } catch (e: CancellationException) {
             throw e
@@ -659,6 +661,7 @@ object OfficialNotifications {
         if (account != null && nodeId != null) {
             try {
                 client.markDone(account, nodeId)
+                RepoWrite.invalidateNotifications()
                 return@withLock
             } catch (e: CancellationException) {
                 throw e
@@ -676,6 +679,7 @@ object OfficialNotifications {
         val nodeId = resolveNodeId(account, threadId) ?: return@withLock false
         return@withLock try {
             client.markUndone(account, nodeId)
+            RepoWrite.invalidateNotifications()
             true
         } catch (e: CancellationException) {
             throw e

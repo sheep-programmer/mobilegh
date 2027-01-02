@@ -14,6 +14,15 @@ import androidx.compose.foundation.layout.Arrangement
 import com.mobilegh.ui.components.verticalScrollWithBar
 import com.mobilegh.ui.components.ScrollbarLazyColumn
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import com.mobilegh.ui.theme.Dimens
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,7 +33,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -78,7 +86,6 @@ import com.mobilegh.R
 import com.mobilegh.ui.components.ActiveFilterChips
 import com.mobilegh.ui.components.Avatar
 import com.mobilegh.ui.components.boxedItems
-import com.mobilegh.ui.components.Chips
 import com.mobilegh.ui.components.ChoicePicker
 import com.mobilegh.ui.components.Dropdown
 import com.mobilegh.ui.components.EmptyState
@@ -86,7 +93,6 @@ import com.mobilegh.ui.components.ErrorState
 import com.mobilegh.ui.components.EventCat
 import com.mobilegh.ui.components.EventItem
 import com.mobilegh.ui.components.FilterEntry
-import com.mobilegh.ui.components.GhTopTabBar
 import com.mobilegh.ui.components.CompactSearchField
 import com.mobilegh.ui.components.FieldAction
 import com.mobilegh.ui.components.GhButton
@@ -163,13 +169,77 @@ private val InviteHiddenSaver = listSaver<Set<String>, Any>(
     restore = { it.filterIsInstance<String>().toSet() },
 )
 
+private enum class RepositoryFilter(val icon: Int, val affiliation: String?, val label: () -> String) {
+    All(R.drawable.oc_repo, "owner,collaborator,organization_member", { tr("全部") }),
+    Owned(R.drawable.oc_person, "owner", { tr("我的") }),
+    Collaborating(R.drawable.oc_people, "collaborator", { tr("协作") }),
+    Organizations(R.drawable.oc_organization, null, { tr("组织") }),
+}
+
+@Composable
+internal fun RepositoryTabs(selected: Int, onSelect: (Int) -> Unit) {
+    val filters = RepositoryFilter.entries
+    val labels = filters.map { it.label() }
+    val g = Gh.c
+    val density = LocalDensity.current
+    val measure = rememberTextMeasurer()
+    val style = LocalTextStyle.current.copy(fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+    // 用选中态的字宽排版，切换时图标和按钮不会来回跳动。
+    val widest = remember(labels, style, measure, density) {
+        with(density) { labels.maxOf { measure.measure(it, style, maxLines = 1).size.width }.toDp() }
+    }
+    val gap = 8.dp
+    val iconSize = 16.dp
+    val iconGap = 4.dp
+    val inset = 6.dp
+    val shape = RoundedCornerShape(Dimens.radius)
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = Dimens.pagePadding).selectableGroup()) {
+        fun cellWidth(count: Int) = (maxWidth - gap * (count - 1)) / count
+        val columns = if (widest + inset * 2 <= cellWidth(filters.size)) filters.size else 2
+        val icons = widest + inset * 2 + iconSize + iconGap <= cellWidth(columns)
+        Column {
+            labels.indices.chunked(columns).forEach { indices ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    indices.forEach { index ->
+                        val active = index == selected
+                        val color = if (active) g.accent else g.fgMuted
+                        Box(
+                            Modifier.weight(1f).heightIn(min = 48.dp)
+                                .selectable(selected = active, role = Role.Tab) { onSelect(index) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                                    .background(if (active) g.accentSubtle else g.canvas, shape)
+                                    .border(1.dp, if (active) g.accent else g.border, shape)
+                                    .padding(horizontal = inset, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (icons) {
+                                    Oc(filters[index].icon, color, iconSize)
+                                    Spacer(Modifier.width(iconGap))
+                                }
+                                Text(labels[index], style = style, color = if (active) color else g.fg,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    textAlign = TextAlign.Center)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** Repositories available to the signed-in account, including collaborators and organizations. */
 @Composable
 fun ReposTab() {
     val nav = LocalNav.current
-    val filters = listOf(tr("全部") to "owner,collaborator,organization_member", tr("我的") to "owner", tr("协作") to "collaborator", tr("组织") to "organization_member")
     val vis = listOf("all" to tr("全部可见性"), "public" to tr("公开"), "private" to tr("私有"))
     var filter by rememberSaveable { mutableIntStateOf(0) }
+    val selectedFilter = RepositoryFilter.entries[filter]
+    val organizations = selectedFilter == RepositoryFilter.Organizations
     var sort by rememberSaveable { mutableIntStateOf(0) }
     var descending by rememberSaveable { mutableStateOf(SORTS[0].defaultDescending) }
     var visibility by rememberSaveable { mutableIntStateOf(0) }
@@ -178,12 +248,12 @@ fun ReposTab() {
     var selectedOrg by rememberSaveable { mutableStateOf<String?>(null) }
     // 组织视图下的标签：0 仓库，1 组织动态
     var orgTab by rememberSaveable { mutableIntStateOf(0) }
-    val directory = if (filter == 3) {
+    val directory = if (organizations) {
         rememberBrowseLoader("repo-orgs", RepoWrite.REPOS) { GitHub.orgAccess(it) }
     } else null
     val orgs = remember(directory?.data) { directory?.data?.orgs.orEmpty().map { it.login } }
     val safeOrg = selectedOrg?.takeIf { it in orgs }
-    val activityOnly = filter == 3 && orgTab == 1
+    val activityOnly = organizations && orgTab == 1
     val keyword = query.trim()
     val sortOption = SORTS[sort.coerceIn(0, SORTS.lastIndex)]
     val localSort = remember(sortOption.apiSort, descending) {
@@ -191,7 +261,7 @@ fun ReposTab() {
     }
     val apiSort = if (sortOption.localOnly) "pushed" else sortOption.apiSort
     val apiDirection = if (sortOption.localOnly) "desc" else if (descending) "desc" else "asc"
-    val affiliation = filters[filter].second.takeUnless { filter == 3 }
+    val affiliation = selectedFilter.affiliation
     val apiVisibility = vis[visibility].first
     val key = "repos:${Session.login.orEmpty()}:$filter:$apiSort:$apiDirection:$visibility"
     val pager = rememberCachedRepoPager(key, cacheFirstPageOnly = true) { page, force ->
@@ -203,12 +273,12 @@ fun ReposTab() {
     }
     val state = rememberLazyListState()
     // 双击「仓库」标签：优先快速回到顶部；若当前已在顶部且加载失败则顺便重试
-    if (filter != 3) com.mobilegh.nav.OnTabReselect(Tab.Repos) {
+    if (!organizations) com.mobilegh.nav.OnTabReselect(Tab.Repos) {
         val atTop = state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0
         state.fastScrollToTop()
         if (atTop && pager.error != null) pager.retry()
     }
-    val scan = filter != 3 && (keyword.isNotEmpty() || localSort != null)
+    val scan = !organizations && (keyword.isNotEmpty() || localSort != null)
     DisposableEffect(pager, scan) { onDispose { pager.cancelLoadAll() } }
     LaunchedEffect(pager, scan, pager.refreshing) {
         if (!scan || pager.refreshing) return@LaunchedEffect
@@ -224,7 +294,7 @@ fun ReposTab() {
         }
         if (!activityOnly && visibility != 0) add("visibility" to trf("仅{0}", vis[visibility].second))
         if (!activityOnly && hideForks) add("forks" to tr("隐藏 Fork"))
-        if (filter == 3 && safeOrg != null) add("org" to safeOrg)
+        if (organizations && safeOrg != null) add("org" to safeOrg)
     }
     fun resetFilters() {
         if (!activityOnly) {
@@ -233,9 +303,9 @@ fun ReposTab() {
             visibility = 0
             hideForks = false
         }
-        if (filter == 3) selectedOrg = null
+        if (organizations) selectedOrg = null
     }
-    Page(tr("仓库"), back = false, contentWindowInsets = WindowInsets(0), actions = {
+    Page(Tab.Repos.title, back = false, contentWindowInsets = WindowInsets(0), actions = {
         OcButton(R.drawable.oc_repo_push, { nav.push(Screen.ImportRepo) }, description = tr("导入仓库"))
         OcButton(R.drawable.oc_plus, { nav.push(Screen.CreateRepo) })
         OcButton(R.drawable.oc_shield_lock, { nav.push(Screen.OrgDiagnostics) }, description = tr("权限诊断"))
@@ -251,7 +321,7 @@ fun ReposTab() {
                 Spacer(Modifier.width(8.dp))
                 FilterEntry(active.size) { sheet = true }
             }
-            GhTopTabBar(filters.map { it.first }, filter) { filter = it }
+            RepositoryTabs(filter) { filter = it }
             if (active.isNotEmpty() && !activityOnly) ActiveFilterChips(
                 active,
                 onRemove = { k ->
@@ -290,10 +360,13 @@ fun ReposTab() {
                         } else nav.push(Screen.CreateRepo)
                     }, autoLoad = !scan && !hideForks && (visibility == 0 || affiliation == "owner"),
                     itemSort = localSort,
-                    itemKey = { it.id }, itemFilter = {
-                    (visibility == 0 || (visibility == 2) == it.isPrivate) && (!hideForks || !it.fork) &&
-                        (keyword.isEmpty() || it.fullName.contains(keyword, true) || it.description?.contains(keyword, true) == true)
-                }, skeleton = Skeleton.Repo) { RepoItem(it) }
+                    itemKey = { it.id },
+                    itemFilter = {
+                        (visibility == 0 || (visibility == 2) == it.isPrivate) && (!hideForks || !it.fork) &&
+                            (keyword.isEmpty() || it.fullName.contains(keyword, true) || it.description?.contains(keyword, true) == true)
+                    },
+                    boxed = true, skeleton = Skeleton.Repo,
+                ) { RepoItem(it) }
             }
         }
     }

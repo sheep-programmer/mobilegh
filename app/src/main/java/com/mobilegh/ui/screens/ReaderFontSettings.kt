@@ -1,8 +1,7 @@
 package com.mobilegh.ui.screens
 
 import android.provider.OpenableColumns
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import com.mobilegh.ui.components.rememberNativeOpenDocument
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -58,7 +57,7 @@ internal fun ReaderFontSettings(fonts: ReaderFonts? = AppFonts.current) {
             }
         }
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val picker = rememberNativeOpenDocument { uri ->
         val slot = selected
         if (uri != null && slot != null) change {
             val resolver = ctx.contentResolver

@@ -51,6 +51,11 @@ class ImageNodeSelectionTest {
         assertEquals(listOf(Net.DIRECT.id), Net.imageCandidates(camo).map { it.first })
     }
 
+    @Test fun githubUserAttachmentsDoNotFanOutToPublicMirrors() {
+        val attachment = "https://github.com/user-attachments/assets/123e4567-e89b-12d3-a456-426614174000"
+        assertEquals(listOf(Net.DIRECT.id to attachment), Net.imageCandidates(attachment))
+    }
+
     @Test fun avatarDoesNotFanOutBeforeAWorkingNodeIsKnown() {
         val freshAvatar = "https://avatars.githubusercontent.com/u/987654321?v=4&s=80"
         assertEquals(Net.DIRECT.id, Net.imageCandidates(freshAvatar).first().first)

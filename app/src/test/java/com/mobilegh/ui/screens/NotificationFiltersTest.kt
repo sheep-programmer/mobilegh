@@ -6,6 +6,8 @@ import com.mobilegh.data.Repo
 import com.mobilegh.data.Subject
 import com.mobilegh.data.User
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NotificationFiltersTest {
@@ -40,6 +42,23 @@ class NotificationFiltersTest {
                 assertEquals(listOf(item), state.snapshot().done)
             }
         }
+    }
+
+    @Test fun restAndGraphQlCopiesOfOneThreadHaveTheSameIdentity() {
+        val rest = thread("rest-id").copy(
+            subject = Subject(type = "Issue", url = "https://api.github.com/repos/Octo/Repo/issues/7"),
+        )
+        val cloud = thread("cloud-id").copy(
+            subject = Subject(type = "Issue", url = "https://github.com/Octo/Repo/issues/7#issuecomment-9"),
+        )
+        assertEquals(notificationThreadKey(rest), notificationThreadKey(cloud))
+    }
+
+    @Test fun openingAnUnreadThreadRemovesItFromTheUnreadFilterImmediately() {
+        val item = thread("thread-1").copy(unread = true)
+        assertTrue(isNotificationVisibleInFilter(item, filter = 0, readIds = emptySet(), markedUnreadIds = emptySet()))
+        assertFalse(isNotificationVisibleInFilter(item, filter = 0, readIds = setOf(item.id), markedUnreadIds = emptySet()))
+        assertTrue(isNotificationVisibleInFilter(item, filter = 1, readIds = setOf(item.id), markedUnreadIds = emptySet()))
     }
 
     @Test fun documentedReasonsAreSelectableWithoutLoadingAMatchingThread() {

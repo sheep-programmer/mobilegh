@@ -63,6 +63,51 @@ class ScrollbarMathTest {
         assertEquals(3, activeScrollbarNodeIndex(nodes, dragFraction = 0.99f, firstVisibleIndex = 14, readmeIndex = 5))
     }
 
+    @Test fun translatedReadmeHeightsKeepTheOutlineOnTheHeadingTheDragLandsOn() {
+        val headings = listOf(
+            ReadmeHeading(2, "安装", "install"),
+            ReadmeHeading(2, "配置", "config"),
+            ReadmeHeading(2, "许可", "license"),
+        )
+        val chunks = mapOf("install" to 0, "config" to 2, "license" to 4)
+        val nodes = buildReadmeScrollbarNodes(headings, readmeIndex = 4, totalItems = 10) { chunks[it] }
+        // 页头四项各 100px，六段 README 在译文后各 800px。等分下标会把中段标题标到更靠近底部。
+        val heights = (0 until 4).associateWith { 100 } + (4 until 10).associateWith { 800 }
+        val sizes = ScrollMeasurements(heights)
+        val measured = measuredSectionFractions(nodes, sizes, total = 10, viewportPx = 400f)
+        assertEquals(listOf(5, 7, 9), nodes.map { it.itemIndex })
+        assertTrue(measured[1] < nodes[1].fraction)
+        val (index, offset) = sizes.target(10, 400f, measured[1])
+        assertEquals(nodes[1].itemIndex, index)
+        assertEquals(0, offset)
+        assertEquals(
+            1,
+            activeScrollbarNodeIndex(nodes, measured[1], firstVisibleIndex = index, readmeIndex = 4, measuredFractions = measured),
+        )
+        assertEquals(0, activeScrollbarNodeIndex(nodes, measured[1], firstVisibleIndex = index, readmeIndex = 4))
+    }
+
+    @Test fun headingsInsideOneTranslatedItemStayInsideThatItem() {
+        val headings = listOf(
+            ReadmeHeading(1, "上", "top"),
+            ReadmeHeading(1, "中", "mid"),
+            ReadmeHeading(1, "下", "bottom"),
+        )
+        val nodes = buildReadmeScrollbarNodes(headings, readmeIndex = 2, totalItems = 4) { null }
+        assertTrue(nodes.all { it.itemIndex == 2 })
+        assertEquals(0f, nodes.first().intra, 0.001f)
+        assertEquals(1f, nodes.last().intra, 0.001f)
+        val sizes = ScrollMeasurements(mapOf(0 to 100, 1 to 100, 2 to 3000, 3 to 100))
+        val measured = measuredSectionFractions(nodes, sizes, total = 4, viewportPx = 400f)
+        val (index, offset) = sizes.target(4, 400f, measured[1])
+        assertEquals(2, index)
+        assertTrue("offset $offset should stay inside the translated item", offset in 1 until 3000)
+        assertEquals(
+            1,
+            activeScrollbarNodeIndex(nodes, measured[1], firstVisibleIndex = index, readmeIndex = 2, measuredFractions = measured),
+        )
+    }
+
     @Test fun trackMarkerSamplingAndOutlineWindowAlwaysIncludeActiveHeading() {
         val sampled = sampleTrackMarkerIndices(total = 30, activeIndex = 17, maxMarkers = 12)
         assertTrue(sampled.size <= 13)

@@ -110,6 +110,15 @@ object Session {
     /** 打开页面时是否自动开启翻译（关闭时仍可随时点击右上角按钮或长按划词翻译） */
     var translateDocuments by mutableStateOf(false)
         private set
+    /** 回到前台时是否检测剪贴板中的 GitHub 链接并提示打开 */
+    var clipboardLinkPrompt by mutableStateOf(true)
+        private set
+    /** 同一条剪贴板链接在每次切回应用时是否重复提示 */
+    var clipboardRepeatPrompt by mutableStateOf(false)
+        private set
+    /** 选文件/目录时是否优先定向拉起安卓原生 DocumentsUI，避免被厂商文件管理劫持 */
+    var preferNativeFilePicker by mutableStateOf(true)
+        private set
     internal var startupTab by mutableStateOf(Tab.Home)
         private set
     internal var accentStyle by mutableStateOf(AccentStyle.Default)
@@ -161,6 +170,9 @@ object Session {
         floatingNavigation = prefs.getBoolean("floating_navigation", false)
         exploreWaterfall = prefs.getBoolean("explore_waterfall", true)
         translateDocuments = prefs.getBoolean("translate_documents", false)
+        clipboardLinkPrompt = prefs.getBoolean("clipboard_link_prompt", true)
+        clipboardRepeatPrompt = prefs.getBoolean("clipboard_repeat_prompt", false)
+        preferNativeFilePicker = prefs.getBoolean("prefer_native_file_picker", true)
         startupTab = startupTabs.firstOrNull { it.name == prefs.getString("startup_tab", null) } ?: Tab.Home
         accentStyle = AccentStyle.entries.firstOrNull { it.name == prefs.getString("accent_style", null) } ?: AccentStyle.Default
         forkSort = ForkSort.entries.firstOrNull { it.name == prefs.getString("fork_sort", null) } ?: ForkSort.Newest
@@ -382,6 +394,21 @@ object Session {
     fun disableDocumentTranslation() = chooseDocumentTranslation(false)
 
     fun enableDocumentTranslation() = chooseDocumentTranslation(true)
+
+    fun chooseClipboardLinkPrompt(on: Boolean) {
+        clipboardLinkPrompt = on
+        if (::prefs.isInitialized) prefs.edit().putBoolean("clipboard_link_prompt", on).apply()
+    }
+
+    fun chooseClipboardRepeatPrompt(on: Boolean) {
+        clipboardRepeatPrompt = on
+        if (::prefs.isInitialized) prefs.edit().putBoolean("clipboard_repeat_prompt", on).apply()
+    }
+
+    fun choosePreferNativeFilePicker(on: Boolean) {
+        preferNativeFilePicker = on
+        if (::prefs.isInitialized) prefs.edit().putBoolean("prefer_native_file_picker", on).apply()
+    }
 
     internal fun chooseStartupTab(tab: Tab) {
         if (tab !in startupTabs) return

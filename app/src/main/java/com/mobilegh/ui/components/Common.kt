@@ -555,8 +555,8 @@ fun <T> PagedList(
     emptyAction: String = tr("刷新"),
     onEmptyAction: (() -> Unit)? = null,
     divider: Boolean = true,
-    /** 通栏行，行底一条细线（GitHub Mobile 的列表样式）；自带卡片外观的条目传 false */
-    boxed: Boolean = true,
+    /** 每组共用一圈边框和左右留白，组内自带分隔线。 */
+    boxed: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(top = 8.dp, bottom = 16.dp),
     onRefresh: () -> Unit = {},
     /** 本地过滤时关闭自动翻页，避免空结果页持续触发请求；底部提供显式“加载更多”。 */
@@ -616,12 +616,10 @@ fun <T> PagedList(
                 key = if (itemKey == null) null else { _, value -> itemKey(value) },
                 contentType = { _, value -> lazyContentType(value) },
             ) { i, it ->
-                if (boxed) {
-                    val line = Gh.c.borderMuted
-                    Column(Modifier.bottomLine(line)) { item(it) }
-                } else {
-                    item(it)
-                    if (divider) HDivider()
+                when {
+                    boxed -> Column(Modifier.groupItem(i == 0, i == list.lastIndex, Gh.c.border, Gh.c.canvas)) { item(it) }
+                    divider -> Column(Modifier.bottomLine(Gh.c.borderMuted)) { item(it) }
+                    else -> item(it)
                 }
             }
             if (groupKey == null) rows(visibleRows)

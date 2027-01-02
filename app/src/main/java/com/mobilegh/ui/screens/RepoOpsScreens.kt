@@ -33,6 +33,7 @@ import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import com.mobilegh.nav.rememberLoader
 import com.mobilegh.ui.components.Card
+import com.mobilegh.ui.components.EmptyState
 import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.GhDialog
 import com.mobilegh.ui.components.GhField
@@ -59,7 +60,7 @@ fun RepoWebhooksScreen(owner: String, name: String) {
         when {
             hooks.loading && hooks.data == null -> Loading(Modifier.padding(pad).fillMaxSize())
             hooks.error != null && hooks.data == null && !hooks.panelHidden() -> InlineError(hooks.error!!, Modifier.padding(pad)) { hooks.load(true) }
-            hooks.data.orEmpty().isEmpty() -> Text(tr("还没有配置 Webhook"), Modifier.padding(pad).padding(16.dp), color = Gh.c.fgMuted)
+            hooks.data.orEmpty().isEmpty() -> EmptyState(tr("还没有配置 Webhook"), R.drawable.oc_link, Modifier.padding(pad).fillMaxSize())
             else -> ScrollbarLazyColumn(Modifier.padding(pad).fillMaxSize(), state = rememberEntryLazyListState("webhooks")) {
                 hooks.data.orEmpty().forEach { hook ->
                     item(key = hook.id) { WebhookRow(owner, name, hook, selected == hook.id, { selected = if (selected == hook.id) null else hook.id }, hooks::load) }
@@ -138,7 +139,7 @@ fun RepoDeployKeysScreen(owner: String, name: String) {
         when {
             keys.loading && keys.data == null -> Loading(Modifier.padding(pad).fillMaxSize())
             keys.error != null && keys.data == null && !keys.panelHidden() -> InlineError(keys.error!!, Modifier.padding(pad)) { keys.load(true) }
-            keys.data.orEmpty().isEmpty() -> Text(tr("没有部署密钥"), Modifier.padding(pad).padding(16.dp), color = Gh.c.fgMuted)
+            keys.data.orEmpty().isEmpty() -> EmptyState(tr("没有部署密钥"), R.drawable.oc_key, Modifier.padding(pad).fillMaxSize())
             else -> ScrollbarLazyColumn(Modifier.padding(pad).fillMaxSize(), state = rememberEntryLazyListState("deploy-keys")) {
                 keys.data.orEmpty().forEach { key ->
                     item(key = key.id) {
@@ -174,7 +175,7 @@ fun RepoAutolinksScreen(owner: String, name: String) {
         when {
             links.loading && links.data == null -> Loading(Modifier.padding(pad).fillMaxSize())
             links.error != null && links.data == null && !links.panelHidden() -> InlineError(links.error!!, Modifier.padding(pad)) { links.load(true) }
-            links.data.orEmpty().isEmpty() -> Text(tr("没有配置自动链接"), Modifier.padding(pad).padding(16.dp), color = Gh.c.fgMuted)
+            links.data.orEmpty().isEmpty() -> EmptyState(tr("没有配置自动链接"), R.drawable.oc_link, Modifier.padding(pad).fillMaxSize())
             else -> ScrollbarLazyColumn(Modifier.padding(pad).fillMaxSize(), state = rememberEntryLazyListState("autolinks")) {
                 links.data.orEmpty().forEach { link ->
                     val id = link["id"]?.toString()?.trim('"')?.toLongOrNull() ?: return@forEach
@@ -203,7 +204,7 @@ fun EnvironmentsSettingsScreen(owner: String, name: String) {
         when {
             repo.loading && repo.data == null -> Loading(Modifier.padding(pad).fillMaxSize())
             repo.error != null && repo.data == null && !repo.panelHidden() -> InlineError(repo.error!!, Modifier.padding(pad)) { repo.load(true) }
-            repo.data.orEmpty().isEmpty() -> Text(tr("没有配置环境"), Modifier.padding(pad).padding(16.dp), color = Gh.c.fgMuted)
+            repo.data.orEmpty().isEmpty() -> EmptyState(tr("没有配置环境"), R.drawable.oc_rocket, Modifier.padding(pad).fillMaxSize())
             else -> ScrollbarLazyColumn(Modifier.padding(pad).fillMaxSize(), state = rememberEntryLazyListState("environments")) {
                 repo.data.orEmpty().forEach { env -> item(key = env.id) { EnvironmentRow(env) } }
             }

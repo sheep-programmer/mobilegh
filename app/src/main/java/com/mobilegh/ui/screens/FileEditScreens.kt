@@ -431,17 +431,24 @@ private fun CommitDialog(
     }
 }
 
-// ======================= 删除文件 =======================
+// ======================= 删除文件 / 文件夹 =======================
 
 /** 删除文件并直接提交到当前分支 */
 @Composable
-fun DeleteFileDialog(owner: String, name: String, path: String, ref: String?, onDismiss: () -> Unit) {
+fun DeleteFileDialog(
+    owner: String,
+    name: String,
+    path: String,
+    ref: String?,
+    onDismiss: () -> Unit,
+    onDeleted: (() -> Unit)? = null,
+) {
     val g = Gh.c
     val nav = LocalNav.current
     val ctx = rememberCtx()
     val entry = LocalEntry.current
-    val target = rememberLoader("delete-target") { WriteTarget.load(owner, name, ref) }
-    var message by remember { mutableStateOf("Delete ${path.substringAfterLast('/')}") }
+    val target = rememberLoader("delete-target:$owner/$name:$ref") { WriteTarget.load(owner, name, ref) }
+    var message by remember(path) { mutableStateOf("Delete ${path.substringAfterLast('/')}") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val t = target.data
@@ -461,7 +468,7 @@ fun DeleteFileDialog(owner: String, name: String, path: String, ref: String?, on
                     RepoWrite.changed(owner, name)
                     ctx.toast(trf("已删除 {0}", path.substringAfterLast('/')))
                     onDismiss()
-                    nav.parentFiles(owner, name, path, ref)
+                    if (onDeleted != null) onDeleted() else nav.parentFiles(owner, name, path, ref)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
@@ -481,6 +488,82 @@ fun DeleteFileDialog(owner: String, name: String, path: String, ref: String?, on
                 t.branch == null -> Text(tr("当前查看的是标签或提交。请先切换到分支，再删除文件。"), fontSize = 13.sp, color = g.attention)
                 else -> {
                     Text(trf("删除操作会直接提交到 {0}。之后可以从提交历史中找回文件。", t.branch.name), fontSize = 13.sp, color = g.fgMuted)
+                    if (t.branch.protected) Text(tr("该分支受保护，提交可能被拒绝。"), fontSize = 12.sp, color = g.attention)
+                    Spacer(Modifier.height(8.dp))
+                    GhField(message, { message = it }, tr("提交信息"), allowEmoji = true)
+                }
+            }
+            error?.let { InlineError(it) }
+        }
+    }
+}
+
+/** 原子删除整个文件夹并提交到当前分支 */
+@Composable
+fun DeleteDirectoryDialog(
+    owner: String,
+    name: String,
+    path: String,
+    ref: String?,
+    onDismiss: () -> Unit,
+    onDeleted: (() -> Unit)? = null,
+) {
+    val g = Gh.c
+    val nav = LocalNav.current
+    val ctx = rememberCtx()
+    val entry = LocalEntry.current
+    val target = rememberLoader("delete-target:$owner/$name:$ref") { WriteTarget.load(owner, name, ref) }
+    val folderName = path.trim('/').substringAfterLast('/')
+    var message by remember(path) { mutableStateOf("Delete $folderName") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val t = target.data
+    val ok = t != null && t.canPush && t.branch != null && folderName.isNotEmpty()
+    GhDialog(
+        tr("删除文件夹"), onDismiss = { if (!busy) onDismiss() },
+        confirm = if (busy) tr("删除中…") else tr("删除并提交"), danger = true,
+        confirmEnabled = ok && message.isNotBlank() && !busy,
+        onConfirm = {
+            val branch = t?.branch?.name ?: return@GhDialog
+            busy = true
+            error = null
+            entry.scope.launch {
+                try {
+                    GitHub.deleteDirectory(owner, name, path, message.trim(), branch)
+                    RepoWrite.changed(owner, name)
+                    ctx.toast(trf("已删除文件夹 {0}", folderName))
+                    onDismiss()
+                    if (onDeleted != null) onDeleted() else nav.parentFiles(owner, name, path, ref)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    busy = false
+                    error = if (e is ApiException && e.code == 422) {
+                        tr("分支已有新提交或受保护，无法提交删除，请刷新后重试")
+                    } else {
+                        tr("删除失败：") + e.friendly()
+                    }
+                }
+            }
+        },
+    ) {
+        Column {
+            Text(path, fontSize = 13.sp, color = g.fg, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(8.dp))
+            when {
+                t == null && target.error != null -> InlineError(target.error!!) { target.load(true) }
+                t == null -> Loading(Modifier.fillMaxWidth().height(60.dp))
+                !t.canPush -> Text(
+                    if (t.repo.archived) tr("仓库已归档，不能删除文件夹。")
+                    else tr("你没有推送权限。要删除文件夹，请先 Fork 仓库，再到副本中提交删除操作。这里暂不支持自动 Fork。"),
+                    fontSize = 13.sp, color = g.attention,
+                )
+                t.branch == null -> Text(tr("当前查看的是标签或提交。请先切换到分支，再删除文件夹。"), fontSize = 13.sp, color = g.attention)
+                else -> {
+                    Text(
+                        trf("将删除该文件夹及其中的全部文件，并作为一次提交直接提交到 {0}。之后可以从提交历史中找回。", t.branch.name),
+                        fontSize = 13.sp, color = g.fgMuted,
+                    )
                     if (t.branch.protected) Text(tr("该分支受保护，提交可能被拒绝。"), fontSize = 12.sp, color = g.attention)
                     Spacer(Modifier.height(8.dp))
                     GhField(message, { message = it }, tr("提交信息"), allowEmoji = true)

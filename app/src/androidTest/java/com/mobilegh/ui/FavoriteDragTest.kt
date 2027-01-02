@@ -148,7 +148,7 @@ class FavoriteDragTest {
         compose.runOnIdle { HomePrefs.setFavorites(HomePrefs.layout().favorites.reversed()) }
         root.performTouchInput { up() }
         assertEquals(names.reversed(), order())
-        compose.onNodeWithContentDescription("下移repo-5").performTouchInput { click() }
+        compose.onNodeWithContentDescription("下移 repo-5").performTouchInput { click() }
         assertEquals("repo-5", order()[1])
         drag(center(5), center(2))
         assertEquals("repo-5", order()[3])

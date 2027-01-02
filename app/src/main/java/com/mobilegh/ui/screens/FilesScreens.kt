@@ -11,7 +11,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.ExperimentalFoundationApi
-import com.mobilegh.ui.components.bottomLine
 import com.mobilegh.ui.components.Skeleton
 import com.mobilegh.ui.components.verticalScrollWithBar
 import com.mobilegh.ui.components.ScrollbarLazyColumn
@@ -185,6 +184,8 @@ private fun FileEntryDetailsDialog(
     owner: String,
     name: String,
     ref: String?,
+    canDelete: Boolean = false,
+    onDelete: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onOpenCommit: (String) -> Unit,
 ) {
@@ -208,6 +209,16 @@ private fun FileEntryDetailsDialog(
                 Text(trf("提交人：{0}", it), fontSize = 13.sp, color = Gh.c.fgMuted)
             }
             commitDate?.let { Text(trf("提交时间：{0}", fileEntryCommitTime(it)), fontSize = 13.sp, color = Gh.c.fgMuted) }
+            if (canDelete && onDelete != null) {
+                Spacer(Modifier.height(4.dp))
+                GhButton(
+                    if (content.type == "dir") tr("删除文件夹") else tr("删除文件"),
+                    Modifier.fillMaxWidth(),
+                    danger = true,
+                    icon = R.drawable.oc_trash,
+                    onClick = onDelete,
+                )
+            }
         }
     }
 }
@@ -341,13 +352,19 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
         listing.apply { open() }
     }
     var showSizes by remember(directory) { mutableStateOf(false) }
+    var deletingCurrentDir by remember(directory) { mutableStateOf(false) }
+    var deletingEntry by remember(directory) { mutableStateOf<Content?>(null) }
     val items = directory.items
     val repo = rememberRepoInfo(owner, name)
+    val canPush = repo.data?.let { it.permissions?.push == true && !it.archived } == true
     fun refreshDirectory(fromPull: Boolean = false) {
         directory.refresh(fromPull)
         repo.refresh()
     }
     OnRepoChanged(owner, name) { refreshDirectory() }
+    if (deletingCurrentDir && path.isNotEmpty()) {
+        DeleteDirectoryDialog(owner, name, path, ref, onDismiss = { deletingCurrentDir = false })
+    }
     Page(
         if (path.isEmpty()) name else path.substringAfterLast('/'),
         subtitle = listOfNotNull(ref, path.takeIf { it.isNotEmpty() }?.let { "/$it" }).joinToString("  ").ifEmpty { "$owner/$name" },
@@ -358,7 +375,7 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
             OcButton(R.drawable.oc_history, { nav.push(Screen.Commits(owner, name, ref, path.ifEmpty { null })) })
             MoreMenu(buildList {
                 add(MenuAction(tr("刷新")) { refreshDirectory() })
-                if (repo.data?.let { it.permissions?.push == true && !it.archived } == true) {
+                if (canPush) {
                     add(MenuAction(tr("新建文件")) { nav.push(Screen.EditFile(owner, name, ref, null, path)) })
                     // 当前目录就是上传的目标目录，选文件夹时会在下面再建一层
                     add(MenuAction(tr("上传文件")) { nav.push(Screen.UploadFiles(owner, name, ref, path)) })
@@ -366,6 +383,9 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                 add(MenuAction(tr("复制路径")) { ctx.copy(path.ifEmpty { "/" }) })
                 add(MenuAction(tr("查找仓库文件")) { nav.push(Screen.FileFinder(owner, name, ref)) })
                 addLinkActions(ctx, "https://github.com/$owner/$name/tree/${ref ?: "HEAD"}/$path")
+                if (canPush && path.isNotEmpty()) {
+                    add(MenuAction(tr("删除当前文件夹"), danger = true, icon = R.drawable.oc_trash) { deletingCurrentDir = true })
+                }
             })
         },
     ) { pad ->
@@ -388,7 +408,10 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
             val hasUp = path.isNotEmpty()
             val upIdx = if (hasLast) 1 else 0
             val base = upIdx + if (hasUp) 1 else 0
-            fun box(i: Int) = (if (i == 0 && hasLast) Modifier.background(g.canvasSubtle) else Modifier).bottomLine(g.borderMuted)
+            fun box(i: Int) = Modifier.groupItem(
+                first = i == 0, last = i == base + list.lastIndex,
+                border = g.border, bg = if (i == 0 && hasLast) g.canvasSubtle else g.canvas,
+            )
             val listState = rememberEntryLazyListState(readingPositionKey("DIRECTORY", owner, name, "${readingPositionRef(ref)}:$path"))
             LaunchedEffect(directory, snapshot.revision, base) {
                 if (Session.token == null || list.none { it.type == "dir" }) return@LaunchedEffect
@@ -414,7 +437,7 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
             }
             ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp)) {
                 if (snapshot.pending) item {
-                    Row(box(0).fillMaxWidth().height(40.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(box(0).fillMaxWidth().height(40.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Oc(R.drawable.oc_history, g.fgMuted, 16.dp)
                         Spacer(Modifier.width(8.dp))
                         Text(tr("正在加载提交记录…"), color = g.fgMuted, fontSize = 13.sp)
@@ -423,7 +446,7 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                 last?.let { c ->
                     item {
                         Row(
-                            box(0).fillMaxWidth().clickable { nav.push(Screen.CommitDetail(owner, name, c.sha)) }.padding(horizontal = 16.dp, vertical = 10.dp),
+                            box(0).fillMaxWidth().clickable { nav.push(Screen.CommitDetail(owner, name, c.sha)) }.padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Avatar(c.author?.avatarUrl, 20.dp)
@@ -437,7 +460,7 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                     }
                 }
                 if (hasUp) item {
-                    Row(box(upIdx).fillMaxWidth().clickable { nav.parentFiles(owner, name, path, ref) }.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Row(box(upIdx).fillMaxWidth().clickable { nav.parentFiles(owner, name, path, ref) }.padding(12.dp)) {
                         Oc(R.drawable.oc_file_directory_fill, g.folder)
                         Spacer(Modifier.width(12.dp))
                         Text("..", color = g.fg, fontSize = 14.sp)
@@ -459,7 +482,7 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
                             }
                             },
                             onLongClick = { details = c },
-                        ).padding(horizontal = 16.dp, vertical = 12.dp),
+                        ).padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         when (c.type) {
@@ -502,15 +525,29 @@ fun FilesScreen(owner: String, name: String, path: String, ref: String?) {
             }
             details?.let { content ->
                 val commit = snapshot.commits[content.path]?.takeIf { content in list }
+                val deletable = canPush && (content.type == "dir" || content.type == "file" || content.type == "symlink")
                 FileEntryDetailsDialog(
                     content = content,
                     commit = commit,
                     owner = owner,
                     name = name,
                     ref = ref,
+                    canDelete = deletable,
+                    onDelete = if (deletable) ({ details = null; deletingEntry = content }) else null,
                     onDismiss = { details = null },
                     onOpenCommit = { sha -> details = null; nav.push(Screen.CommitDetail(owner, name, sha)) },
                 )
+            }
+            deletingEntry?.let { target ->
+                val afterDelete: () -> Unit = {
+                    if (path.isNotEmpty() && snapshot.allRows.size <= 1) nav.parentFiles(owner, name, path, ref)
+                    else refreshDirectory()
+                }
+                if (target.type == "dir") {
+                    DeleteDirectoryDialog(owner, name, target.path, ref, onDismiss = { deletingEntry = null }, onDeleted = afterDelete)
+                } else {
+                    DeleteFileDialog(owner, name, target.path, ref, onDismiss = { deletingEntry = null }, onDeleted = afterDelete)
+                }
             }
         }
     }
@@ -638,7 +675,7 @@ private fun FileViewContent(owner: String, name: String, path: String, ref: Stri
     }
     OnRepoChanged(owner, name) { refreshFile() }
     var deleting by remember { mutableStateOf(false) }
-    if (deleting) DeleteFileDialog(owner, name, path, ref) { deleting = false }
+    if (deleting) DeleteFileDialog(owner, name, path, ref, onDismiss = { deleting = false })
     val fileName = path.substringAfterLast('/')
     val downloadRef = ref ?: repo.data?.defaultBranch ?: "HEAD"
     val richRawUrl = "https://raw.githubusercontent.com/$owner/$name/$downloadRef/${com.mobilegh.data.Api.encodePath(path)}"

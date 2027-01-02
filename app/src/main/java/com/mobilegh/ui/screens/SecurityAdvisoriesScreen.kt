@@ -16,11 +16,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mobilegh.R
 import com.mobilegh.data.RepoSecurity
 import com.mobilegh.data.SecurityAdvisory
 import com.mobilegh.i18n.tr
 import com.mobilegh.nav.rememberLoader
 import com.mobilegh.ui.components.Card
+import com.mobilegh.ui.components.EmptyState
 import com.mobilegh.ui.components.GhDialog
 import com.mobilegh.ui.components.InlineError
 import com.mobilegh.ui.components.Loading
@@ -36,7 +38,7 @@ fun SecurityAdvisoriesScreen(owner: String, name: String) {
         when {
             advisories.loading && advisories.data == null -> Loading(Modifier.padding(pad).fillMaxSize())
             advisories.error != null && advisories.data == null && !advisories.panelHidden() -> InlineError(advisories.error!!, Modifier.padding(pad)) { advisories.load(true) }
-            advisories.data.orEmpty().isEmpty() -> Text(tr("没有安全通告"), Modifier.padding(pad).padding(16.dp), color = Gh.c.fgMuted)
+            advisories.data.orEmpty().isEmpty() -> EmptyState(tr("没有安全通告"), R.drawable.oc_shield_lock, Modifier.padding(pad).fillMaxSize())
             else -> ScrollbarLazyColumn(Modifier.padding(pad).fillMaxSize(), state = rememberEntryLazyListState("security-advisories")) {
                 items(advisories.data.orEmpty(), key = { it.ghsaId }) { advisory ->
                     Card(Modifier.padding(horizontal = 12.dp, vertical = 5.dp).clickable { selected = advisory }) {

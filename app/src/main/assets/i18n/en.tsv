@@ -2225,6 +2225,7 @@ Issue 不能添加为自身的子 Issue	An issue cannot be added as its own sub-
 附件不能超过 10 MB	Attachments cannot exceed 10 MB
 无法确定所属仓库，请稍后重试	Cannot determine the repository, try again later
 附件已插入	Attachment inserted
+已插入 {0} 个附件	Inserted {0} attachments
 合并队列	Merge queue
 合并队列是空的。	The merge queue is empty.
 （PR 已不可见）	(PR no longer visible)
@@ -4463,6 +4464,7 @@ GitHub 只返回了部分已 Star 的仓库	GitHub returned only some of the sta
 共 {0} 个仓库 · 与 GitHub 同步	{0} repositories · Syncs with GitHub
 收藏后，可以直接从首页打开仓库。	Open your favorite repositories from Home.
 调整收藏顺序	Reorder favorite
+调整收藏	Adjust favorite
 上移 {0}	Move {0} up
 下移 {0}	Move {0} down
 快速跳转	Quick jump
@@ -5372,3 +5374,28 @@ Aa Bb Cc   0123\nQuick brown fox\n中文字体预览	Aa Bb Cc   0123\nQuick brow
 搜索正文	Search document
 适应宽度	Fit width
 此页无法渲染	Could not render this page
+未能加载完整的目录结构，请稍后再试	Could not load the complete directory structure. Try again later.
+不能删除仓库根目录	Cannot delete the repository root directory
+无法读取当前分支的最新提交，请稍后再试	Could not read the latest commit on this branch. Try again later.
+目录条目过多，无法安全删除整个文件夹	Too many entries in this directory to safely delete the whole folder
+文件夹不存在或已被他人修改，请刷新后重试	Folder does not exist or was changed by someone else. Refresh and try again.
+目录结构异常，已停止删除，请稍后再试	Unexpected directory structure. Deletion stopped. Try again later.
+无法安全清空整个仓库，请先保留至少一个文件或逐个删除	Cannot safely empty the entire repository. Keep at least one file or delete files individually.
+无法生成新的文件树，请稍后再试	Could not create the updated file tree. Try again later.
+复制编号	Copy number
+已复制 #{0}	Copied #{0}
+删除文件夹	Delete folder
+已删除文件夹 {0}	Deleted folder {0}
+分支已有新提交或受保护，无法提交删除，请刷新后重试	The branch has new commits or is protected. Refresh and try again.
+仓库已归档，不能删除文件夹。	This repository is archived. Folders cannot be deleted.
+你没有推送权限。要删除文件夹，请先 Fork 仓库，再到副本中提交删除操作。这里暂不支持自动 Fork。	You do not have push access. Fork the repository and delete the folder in your fork. Automatic forking is not supported here yet.
+当前查看的是标签或提交。请先切换到分支，再删除文件夹。	You are viewing a tag or commit. Switch to a branch before deleting a folder.
+将删除该文件夹及其中的全部文件，并作为一次提交直接提交到 {0}。之后可以从提交历史中找回。	Deletes this folder and all files inside it in a single commit to {0}. You can still recover them from commit history.
+删除当前文件夹	Delete current folder
+剪贴板	Clipboard
+剪贴板链接提示	Clipboard link prompt
+回到应用时检测剪贴板中的 GitHub 链接，关闭后不再读取剪贴板。	Check clipboard for GitHub links when returning to the app. Turning this off stops reading the clipboard.
+重复提示相同链接	Prompt again for the same link
+关闭时，同一条剪贴板链接只提示一次；开启后，每次切回应用都会再次提示。	When off, each clipboard link is prompted only once. When on, returning to the app prompts again.
+优先使用安卓原生文件选择器	Prefer Android native file picker
+上传文件、选择目录或附加任意文件时优先拉起安卓原生「文件」（DocumentsUI）；当前设备不可用时自动回退到系统默认选择器。	Prefer Android’s built-in DocumentsUI picker when uploading files, folders, or arbitrary attachments. Falls back to the system default if unavailable.

@@ -2,7 +2,6 @@ package com.mobilegh.ui.screens
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -28,6 +27,7 @@ import com.mobilegh.nav.rememberBrowseLoader
 import com.mobilegh.nav.retain
 import com.mobilegh.nav.sameAccount
 import com.mobilegh.ui.components.*
+import com.mobilegh.ui.theme.Dimens
 import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -120,7 +120,7 @@ fun WatchedRepositoriesScreen() {
                     EmptyState(if (query.isBlank()) tr("暂无订阅的仓库") else tr("没有匹配的仓库"), R.drawable.oc_eye)
                 } else {
                     ScrollbarLazyColumn(Modifier.fillMaxSize(), state = key(query) { rememberLazyListState() }) {
-                        items(shown, key = { it.id }) { repo ->
+                        boxedItems(shown, key = { it.id }) { repo ->
                             val watching = repo.id in ids
                             WatchRow(repo, watching, busy == repo.id, canChange(), onOpen = {
                                 if (busy == null && active()) {
@@ -130,7 +130,6 @@ fun WatchedRepositoriesScreen() {
                             }) {
                                 if (watching) pending = repo else change(repo, true)
                             }
-                            HDivider()
                         }
                     }
                 }
@@ -154,7 +153,7 @@ private fun WatchRow(
     onOpen: () -> Unit, onChange: () -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 16.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(Dimens.cardPadding),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Avatar(repo.owner.avatarUrl, 32.dp)

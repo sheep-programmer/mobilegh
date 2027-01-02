@@ -26,6 +26,7 @@ import com.mobilegh.data.SearchFilters
 import com.mobilegh.data.Session
 import com.mobilegh.data.ProjectOwnerKind
 import com.mobilegh.i18n.tr
+import com.mobilegh.i18n.trc
 import kotlinx.serialization.Serializable
 
 /**
@@ -247,7 +248,7 @@ enum class Tab {
     Home, Repos, Star, Explore, Notifications, Me;
     val title: String get() = when (this) {
         Home -> tr("首页")
-        Repos -> tr("仓库")
+        Repos -> trc("仓库", "shortcut")
         Star -> tr("Star")
         Explore -> tr("探索")
         Notifications -> tr("通知")

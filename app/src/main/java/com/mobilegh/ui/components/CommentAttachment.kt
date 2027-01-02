@@ -3,8 +3,6 @@ package com.mobilegh.ui.components
 import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,7 +25,7 @@ import com.mobilegh.nav.LocalEntry
 import com.mobilegh.nav.act
 
 /**
- * 评论附件的选择与上传：从系统选择器选一张图片或一段视频，传到 GitHub 的附件存储，
+ * 评论附件的选择与上传：从系统原生选择器一次选择多张图片或多段视频，传到 GitHub 的附件存储，
  * 把返回的地址交给调用方插入正文。上传期间 [uploading] 会变非空，界面可以显示进度。
  *
  * 有 GitHub Token 时直接上传。没有 Token 时再使用应用内网页登录，登录成功后继续上传。
@@ -57,7 +55,8 @@ fun rememberCommentAttachments(
     var uploading by remember { mutableStateOf<String?>(null) }
     var items by remember { mutableStateOf<List<UploadedAttachment>>(emptyList()) }
 
-    fun start(uri: Uri) {
+    fun start(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         if (uploading != null) return
         val resolver = ctx.contentResolver
         uploading = tr("读取附件…")
@@ -65,16 +64,20 @@ fun rememberCommentAttachments(
         entry.act({ ctx.toast(trf("附件上传失败：{0}", it)) }) {
             try {
                 require(repoId != null && repoId > 0) { tr("无法确定所属仓库，请稍后重试") }
-                val (name, bytes) = withContext(Dispatchers.IO) { readSelection(resolver, uri) }
-                require(CommentAttachments.isAllowed(name)) { tr("只支持图片和视频附件") }
-                uploading = name
-                val url = entry.uploadWithLogin { webOnly ->
-                    CommentAttachments.upload(repoId, name, bytes, webOnly)
-                } ?: return@act
-                val isVideo = CommentAttachments.VIDEO_EXT.contains(name.substringAfterLast('.', "").lowercase())
-                items = items.filterNot { it.url == url } + UploadedAttachment(url, name, isVideo, uri.toString())
-                onUploaded(url, name)
-                ctx.toast(tr("附件已插入"))
+                var inserted = 0
+                for (uri in uris.distinct()) {
+                    val (name, bytes) = withContext(Dispatchers.IO) { readSelection(resolver, uri) }
+                    require(CommentAttachments.isAllowed(name)) { tr("只支持图片和视频附件") }
+                    uploading = name
+                    val url = entry.uploadWithLogin { webOnly ->
+                        CommentAttachments.upload(repoId, name, bytes, webOnly)
+                    } ?: return@act
+                    val isVideo = CommentAttachments.VIDEO_EXT.contains(name.substringAfterLast('.', "").lowercase())
+                    items = items.filterNot { it.url == url } + UploadedAttachment(url, name, isVideo, uri.toString())
+                    onUploaded(url, name)
+                    inserted++
+                }
+                if (inserted > 0) ctx.toast(trf("已插入 {0} 个附件", inserted))
             } finally {
                 uploading = null
                 onUploadingChange(false)
@@ -82,11 +85,8 @@ fun rememberCommentAttachments(
         }
     }
 
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) start(uri)
-    }
-    val openPicker: () -> Unit = {
-        pick.launch(arrayOf("image/*", "video/*"))
+    val openPicker = rememberNativePickMultipleVisualMedia { uris ->
+        if (uris.isNotEmpty()) start(uris)
     }
     val removeItem: (UploadedAttachment) -> Unit = { target ->
         items = items.filterNot { it.url == target.url }

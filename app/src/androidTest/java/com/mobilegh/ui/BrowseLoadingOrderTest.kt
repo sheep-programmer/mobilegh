@@ -118,6 +118,7 @@ import com.mobilegh.ui.screens.ProjectDetailScreen
 import com.mobilegh.ui.screens.ProjectWorkflowsScreen
 import com.mobilegh.ui.screens.MarketplaceScreen
 import com.mobilegh.ui.screens.RepositoryActivityScreen
+import com.mobilegh.ui.screens.AddFavoritesScreen
 import com.mobilegh.ui.screens.AddToStarListsDialog
 import com.mobilegh.ui.screens.ContributorsScreen
 import com.mobilegh.ui.screens.ContributorPreview
@@ -2192,6 +2193,35 @@ class BrowseLoadingOrderTest {
         }
     }
 
+    private fun assertRepositoryMargins(label: String) {
+        val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).getUnclippedBoundsInRoot()
+        val row = compose.onNode(hasClickAction() and hasText(label)).getUnclippedBoundsInRoot()
+        assertEquals(16f, (row.left - list.left).value, 0.5f)
+        assertEquals(16f, (list.right - row.right).value, 0.5f)
+    }
+
+    @Test fun addFavoritesKeepsMarginsForOwnedStarredAndSearchResults() {
+        fun repo(id: Int, name: String) =
+            """{"id":$id,"name":"$name","full_name":"demo/$name","owner":{"login":"demo"}}"""
+        LoopbackApi { _, path, _ ->
+            when {
+                path.startsWith("/user/repos?") -> 200 to "[${repo(1, "mine")}]"
+                path.substringBefore('?').endsWith("/starred") -> 200 to "[${repo(2, "starred")}]"
+                path.startsWith("/search/repositories?") -> 200 to """{"total_count":1,"items":[${repo(3, "found")}]}"""
+                else -> 200 to "[]"
+            }
+        }.use { server ->
+            compose.runOnUiThread { Net.apiProxy = server.base }
+            mount { AddFavoritesScreen() }
+            compose.waitUntil(10_000) { compose.onNodeWithText("demo/mine").isDisplayed() && compose.onNodeWithText("demo/starred").isDisplayed() }
+            assertRepositoryMargins("demo/mine")
+            assertRepositoryMargins("demo/starred")
+            compose.onNode(hasSetTextAction()).performTextInput("found")
+            compose.waitUntil(10_000) { compose.onNodeWithText("demo/found").isDisplayed() }
+            assertRepositoryMargins("demo/found")
+        }
+    }
+
     @Test fun repositoriesRefreshOnPullAndReuseTheListOnReturn() {
         val reads = AtomicInteger()
         val release = CountDownLatch(1)
@@ -2206,6 +2236,7 @@ class BrowseLoadingOrderTest {
             mount { if (nav.tab == Tab.Repos) ReposTab() }
             try {
                 compose.waitUntil(15_000) { compose.onNodeWithText("Version 1").isDisplayed() }
+                assertRepositoryMargins("demo / widget")
                 assertEquals(1, reads.get())
                 assertFalse(server.requests.any { it.startsWith("GET /user/orgs?") })
                 // 单击不刷新，双击只回顶。下拉刷新才需要重新请求健康的首页。

@@ -23,8 +23,17 @@
         android:required="false" />
 
     <queries>
-        <!-- Android 11+：仅查询用户选择复用的 GitHub Mobile，不枚举所有已安装应用。 -->
+        <!-- Android 11+：仅查询用户选择复用的 GitHub Mobile 与系统原生文件选择器，不枚举所有已安装应用。 -->
         <package android:name="com.github.android" />
+        <package android:name="com.google.android.documentsui" />
+        <package android:name="com.android.documentsui" />
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT_TREE" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />

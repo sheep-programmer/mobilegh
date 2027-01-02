@@ -4,6 +4,9 @@ import com.mobilegh.data.AppLog
 import com.mobilegh.data.ImageContent
 import com.mobilegh.data.GitHubEmoji
 import com.mobilegh.i18n.trf
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
@@ -209,16 +212,34 @@ internal object HtmlParser {
         }
     }
 
-    /** 预先解析：文档/评论加载完成后在后台逐条解析好，并静默预下载前排图片，滑到时秒开 */
-    suspend fun prewarm(htmls: List<String>, baseUrl: String, imageBudget: Int = 8) = kotlinx.coroutines.withContext(prewarmDispatcher) {
+    /**
+     * 预先解析：文档/评论加载完成后在后台逐条解析好，并静默预下载前排图片，滑到时秒开。
+     * Issue 详情页可以要求同时解码这批图片，让首屏附件不再经历第二次等待。
+     */
+    suspend fun prewarm(
+        htmls: List<String>,
+        baseUrl: String,
+        imageBudget: Int = 8,
+        decodeImages: Boolean = false,
+    ) = kotlinx.coroutines.withContext(prewarmDispatcher) {
         val prefetched = HashSet<String>()
         for (html in htmls.take(24)) {
             kotlinx.coroutines.yield()
             if (html.isNotBlank()) {
                 val parsed = parseCached(html, baseUrl)
                 if (prefetched.size < imageBudget) {
-                    for (imgUrl in extractImageUrls(parsed.blocks, limit = imageBudget - prefetched.size)) {
-                        if (prefetched.add(imgUrl)) com.mobilegh.data.ImageFetch.prefetch(imgUrl)
+                    val urls = extractImageUrls(parsed.blocks, limit = imageBudget - prefetched.size)
+                        .filter { prefetched.add(it) }
+                    if (decodeImages) {
+                        coroutineScope {
+                            urls.map { imgUrl ->
+                                launch(Dispatchers.IO) {
+                                    Images.prepareReadmeImage(imgUrl)
+                                }
+                            }.forEach { it.join() }
+                        }
+                    } else {
+                        urls.forEach(com.mobilegh.data.ImageFetch::prefetch)
                     }
                 }
             }

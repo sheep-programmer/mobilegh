@@ -983,7 +983,7 @@ fun OrgScreen(login: String) {
                 }
                 HDivider()
             }
-        }, skeleton = Skeleton.Repo) { RepoItem(it, showOwner = false) }
+        }, boxed = true, skeleton = Skeleton.Repo) { RepoItem(it, showOwner = false) }
     }
     if (showInvitations && isAdmin) GhDialog(tr("组织邀请"), { showInvitations = false }) {
         Column(Modifier.verticalScroll(rememberScrollState())) {

@@ -3,8 +3,7 @@ package com.mobilegh.ui.screens
 import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import com.mobilegh.ui.components.rememberNativeOpenMultipleDocuments
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -69,8 +68,8 @@ fun ReleaseAssetManagementBlock(
     var editing by remember { mutableStateOf<Asset?>(null) }
     var deleting by remember { mutableStateOf<Asset?>(null) }
     var uploadError by remember { mutableStateOf<String?>(null) }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNullOrEmpty()) return@rememberLauncherForActivityResult
+    val pick = rememberNativeOpenMultipleDocuments { uris ->
+        if (uris.isEmpty()) return@rememberNativeOpenMultipleDocuments
         uploadError = null
         entry.act({ progress = null; uploadError = it }) {
             val selected = uris.map { describeReleaseDocument(resolver, it) }

@@ -1098,28 +1098,48 @@ private fun RowImage(img: Inline.Image, maxWidth: Dp) {
     }
 }
 
-/** 视频首帧缓存：列表滚动、重组时同一个视频不重复抽帧 */
+/** 视频首帧与宽高比缓存：列表滚动、重组时同一个视频不重复请求 */
+private data class VideoPreview(val frame: ImageBitmap?, val aspectRatio: Float?)
+
 private object VideoFrameCache {
-    private val cache = android.util.LruCache<String, ImageBitmap>(16)
-    fun get(src: String): ImageBitmap? = cache.get(src)
-    fun put(src: String, frame: ImageBitmap) { cache.put(src, frame) }
+    private val cache = android.util.LruCache<String, VideoPreview>(16)
+    fun get(src: String): VideoPreview? = cache.get(src)
+    fun put(src: String, preview: VideoPreview) { cache.put(src, preview) }
 }
 
-/** 抽取视频约第 1 秒的一帧作为封面；失败返回 null，页面只显示占位，不影响之后的播放。 */
-private suspend fun extractVideoFrame(src: String): ImageBitmap? = withContext(Dispatchers.IO) {
+/** 视频的实际宽高比。竖屏视频不能沿用横屏播放器的固定 16:9 外框。 */
+internal fun videoAspectRatio(width: Int?, height: Int?, rotation: Int = 0): Float? {
+    if (width == null || height == null || width <= 0 || height <= 0) return null
+    val rotated = rotation % 180 != 0
+    val w = if (rotated) height else width
+    val h = if (rotated) width else height
+    return (w.toFloat() / h.toFloat()).takeIf { it.isFinite() && it > 0f }?.coerceIn(0.25f, 4f)
+}
+
+/** 单次抽帧同时读取视频真实宽高比与封面帧，避免重复建立连接。 */
+private suspend fun extractVideoPreview(src: String, needFrame: Boolean): VideoPreview = withContext(Dispatchers.IO) {
     val retriever = android.media.MediaMetadataRetriever()
     try {
         val playable = VideoRoute.pick(src)
         retriever.setDataSource(playable, HashMap())
-        val option = android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-        fun frame(at: Long) = if (android.os.Build.VERSION.SDK_INT >= 27) {
-            retriever.getScaledFrameAtTime(at, option, 960, 540)
-        } else retriever.getFrameAtTime(at, option)
-        (frame(1_000_000L) ?: frame(0L))?.asImageBitmap()
+        val metaRatio = videoAspectRatio(
+            retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull(),
+            retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull(),
+            retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0,
+        )
+        val bitmap = if (!needFrame) null else {
+            val option = android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+            fun frame(at: Long) = if (android.os.Build.VERSION.SDK_INT >= 27) {
+                retriever.getScaledFrameAtTime(at, option, 960, 960)
+            } else retriever.getFrameAtTime(at, option)
+            frame(1_000_000L) ?: frame(0L)
+        }
+        val ratio = metaRatio ?: bitmap?.let { videoAspectRatio(it.width, it.height) }
+        VideoPreview(bitmap?.asImageBitmap(), ratio)
     } catch (cancelled: kotlinx.coroutines.CancellationException) {
         throw cancelled
     } catch (_: Exception) {
-        null
+        VideoPreview(null, null)
     } finally {
         runCatching { retriever.release() }
     }
@@ -1131,24 +1151,42 @@ private fun VideoTile(block: HtmlBlock.Video) {
     val src = block.src
     val frameKey = remember(src, Session.generation) { ImageFetch.cacheKey(src) }
     val shape = RoundedCornerShape(6.dp)
-    InlineVideo(src,
-        Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(shape).background(Color.Black).border(1.dp, g.borderMuted, shape),
-        watchUrl = block.watchUrl,
-    ) {
-        if (block.poster != null) {
-            NetImage(block.poster, Modifier.fillMaxSize(), contentScale = ContentScale.Fit, placeholder = false, targetDim = 1024)
-        } else {
-            var visible by remember(src) { mutableStateOf(false) }
-            var frame by remember(frameKey) { mutableStateOf(VideoFrameCache.get(frameKey)) }
-            LaunchedEffect(frameKey, visible) {
-                if (visible && frame == null) extractVideoFrame(src)?.let {
-                    VideoFrameCache.put(frameKey, it)
-                    frame = it
-                }
+    var visible by remember(src) { mutableStateOf(false) }
+    var preview by remember(frameKey) { mutableStateOf(VideoFrameCache.get(frameKey)) }
+    var playerRatio by remember(src) { mutableStateOf<Float?>(null) }
+    LaunchedEffect(frameKey, visible, block.poster) {
+        // 已有封面图时先只加载图片，不提前请求视频流；开播后由 ExoPlayer onVideoSizeChanged 同步真实比例
+        if (block.poster == null && visible && preview == null) {
+            val loaded = extractVideoPreview(src, needFrame = true)
+            if (loaded.frame != null || loaded.aspectRatio != null) {
+                VideoFrameCache.put(frameKey, loaded)
+                preview = loaded
             }
-            Box(Modifier.fillMaxSize().onImageVisibilityChanged { visible = it }) {
-                frame?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
-                    ?: Text(tr("视频"), Modifier.padding(10.dp), color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
+        }
+    }
+    val ratio = playerRatio ?: preview?.aspectRatio
+    val effectiveRatio = ratio ?: (16f / 9f)
+    // 竖屏视频优先按最大高度等比收窄宽度，像竖图一样贴合画面，不再撑满宽度留出两侧黑边
+    val frame = Modifier
+        .heightIn(max = 560.dp)
+        .aspectRatio(effectiveRatio, matchHeightConstraintsFirst = effectiveRatio < 1f)
+        .clip(shape)
+        .background(Color.Black)
+        .border(1.dp, g.borderMuted, shape)
+    Box(Modifier.fillMaxWidth().onImageVisibilityChanged { visible = it }) {
+        InlineVideo(
+            src,
+            frame,
+            watchUrl = block.watchUrl,
+            onAspectRatio = { detected -> playerRatio = detected },
+        ) {
+            if (block.poster != null) {
+                NetImage(block.poster, Modifier.fillMaxSize(), contentScale = ContentScale.Fit, placeholder = false, targetDim = 1024)
+            } else {
+                Box(Modifier.fillMaxSize()) {
+                    preview?.frame?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+                        ?: Text(tr("视频"), Modifier.padding(10.dp), color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
+                }
             }
         }
     }

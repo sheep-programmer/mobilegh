@@ -19,6 +19,8 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilegh.data.Reactions
+import com.mobilegh.i18n.AppLanguage
+import com.mobilegh.i18n.I18n
 import com.mobilegh.nav.Loader
 import com.mobilegh.ui.components.ErrorState
 import com.mobilegh.ui.components.GhTopTabBar
@@ -32,6 +34,7 @@ import com.mobilegh.ui.components.RadioRow
 import com.mobilegh.ui.components.Segmented
 import com.mobilegh.ui.components.SwitchRow
 import com.mobilegh.ui.screens.ReactionBar
+import com.mobilegh.ui.screens.RepositoryTabs
 import com.mobilegh.ui.theme.MobileGhTheme
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
@@ -77,6 +80,47 @@ class ComponentUsabilityTest {
         compose.runOnIdle { assertEquals(1, authorized); assertEquals(0, retried) }
         compose.onNodeWithText("重试").performClick()
         compose.runOnIdle { assertEquals(1, authorized); assertEquals(1, retried) }
+    }
+
+    @Test fun repositoryFiltersRemainVisibleAndSelectableOnNarrowScreens() {
+        val previous = I18n.choice
+        val selected = mutableStateOf(0)
+        try {
+            compose.runOnUiThread { I18n.select(AppLanguage.Chinese) }
+            compose.setContent {
+                val density = Density(LocalDensity.current.density, fontScale = 1.35f)
+                MobileGhTheme {
+                    CompositionLocalProvider(LocalDensity provides density) {
+                        Box(Modifier.width(320.dp)) { RepositoryTabs(selected.value) { selected.value = it } }
+                    }
+                }
+            }
+            fun checkRow(labels: List<String>) {
+                val bounds = labels.map { label ->
+                    compose.onNodeWithText(label).assertIsDisplayed().assertHasClickAction()
+                        .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+                        .assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
+                }
+                bounds.zipWithNext().forEach { (left, right) ->
+                    assertEquals(left.top, right.top)
+                    assertTrue(left.right < right.left)
+                }
+            }
+            checkRow(listOf("全部", "我的", "协作", "组织"))
+            compose.onNodeWithText("全部").assertIsSelected()
+            compose.onNodeWithText("协作").performClick().assertIsSelected()
+            compose.onNodeWithText("全部").assertIsNotSelected()
+            compose.runOnIdle { I18n.select(AppLanguage.English) }
+            checkRow(listOf("All", "Me"))
+            checkRow(listOf("Collaborations", "Organizations"))
+            val top = compose.onNodeWithText("All").getUnclippedBoundsInRoot()
+            val bottom = compose.onNodeWithText("Collaborations").assertIsSelected().getUnclippedBoundsInRoot()
+            assertTrue(top.bottom <= bottom.top)
+            compose.onNodeWithText("Organizations").performClick().assertIsSelected()
+            compose.runOnIdle { assertEquals(3, selected.value) }
+        } finally {
+            compose.runOnUiThread { I18n.select(previous) }
+        }
     }
 
     @Test fun selectedTabFollowsProgrammaticChangesOnNarrowScreens() {

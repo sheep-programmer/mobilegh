@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -31,7 +32,9 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.mobilegh.R
+import com.mobilegh.data.AccentStyle
 import com.mobilegh.data.AppLog
 import com.mobilegh.data.Session
 import com.mobilegh.data.User
@@ -216,9 +219,50 @@ class SettingsAdaptiveLayoutTest {
         }
     }
 
+    @Test fun appearanceThemePickerPreviewsLightDarkAndAccent() {
+        val theme = Session.themeMode
+        val accent = Session.accentStyle
+        val nav = Navigator()
+        try {
+            compose.runOnUiThread {
+                Session.setTheme(1)
+                Session.chooseAccentStyle(AccentStyle.Default)
+            }
+            compose.setContent {
+                CompositionLocalProvider(LocalNav provides nav, LocalEntry provides nav.root) {
+                    MobileGhTheme {
+                        Box(Modifier.requiredSize(400.dp, 860.dp).testTag("appearance-frame")) {
+                            SettingsScreen()
+                        }
+                    }
+                }
+            }
+            compose.onNodeWithText("外观与语言").performScrollTo().performClick()
+            compose.onNodeWithText("浅色").assertIsSelected()
+            compose.onNodeWithContentDescription("默认蓝").assertIsSelected()
+            compose.waitForIdle()
+            screenshot("appearance-frame", "appearance-light.png")
+            compose.onNodeWithText("深色").performClick()
+            compose.waitForIdle()
+            screenshot("appearance-frame", "appearance-dark.png")
+            compose.onNodeWithContentDescription("雾蓝").performClick()
+            compose.waitForIdle()
+            screenshot("appearance-frame", "appearance-slate.png")
+        } finally {
+            compose.runOnUiThread {
+                Session.setTheme(theme)
+                Session.chooseAccentStyle(accent)
+                nav.dispose()
+            }
+        }
+    }
+
     private fun screenshot(tag: String, name: String) {
         val image = compose.onNodeWithTag(tag).captureToImage().asAndroidBitmap()
-        File(compose.activity.getExternalFilesDir(null), name).outputStream().use {
+        val extra = InstrumentationRegistry.getArguments().getString("additionalTestOutputDir")
+        val dir = extra?.let { File(it) } ?: compose.activity.getExternalFilesDir(null)
+        dir?.mkdirs()
+        File(dir, name).outputStream().use {
             image.compress(Bitmap.CompressFormat.PNG, 100, it)
         }
     }

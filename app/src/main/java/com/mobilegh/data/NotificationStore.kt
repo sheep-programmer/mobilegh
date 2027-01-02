@@ -16,6 +16,15 @@ data class LocalNotifications(
     val ignored: List<String> = emptyList(),
 )
 
+/** REST 与 GraphQL 可能给同一条通知线程返回不同 id，按规范化主题地址识别同一线程。 */
+fun notificationThreadKey(n: Notification): String {
+    val subject = n.subject.url.orEmpty().substringBefore('?').substringBefore('#').trimEnd('/')
+        .replace("https://api.github.com/repos/", "https://github.com/")
+        .replace("/pulls/", "/pull/")
+        .ifBlank { "${n.subject.type}|${n.subject.title.trim().lowercase()}" }
+    return "${n.repository.fullName.trim().lowercase()}|$subject"
+}
+
 /** GitHub 不提供的通知状态按账号加密保存；未提交的撤销窗口不进入此存储。 */
 object NotificationStore {
     internal class Storage(val prefs: SharedPreferences?) {
@@ -48,13 +57,32 @@ object NotificationStore {
         WidgetStore.invalidateInbox(login)
     }
 
+    /** 通知栏快捷操作等非页面入口标为已读时，同步写入本机状态，避免主页角标与小组件回弹。 */
+    fun markReadLocal(login: String, threadId: String) {
+        val prev = read(login)
+        val nextUnread = prev.unread.filterNot { it == threadId }
+        val nextRead = if (threadId in prev.read) prev.read else (prev.read + threadId).takeLast(5000)
+        if (nextUnread == prev.unread && nextRead == prev.read) return
+        runCatching { save(login, prev.copy(read = nextRead, unread = nextUnread)) }
+    }
+
     fun unread(login: String, server: List<Notification>): List<Notification> {
         val local = read(login)
-        val done = local.done.mapTo(HashSet()) { it.id }
+        val doneIds = local.done.mapTo(HashSet()) { it.id }
+        val doneThreads = local.done.mapTo(HashSet(), ::notificationThreadKey)
         val read = local.read.toHashSet()
         val unread = local.unread.toHashSet()
-        return (server + local.known.filter { it.id in unread }).distinctBy { it.id }
-            .filter { it.id !in done && (it.id in unread || it.unread && it.id !in read) }
+        val seenIds = HashSet<String>()
+        val seenThreads = HashSet<String>()
+        return (server.asSequence() + local.known.asSequence().filter { it.id in unread })
+            .filter {
+                it.id !in doneIds &&
+                    notificationThreadKey(it) !in doneThreads &&
+                    (it.id in unread || (it.unread && it.id !in read)) &&
+                    seenIds.add(it.id) &&
+                    seenThreads.add(notificationThreadKey(it))
+            }
             .map { it.copy(unread = true) }
+            .toList()
     }
 }

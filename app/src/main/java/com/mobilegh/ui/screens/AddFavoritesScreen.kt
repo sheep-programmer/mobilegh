@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,7 +20,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -73,6 +73,7 @@ import com.mobilegh.nav.rememberBrowseLoader
 import kotlinx.coroutines.CancellationException
 import com.mobilegh.ui.components.Skeleton
 import com.mobilegh.ui.components.Avatar
+import com.mobilegh.ui.components.boxedItems
 import com.mobilegh.ui.components.CompactSearchField
 import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.ButtonRowAdaptive
@@ -91,6 +92,7 @@ import com.mobilegh.ui.components.SectionTitle
 import com.mobilegh.ui.components.rememberCtx
 import com.mobilegh.ui.components.rememberTick
 import com.mobilegh.ui.components.toast
+import com.mobilegh.ui.theme.Dimens
 import com.mobilegh.ui.theme.Gh
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -181,7 +183,7 @@ fun AddFavoritesScreen() {
         },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            CompactSearchField(input, { input = it }, tr("搜索仓库"), Modifier.padding(12.dp), hint = tr("仓库名或 owner/name"))
+            CompactSearchField(input, { input = it }, tr("搜索仓库"), Modifier.padding(horizontal = Dimens.pagePadding, vertical = 8.dp), hint = tr("仓库名或 owner/name"))
             val listState = rememberLazyListState()
             ScrollbarLazyColumn(Modifier.fillMaxSize(), state = listState) {
                 if (query.isNotBlank()) {
@@ -191,7 +193,7 @@ fun AddFavoritesScreen() {
                         list == null && search.loading -> loadingItem(listState, Skeleton.Repo)
                         search.error != null -> item { Text(search.error!!, Modifier.padding(16.dp), color = g.danger, fontSize = 13.sp) }
                         list.isNullOrEmpty() -> item { Text(tr("没有找到匹配的仓库"), Modifier.padding(16.dp), color = g.fgMuted, fontSize = 13.sp) }
-                        else -> items(list, key = { "s:" + it.fullName }) { repo ->
+                        else -> boxedItems(list, key = { "s:" + it.fullName }) { repo ->
                             FavoriteCandidate(
                                 fullName = repo.fullName,
                                 avatarUrl = repo.owner.avatarUrl,
@@ -204,7 +206,7 @@ fun AddFavoritesScreen() {
                 } else {
                     item { SectionTitle(tr("你的仓库")) }
                     mine.data?.let { list ->
-                        items(list, key = { "m:" + it.fullName }) { repo ->
+                        boxedItems(list, key = { "m:" + it.fullName }) { repo ->
                             FavoriteCandidate(
                                 fullName = repo.fullName,
                                 avatarUrl = repo.owner.avatarUrl,
@@ -216,7 +218,7 @@ fun AddFavoritesScreen() {
                     } ?: item { Loading(Modifier.fillMaxWidth().padding(24.dp)) }
                     item { SectionTitle(tr("Star 的仓库")) }
                     starred.data?.let { list ->
-                        items(list, key = { "st:" + it.fullName }) { repo ->
+                        boxedItems(list, key = { "st:" + it.fullName }) { repo ->
                             FavoriteCandidate(
                                 fullName = repo.fullName,
                                 avatarUrl = repo.owner.avatarUrl,
@@ -243,7 +245,7 @@ private fun FavoriteCandidate(
 ) {
     val g = Gh.c
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(horizontal = 16.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(Dimens.cardPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Avatar(avatarUrl, 28.dp, square = isOrg)
@@ -256,7 +258,6 @@ private fun FavoriteCandidate(
         // 已收藏显示实心星，未收藏显示空心星；点整行切换
         Oc(if (favorite) R.drawable.oc_star_fill else R.drawable.oc_star, if (favorite) g.star else g.fgMuted, 20.dp)
     }
-    HDivider()
 }
 
 /**
@@ -367,7 +368,10 @@ fun FavoritesScreen(initialOrganize: Boolean = false) {
             } else {
                 val listState = rememberLazyListState()
                 val reorderScroll = rememberReorderScroll(listState)
-                ScrollbarLazyColumn(Modifier.fillMaxSize().onGloballyPositioned(reorderScroll::measure), state = listState) {
+                ScrollbarLazyColumn(
+                    Modifier.fillMaxSize().onGloballyPositioned(reorderScroll::measure), state = listState,
+                    contentPadding = PaddingValues(vertical = 8.dp),
+                ) {
                     item {
                         if (organizing) {
                             FreeDraggableFavoritesList(
@@ -562,7 +566,7 @@ internal fun FreeDraggableFavoritesList(
                         Modifier
                             .width(handleWidth)
                             .height(44.dp)
-                            .semantics { contentDescription = tr("调整收藏顺序") + " " + f.fullName },
+                            .semantics { contentDescription = tr("调整收藏") + " " + f.fullName },
                         contentAlignment = Alignment.Center,
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp), horizontalAlignment = Alignment.CenterHorizontally) {

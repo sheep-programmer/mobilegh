@@ -86,7 +86,7 @@ internal fun RepoFeedScreen(kind: RepoKind, login: String, name: String) {
                 } else null,
                 empty = tr("没有可见的仓库"),
                 emptyIcon = R.drawable.oc_repo,
-                skeleton = Skeleton.Repo,
+                boxed = true, skeleton = Skeleton.Repo,
             ) { RepoItem(it) }
         }
     }
@@ -135,7 +135,7 @@ internal fun ForkListScreen(login: String, name: String) {
                     itemKey = { it.fullName },
                     empty = tr("还没有人 Fork 这个仓库"),
                     emptyIcon = R.drawable.oc_repo,
-                    skeleton = Skeleton.Repo,
+                    boxed = true, skeleton = Skeleton.Repo,
                 ) { repo -> RepoItem(repo, extra = relTime(repo.createdAt).takeIf(String::isNotEmpty)?.let { trf("创建于 {0}", it) }) }
             }
         }

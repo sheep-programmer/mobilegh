@@ -80,6 +80,7 @@ import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.MenuAction
 import com.mobilegh.ui.components.MoreMenu
 import com.mobilegh.ui.components.OcButton
+import com.mobilegh.ui.components.boxedItems
 import com.mobilegh.ui.components.Segmented
 import com.mobilegh.ui.components.EmptyState
 import com.mobilegh.ui.components.emptyItem
@@ -308,7 +309,7 @@ private fun StarListsContent(login: String, generation: Int, onGitHub: () -> Uni
                                     action = tr("新建本机列表"), actionIcon = R.drawable.oc_plus, actionEnabled = canCreate,
                                 ) { editing = null; editorOpen = true }
                             }
-                            items(all, key = { it.id }) { list ->
+                            boxedItems(all, key = { it.id }) { list ->
                                 StarListCard(list.name, list.description, list.repositories.size, isPrivate = false) { selectedId = list.id; query = "" }
                             }
                         }
@@ -322,7 +323,7 @@ private fun StarListsContent(login: String, generation: Int, onGitHub: () -> Uni
                             else EmptyState(tr("没有匹配的仓库"), R.drawable.oc_search, Modifier.weight(1f).fillMaxWidth(), tr("清除搜索")) { query = "" }
                         }
                         else ScrollbarLazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
-                            items(filtered, key = { it.id }) { repo ->
+                            boxedItems(filtered, key = { it.id }) { repo ->
                                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f).clickable { nav.push(Screen.Repo(repo.owner, repo.name)) }.padding(vertical = 12.dp)) {
                                         Text(repo.fullName, fontWeight = FontWeight.SemiBold, color = Gh.c.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -759,7 +760,7 @@ private fun GitHubListsContent(login: String, generation: Int, initialListId: St
                         }
                         if (shownLists.isEmpty()) item(key = "no-match") {
                             ListsEmptyHero(R.drawable.oc_search, tr("没有匹配的列表"), "", Modifier.fillMaxWidth(), tr("清除搜索")) { browser.clear() }
-                        } else items(shownLists, key = { it.id }) { list ->
+                        } else boxedItems(shownLists, key = { it.id }) { list ->
                             StarListRow(list, enabled = !saving && !loading) { selectedId = list.id; query = "" }
                         }
                     }
@@ -799,7 +800,7 @@ private fun GitHubListsContent(login: String, generation: Int, initialListId: St
                         if (loading) Loading(Modifier.weight(1f).fillMaxWidth())
                         else Spacer(Modifier.weight(1f))
                     } else ScrollbarLazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 12.dp)) {
-                        items(filtered, key = { it.nodeId }) { item ->
+                        boxedItems(filtered, key = { it.nodeId }) { item ->
                             RemovableRepoItem(
                                 repo = item.repo,
                                 enabled = !saving && !loading,

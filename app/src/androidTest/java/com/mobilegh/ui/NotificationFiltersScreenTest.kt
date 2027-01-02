@@ -164,7 +164,7 @@ class NotificationFiltersScreenTest {
             }
             compose.waitUntil(5000) { compose.onNodeWithText("1 条未读").isDisplayed() }
             compose.onNodeWithText(local.subject.title).assertIsDisplayed()
-            compose.onNodeWithText(loaded.subject.title).assertIsDisplayed()
+            compose.onNodeWithText(loaded.subject.title).assertDoesNotExist()
             compose.runOnIdle { assertEquals(1, Badges.unread) }
         } finally {
             NotificationStore.storage = previous

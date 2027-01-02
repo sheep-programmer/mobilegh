@@ -2,14 +2,14 @@
 
 MobileGH 是用 Kotlin 和 Jetpack Compose 开发的 Android GitHub 客户端。在手机或平板上发现项目、沿提交树图追踪改动、审查 Pull Request，还能接着看这次改动的构建结果。
 
-[English](README.md) · [下载 v0.49.0](https://github.com/sheep-programmer/mobilegh/releases/tag/v0.49.0) · [更新说明](docs/RELEASE_v0.49.0.md) · [反馈问题](https://github.com/sheep-programmer/mobilegh/issues)
+[English](README.md) · [下载 v0.50.0](https://github.com/sheep-programmer/mobilegh/releases/tag/v0.50.0) · [全部版本](https://github.com/sheep-programmer/mobilegh/releases) · [反馈问题](https://github.com/sheep-programmer/mobilegh/issues)
 
-## v0.49.0 新变化
+## v0.50.0 新变化
 
-- **批量上传**按实际变更路径计数。哪些文件没有变化、哪些被跳过，都能在结果里按路径搜索（[#48](https://github.com/sheep-programmer/mobilegh/issues/48)）。
-- **探索**提前准备后续项目并缓存小尺寸封面。README 大纲随正文翻译，短时间内重看公开仓库时可复用译文。
-- **仓库预览**新增 PDF 缩放、办公文档正文搜索，还能查看 SO 动态库等二进制文件的结构。
-- **贡献者**优先读取公开仓库的 GitHub 网页图表，周趋势可以查看一年以前的记录。
+- **原生选择器与附件**（[#49](https://github.com/sheep-programmer/mobilegh/issues/49)）：Issue 和评论附件改用 Android 原生照片/视频选择器（支持直接单选或多选），头像改为单选；上传文件、目录与字体等入口优先拉起安卓原生「文件」（DocumentsUI）并支持自动回退，设置里提供开关。Issue 附件图片跳过不兼容镜像并预热首屏图片。
+- **文件夹删除、剪贴板与复制编号**（[#49](https://github.com/sheep-programmer/mobilegh/issues/49)、[#53](https://github.com/sheep-programmer/mobilegh/issues/53)）：子目录菜单和长按详情弹窗新增整文件夹原子删除及文件删除入口；「设置 → 安全与隐私」新增剪贴板链接检测与重复提示开关；Issue、PR 和 Discussion 详情页菜单新增「复制编号」（`#N`）。
+- **通知与行内视频**（[#50](https://github.com/sheep-programmer/mobilegh/issues/50)、[#51](https://github.com/sheep-programmer/mobilegh/issues/51)、[#52](https://github.com/sheep-programmer/mobilegh/issues/52)）：统一按线程地址去重避免「已完成」出现两条记录，点开未读后立即移出「未读」分组，并同步修复主页铃铛角标报假未读数的问题。竖屏视频按真实比例显示，全屏按钮收进底部进度条时间右侧。
+- **界面与细节**：恢复仓库、Star、收藏与目录列表的 16dp 外框留白，优化仓库顶部分类按钮与设置里的主题预览卡片，修复翻译后 README 大纲拖动错位、仓库设置空状态未居中以及讨论页首屏菜单跳动问题。
 
 ## 界面预览
 
@@ -17,19 +17,19 @@ MobileGH 是用 Kotlin 和 Jetpack Compose 开发的 Android GitHub 客户端。
 
 <table>
   <tr>
-    <td align="center" valign="top"><a href="docs/screenshots/zh/translation-switch.png"><img src="docs/screenshots/zh/translation-switch.png" alt="全局开关、译文模式和目标语言" width="240"></a><br>全局翻译</td>
-    <td align="center" valign="top"><a href="docs/screenshots/zh/selection-menu.png"><img src="docs/screenshots/zh/selection-menu.png" alt="长按 README 选中文字，点翻译" width="240"></a><br>划词菜单</td>
-    <td align="center" valign="top"><a href="docs/screenshots/zh/selection-translation.png"><img src="docs/screenshots/zh/selection-translation.png" alt="在原页面对照选中的文字和译文" width="240"></a><br>翻译对照</td>
+    <td align="center" valign="top"><a href="screenshots/zh/translation-switch.png"><img src="screenshots/zh/translation-switch.png" alt="全局开关、译文模式和目标语言" width="240"></a><br>全局翻译</td>
+    <td align="center" valign="top"><a href="screenshots/zh/selection-menu.png"><img src="screenshots/zh/selection-menu.png" alt="长按 README 选中文字，点翻译" width="240"></a><br>划词菜单</td>
+    <td align="center" valign="top"><a href="screenshots/zh/selection-translation.png"><img src="screenshots/zh/selection-translation.png" alt="在原页面对照选中的文字和译文" width="240"></a><br>翻译对照</td>
   </tr>
   <tr>
-    <td align="center" valign="top"><a href="docs/screenshots/zh/01-home.png"><img src="docs/screenshots/zh/01-home.png" alt="收藏仓库、主页置顶和工作快捷入口" width="240"></a><br>首页</td>
-    <td align="center" valign="top"><a href="docs/screenshots/zh/28-explore.png"><img src="docs/screenshots/zh/28-explore.png" alt="双列仓库卡片、语言、话题和稍后阅读入口" width="240"></a><br>图文探索</td>
-    <td align="center" valign="top"><a href="docs/screenshots/zh/commit-graph.png"><img src="docs/screenshots/zh/commit-graph.png" alt="分支、标签和合并路径" width="240"></a><br>提交树图</td>
+    <td align="center" valign="top"><a href="screenshots/zh/01-home.png"><img src="screenshots/zh/01-home.png" alt="收藏仓库、主页置顶和工作快捷入口" width="240"></a><br>首页</td>
+    <td align="center" valign="top"><a href="screenshots/zh/28-explore.png"><img src="screenshots/zh/28-explore.png" alt="双列仓库卡片、语言、话题和稍后阅读入口" width="240"></a><br>图文探索</td>
+    <td align="center" valign="top"><a href="screenshots/zh/commit-graph.png"><img src="screenshots/zh/commit-graph.png" alt="分支、标签和合并路径" width="240"></a><br>提交树图</td>
   </tr>
   <tr>
-    <td align="center" valign="top"><a href="docs/screenshots/zh/29-contributors.png"><img src="docs/screenshots/zh/29-contributors.png" alt="作者人数、每周提交量和日期筛选" width="240"></a><br>贡献统计</td>
-    <td align="center" valign="top"><a href="docs/screenshots/zh/30-actions.png"><img src="docs/screenshots/zh/30-actions.png" alt="近期工作流的运行结果、耗时和成功率" width="240"></a><br>Actions 运行趋势</td>
-    <td align="center" valign="top"><a href="docs/screenshots/zh/31-downloads.png"><img src="docs/screenshots/zh/31-downloads.png" alt="传输速度、预计剩余时间、暂停和失败状态" width="240"></a><br>下载记录</td>
+    <td align="center" valign="top"><a href="screenshots/zh/29-contributors.png"><img src="screenshots/zh/29-contributors.png" alt="作者人数、每周提交量和日期筛选" width="240"></a><br>贡献统计</td>
+    <td align="center" valign="top"><a href="screenshots/zh/30-actions.png"><img src="screenshots/zh/30-actions.png" alt="近期工作流的运行结果、耗时和成功率" width="240"></a><br>Actions 运行趋势</td>
+    <td align="center" valign="top"><a href="screenshots/zh/31-downloads.png"><img src="screenshots/zh/31-downloads.png" alt="传输速度、预计剩余时间、暂停和失败状态" width="240"></a><br>下载记录</td>
   </tr>
 </table>
 
@@ -38,27 +38,27 @@ MobileGH 是用 Kotlin 和 Jetpack Compose 开发的 Android GitHub 客户端。
 
 <table>
   <tr>
-    <td align="center" valign="top"><a href="docs/screenshots/zh/03-repo.png"><img src="docs/screenshots/zh/03-repo.png" alt="分支切换和仓库操作" width="240"></a><br>仓库详情</td>
-    <td align="center" valign="top"><a href="docs/screenshots/zh/02-repos.png"><img src="docs/screenshots/zh/02-repos.png" alt="按所有者筛选和搜索仓库" width="240"></a><br>仓库列表</td>
-    <td align="center" valign="top"><a href="docs/screenshots/zh/03-star-tab.png"><img src="docs/screenshots/zh/03-star-tab.png" alt="已加星的仓库和列表" width="240"></a><br>Star</td>
+    <td align="center" valign="top"><a href="screenshots/zh/03-repo.png"><img src="screenshots/zh/03-repo.png" alt="分支切换和仓库操作" width="240"></a><br>仓库详情</td>
+    <td align="center" valign="top"><a href="screenshots/zh/02-repos.png"><img src="screenshots/zh/02-repos.png" alt="按所有者筛选和搜索仓库" width="240"></a><br>仓库列表</td>
+    <td align="center" valign="top"><a href="screenshots/zh/03-star-tab.png"><img src="screenshots/zh/03-star-tab.png" alt="已加星的仓库和列表" width="240"></a><br>Star</td>
   </tr>
   <tr>
-    <td align="center" valign="top"><a href="docs/screenshots/zh/19-file-readme.png"><img src="docs/screenshots/zh/19-file-readme.png" alt="原生 Markdown 排版、链接和代码块" width="240"></a><br>阅读 README</td>
-    <td align="center" valign="top"><a href="docs/screenshots/zh/04-issue.png"><img src="docs/screenshots/zh/04-issue.png" alt="议题、标签和回复框" width="240"></a><br>Issue 讨论</td>
-    <td align="center" valign="top"><a href="docs/screenshots/zh/05-diff-split.png"><img src="docs/screenshots/zh/05-diff-split.png" alt="并排查看同一文件修改前后的代码" width="240"></a><br>分栏 Diff</td>
+    <td align="center" valign="top"><a href="screenshots/zh/19-file-readme.png"><img src="screenshots/zh/19-file-readme.png" alt="原生 Markdown 排版、链接和代码块" width="240"></a><br>阅读 README</td>
+    <td align="center" valign="top"><a href="screenshots/zh/04-issue.png"><img src="screenshots/zh/04-issue.png" alt="议题、标签和回复框" width="240"></a><br>Issue 讨论</td>
+    <td align="center" valign="top"><a href="screenshots/zh/05-diff-split.png"><img src="screenshots/zh/05-diff-split.png" alt="并排查看同一文件修改前后的代码" width="240"></a><br>分栏 Diff</td>
   </tr>
   <tr>
-    <td align="center" valign="top"><a href="docs/screenshots/zh/feed.png"><img src="docs/screenshots/zh/feed.png" alt="关注仓库的近期事件" width="240"></a><br>动态</td>
-    <td align="center" valign="top"><a href="docs/screenshots/zh/commit-list.png"><img src="docs/screenshots/zh/commit-list.png" alt="按时间排列的提交及分支标签" width="240"></a><br>提交列表</td>
-    <td align="center" valign="top"><a href="docs/screenshots/zh/21-job-log-dark.png"><img src="docs/screenshots/zh/21-job-log-dark.png" alt="深色模式下的失败步骤与日志" width="240"></a><br>任务日志</td>
+    <td align="center" valign="top"><a href="screenshots/zh/feed.png"><img src="screenshots/zh/feed.png" alt="关注仓库的近期事件" width="240"></a><br>动态</td>
+    <td align="center" valign="top"><a href="screenshots/zh/commit-list.png"><img src="screenshots/zh/commit-list.png" alt="按时间排列的提交及分支标签" width="240"></a><br>提交列表</td>
+    <td align="center" valign="top"><a href="screenshots/zh/21-job-log-dark.png"><img src="screenshots/zh/21-job-log-dark.png" alt="深色模式下的失败步骤与日志" width="240"></a><br>任务日志</td>
   </tr>
   <tr>
-    <td align="center" valign="top"><a href="docs/screenshots/zh/dark/home.png"><img src="docs/screenshots/zh/dark/home.png" alt="深色模式下的快捷入口与置顶仓库" width="240"></a><br>深色首页</td>
-    <td align="center" valign="top"><a href="docs/screenshots/zh/dark/feed.png"><img src="docs/screenshots/zh/dark/feed.png" alt="深色模式下的动态列表" width="240"></a><br>深色动态</td>
+    <td align="center" valign="top"><a href="screenshots/zh/dark/home.png"><img src="screenshots/zh/dark/home.png" alt="深色模式下的快捷入口与置顶仓库" width="240"></a><br>深色首页</td>
+    <td align="center" valign="top"><a href="screenshots/zh/dark/feed.png"><img src="screenshots/zh/dark/feed.png" alt="深色模式下的动态列表" width="240"></a><br>深色动态</td>
   </tr>
 </table>
 
-<a href="docs/screenshots/zh/26-tablet-settings.png"><img src="docs/screenshots/zh/26-tablet-settings.png" alt="横屏平板上的侧栏导航与设置页面" width="800"></a>
+<a href="screenshots/zh/26-tablet-settings.png"><img src="screenshots/zh/26-tablet-settings.png" alt="横屏平板上的侧栏导航与设置页面" width="800"></a>
 
 </details>
 
@@ -68,12 +68,12 @@ MobileGH 是用 Kotlin 和 Jetpack Compose 开发的 Android GitHub 客户端。
 
 | 设备 | 下载 |
 | --- | --- |
-| 64 位 ARM 手机和平板 | [`app-arm64-v8a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.49.0/app-arm64-v8a-release.apk) |
-| 32 位 ARM 设备 | [`app-armeabi-v7a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.49.0/app-armeabi-v7a-release.apk) |
-| x86-64 设备和模拟器 | [`app-x86_64-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.49.0/app-x86_64-release.apk) |
-| 通用版 | [`app-universal-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.49.0/app-universal-release.apk) |
+| 64 位 ARM 手机和平板 | [`app-arm64-v8a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.50.0/app-arm64-v8a-release.apk) |
+| 32 位 ARM 设备 | [`app-armeabi-v7a-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.50.0/app-armeabi-v7a-release.apk) |
+| x86-64 设备和模拟器 | [`app-x86_64-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.50.0/app-x86_64-release.apk) |
+| 通用版 | [`app-universal-release.apk`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.50.0/app-universal-release.apk) |
 
-下载后可用 [`SHA256SUMS.txt`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.49.0/SHA256SUMS.txt) 核对安装包的 SHA-256。支持 GitHub 授权和个人访问令牌（PAT）登录。可用操作取决于账号权限、令牌授权范围和组织策略。[认证与权限说明](docs/AUTH_CAPABILITIES.md)
+下载后可用 [`SHA256SUMS.txt`](https://github.com/sheep-programmer/mobilegh/releases/download/v0.50.0/SHA256SUMS.txt) 核对安装包的 SHA-256。支持 GitHub 授权和个人访问令牌（PAT）登录。可用操作取决于账号权限、令牌授权范围和组织策略。
 
 ## 主要功能
 
@@ -124,7 +124,7 @@ MobileGH 是用 Kotlin 和 Jetpack Compose 开发的 Android GitHub 客户端。
 
 可用 `tools/readme_screenshots.sh` 在专用模拟器上运行中英文截图测试。提交问题时请附版本号、Android 版本、复现步骤和截图。
 
-[功能清单](docs/FEATURES.md) | [发布回归清单](docs/RELEASE_REGRESSION.md) | [提交 Issue](https://github.com/sheep-programmer/mobilegh/issues/new/choose)
+[提交 Issue](https://github.com/sheep-programmer/mobilegh/issues/new/choose)
 
 ## 许可证
 

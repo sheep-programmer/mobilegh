@@ -823,7 +823,7 @@ fun TrendingScreen() {
                         }
                         HDivider()
                     }
-                }, skeleton = Skeleton.Repo) { RepoItem(it, extra = it.createdAt?.take(10)?.let { d -> trf("创建于 {0}", d) }) }
+                }, boxed = true, skeleton = Skeleton.Repo) { RepoItem(it, extra = it.createdAt?.take(10)?.let { d -> trf("创建于 {0}", d) }) }
             } else {
                 val trendingUsers = rememberExploreSearchPager(
                     "trend-user:$langIndex",
@@ -891,7 +891,7 @@ fun CuratedListsScreen() {
                 pager,
                 state = state,
                 itemKey = { it.id },
-                skeleton = Skeleton.Repo,
+                boxed = true, skeleton = Skeleton.Repo,
             ) { repo ->
                 RepoItem(repo)
             }

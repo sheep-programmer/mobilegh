@@ -8,36 +8,61 @@ import org.junit.Test
 class ClipboardLinkTrackerTest {
     private val text = "https://github.com/octocat/Hello-World"
 
-    @Test fun returningFromAnotherAppPromptsAgainEvenForTheSameLink() {
+    @Test fun sameLinkDoesNotRepeatByDefaultAcrossBackgroundReturns() {
         val tracker = ClipboardLinkTracker()
-        assertEquals("octocat/Hello-World", tracker.inspect(listOf(text))?.link?.label)
-        // 切到别的应用再切回来：同一条链接也要再提示
+        assertEquals("octocat/Hello-World", tracker.inspect(listOf(text), repeatSameLink = false)?.link?.label)
         tracker.onBackground()
-        assertEquals("octocat/Hello-World", tracker.inspect(listOf(text))?.link?.label)
+        assertNull(tracker.inspect(listOf(text), repeatSameLink = false))
+    }
+
+    @Test fun returningFromAnotherAppPromptsAgainWhenRepeatIsEnabled() {
+        val tracker = ClipboardLinkTracker()
+        assertEquals("octocat/Hello-World", tracker.inspect(listOf(text), repeatSameLink = true)?.link?.label)
+        // 开启重复提示时，切到别的应用再切回来，同一条链接会再提示
+        tracker.onBackground()
+        assertEquals("octocat/Hello-World", tracker.inspect(listOf(text), repeatSameLink = true)?.link?.label)
     }
 
     @Test fun oneForegroundSessionPromptsOnlyOnce() {
         val tracker = ClipboardLinkTracker()
-        assertNotNull(tracker.inspect(listOf(text))?.link)
+        assertNotNull(tracker.inspect(listOf(text), repeatSameLink = true)?.link)
         // 弹窗拿走焦点又回来，同一次前台会话不重复提示
-        assertNull(tracker.inspect(listOf(text)))
-        assertNull(tracker.inspect(listOf("https://github.com/octocat/Other")))
+        assertNull(tracker.inspect(listOf(text), repeatSameLink = true))
+        assertNull(tracker.inspect(listOf("https://github.com/octocat/Other"), repeatSameLink = true))
     }
 
-    @Test fun ordinaryTextDoesNotPromptAndDoesNotUseUpTheSession() {
+    @Test fun ordinaryTextDoesNotPromptAndClearsPreviousLinkDedup() {
         val tracker = ClipboardLinkTracker()
         assertNull(tracker.inspect(listOf("hello")))
         assertNull(tracker.inspect(emptyList()))
         // 普通文字之后复制的链接仍然可以提示
         assertNotNull(tracker.inspect(listOf(text))?.link)
-    }
-
-    @Test fun inAppCopyIsNotPromptedUntilTheAppReturnsFromBackground() {
-        val tracker = ClipboardLinkTracker()
-        tracker.note(listOf(text))
-        assertNull(tracker.inspect(listOf(text)))
+        // 切到后台换成普通文字再回来，清除已记录的链接；之后重新复制同一条链接可以再次提示
+        tracker.onBackground()
+        assertNull(tracker.inspect(listOf("ordinary text")))
         tracker.onBackground()
         assertEquals("octocat/Hello-World", tracker.inspect(listOf(text))?.link?.label)
+    }
+
+    @Test fun inAppCopySkipsOnReturnWhenRepeatIsOffAndPromptsWhenRepeatIsOn() {
+        val noRepeat = ClipboardLinkTracker()
+        noRepeat.note(listOf(text))
+        assertNull(noRepeat.inspect(listOf(text), repeatSameLink = false))
+        noRepeat.onBackground()
+        assertNull(noRepeat.inspect(listOf(text), repeatSameLink = false))
+
+        val repeat = ClipboardLinkTracker()
+        repeat.note(listOf(text))
+        assertNull(repeat.inspect(listOf(text), repeatSameLink = true))
+        repeat.onBackground()
+        assertEquals("octocat/Hello-World", repeat.inspect(listOf(text), repeatSameLink = true)?.link?.label)
+    }
+
+    @Test fun resetAllowsPromptingTheSameLinkAgain() {
+        val tracker = ClipboardLinkTracker()
+        assertNotNull(tracker.inspect(listOf(text), repeatSameLink = false)?.link)
+        tracker.reset()
+        assertEquals("octocat/Hello-World", tracker.inspect(listOf(text), repeatSameLink = false)?.link?.label)
     }
 
     @Test fun aLinkCopiedInAnotherAppIsOfferedOnReturn() {

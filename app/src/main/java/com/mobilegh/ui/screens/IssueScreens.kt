@@ -151,6 +151,7 @@ import com.mobilegh.ui.components.copy
 import com.mobilegh.ui.components.escapeHtml
 import com.mobilegh.ui.components.issueState
 import com.mobilegh.ui.components.addLinkActions
+import com.mobilegh.ui.components.addNumberAction
 import com.mobilegh.ui.components.ExternalLinkDialog
 import com.mobilegh.ui.components.parsePatch
 import com.mobilegh.ui.components.relTime
@@ -774,6 +775,7 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
                         ctx.toast(if (isSaved) tr("已移出稍后阅读") else tr("已保存到稍后阅读"))
                     })
                 }
+                addNumberAction(ctx, number)
                 addLinkActions(ctx, url)
             })
         },
@@ -832,7 +834,12 @@ fun IssueDetailScreen(owner: String, name: String, number: Int, isPull: Boolean,
             }
             val baseUrl = "https://github.com/$owner/$name/"
             val description = th.issue.bodyHtml ?: th.pull?.bodyHtml
-            LaunchedEffect(description) { description?.let { HtmlParser.prewarm(listOf(it), baseUrl) } }
+            LaunchedEffect(description) {
+                description?.let {
+                    // Issue 正文通常把截图放在首屏。预先解码前几张，避免页面已经打开后才开始第二轮解码。
+                    HtmlParser.prewarm(listOf(it), baseUrl, imageBudget = 8, decodeImages = true)
+                }
+            }
             PrewarmComments(comments, commentsLoader.windowVersion, baseUrl)
             // 评论深链的偏移和列表渲染共用同一份卡片状态。
             val currentNodeId = th.issue.nodeId.orEmpty()
@@ -1930,6 +1937,7 @@ internal fun PrewarmComments(rows: List<Comment>, version: Int, baseUrl: String)
     LaunchedEffect(version, rows.size) {
         val window = commentWarmupWindow(rows, warmed[0])
         warmed[0] = rows.size
-        HtmlParser.prewarm(window, baseUrl)
+        // 评论里的截图也常常出现在打开详情后的第一屏，预解码它们可以直接命中内存缓存。
+        HtmlParser.prewarm(window, baseUrl, imageBudget = 8, decodeImages = true)
     }
 }

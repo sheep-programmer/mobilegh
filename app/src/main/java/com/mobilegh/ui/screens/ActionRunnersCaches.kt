@@ -212,7 +212,7 @@ private fun RunnerDownloadsDialog(owner: String, name: String, onDismiss: () -> 
     GhDialog(title = tr("下载 Runner"), onDismiss = onDismiss) {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when {
-                downloads?.isEmpty() == true -> Text(tr("暂无 Runner 下载项"), color = Gh.c.fgMuted)
+                downloads?.isEmpty() == true -> EmptyState(tr("暂无 Runner 下载项"), R.drawable.oc_download, Modifier.fillMaxWidth())
                 downloads != null -> downloads!!.forEach { download ->
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(download.filename, fontWeight = FontWeight.Medium)

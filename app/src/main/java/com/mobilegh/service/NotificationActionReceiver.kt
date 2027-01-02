@@ -11,9 +11,11 @@ import androidx.core.app.RemoteInput
 import com.mobilegh.R
 import com.mobilegh.data.AppLog
 import com.mobilegh.data.GitHub
+import com.mobilegh.data.NotificationStore
 import com.mobilegh.data.Session
 import com.mobilegh.data.WidgetStore
 import com.mobilegh.i18n.tr
+import com.mobilegh.ui.Badges
 import com.mobilegh.widget.Widgets
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,9 +42,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
         scope.launch {
             try {
                 Session.init(appCtx)
+                if (NotificationStore.storage.prefs == null) NotificationStore.init(appCtx)
                 when (action) {
                     ACTION_MARK_READ -> {
                         GitHub.markRead(threadId)
+                        Session.login?.let { NotificationStore.markReadLocal(it, threadId) }
+                        if (Badges.unread > 0) Badges.unread = (Badges.unread - 1).coerceAtLeast(0)
                         NotificationManagerCompat.from(appCtx).cancel(notifId)
                         Widgets.update(appCtx, WidgetStore.Kind.Inbox)
                     }
@@ -53,6 +58,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         if (owner.isNotBlank() && repo.isNotBlank() && number > 0 && !replyText.isNullOrBlank()) {
                             GitHub.addComment(owner, repo, number, replyText)
                             runCatching { GitHub.markRead(threadId) }
+                            Session.login?.let { NotificationStore.markReadLocal(it, threadId) }
+                            if (Badges.unread > 0) Badges.unread = (Badges.unread - 1).coerceAtLeast(0)
                             NotificationManagerCompat.from(appCtx).cancel(notifId)
                             Widgets.update(appCtx, WidgetStore.Kind.Inbox)
                         }

@@ -9,8 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -28,7 +26,9 @@ import com.mobilegh.nav.Screen
 import com.mobilegh.data.RepoWrite
 import com.mobilegh.data.repoGroup
 import com.mobilegh.nav.rememberBrowseLoader
+import com.mobilegh.R
 import com.mobilegh.ui.components.Card
+import com.mobilegh.ui.components.EmptyState
 import com.mobilegh.ui.components.HDivider
 import com.mobilegh.ui.components.Loading
 import com.mobilegh.ui.components.Page
@@ -48,23 +48,14 @@ fun MergeQueueScreen(owner: String, name: String) {
     val info = queue.data
     val error = queue.error
     Page(tr("合并队列"), subtitle = "$owner/$name") { pad ->
-        RefreshBox(queue.refreshing, { queue.refresh(fromPull = true) }, Modifier.padding(pad), error) {
-            if (info == null && error == null) {
-                Loading()
-                return@RefreshBox
-            }
-            Column(Modifier.fillMaxSize().verticalScrollWithBar().padding(bottom = 24.dp)) {
-                when {
-                    info == null -> Text(error.orEmpty(), Modifier.padding(16.dp), fontSize = 13.sp, color = g.danger)
-                    !info.enabled -> Text(
-                        tr("仓库的默认分支未启用合并队列。"),
-                        Modifier.padding(16.dp), fontSize = 13.sp, color = g.fgMuted,
-                    )
-                    info.entries.isEmpty() -> Text(
-                        tr("合并队列是空的。"),
-                        Modifier.padding(16.dp), fontSize = 13.sp, color = g.fgMuted,
-                    )
-                    else -> Card(Modifier.padding(horizontal = 16.dp)) {
+        RefreshBox(queue.refreshing, { queue.refresh(fromPull = true) }, Modifier.padding(pad).fillMaxSize(), error) {
+            when {
+                info == null && error == null -> Loading(Modifier.fillMaxSize())
+                info == null -> Text(error.orEmpty(), Modifier.padding(16.dp), fontSize = 13.sp, color = g.danger)
+                !info.enabled -> EmptyState(tr("仓库的默认分支未启用合并队列。"), R.drawable.oc_git_merge, Modifier.fillMaxSize())
+                info.entries.isEmpty() -> EmptyState(tr("合并队列是空的。"), R.drawable.oc_inbox, Modifier.fillMaxSize())
+                else -> Column(Modifier.fillMaxSize().verticalScrollWithBar().padding(bottom = 24.dp)) {
+                    Card(Modifier.padding(horizontal = 16.dp)) {
                         Column {
                             info.entries.forEachIndexed { i, entry ->
                                 if (i > 0) HDivider()

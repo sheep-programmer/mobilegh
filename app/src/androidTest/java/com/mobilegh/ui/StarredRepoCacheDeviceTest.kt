@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -159,6 +160,10 @@ class StarredRepoCacheDeviceTest {
             compose.waitForIdle()
             assertEquals(1, calls.get())
             val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
+            val bounds = list.getUnclippedBoundsInRoot()
+            val row = compose.onNodeWithText("octo / repo-1").getUnclippedBoundsInRoot()
+            assertEquals(16f, (row.left - bounds.left).value, 0.5f)
+            assertEquals(16f, (bounds.right - row.right).value, 0.5f)
             list.performScrollToIndex(19)
             compose.waitUntil(10_000) { calls.get() == 2 }
             compose.waitUntil(10_000) { compose.onAllNodesWithText("octo / last-repo").fetchSemanticsNodes().isNotEmpty() }

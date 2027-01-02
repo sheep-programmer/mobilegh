@@ -37,6 +37,7 @@ import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 import com.mobilegh.nav.rememberLoader
 import com.mobilegh.ui.components.Card
+import com.mobilegh.ui.components.EmptyState
 import com.mobilegh.ui.components.copy
 import com.mobilegh.ui.components.GhButton
 import com.mobilegh.ui.components.InlineError
@@ -76,7 +77,7 @@ fun PackagesScreen(ownerKind: ProjectOwnerKind, login: String, repo: String) {
             when {
                 loader.loading && loader.data == null -> Loading(Modifier.fillMaxSize())
                 loader.error != null && loader.data == null && !loader.panelHidden() -> InlineError(loader.error!!) { loader.load(true) }
-                loader.data.orEmpty().isEmpty() -> Text(tr("没有可查看的软件包"), Modifier.padding(16.dp), color = Gh.c.fgMuted)
+                loader.data.orEmpty().isEmpty() -> EmptyState(tr("没有可查看的软件包"), R.drawable.oc_package, Modifier.weight(1f).fillMaxWidth())
                 else -> ScrollbarLazyColumn(Modifier.fillMaxSize(), state = rememberEntryLazyListState("packages")) {
                     items(loader.data.orEmpty(), key = { it.id }) { pkg ->
                         PackageCard(pkg, type, login, ctx) { selected = pkg.name }

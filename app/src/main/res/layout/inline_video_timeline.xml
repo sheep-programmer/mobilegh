@@ -7,7 +7,8 @@
     android:gravity="center_vertical"
     android:layoutDirection="ltr"
     android:orientation="horizontal"
-    android:paddingHorizontal="12dp">
+    android:paddingStart="12dp"
+    android:paddingEnd="2dp">
 
     <androidx.media3.ui.DefaultTimeBar
         android:id="@id/exo_progress"
@@ -42,6 +43,19 @@
         android:id="@id/exo_duration"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:textColor="#CCFFFFFF"
+        android:textColor="#FFFFFF"
         android:textSize="12sp" />
+
+    <ImageButton
+        android:id="@+id/inline_video_fullscreen"
+        android:layout_width="40dp"
+        android:layout_height="match_parent"
+        android:layout_marginStart="2dp"
+        android:background="?android:attr/selectableItemBackgroundBorderless"
+        android:contentDescription="@string/video_fullscreen"
+        android:focusable="true"
+        android:padding="10dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/oc_screen_full"
+        android:tint="#FFFFFF" />
 </LinearLayout>

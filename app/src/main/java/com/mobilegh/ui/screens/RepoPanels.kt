@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -18,6 +19,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilegh.R
@@ -99,10 +101,17 @@ internal fun RepoPanelNote(text: String, icon: Int = R.drawable.oc_info, tint: C
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
     ) {
         Oc(icon, tint)
-        Text(text, Modifier.weight(1f), fontSize = 13.sp, lineHeight = 19.sp, color = Gh.c.fgMuted)
+        Text(
+            text,
+            Modifier.weight(1f, fill = false).widthIn(max = 360.dp),
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+            color = Gh.c.fgMuted,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 

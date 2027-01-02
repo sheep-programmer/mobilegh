@@ -29,8 +29,17 @@ class UploadEntryStyleTest {
     /** 上传页必须挂原生选择器契约，而不是自建浏览界面 */
     @Test fun uploadScreenUsesNativePickers() {
         val s = source("FileUploadScreen.kt")
-        assertTrue("缺少多选文件契约 OpenMultipleDocuments", s.contains("ActivityResultContracts.OpenMultipleDocuments"))
-        assertTrue("缺少选文件夹契约 OpenDocumentTree", s.contains("ActivityResultContracts.OpenDocumentTree"))
+        val picker = File(repoRoot, "app/src/main/java/com/mobilegh/ui/components/NativeFilePicker.kt").readText()
+        assertTrue(
+            "缺少多选文件契约 OpenMultipleDocuments",
+            s.contains("ActivityResultContracts.OpenMultipleDocuments") ||
+                (s.contains("rememberNativeOpenMultipleDocuments") && picker.contains("ActivityResultContracts.OpenMultipleDocuments")),
+        )
+        assertTrue(
+            "缺少选文件夹契约 OpenDocumentTree",
+            s.contains("ActivityResultContracts.OpenDocumentTree") ||
+                (s.contains("rememberNativeOpenDocumentTree") && picker.contains("ActivityResultContracts.OpenDocumentTree")),
+        )
         assertFalse("上传页不应再承载自建文件浏览器入口", s.contains("FileBrowserScreen"))
     }
 

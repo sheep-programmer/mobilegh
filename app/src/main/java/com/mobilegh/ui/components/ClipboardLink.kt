@@ -42,13 +42,19 @@ fun ClipboardLinkHost(nav: Navigator, modifier: Modifier = Modifier) {
     val clipboard = remember(context) { context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager }
     val host = remember(nav) { SnackbarHostState() }
     var pending by remember(nav) { mutableStateOf<Links.RepositoryLink?>(null) }
+    val enabled = com.mobilegh.data.Session.clipboardLinkPrompt
     val g = Gh.c
 
-    DisposableEffect(clipboard, view, lifecycle, nav) {
+    DisposableEffect(clipboard, view, lifecycle, nav, enabled) {
+        if (!enabled) {
+            pending = null
+            nav.clipboardLinks.reset()
+            return@DisposableEffect onDispose {}
+        }
         var disposed = false
         /** [suggest] 为 false 表示剪贴板是在应用内被改动的（复制链接等），只记录、不提示跳转。 */
         fun inspect(suggest: Boolean, attempt: Int = 0) {
-            if (disposed) return
+            if (disposed || !com.mobilegh.data.Session.clipboardLinkPrompt) return
             if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
             // 未登录、或当前处于登录/重新授权/添加账号等认证界面时，绝不读取剪贴板，杜绝敏感操作泄露与系统隐私 Toast
             if (com.mobilegh.data.Session.token == null || nav.top.screen is com.mobilegh.nav.Screen.Login || nav.top.screen is com.mobilegh.nav.Screen.Reauthorize) return
@@ -72,7 +78,7 @@ fun ClipboardLinkHost(nav: Navigator, modifier: Modifier = Modifier) {
                 if (copiedLink?.target != pending?.target) pending = null
                 return
             }
-            val update = nav.clipboardLinks.inspect(texts) ?: return
+            val update = nav.clipboardLinks.inspect(texts, repeatSameLink = com.mobilegh.data.Session.clipboardRepeatPrompt) ?: return
             pending = update.link?.takeUnless { it.target == nav.top.screen }
         }
         val inspectLater = Runnable { inspect(suggest = true) }

@@ -21,6 +21,7 @@ import androidx.media3.ui.PlayerView
 import androidx.media3.ui.R as Media3R
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.mobilegh.R
 import com.mobilegh.i18n.tr
 import com.mobilegh.nav.LocalNav
 import com.mobilegh.nav.Navigator
@@ -123,11 +124,12 @@ class HtmlVideoTapTest {
 
         val progress = compose.runOnIdle { view.findViewById<View>(Media3R.id.exo_progress).screenBounds() }
         val fullscreen = compose.runOnIdle {
-            listOf(Media3R.id.exo_fullscreen, Media3R.id.exo_minimal_fullscreen)
-                .firstNotNullOfOrNull { view.findViewById<View>(it).visibleScreenBounds() }
+            listOf(R.id.inline_video_fullscreen, Media3R.id.exo_fullscreen, Media3R.id.exo_minimal_fullscreen)
+                .firstNotNullOfOrNull { view.findViewById<View>(it)?.visibleScreenBounds() }
         } ?: error("No visible fullscreen button")
-        assertTrue("Fullscreen should be in the lower right: $fullscreen inside $videoBounds",
-            fullscreen.centerX() > videoBounds.centerX() && fullscreen.centerY() > videoBounds.centerY())
+        val durationBounds = compose.runOnIdle { view.findViewById<View>(Media3R.id.exo_duration).screenBounds() }
+        assertTrue("Fullscreen should sit to the right of duration in the bottom bar: $fullscreen vs $durationBounds",
+            fullscreen.left >= durationBounds.right && fullscreen.centerY() > videoBounds.centerY())
         assertTrue("Timeline $progress should not overlap the fullscreen button $fullscreen",
             !Rect.intersects(progress, fullscreen))
         touch(progress, listOf(

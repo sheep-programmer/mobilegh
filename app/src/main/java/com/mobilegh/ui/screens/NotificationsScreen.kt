@@ -237,6 +237,16 @@ private val SUBJECT_NUMBER = Regex("/+\\d+$")
 private fun subjectNumber(n: Notification): Int? =
     SUBJECT_NUMBER.find(n.subject.url.orEmpty())?.value?.trimStart('/')?.toIntOrNull()
 
+/** REST and GraphQL can use different ids for the same notification thread. */
+internal fun notificationThreadKey(n: Notification): String = com.mobilegh.data.notificationThreadKey(n)
+
+internal fun isNotificationVisibleInFilter(
+    n: Notification,
+    filter: Int,
+    readIds: Set<String>,
+    markedUnreadIds: Set<String>,
+): Boolean = filter != 0 || n.id in markedUnreadIds || (n.unread && n.id !in readIds)
+
 // ---------------- 本机状态 ----------------
 
 /**
@@ -921,14 +931,23 @@ fun NotificationsScreen() {
     val knownItems = state.known.toList()
     val markedUnreadIds = state.markedUnreadIds
     val doneIds = state.doneIds
+    val readIds = state.readIds
+    val doneThreadKeys = remember(state.doneItems.toList()) { state.doneItems.mapTo(HashSet(), ::notificationThreadKey) }
     val extraUnread = remember(knownItems, markedUnreadIds, doneIds) {
         if (markedUnreadIds.isEmpty()) emptyList()
         else knownItems.filter { it.id in markedUnreadIds && it.id !in doneIds }
     }
-    val visible = remember(pagerItems, extraUnread, doneIds) {
-        val seen = HashSet<String>()
+    val visible = remember(pagerItems, extraUnread, doneIds, doneThreadKeys, readIds, markedUnreadIds, filter) {
+        val seenIds = HashSet<String>()
+        val seenThreads = HashSet<String>()
         (pagerItems.asSequence() + extraUnread.asSequence())
-            .filter { it.id !in doneIds && seen.add(it.id) }.toList()
+            .filter {
+                it.id !in doneIds &&
+                    notificationThreadKey(it) !in doneThreadKeys &&
+                    isNotificationVisibleInFilter(it, filter, readIds, markedUnreadIds) &&
+                    seenIds.add(it.id) &&
+                    seenThreads.add(notificationThreadKey(it))
+            }.toList()
     }
     val unreadCount = remember(visible, state.readIds, markedUnreadIds) { visible.count(state::unread) }
     LaunchedEffect(f, unreadCount, pager.loadedOnce) {
@@ -1416,7 +1435,7 @@ fun NotificationsScreen() {
             } else if (filter == 4) {
                 val mergedDone = remember(cloudDoneItems, state.doneItems.toList(), state.pending.toMap()) {
                     (state.doneItems.filter { it.id in state.pending } + cloudDoneItems + state.doneItems)
-                        .distinctBy { it.id }
+                        .distinctBy(::notificationThreadKey)
                 }
                 DoneView(
                     items = mergedDone,
@@ -1628,7 +1647,12 @@ fun NotificationsScreen() {
                     extraItems = extraUnread,
                     // 和数量、全选共用去重后的匹配结果，已读条目仍留在列表。
                     itemFilter = { it.id in matchedIds },
-                    filteredEmpty = if (hasActiveFilter && !pager.end) tr("已加载的通知里没有匹配的结果") else noMatches,
+                    filteredEmpty = when {
+                        hasActiveFilter && !pager.end -> tr("已加载的通知里没有匹配的结果")
+                        hasActiveFilter -> noMatches
+                        filter == 0 -> tr("没有未读通知")
+                        else -> tr("暂无通知")
+                    },
                     groupKey = if (grouped) { n -> n.repository.id } else null,
                     groupHeader = { list ->
                         RepoHeader(

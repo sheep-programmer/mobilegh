@@ -54,6 +54,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerControlView
 import androidx.media3.ui.PlayerView
@@ -150,14 +151,25 @@ private fun VideoSurface(
     modifier: Modifier = Modifier,
     watchUrl: String,
     onExpand: (() -> Unit)? = null,
+    onAspectRatio: ((Float) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var failed by remember(player) { mutableStateOf(player.playerError != null) }
-    DisposableEffect(player) {
+    DisposableEffect(player, onAspectRatio) {
         val listener = object : Player.Listener {
             override fun onPlayerErrorChanged(error: PlaybackException?) { failed = error != null }
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                val ratio = videoAspectRatio(
+                    (videoSize.width * videoSize.pixelWidthHeightRatio).toInt(),
+                    videoSize.height,
+                )
+                if (ratio != null) onAspectRatio?.invoke(ratio)
+            }
         }
         player.addListener(listener)
+        val current = player.videoSize
+        videoAspectRatio((current.width * current.pixelWidthHeightRatio).toInt(), current.height)
+            ?.let { onAspectRatio?.invoke(it) }
         onDispose { player.removeListener(listener) }
     }
     Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
@@ -173,16 +185,22 @@ private fun VideoSurface(
                 }
             },
             update = { view ->
-                view.setFullscreenButtonClickListener(
-                    onExpand?.let { expand -> PlayerView.FullscreenButtonClickListener { expand() } },
-                )
                 view.player = player
-                view.findViewById<android.widget.ImageView>(androidx.media3.ui.R.id.exo_fullscreen)
-                    ?.setColorFilter(android.graphics.Color.WHITE)
-                view.findViewById<PlayerControlView>(R.id.inline_video_timeline)?.player = player
+                val timeline = view.findViewById<PlayerControlView>(R.id.inline_video_timeline)
+                timeline?.player = player
+                val expandBtn = timeline?.findViewById<android.view.View>(R.id.inline_video_fullscreen)
+                if (onExpand != null) {
+                    expandBtn?.visibility = android.view.View.VISIBLE
+                    expandBtn?.setOnClickListener { onExpand() }
+                } else {
+                    expandBtn?.visibility = android.view.View.GONE
+                    expandBtn?.setOnClickListener(null)
+                }
             },
             onRelease = { view ->
-                view.findViewById<PlayerControlView>(R.id.inline_video_timeline)?.player = null
+                val timeline = view.findViewById<PlayerControlView>(R.id.inline_video_timeline)
+                timeline?.findViewById<android.view.View>(R.id.inline_video_fullscreen)?.setOnClickListener(null)
+                timeline?.player = null
                 view.player = null
             },
             modifier = Modifier.matchParentSize(),
@@ -226,13 +244,25 @@ private fun FullVideo(src: String, player: ExoPlayer, onClose: () -> Unit, watch
 }
 
 @Composable
-internal fun InlineVideo(src: String, modifier: Modifier, watchUrl: String = src, preview: @Composable () -> Unit) = key(src) {
+internal fun InlineVideo(
+    src: String,
+    modifier: Modifier,
+    watchUrl: String = src,
+    onAspectRatio: ((Float) -> Unit)? = null,
+    preview: @Composable () -> Unit,
+) = key(src) {
     val session = rememberInlinePlayback()
     val started = session.active
     var expanded by remember { mutableStateOf(false) }
     val player = if (started) rememberVideoPlayer(src) else null
     InlineMediaFrame(modifier, session, expanded, preview) {
-        if (player != null) VideoSurface(player, Modifier.fillMaxSize(), watchUrl, onExpand = { expanded = true })
+        if (player != null) VideoSurface(
+            player,
+            Modifier.fillMaxSize(),
+            watchUrl,
+            onExpand = { expanded = true },
+            onAspectRatio = onAspectRatio,
+        )
     }
     if (expanded && player != null) VideoDialog({ expanded = false }) {
         FullVideo(src, player, { expanded = false }, watchUrl)

@@ -29,8 +29,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -52,8 +55,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,6 +79,7 @@ import com.mobilegh.data.CdnNode
 import com.mobilegh.data.Net
 import com.mobilegh.data.NodeType
 import com.mobilegh.data.ProxyMode
+import com.mobilegh.data.AccentStyle
 import com.mobilegh.data.Session
 import com.mobilegh.data.SettingsBackup
 import com.mobilegh.data.SettingsBackupCodec
@@ -119,7 +125,11 @@ import com.mobilegh.ui.components.copy
 import com.mobilegh.ui.components.openBrowser
 import com.mobilegh.ui.components.rememberCtx
 import com.mobilegh.ui.components.toast
+import com.mobilegh.ui.theme.DarkGh
 import com.mobilegh.ui.theme.Gh
+import com.mobilegh.ui.theme.GhColors
+import com.mobilegh.ui.theme.LightGh
+import com.mobilegh.ui.theme.withAccent
 import com.mobilegh.i18n.tr
 import com.mobilegh.i18n.trf
 
@@ -255,6 +265,21 @@ fun SettingsScreen() {
                         SwitchRow(tr("隐藏通知详情"), tr("桌面只显示未读数，隐藏仓库名和通知标题。应用锁无法保护桌面内容。"),
                             com.mobilegh.data.WidgetStore.hideInboxDetails) { com.mobilegh.data.WidgetStore.changeInboxPrivacy(it) }
                     }
+                    SectionTitle(tr("剪贴板"))
+                    MenuGroup {
+                        SwitchRow(
+                            tr("剪贴板链接提示"),
+                            tr("回到应用时检测剪贴板中的 GitHub 链接，关闭后不再读取剪贴板。"),
+                            Session.clipboardLinkPrompt,
+                        ) { Session.chooseClipboardLinkPrompt(it) }
+                        if (Session.clipboardLinkPrompt) {
+                            SwitchRow(
+                                tr("重复提示相同链接"),
+                                tr("关闭时，同一条剪贴板链接只提示一次；开启后，每次切回应用都会再次提示。"),
+                                Session.clipboardRepeatPrompt,
+                            ) { Session.chooseClipboardRepeatPrompt(it) }
+                        }
+                    }
                 }
                 SettingsPage.TwoFactor -> TwoFactorSection()
                 SettingsPage.Network -> NetworkSection(onAdd = { addNode = true }, onApi = { apiDialog = true }, onLogin = { loginDialog = true })
@@ -262,6 +287,11 @@ fun SettingsScreen() {
                 SettingsPage.Storage -> {
                     SectionTitle(tr("存储"))
                     MenuGroup {
+                        SwitchRow(
+                            tr("优先使用安卓原生文件选择器"),
+                            tr("上传文件、选择目录或附加任意文件时优先拉起安卓原生「文件」（DocumentsUI）；当前设备不可用时自动回退到系统默认选择器。"),
+                            Session.preferNativeFilePicker,
+                        ) { Session.choosePreferNativeFilePicker(it) }
                         val threadChoices = com.mobilegh.data.SegmentPlan.THREAD_CHOICES
                         val threadLabels = threadChoices.map { trf("{0} 线程", it) }
                         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -594,30 +624,25 @@ private fun AppearanceSettings(openTranslation: () -> Unit) {
     val g = Gh.c
     val ctx = rememberCtx()
     SectionTitle(tr("主题"))
-    Column(Modifier.padding(horizontal = 16.dp)) {
-        Segmented(listOf(tr("跟随系统"), tr("浅色"), tr("深色")), Session.themeMode, Modifier.fillMaxWidth()) { Session.setTheme(it) }
-    }
-    SectionTitle(tr("强调色"))
-    Column(Modifier.padding(horizontal = 16.dp)) {
-        val styles = com.mobilegh.data.AccentStyle.entries
-        Dropdown(tr(Session.accentStyle.label), styles.map { tr(it.label) }, { Session.chooseAccentStyle(styles[it]) })
-    }
+    ThemeSettingsCard()
     SectionTitle(tr("界面语言"))
-    Column(Modifier.padding(horizontal = 16.dp)) {
-        // 语言名用各自的文字显示，不随界面语言翻译
-        Segmented(
-            listOf(tr("简体中文"), "English", tr("跟随系统")), com.mobilegh.i18n.I18n.choice.ordinal, Modifier.fillMaxWidth(),
-        ) { index ->
-            val target = com.mobilegh.i18n.AppLanguage.entries[index]
-            if (target != com.mobilegh.i18n.I18n.choice) {
-                com.mobilegh.i18n.I18n.select(target)
-                ctx.findFragmentActivity()?.recreate()
+    Card(Modifier.padding(horizontal = 16.dp)) {
+        Column(Modifier.padding(12.dp)) {
+            // 语言名用各自的文字显示，不随界面语言翻译
+            Segmented(
+                listOf(tr("简体中文"), "English", tr("跟随系统")), com.mobilegh.i18n.I18n.choice.ordinal, Modifier.fillMaxWidth(),
+            ) { index ->
+                val target = com.mobilegh.i18n.AppLanguage.entries[index]
+                if (target != com.mobilegh.i18n.I18n.choice) {
+                    com.mobilegh.i18n.I18n.select(target)
+                    ctx.findFragmentActivity()?.recreate()
+                }
             }
+            Text(
+                tr("选择「跟随系统」时，中文系统显示中文，其他语言显示英文。"),
+                Modifier.padding(top = 8.dp), fontSize = 12.sp, lineHeight = 18.sp, color = g.fgMuted,
+            )
         }
-        Text(
-            tr("选择「跟随系统」时，中文系统显示中文，其他语言显示英文。"),
-            Modifier.padding(top = 8.dp), fontSize = 12.sp, lineHeight = 18.sp, color = g.fgMuted,
-        )
     }
     ReaderFontSettings()
     SectionTitle(tr("启动页"))
@@ -637,6 +662,110 @@ private fun AppearanceSettings(openTranslation: () -> Unit) {
         )
         SwitchRow(tr("代码自动换行"), tr("查看源码和日志时自动折行"), Session.codeWrap) { Session.toggleWrap() }
         SwitchRow(tr("回到顶部按钮"), tr("向下滚动一屏后显示在右下角。"), Session.scrollToTopButton) { Session.chooseScrollToTopButton(it) }
+    }
+}
+
+/** 明暗和强调色放在同一张卡片里：预览用固定的浅色/深色底，不跟着当前主题翻转。 */
+@Composable
+private fun ThemeSettingsCard() {
+    val g = Gh.c
+    val mode = Session.themeMode.coerceIn(0, 2)
+    val styles = AccentStyle.entries
+    Card(Modifier.padding(horizontal = 16.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0 to tr("跟随系统"), 1 to tr("浅色"), 2 to tr("深色")).forEach { (value, label) ->
+                    ThemeChoice(value, label, value == mode, Modifier.weight(1f)) { Session.setTheme(value) }
+                }
+            }
+            HDivider()
+            Text(tr("强调色"), fontSize = 13.sp, color = g.fg)
+            Row(
+                Modifier.fillMaxWidth().selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                styles.forEach { style ->
+                    val color = withAccent(if (g.dark) DarkGh else LightGh, style).accent
+                    val selected = style == Session.accentStyle
+                    Box(
+                        Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .selectable(selected = selected, role = Role.RadioButton) { Session.chooseAccentStyle(style) }
+                            .semantics { contentDescription = tr(style.label) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(26.dp)
+                                .border(if (selected) 1.5.dp else 1.dp, if (selected) g.fg else g.border, CircleShape)
+                                .padding(if (selected) 4.dp else 0.dp)
+                                .clip(CircleShape)
+                                .background(color),
+                        )
+                    }
+                }
+            }
+            Text(
+                tr(Session.accentStyle.label),
+                Modifier.align(Alignment.CenterHorizontally),
+                fontSize = 12.sp,
+                color = g.fgMuted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ThemeChoice(mode: Int, label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val g = Gh.c
+    val shape = RoundedCornerShape(6.dp)
+    Column(
+        modifier.selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(72.dp)
+                .border(if (selected) 1.5.dp else 1.dp, if (selected) g.accent else g.border, shape)
+                .clip(shape),
+        ) {
+            when (mode) {
+                1 -> MiniSurface(LightGh, Modifier.fillMaxSize())
+                2 -> MiniSurface(DarkGh, Modifier.fillMaxSize())
+                else -> Row(Modifier.fillMaxSize()) {
+                    MiniSurface(LightGh, Modifier.weight(1f).fillMaxHeight())
+                    MiniSurface(DarkGh, Modifier.weight(1f).fillMaxHeight())
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            label,
+            fontSize = 12.sp,
+            lineHeight = 15.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) g.fg else g.fgMuted,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun MiniSurface(palette: GhColors, modifier: Modifier) {
+    val accent = withAccent(palette, Session.accentStyle).accent
+    Column(modifier.background(palette.canvas)) {
+        Box(Modifier.fillMaxWidth().height(14.dp).background(palette.header))
+        Column(Modifier.padding(horizontal = 6.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Box(Modifier.fillMaxWidth(0.72f).height(5.dp).clip(RoundedCornerShape(2.dp)).background(palette.fg.copy(alpha = 0.88f)))
+            Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(palette.border))
+            Box(Modifier.fillMaxWidth(0.52f).height(4.dp).clip(RoundedCornerShape(2.dp)).background(palette.borderMuted))
+            Box(Modifier.width(22.dp).height(7.dp).clip(RoundedCornerShape(2.dp)).background(accent))
+        }
     }
 }
 

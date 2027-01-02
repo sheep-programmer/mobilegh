@@ -347,7 +347,7 @@ private fun RepoResults(query: String, state: LazyListState, sort: Int, onSort: 
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), color = g.attention, fontSize = 12.sp,
             )
         }
-    }, skeleton = Skeleton.Repo) { RepoItem(it) }
+    }, boxed = true, skeleton = Skeleton.Repo) { RepoItem(it) }
 }
 
 /** Issue / PR 搜索的排序名称，与 [IssueSearchSort] 的 key 对应 */

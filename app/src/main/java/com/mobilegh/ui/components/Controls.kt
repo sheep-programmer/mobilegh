@@ -901,6 +901,12 @@ fun CardDropdownMenu(
     }
 }
 
+fun MutableList<MenuAction>.addNumberAction(ctx: android.content.Context, number: Int) {
+    add(MenuAction(com.mobilegh.i18n.tr("复制编号"), icon = R.drawable.oc_copy) {
+        ctx.copy("#$number", com.mobilegh.i18n.trf("已复制 #{0}", number))
+    })
+}
+
 fun MutableList<MenuAction>.addLinkActions(ctx: android.content.Context, url: String) {
     add(MenuAction(com.mobilegh.i18n.tr("复制链接"), icon = R.drawable.oc_copy) { ctx.copy(url, com.mobilegh.i18n.tr("已复制链接")) })
     add(MenuAction(com.mobilegh.i18n.tr("分享"), icon = R.drawable.oc_share_android) { ctx.share(url) })
@@ -1157,7 +1163,18 @@ fun GhTopTabBar(
                         .width(widths[index])
                         .heightIn(min = 48.dp)
                         .selectable(selected = active, role = Role.Tab) { onSelect(index) }
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = 8.dp)
+                        .drawBehind {
+                            if (!active) return@drawBehind
+                            val bar = 2.dp.toPx()
+                            val span = (size.width * 0.42f).coerceAtMost(28.dp.toPx())
+                            drawRoundRect(
+                                color = palette.selectedTab,
+                                topLeft = Offset((size.width - span) / 2f, size.height - bar),
+                                size = Size(span, bar),
+                                cornerRadius = CornerRadius(bar / 2f),
+                            )
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(

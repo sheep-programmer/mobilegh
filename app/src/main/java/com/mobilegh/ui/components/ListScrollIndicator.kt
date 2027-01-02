@@ -106,6 +106,31 @@ internal class ScrollMeasurements(knownSizes: Map<Int, Int> = emptyMap()) {
         }
         return low to (target - before(low)).toInt()
     }
+
+    /** 项的内容高度，不含项间距。还没有测量时返回 0。 */
+    fun itemContentHeight(index: Int): Int {
+        if (count == 0 || index < 0) return 0
+        return (before(index + 1) - before(index) - spacing).toInt().coerceAtLeast(0)
+    }
+
+    /**
+     * 与 [target] 互逆：把第 [index] 项内 [offsetPx] 处换算成滚动进度。
+     * 还没有任何测量时返回 null，调用方继续用等分进度。
+     */
+    fun fractionAt(total: Int, viewportPx: Float, index: Int, offsetPx: Int = 0): Float? {
+        if (total <= 0 || viewportPx <= 0f || count == 0) return null
+        val scrollable = contentHeight(total) - viewportPx.toDouble()
+        if (scrollable <= 0.0) return 0f
+        val clamped = index.coerceIn(0, total)
+        val position = before(clamped) + offsetPx.coerceAtLeast(0)
+        var fraction = (position.toDouble() / scrollable).toFloat().coerceIn(0f, 1f)
+        // Float 会把边界截小，target() 就会停在上一项末尾。补到刚好进入这一项。
+        var guard = 0
+        while (fraction < 1f && scrollable * fraction < position && guard++ < 4) {
+            fraction = java.lang.Math.nextUp(fraction)
+        }
+        return fraction
+    }
 }
 
 internal fun estimateScrollProgress(

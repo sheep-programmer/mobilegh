@@ -574,6 +574,12 @@ object Net {
         val raw = parseRaw(url)
         val host = ImageContent.parseUrl(url)?.first ?: return listOf(DIRECT.id to url)
         if (host == "camo.githubusercontent.com") return listOf(DIRECT.id to url)
+        // Issue / comment attachments are signed by GitHub and are not compatible with
+        // public prefix mirrors. Trying those mirrors first adds several seconds before
+        // the direct request can follow GitHub's redirect to object storage.
+        if (host == "github.com" && url.contains("/user-attachments/")) {
+            return listOf(DIRECT.id to url)
+        }
         if (requiresDirectImage(url)) {
             if (raw != null) return listOf(GITHUB_API_ID to githubApiContentsUrl(raw), DIRECT.id to url)
             return listOf(DIRECT.id to url)

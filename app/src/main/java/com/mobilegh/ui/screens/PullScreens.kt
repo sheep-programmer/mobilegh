@@ -112,6 +112,7 @@ import com.mobilegh.ui.components.Oc
 import com.mobilegh.ui.components.openHtmlLink
 import com.mobilegh.ui.components.TranslationMoreMenu
 import com.mobilegh.ui.components.MoreMenu
+import com.mobilegh.ui.components.addNumberAction
 import com.mobilegh.ui.components.Page
 import com.mobilegh.ui.components.Pill
 import com.mobilegh.ui.components.SectionActionChip
@@ -889,6 +890,7 @@ fun PullFilesScreen(owner: String, name: String, number: Int) {
                         .forEach { collapsed[it.file.filename] = true }
                 })
             }
+            addNumberAction(ctx, number)
         })
     }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
@@ -1410,7 +1412,10 @@ fun PullChecksScreen(owner: String, name: String, number: Int?, sha: String) {
     }
     val checks = rememberBrowseLoader("checks:$revision", group, verifyCached = true) { GitHub.checks(owner, name, revision, it) }
     Page(tr("检查"), subtitle = if (pr == null) "$owner/$name" else "$owner/$name #$number", actions = {
-        MoreMenu(listOf(MenuAction(tr("刷新")) { checks.refresh(); pr?.refresh() }))
+        MoreMenu(buildList {
+            add(MenuAction(tr("刷新")) { checks.refresh(); pr?.refresh() })
+            if (number != null) addNumberAction(ctx, number)
+        })
     }) { pad ->
         ScrollbarLazyColumn(Modifier.padding(pad).fillMaxSize()) {
             item(key = "checks-header") {

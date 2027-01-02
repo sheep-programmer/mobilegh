@@ -477,14 +477,95 @@ object GitHub {
         return TreeIndex(blobs, t.truncated)
     }
 
-    /** 在 [base] 之上叠加 [entries]，返回新树 sha；基准树里没被列出的文件原样保留 */
-    suspend fun createTree(o: String, n: String, base: String, entries: List<JsonObject>): String {
+    /** 读取单层目录树（不递归），用于安全地删除整棵子树而不受全仓文件数限制 */
+    internal suspend fun gitTreeEntries(o: String, n: String, treeSha: String): Pair<List<RepositoryTreeEntry>, Boolean> {
+        val t = Api.get<UploadTree>("${r(o, n)}/git/trees/$treeSha", force = true)
+        if (t.sha != treeSha) throw ApiException(409, tr("未能加载完整的目录结构，请稍后再试"))
+        return t.tree to t.truncated
+    }
+
+    /** 在 [base] 之上叠加 [entries]，返回新树 sha；[base] 为 null 时仅用 [entries] 重建该层目录树 */
+    suspend fun createTree(o: String, n: String, base: String?, entries: List<JsonObject>): String {
         val body = buildJsonObject {
-            put("base_tree", base)
+            if (base != null) put("base_tree", base)
             put("tree", JsonArray(entries))
         }
         return Api.send<ShaRef>("POST", "${r(o, n)}/git/trees", body).sha.takeIf { it.length == 40 }
             ?: throw ApiException(500, trf("无法确认新{0}是否已创建。请先查看提交列表，再决定是否重试", tr("文件树")))
+    }
+
+    /**
+     * 删除整个文件夹并在 [branch] 上生成一次原子提交。
+     * 逐层读取从根目录到目标文件夹的路径，移除目标子树后自底向上重建父树；空父目录会按 Git 规则一并移除。
+     */
+    suspend fun deleteDirectory(o: String, n: String, dirPath: String, message: String, branch: String): String {
+        val segments = dirPath.trim('/').split('/').filter { it.isNotEmpty() }
+        if (segments.isEmpty()) throw ApiException(400, tr("不能删除仓库根目录"))
+        val headSha = branchRef(o, n, branch).target.sha.takeIf { it.length == 40 }
+            ?: throw ApiException(500, tr("无法读取当前分支的最新提交，请稍后再试"))
+        val rootTreeSha = commitTreeSha(o, n, headSha)
+
+        val levels = ArrayList<List<RepositoryTreeEntry>>(segments.size)
+        var currentTreeSha = rootTreeSha
+        var targetTreeSha = ""
+        for ((index, seg) in segments.withIndex()) {
+            val (entries, truncated) = gitTreeEntries(o, n, currentTreeSha)
+            if (truncated) throw ApiException(409, tr("目录条目过多，无法安全删除整个文件夹"))
+            val hit = entries.firstOrNull { it.path == seg && it.type == "tree" && it.sha.length == 40 }
+                ?: throw ApiException(404, tr("文件夹不存在或已被他人修改，请刷新后重试"))
+            levels.add(entries)
+            if (index == segments.lastIndex) targetTreeSha = hit.sha
+            else currentTreeSha = hit.sha
+        }
+
+        fun RepositoryTreeEntry.toTreeJson(): JsonObject {
+            if (path.isEmpty() || mode.isEmpty() || type.isEmpty() || sha.length != 40) {
+                throw ApiException(409, tr("目录结构异常，已停止删除，请稍后再试"))
+            }
+            return buildJsonObject {
+                put("path", path)
+                put("mode", mode)
+                put("type", type)
+                put("sha", sha)
+            }
+        }
+
+        var nextChildSha: String? = null
+        for (i in segments.lastIndex downTo 0) {
+            val childName = segments[i]
+            val rebuilt = levels[i].mapNotNull { entry ->
+                when {
+                    entry.path != childName -> entry
+                    nextChildSha != null -> entry.copy(sha = nextChildSha)
+                    else -> null
+                }
+            }
+            nextChildSha = when {
+                rebuilt.isNotEmpty() -> createTree(o, n, null, rebuilt.map { it.toTreeJson() })
+                i > 0 -> null
+                else -> {
+                    val sub = treeIndex(o, n, targetTreeSha)
+                    if (sub.truncated || sub.blobs.isEmpty()) {
+                        throw ApiException(409, tr("无法安全清空整个仓库，请先保留至少一个文件或逐个删除"))
+                    }
+                    val prefix = segments.joinToString("/")
+                    val removals = sub.blobs.entries.map { (relPath, blob) ->
+                        buildJsonObject {
+                            put("path", "$prefix/$relPath")
+                            put("mode", blob.mode)
+                            put("type", if (blob.mode == "160000") "commit" else "blob")
+                            put("sha", JsonNull)
+                        }
+                    }
+                    createTree(o, n, rootTreeSha, removals)
+                }
+            }
+        }
+
+        val newRootTreeSha = nextChildSha ?: throw ApiException(500, tr("无法生成新的文件树，请稍后再试"))
+        val commitSha = createCommit(o, n, message, newRootTreeSha, listOf(headSha))
+        updateBranch(o, n, branch, commitSha)
+        return commitSha
     }
 
     /** 用现成的树生成一个提交（作者与提交者由 GitHub 按 Token 归属，和网页提交一致） */

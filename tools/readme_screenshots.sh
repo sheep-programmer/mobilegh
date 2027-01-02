@@ -1,10 +1,10 @@
 #!/bin/bash
 # 生成 README 截图（中文 + 英文）。需要一台已连接的模拟器或设备；全部数据是本机虚构的测试账号，不联网。
-# 用法：tools/readme_screenshots.sh [输出目录，默认 docs/screenshots]
+# 用法：tools/readme_screenshots.sh [输出目录，默认 screenshots]
 # 个别页面在进程刚启动时偶发组合竞争，没生成出来的会自动单独重跑。
 set -uo pipefail
 cd "$(dirname "$0")/.."
-OUT="${1:-docs/screenshots}"
+OUT="${1:-screenshots}"
 ADB="${ADB:-adb}"
 SERIAL_ARG=()
 [ -n "${ANDROID_SERIAL:-}" ] && SERIAL_ARG=(-s "$ANDROID_SERIAL")

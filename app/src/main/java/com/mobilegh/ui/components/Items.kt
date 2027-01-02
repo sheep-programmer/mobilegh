@@ -107,7 +107,7 @@ fun RepoItem(
                 onClick = { nav.openRepo(repo) },
                 onLongClick = if (repo.htmlUrl.isBlank() && longPressActions.isEmpty()) null else ({ menu = true }),
             )
-            .padding(horizontal = Dimens.pagePadding, vertical = 14.dp),
+            .padding(Dimens.cardPadding),
     ) {
         LinkActionsMenu(menu, { menu = false }, repo.htmlUrl, longPressActions)
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -151,7 +151,7 @@ fun RepoItem(
             IconText(R.drawable.oc_star, fmtCount(repo.stargazersCount))
             if (repo.forksCount > 0) IconText(R.drawable.oc_repo_forked, fmtCount(repo.forksCount))
             if (repo.fork && repo.parent == null) IconText(R.drawable.oc_repo_forked, "Fork")
-            val metadata = extra ?: relTime(repo.pushedAt ?: repo.updatedAt).takeIf { it.isNotEmpty() }?.let { tr("更新于 ") + it }
+            val metadata = extra ?: relTime(repo.pushedAt ?: repo.updatedAt).takeIf { it.isNotEmpty() }?.let { trf("更新于 {0}", it) }
             if (!metadata.isNullOrBlank()) Text(metadata, fontSize = 12.sp, color = g.fgMuted)
         }
     }

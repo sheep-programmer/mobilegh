@@ -14,6 +14,7 @@ import com.mobilegh.nav.Navigator
 import com.mobilegh.nav.guarded
 import com.mobilegh.nav.write
 import com.mobilegh.ui.components.addLinkActions
+import com.mobilegh.ui.components.addNumberAction
 import com.mobilegh.ui.components.MarkdownEditor
 import com.mobilegh.ui.components.editorValue
 import com.mobilegh.ui.components.Oc
@@ -322,8 +323,10 @@ fun DiscussionsScreen(
         categories.refresh(fromPull)
         discussions.refresh(fromPull)
     }
+    val initialContentReady = repository.data?.enabled == false ||
+        (repository.data != null && categories.loaded && discussions.loaded)
     Page("Discussions", subtitle = "$owner/$name", actions = {
-        MoreMenu(listOf(MenuAction(tr("刷新")) { refreshAll() }))
+        if (initialContentReady) MoreMenu(listOf(MenuAction(tr("刷新")) { refreshAll() }))
     }) { padding ->
         LoadBox(
             repository, Modifier.padding(padding).fillMaxSize(), { refreshAll(fromPull = true) },
@@ -331,19 +334,27 @@ fun DiscussionsScreen(
             refreshError = repository.error ?: discussions.error ?: categories.error,
             skeleton = Skeleton.Issue,
         ) { repo ->
-            if (!repo.enabled) {
-                EmptyState(tr("此仓库未启用 Discussions"), R.drawable.oc_comment_discussion)
-            } else {
-                LaunchedEffect(categories) {
+            LaunchedEffect(repo.enabled, categories) {
+                if (repo.enabled) {
                     categories.restart({ cursor -> Discussions.categories(owner, name, cursor) },
                         slot = BrowseCache.slot<List<DiscussionPage<DiscussionCategory>>>(group, "categories"))
                 }
-                LaunchedEffect(categoryId, answeredFilter) {
+            }
+            LaunchedEffect(repo.enabled, categoryId, answeredFilter) {
+                if (repo.enabled) {
                     val answered = when (answeredFilter) { 1 -> false; 2 -> true; else -> null }
                     val category = categoryId
                     discussions.restart({ cursor -> Discussions.list(owner, name, cursor, category, answered) },
                         slot = BrowseCache.slot<List<DiscussionPage<Discussion>>>(group, browseKey("list", category, answered)))
                 }
+            }
+            if (!repo.enabled) {
+                EmptyState(tr("此仓库未启用 Discussions"), R.drawable.oc_comment_discussion)
+            } else if (!categories.loaded || !discussions.loaded) {
+                // Categories and the first discussion page are part of the initial layout.
+                // Do not draw the filter/action row first and then move it when those requests finish.
+                Loading(Modifier.fillMaxSize(), Skeleton.Issue)
+            } else {
                 val allowed = repo.canWrite(canWrite && Session.token != null && !Session.authExpired)
                 val loaded = discussions.items
                 val shown = remember(loaded, query) { if (query.isBlank()) loaded else loaded.filter { it.matches(query) } }
@@ -523,32 +534,32 @@ fun DiscussionDetailScreen(
         }) { Discussions.markAnswer(comment.id, on) }
     }
 
-    Page(trf("讨论 #{0}", number), subtitle = "$owner/$name", translationInMenu = t != null, actions = {
-        TranslationMoreMenu(buildList {
-            val d = t?.discussion
-            if (d != null) {
-                val savedId = "discussion:$owner/$name#$number"
-                val isSaved = com.mobilegh.data.SavedItems.isSaved(savedId)
-                add(MenuAction(if (isSaved) tr("移出稍后阅读") else tr("保存到稍后阅读")) {
-                    com.mobilegh.data.SavedItems.toggle(
-                        com.mobilegh.data.SavedItem(
-                            id = savedId,
-                            kind = com.mobilegh.data.SavedKind.Discussion,
-                            owner = owner,
-                            name = name,
-                            number = number,
-                            title = d.title,
-                        )
+    Page(trf("讨论 #{0}", number), subtitle = "$owner/$name", translationInMenu = t != null,
+        showTranslateButton = t != null, actions = {
+        if (t != null) TranslationMoreMenu(buildList {
+            val d = t.discussion
+            val savedId = "discussion:$owner/$name#$number"
+            val isSaved = com.mobilegh.data.SavedItems.isSaved(savedId)
+            add(MenuAction(if (isSaved) tr("移出稍后阅读") else tr("保存到稍后阅读")) {
+                com.mobilegh.data.SavedItems.toggle(
+                    com.mobilegh.data.SavedItem(
+                        id = savedId,
+                        kind = com.mobilegh.data.SavedKind.Discussion,
+                        owner = owner,
+                        name = name,
+                        number = number,
+                        title = d.title,
                     )
-                    ctx.toast(if (isSaved) tr("已移出稍后阅读") else tr("已保存到稍后阅读"))
-                })
-            }
-            if (d != null && d.viewerCanUpdate) add(MenuAction(tr("编辑讨论")) { editingDiscussion = true })
-            if (d != null && canChangeState) add(MenuAction(if (d.closed) tr("重新开启讨论") else tr("关闭讨论"),
+                )
+                ctx.toast(if (isSaved) tr("已移出稍后阅读") else tr("已保存到稍后阅读"))
+            })
+            if (d.viewerCanUpdate) add(MenuAction(tr("编辑讨论")) { editingDiscussion = true })
+            if (canChangeState) add(MenuAction(if (d.closed) tr("重新开启讨论") else tr("关闭讨论"),
                 enabled = !busy) { stateTarget = !d.closed })
             add(MenuAction(tr("刷新")) { reload() })
+            addNumberAction(ctx, number)
             addLinkActions(ctx, url)
-            if (d != null && d.viewerCanDelete) add(MenuAction(tr("删除讨论"), danger = true) { deletingDiscussion = true })
+            if (d.viewerCanDelete) add(MenuAction(tr("删除讨论"), danger = true) { deletingDiscussion = true })
         })
     }) { padding ->
         LoadBox(

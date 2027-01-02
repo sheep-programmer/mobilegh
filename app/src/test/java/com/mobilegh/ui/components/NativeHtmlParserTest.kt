@@ -431,6 +431,12 @@ class YouTubeEmbedTest {
         assertEquals("QRuh1oByT3M", (block as HtmlBlock.YouTube).id)
     }
 
+    @Test fun videoAspectRatioUsesMetadataAndAccountsForRotation() {
+        assertEquals(9f / 16f, requireNotNull(videoAspectRatio(1080, 1920)), 0.0001f)
+        assertEquals(16f / 9f, requireNotNull(videoAspectRatio(1080, 1920, rotation = 90)), 0.0001f)
+        assertNull(videoAspectRatio(0, 1920))
+    }
+
     @Test fun ordinaryLinkedImageStaysAnImage() {
         val block = parse("<p><a href=\"https://x.io/page\"><img src=\"https://x.io/p.png\" alt=\"pic\"></a></p>").blocks.single()
         assertTrue(block is HtmlBlock.Image)

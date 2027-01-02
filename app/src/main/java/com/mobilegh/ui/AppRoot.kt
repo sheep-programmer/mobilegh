@@ -126,6 +126,12 @@ internal const val BADGE_REFRESH_MIN_INTERVAL_MS = 60_000L
 internal fun badgeRefreshDue(lastStartedMs: Long?, nowMs: Long, minIntervalMs: Long = BADGE_REFRESH_MIN_INTERVAL_MS): Boolean =
     lastStartedMs == null || nowMs - lastStartedMs >= minIntervalMs
 
+/** 主页未读角标计数：合并本机已读/未读/已完成状态并按线程去重，与通知页未读分组保持一致。 */
+internal fun effectiveUnreadBadgeCount(login: String?, server: List<com.mobilegh.data.Notification>): Int =
+    if (login != null) com.mobilegh.data.NotificationStore.unread(login, server).size
+    else server.asSequence().filter { it.unread }.distinctBy { it.id }
+        .distinctBy { com.mobilegh.data.notificationThreadKey(it) }.count()
+
 @Composable
 fun AppRoot(nav: Navigator) = key(Session.login) {
     val generation = Session.generation
@@ -232,7 +238,11 @@ internal fun MainNavigation(nav: Navigator) {
                 runCatching {
                     val list = GitHub.notifications(false, false, 1, true)
                     if (generation != Session.generation || login != Session.login) return@launch
-                    Badges.unread = list.count { it.unread }
+                    val unread = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        effectiveUnreadBadgeCount(login, list)
+                    }
+                    if (generation != Session.generation || login != Session.login) return@launch
+                    Badges.unread = unread
                     if (login != null) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                         if (generation == Session.generation) com.mobilegh.data.WidgetStore.saveInbox(login, list, list.size >= GitHub.PER)
                     }

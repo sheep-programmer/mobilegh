@@ -4,8 +4,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import com.mobilegh.ui.components.rememberNativePickSingleImage
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -330,7 +329,7 @@ fun EditOrgScreen(login: String) {
                 }
             }
 
-            val pickAvatar = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            val pickAvatar = rememberNativePickSingleImage { uri ->
                 if (uri != null) uploadSelectedUri(uri)
             }
 
@@ -367,7 +366,7 @@ fun EditOrgScreen(login: String) {
                     GhButton(
                         if (avatarUploading) tr("上传中…") else tr("更换头像"),
                         enabled = !avatarUploading && !saving,
-                    ) { pickAvatar.launch(arrayOf("image/*")) }
+                    ) { pickAvatar() }
                 }
 
                 fun change(next: OrgFields) { if (!saving) fields = next }

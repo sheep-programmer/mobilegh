@@ -1320,7 +1320,13 @@ private fun RepoReadmeLazyColumn(
     val activeNodeIndex by remember(state, sectionNodes, readmeIndex) {
         derivedStateOf {
             if (!dragState.dragging || sectionNodes.isEmpty()) -1
-            else activeScrollbarNodeIndex(sectionNodes, dragState.fraction, state.firstVisibleItemIndex, readmeIndex)
+            else activeScrollbarNodeIndex(
+                sectionNodes,
+                dragState.fraction,
+                state.firstVisibleItemIndex,
+                readmeIndex,
+                dragState.sectionFractions,
+            )
         }
     }
     val showReadmeOutline = activeNodeIndex >= 0

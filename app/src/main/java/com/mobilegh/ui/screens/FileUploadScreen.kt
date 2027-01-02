@@ -1,9 +1,9 @@
 package com.mobilegh.ui.screens
 
-import androidx.activity.compose.rememberLauncherForActivityResult
 import com.mobilegh.ui.components.GhProgressBar
 import com.mobilegh.ui.components.ScrollbarLazyColumn
-import androidx.activity.result.contract.ActivityResultContracts
+import com.mobilegh.ui.components.rememberNativeOpenDocumentTree
+import com.mobilegh.ui.components.rememberNativeOpenMultipleDocuments
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -175,8 +175,8 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
         else st.add(group.entries.map { it.target(path, contentsOnly) })
     }
 
-    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNullOrEmpty()) { st.reading = false; return@rememberLauncherForActivityResult }
+    val pickFiles = rememberNativeOpenMultipleDocuments(rethrowOnUnavailable = true) { uris ->
+        if (uris.isEmpty()) { st.reading = false; return@rememberNativeOpenMultipleDocuments }
         uris.forEach { UploadSource.persistRead(ctx, it) }
         entry.scope.launch {
             // 递归统计可能很慢（几千个文件），统计完前不让重复点
@@ -186,8 +186,8 @@ fun UploadFilesScreen(owner: String, name: String, path: String, ref: String?) {
             else accept(read.getOrThrow())
         }
     }
-    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
-        if (tree == null) { st.reading = false; return@rememberLauncherForActivityResult }
+    val pickFolder = rememberNativeOpenDocumentTree(rethrowOnUnavailable = true) { tree ->
+        if (tree == null) { st.reading = false; return@rememberNativeOpenDocumentTree }
         UploadSource.persistRead(ctx, tree)
         entry.scope.launch {
             val read = runCatching { UploadSource.readFolder(ctx, tree) }

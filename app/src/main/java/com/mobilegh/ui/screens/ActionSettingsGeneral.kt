@@ -27,6 +27,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mobilegh.R
 import com.mobilegh.data.ActionAccess
 import com.mobilegh.data.ActionArtifactRetention
 import com.mobilegh.data.ActionForkApproval
@@ -45,6 +46,7 @@ import com.mobilegh.nav.friendly
 import com.mobilegh.nav.rememberLoader
 import com.mobilegh.ui.components.Card
 import com.mobilegh.ui.components.Dropdown
+import com.mobilegh.ui.components.EmptyState
 import com.mobilegh.ui.components.ErrorState
 import com.mobilegh.ui.components.GhDialog
 import com.mobilegh.ui.components.GhField
@@ -74,10 +76,10 @@ fun ActionsSettingsScreen(
             when {
                 repo.error != null && repo.data == null -> ErrorState(repo.error!!, Modifier.fillMaxSize()) { repo.load(true) }
                 repository == null -> Loading()
-                repository.permissions?.admin != true || repository.archived -> Text(
+                repository.permissions?.admin != true || repository.archived -> EmptyState(
                     tr("只有仓库管理员能修改 Actions 设置。仓库归档后无法修改。"),
-                    Modifier.padding(16.dp),
-                    color = Gh.c.fgMuted,
+                    R.drawable.oc_lock,
+                    Modifier.fillMaxSize(),
                 )
                 else -> {
                     val tabTitles = listOf(
